@@ -4586,3 +4586,49 @@ def ticked(cloud, seconds):
     """HQ's calls from this one tick (`cloud.tick` returns every call so far), heartbeats left out."""
     before = len(cloud.hq.actions())
     return [a for a in cloud.tick(seconds)[before:] if a != "heartbeat"]
+
+
+def test_a_burst_return_never_goes_to_a_shared_computer_being_deleted(cloud):
+    """#3767: removing the shared machine records its deletion before HQ answers, so a refusal can leave the intent
+    with the shared computer still enrolled. A guest coming back from a burst computer then goes home to the computer
+    it left, never to the shared computer about to be deleted."""
+    from backend import compute_pool
+
+    computer = own_computer(cloud, "ops")["runner_id"]
+    shared = runner(cloud.api, label="Shared")["runner_id"]
+    burst = runner(cloud.api, label="Burst")["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO cloud_machines(bot,mode,placement,machine_id,runner_id,state) VALUES(?,?,?,?,?,?)",
+            (CM.SHARED, "cloud", "shared", "m-shared", shared, "running"),
+        )
+        CM.intend_delete(c, CM.row(c, CM.SHARED), "manual")
+        generation = c.execute(
+            "UPDATE assignments SET runner_id=?,generation=generation+1 WHERE bot='ops' RETURNING generation", (burst,)
+        ).fetchone()[0]
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+            ("ops", burst, generation, computer, "settled"),
+        )
+        assert compute_pool.return_guests(c, burst)
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == computer
+
+
+def test_a_burst_return_waits_when_the_computer_it_left_is_the_shared_one_being_deleted(cloud):
+    """#3767: a guest that left the shared computer is not sent back to it while its deletion is pending; it waits
+    on the burst computer."""
+    from backend import compute_pool
+
+    shared = shared_for(cloud, "ops")["runner_id"]
+    burst = runner(cloud.api, label="Burst")["runner_id"]
+    with cloud.store.transaction() as c:
+        CM.intend_delete(c, CM.row(c, CM.SHARED), "manual")
+        generation = c.execute(
+            "UPDATE assignments SET runner_id=?,generation=generation+1 WHERE bot='ops' RETURNING generation", (burst,)
+        ).fetchone()[0]
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+            ("ops", burst, generation, shared, "settled"),
+        )
+        assert not compute_pool.return_guests(c, burst)
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == burst
