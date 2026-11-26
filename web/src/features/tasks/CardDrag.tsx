@@ -3,7 +3,8 @@ import { createPortal, flushSync } from 'react-dom';
 import { useAction } from '@/actions';
 import { announce, useDrag } from '@/kit/Drag';
 import { toast } from '@/kit/Toast';
-import type { Stage } from './queries';
+import { BOARD_STEP } from './BoardFit';
+import { versionOf, type Stage } from './queries';
 
 /** Where a board card lands: a stage's column, or its chip in the strip a drag brings up. */
 const ZONES = '.col[data-target^="stage:"], .stage-strip [data-stage]';
@@ -65,10 +66,12 @@ export function useCardDrag(stages: readonly Stage[]): CardDrag {
       void move.run({ task, to }).then((r) => {
         if (!r.ok) return;
         announce(`${r.did} to ${name}`);
+        // Undo takes back this move only: made against the version it left, a newer move in between is refused
+        const version = versionOf(task);
         toast({
           text: `Moved to ${name}`,
           timeout: UNDO_MS,
-          action: { label: 'Undo', run: () => void move.run({ task, to: back }).then((b) => b.ok && toast({ text: `Moved back to ${nameOf(back)}` })) },
+          action: { label: 'Undo', run: () => void move.run({ task, to: back, version }).then((b) => b.ok && toast({ text: `Moved back to ${nameOf(back)}` })) },
         });
       });
     },
@@ -98,20 +101,20 @@ interface EdgeSlide {
   stop: () => void;
 }
 
-/** Slide `board` a column at a time while a drag stays near its left or right edge. A computer's board moves by its
-    own arrows (BoardFit pages whole columns); a phone's, which has none, scrolls a column's width. */
+/** Slide `board` a column at a time while a drag stays near its left or right edge. A computer's board, which shows
+    whole columns (BoardFit), is told to step one; a phone's scrolls to the next column's own edge, measured, since an
+    open column and a folded one differ in width. */
 function edgeSlide(board: HTMLElement | null): EdgeSlide {
   let dir = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const step = () => {
     if (!board) return;
-    const wrap = board.parentElement;
-    const arrow = wrap?.querySelector<HTMLButtonElement>(`:scope > .board-more.${dir > 0 ? 'is-next' : 'is-prev'} button`);
-    if (arrow) return arrow.click();
-    if (wrap?.classList.contains('has-more')) return;
-    const col = board.querySelector<HTMLElement>('.col:not(.is-fold)');
-    const gap = parseFloat(getComputedStyle(board.firstElementChild ?? board).columnGap) || 0;
-    board.scrollBy({ left: dir * ((col?.offsetWidth || board.clientWidth) + gap), behavior: 'smooth' });
+    if (board.parentElement?.classList.contains('has-more')) return void board.dispatchEvent(new CustomEvent(BOARD_STEP, { detail: dir }));
+    const left = board.getBoundingClientRect().left;
+    const cols = [...board.querySelectorAll('.col')].map((c) => c.getBoundingClientRect().left - left);
+    // the first column past the left edge, or the last one before it
+    const by = dir > 0 ? cols.find((x) => x > 1) : cols.findLast((x) => x < -1);
+    if (by !== undefined) board.scrollTo({ left: board.scrollLeft + by, behavior: 'smooth' });
   };
   const stop = () => {
     clearInterval(timer);

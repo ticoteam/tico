@@ -438,6 +438,87 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
       expect(screen.queryByText(/^Moved to/)).toBeNull();
     });
 
+    it('Undo takes back only the move it names: after a newer move, it sends the version that move left and is refused', async () => {
+      serve((url, method) => {
+        if (method === 'POST' && url.endsWith('/move'))
+          return posts.length === 1 ? moved('a1', 's2', 2) : { status: 409, body: { error: { code: 'task_changed', detail: 'The task changed since you looked. Read it again.' } } };
+        return { status: 404, body: {} };
+      });
+      seed([task('a1', 7, 'Fix the export', 's1')]);
+      show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+      await screen.findByTitle('Fix the export');
+      lift(card('Fix the export'));
+      over(chip('Doing'));
+      fireEvent.drop(chip('Doing'), { dataTransfer: data });
+      expect(await screen.findByText('Moved to Doing')).toBeTruthy();
+
+      // someone moves it on before the toast is gone: the board now holds a newer version
+      act(() => queryClient.setQueryData(listKey, { tasks: [task('a1', 7, 'Fix the export', 's2', { version: 5 })], cursor: 'c1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/tasks/a1/move', body: { to: 's1', version: 2 } }));
+      expect(await screen.findByText(/^Couldn't move to Inbox/)).toBeTruthy();
+      expect(screen.queryByText('Moved back to Inbox')).toBeNull();
+    });
+
+    it('Undo still names the version its move left when the task has left the board', async () => {
+      serve((url, method) => {
+        if (method === 'POST' && url.endsWith('/move')) return posts.length === 1 ? moved('a1', 's2', 2) : moved('a1', 's1', 3);
+        return { status: 404, body: {} };
+      });
+      seed([task('a1', 7, 'Fix the export', 's1')]);
+      show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+      await screen.findByTitle('Fix the export');
+      lift(card('Fix the export'));
+      over(chip('Doing'));
+      fireEvent.drop(chip('Doing'), { dataTransfer: data });
+      expect(await screen.findByText('Moved to Doing')).toBeTruthy();
+      act(() => queryClient.setQueryData(listKey, { tasks: [], cursor: 'c1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/tasks/a1/move', body: { to: 's1', version: 2 } }));
+    });
+
+    it('a card that leaves the board mid-drag ends its drag: the strip goes', async () => {
+      serve(() => ({ status: 404, body: {} }));
+      seed([task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Write the notes', 's2')]);
+      show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+      await screen.findByTitle('Fix the export');
+      lift(card('Fix the export'));
+      expect(strip()).not.toBeNull();
+      act(() => queryClient.setQueryData(listKey, { tasks: [task('a2', 8, 'Write the notes', 's2')], cursor: 'c1' }));
+      await waitFor(() => expect(screen.queryByTitle('Fix the export')).toBeNull());
+      expect(strip()).toBeNull();
+    });
+
+    it('held at the edge of a computer board that pages its stages, a drag brings in one more stage a second, not a page', async () => {
+      const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(700);
+      try {
+        serve(() => ({ status: 404, body: {} }));
+        const stages = ['Inbox', 'Doing', 'Review', 'Ship', 'Done soon'].map((name, i) => ({ id: `s${i + 1}`, name }));
+        seed(stages.map((st, i) => task(`a${i + 1}`, i + 1, `Task ${i + 1}`, st.id)));
+        queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, stages }]);
+        show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng?view=board');
+        const later = await screen.findByRole('button', { name: 'Later stages' });
+        // a page is three stages: the arrow turns all three
+        expect(later.closest('.board-more')?.querySelector('.more-n')?.textContent).toBe('+2');
+        screen.getByRole('region', { name: 'Stages' }).getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width: 700, height: 600 });
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+        lift(card('Task 1'));
+        // jsdom has no DragEvent, so a drag's pointer comes in a mouse event of the drag's type
+        const doing = screen.getByRole('region', { name: 'Doing' });
+        for (const type of ['dragenter', 'dragover'])
+          doing.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 690, clientY: 300 }), { dataTransfer: data }));
+        // the drag reads its pointer in the next frame; a second later the board steps
+        act(() => vi.advanceTimersByTime(16));
+        act(() => vi.advanceTimersByTime(1000));
+        const earlier = await screen.findByRole('button', { name: 'Earlier stages' });
+        expect(earlier.closest('.board-more')?.querySelector('.more-n')?.textContent).toBe('+1');
+        fireEvent.drop(screen.getByRole('region', { name: 'Doing' }), { dataTransfer: data });
+      } finally {
+        vi.useRealTimers();
+        width.mockRestore();
+      }
+    });
+
     describe('on a phone', () => {
       let under: Element | null = null;
       beforeEach(() => {
@@ -515,7 +596,10 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
         await board();
         const scroller = screen.getByRole('region', { name: 'Stages' });
         const slides: number[] = [];
-        scroller.scrollBy = ((o: ScrollToOptions) => void slides.push(Math.sign(o.left ?? 0))) as typeof scroller.scrollBy;
+        scroller.scrollTo = ((o: ScrollToOptions) => void slides.push(Math.sign(o.left ?? 0))) as typeof scroller.scrollTo;
+        // the board's scroll stays 0 here: Inbox lies past the left edge and Doing past the right, so each slide has a column to go to
+        screen.getByRole('region', { name: 'Inbox' }).getBoundingClientRect = () => DOMRect.fromRect({ x: -300, y: 100, width: 296, height: 600 });
+        screen.getByRole('region', { name: 'Doing' }).getBoundingClientRect = () => DOMRect.fromRect({ x: 306, y: 100, width: 296, height: 600 });
         scroller.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 600 });
         Object.defineProperty(scroller, 'clientWidth', { value: 390 });
         const c = card('Fix the export');
@@ -540,6 +624,57 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
         expect(slides).toEqual([1, 1, -1]);
         expect(posts).toEqual([]);
         expect(strip()).toBeNull();
+      });
+
+      it('a slide steps to the very next column, folded ones included, and what lies under the still finger is what lights up and what it drops on', async () => {
+        serve(() => ({ status: 404, body: {} }));
+        seed([task('a1', 7, 'Fix the export', 's1'), task('a4', 9, 'Ship the notes', 's4')]);
+        queryClient.setQueryData(pipelinesQuery.queryKey, [
+          { ...PIPE, stages: [...PIPE.stages, { id: 's3', name: 'Review' }, { id: 's4', name: 'Ship' }] },
+        ]);
+        show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+        await screen.findByTitle('Fix the export');
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        const scroller = screen.getByRole('region', { name: 'Stages' });
+        // Inbox open (296), Doing and Review folded (40), Ship open, 10 apart
+        const lefts: Record<string, number> = { Inbox: 0, Doing: 306, Review: 356, Ship: 406 };
+        let scrolled = 0;
+        const to: number[] = [];
+        scroller.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 600 });
+        Object.defineProperty(scroller, 'scrollLeft', { get: () => scrolled, configurable: true });
+        scroller.scrollTo = ((o: ScrollToOptions) => {
+          scrolled = o.left ?? 0;
+          to.push(scrolled);
+          scroller.dispatchEvent(new Event('scroll'));
+        }) as typeof scroller.scrollTo;
+        for (const [name, x] of Object.entries(lefts))
+          screen.getByRole('region', { name }).getBoundingClientRect = () => DOMRect.fromRect({ x: x - scrolled, y: 100, width: 40, height: 600 });
+
+        const c = card('Fix the export');
+        const column = (name: string) => screen.getByRole('region', { name });
+        touch('pointerDown', c, 100, 200);
+        act(() => vi.advanceTimersByTime(500));
+        under = column('Doing');
+        touch('pointerMove', c, 385, 300);
+        expect(column('Doing').hasAttribute('data-drop')).toBe(true);
+        // the board slides under the finger, which stays still: Review is under it now
+        under = column('Review');
+        act(() => vi.advanceTimersByTime(1000));
+        expect(to).toEqual([306]);
+        expect(column('Doing').hasAttribute('data-drop')).toBe(false);
+        expect(column('Review').hasAttribute('data-drop')).toBe(true);
+        expect(document.querySelector('.stage-strip-line')?.textContent).toBe('Move to Review');
+        act(() => vi.advanceTimersByTime(2000));
+        expect(to).toEqual([306, 356, 406]);
+        // past the last column there is nowhere further to go
+        act(() => vi.advanceTimersByTime(1000));
+        expect(to).toEqual([306, 356, 406]);
+        touch('pointerMove', c, 4, 300);
+        act(() => vi.advanceTimersByTime(1000));
+        expect(to).toEqual([306, 356, 406, 356]);
+        touch('pointerUp', c, 4, 300);
+        vi.useRealTimers();
+        await waitFor(() => expect(posts).toEqual([{ url: '/api/v2/tasks/a1/move', body: { to: 's3', version: 1 } }]));
       });
     });
   });

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from '@/kit/IconButton';
 import { FlowMark } from '@/kit/FlowMark';
@@ -17,6 +17,9 @@ interface Edge {
   stages: string[];
   waits: number;
 }
+
+/** Sent to the board (detail: 1 or -1) to bring one more column in on that side: a card dragged at its edge. */
+export const BOARD_STEP = 'board-step';
 
 const isOpen = (c: Element) => !c.classList.contains('is-fold');
 const need = (list: Element[], w: number) => list.reduce((s, c) => s + (isOpen(c) ? w : STRIP), 0) + GAP * Math.max(0, list.length - 1);
@@ -90,6 +93,17 @@ export function BoardFit({ shape }: { shape: string }) {
       ro.disconnect();
     };
   }, [shape, start]);
+
+  useEffect(() => {
+    const board = ref.current?.parentElement?.parentElement;
+    if (!board) return;
+    const step = (e: Event) => {
+      const d = (e as CustomEvent<number>).detail;
+      if (d > 0 ? edges?.next : d < 0 && start > 0) setStart(start + d);
+    };
+    board.addEventListener(BOARD_STEP, step);
+    return () => board.removeEventListener(BOARD_STEP, step);
+  }, [edges, start]);
 
   const arrow = (e: Edge | null, cls: string, label: string, to: number) =>
     e && (

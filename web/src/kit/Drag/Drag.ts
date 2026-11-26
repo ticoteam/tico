@@ -45,6 +45,7 @@ export function useDrag(options: DragOptions) {
   return useCallback((el: HTMLElement | null) => {
     if (!el) return;
     let over: Element | null = null;
+    let dragging = false;
     const mark = (zone: Element | null) => {
       if (over === zone) return;
       over?.removeAttribute('data-drop');
@@ -55,8 +56,10 @@ export function useDrag(options: DragOptions) {
     const begin = () => {
       latest.current.start?.(el);
       el.classList.add('is-drag');
+      dragging = true;
     };
     const finish = (zone: Element | null) => {
+      dragging = false;
       el.classList.remove('is-drag');
       mark(null);
       latest.current.end?.();
@@ -90,6 +93,7 @@ export function useDrag(options: DragOptions) {
       el.draggable = false;
       let state: 'waiting' | 'held' | 'dragging' = 'waiting';
       let lifted: HTMLElement | null = null;
+      let at = { x: first.clientX, y: first.clientY };
       const timer = setTimeout(() => (state = 'held'), hold);
       const stop = (zone: Element | null) => {
         clearTimeout(timer);
@@ -120,9 +124,12 @@ export function useDrag(options: DragOptions) {
           lifted = liftOf(el, first.clientY);
         }
         if (lifted) lifted.style.translate = `${e.clientX - first.clientX}px ${e.clientY - first.clientY}px`;
-        mark(zoneAt(e.clientX, e.clientY));
+        at = { x: e.clientX, y: e.clientY };
+        mark(zoneAt(at.x, at.y));
         latest.current.move?.(e.clientX, e.clientY);
       });
+      // the board slides under a still finger: what lies under it now is what lights up, and what a lift drops on
+      on('scroll', () => state === 'dragging' && mark(zoneAt(at.x, at.y)));
       // once held, the finger drags rather than scrolls
       on(
         'touchmove',
@@ -162,6 +169,8 @@ export function useDrag(options: DragOptions) {
       off();
       zones();
       stopTouch();
+      // a mouse drag whose element leaves the page gets no drop: it ends here
+      if (dragging) finish(null);
       mark(null);
       el.removeEventListener('pointerdown', down);
     };

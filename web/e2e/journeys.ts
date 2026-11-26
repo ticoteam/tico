@@ -479,6 +479,45 @@ test('board on a phone: hold a card, drag it to a stage in the strip, Undo takes
   clean(page);
 });
 
+test('board on a phone: a still hold opens Move to, a swipe scrolls and a tap opens the task, none of them a drag', async ({ browser, hub }) => {
+  const [draft] = hub.facts.board.tasks;
+  const page = await open(browser, hub, '/tasks/launch?view=board', PHONE);
+  const card = page.locator(`.tk-item[data-task="${draft!.id}"]`);
+  await expect(card).toBeVisible();
+  // Chrome's own gestures, as its touch screen makes them: a press held long enough is a long press, and a fling scrolls
+  const cdp = await page.context().newCDPSession(page);
+  const middle = async () => {
+    const b = (await card.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const strip = page.getByRole('list', { name: 'Drop on a stage' });
+
+  await cdp.send('Input.synthesizeTapGesture', { ...(await middle()), duration: 800, tapCount: 1, gestureSourceType: 'touch' });
+  const sheet = page.getByRole('menu');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('menuitem', { name: 'Build' })).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('drag-phone-hold-menu.png') });
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  const scrolled = () => page.evaluate(() => [window.scrollY, ...[...document.querySelectorAll('*')].map((e) => e.scrollTop + e.scrollLeft)].reduce((a, b) => a + b, 0));
+  const before = await scrolled();
+  const at = await middle();
+  await cdp.send('Input.synthesizeScrollGesture', { ...at, yDistance: -300, xDistance: 0, gestureSourceType: 'touch', speed: 1200 });
+  await expect.poll(scrolled).toBeGreaterThan(before);
+  await expect(strip).toHaveCount(0);
+  await expect(layers(page)).toHaveCount(0);
+
+  await card.scrollIntoViewIfNeeded();
+  await cdp.send('Input.synthesizeTapGesture', { ...(await middle()), duration: 50, tapCount: 1, gestureSourceType: 'touch' });
+  await expect(layers(page)).toHaveCount(1);
+  await expect(strip).toHaveCount(0);
+  expect(await sql<{ stage_id: string }>(hub, `SELECT stage_id FROM tasks WHERE id='${draft!.id}'`)).toEqual([{ stage_id: 'launch-plan' }]);
+
+  clean(page);
+});
+
 test('board on a computer: a drag brings up every stage along the bottom, and a drop on one there moves the task', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/tasks/launch?view=board');
