@@ -8,6 +8,7 @@ from backend import org_rules as OR
 from backend import rule_breaks as RB
 from backend.store import H
 from backend.tests.helpers.api import get, headers
+from backend.tests.helpers.org_rules import rule
 from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     COLOR,
     color_rule,
@@ -287,3 +288,198 @@ def test_an_edit_that_breaks_the_rule_saves_the_break_on_the_edited_message(rule
     assert r.status_code == 200, r.text
     [b] = breaks(api)
     assert (b["message_id"], b["task_id"]) == (posted["id"], task["id"])
+
+
+# ---- Review 1 (2026-11-26): every write a Warn rule asks about is linked to where it went, and only there ----------
+
+
+def test_a_bots_end_of_turn_reply_that_breaks_the_rule_saves_the_break_on_the_reply(ruled):
+    from backend.tests.helpers.api import post, setup_attempt
+
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    r, msg, attempt = setup_attempt(api)
+    aid = attempt["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "t"}, r["token"])
+    post(api, f"attempts/{aid}/complete", {"outcome": "completed", "text": COLORED, "last_seq": 0}, token=r["token"])
+    [b] = breaks(api)
+    [reply] = sql(
+        api, "SELECT id, conversation_id FROM messages WHERE sender_id='bot:ops' AND body LIKE ?", (f"%{COLORED}%",)
+    )
+    assert (b["message_id"], b["conversation_id"]) == (reply["id"], reply["conversation_id"])
+    assert reply["conversation_id"] == msg["conversation_id"]
+
+
+def ok_ask(api, task, line, to="ana", token="ops-test"):
+    version = sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"]
+    r = api.post(
+        f"/api/v2/tasks/{task['id']}/oks",
+        json={"to": to, "line": line, "version": version},
+        headers=headers(token),
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_bots_ask_for_an_ok_on_a_task_saves_its_break_on_that_task_and_yes_block_wakes_it_there(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    ok_ask(api, task, "Is it OK that the launch note says Acme's favorite color is teal?")
+    [b] = breaks(api)
+    assert b["task_id"] == task["id"]
+    assert answer(api, b["id"], "block").status_code == 200
+    [told] = sql(api, "SELECT conversation_id FROM messages WHERE recipient_id='bot:ops' AND body LIKE '%would block%'")
+    task_conv = sql(api, "SELECT conversation_id FROM tasks WHERE id=?", (task["id"],))[0]["conversation_id"]
+    assert told["conversation_id"] == task_conv
+
+
+def task_chat(api, task):
+    return sql(api, "SELECT conversation_id FROM tasks WHERE id=?", (task["id"],))[0]["conversation_id"]
+
+
+def shown_breaks(api, conv, message_id, token="ana-test"):
+    rows = get(api, f"threads/{conv}/timeline?flat=1", token=token)
+    [shown] = [m for m in rows["messages"] if m.get("id") == message_id]
+    return shown.get("rule_breaks") or []
+
+
+def edit_message(api, message_id, text, token="ops-test"):
+    r = api.patch(f"/api/v2/messages/{message_id}", json={"text": text}, headers=headers(token))
+    assert r.status_code == 200, r.text
+
+
+def test_an_edit_that_keeps_the_rule_takes_the_unanswered_question_off_the_message_and_the_rule(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    conv = task_chat(api, task)
+    posted = post_in(api, conv, COLORED)
+    assert len(shown_breaks(api, conv, posted["id"])) == 1
+    edit_message(api, posted["id"], PLAIN)
+    assert shown_breaks(api, conv, posted["id"]) == []
+    assert breaks(api) == [], "a question about words that are gone is not left on the rule unanswered"
+
+
+def test_an_edit_that_still_breaks_the_rule_asks_once_about_the_new_words(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    conv = task_chat(api, task)
+    posted = post_in(api, conv, COLORED)
+    edit_message(api, posted["id"], "Should the note say Acme's favorite color is red?")
+    [b] = shown_breaks(api, conv, posted["id"])
+    assert b["first_line"] == "Should the note say Acme's favorite color is red?"
+    assert len(breaks(api)) == 1
+
+
+def test_an_answered_break_stays_on_the_rule_after_an_edit_but_leaves_the_message(ruled):
+    api, _ = ruled
+    made = color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    conv = task_chat(api, task)
+    posted = post_in(api, conv, COLORED)
+    [b] = breaks(api)
+    assert answer(api, b["id"], "pass").status_code == 200
+    edit_message(api, posted["id"], PLAIN)
+    assert shown_breaks(api, conv, posted["id"]) == []
+    view = get(api, f"rules/{made['id']}/breaks")
+    assert view["tally"]["pass"] == 1 and [x["first_line"] for x in view["breaks"]] == [COLORED]
+
+
+def test_a_late_result_for_words_since_edited_saves_no_break(ruled):
+    from backend import org_rule_check as K
+
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    r = api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": COLORED}, headers=headers("ops-test"))
+    assert r.status_code == 200, r.text
+    edit_message(api, r.json()["comment"]["id"], PLAIN)
+    K.drain_late(api.app.state.store, api.app.state.judge)
+    assert breaks(api) == []
+
+
+def lead_support(api, person):
+    from backend.store import encode
+
+    with api.app.state.store.transaction() as c:
+        raw = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0]
+        doc = __import__("json").loads(raw)
+        doc["org_groups"]["support"]["lead"] = person
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(doc),))
+
+
+def private_task_for_ops(api):
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ben", "Private plan", "Draft it.", "bot:ops", lint=False, private=True)
+    return made
+
+
+def test_a_rule_editor_who_cannot_read_the_private_task_does_not_read_its_line_or_note(ruled):
+    api, _ = ruled
+    made = rule(
+        api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"], "groups": ["support"]}, "if_broken": "warn"}
+    )
+    lead_support(api, "cara")
+    task = private_task_for_ops(api)
+    ask_on(api, task, to="ben")
+    [b] = breaks(api)
+    assert answer(api, b["id"], "pass", token="ben-test", note="Fine for the plan").status_code == 200
+    assert api.get(f"/api/v2/tasks/{task['id']}", headers=headers("cara-test")).status_code in (403, 404)
+    view = get(api, f"rules/{made['id']}/breaks", token="cara-test")
+    [seen] = view["breaks"]
+    assert COLORED not in str(seen) and "Fine for the plan" not in str(seen)
+    assert seen["answer"] == "pass" and view["tally"]["pass"] == 1, "the answer still counts"
+    ben = get(api, f"rules/{made['id']}/breaks", token="ben-test")["breaks"][0]
+    assert (ben["first_line"], ben["note"]) == (COLORED, "Fine for the plan")
+
+
+def test_yes_block_tells_a_bot_that_can_no_longer_read_the_private_task_without_its_words(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = private_task_for_ops(api)
+    ask_on(api, task, to="ben")
+    [b] = breaks(api)
+    with api.app.state.store.transaction() as c:  # handed to Ben: ops no longer reads it
+        c.execute("UPDATE tasks SET owner_id='human:ben', assignee_id='human:ben' WHERE id=?", (task["id"],))
+        assert not H.task_private_readable(c, "bot:ops", H.task(c, task["id"]))
+    assert answer(api, b["id"], "block", token="ben-test", note="Secret plan words").status_code == 200
+    [told] = sql(
+        api,
+        "SELECT body, conversation_id, refs FROM messages WHERE recipient_id='bot:ops' AND body LIKE '%would block%'",
+    )
+    assert COLOR in told["body"]
+    assert (
+        COLORED not in told["body"]
+        and "Secret plan words" not in told["body"]
+        and task["id"] not in (told["refs"] or "")
+    )
+    assert told["conversation_id"] != task_chat(api, task)
+
+
+def test_switched_off_the_saved_questions_are_not_shown_nor_answered_and_stay_on_the_rule(ruled, monkeypatch):
+    api, _ = ruled
+    made = color_rule(api, if_broken="warn")
+    task, asked, found = one_break(api)
+    monkeypatch.setenv(RB.SWITCH, "off")
+    assert shown_breaks(api, task_chat(api, task), asked["comment"]["id"]) == []
+    r = answer(api, found["id"], "block")
+    assert r.status_code == 409, r.text
+    view = get(api, f"rules/{made['id']}/breaks")
+    assert view["tally"]["breaks"] == 1 and not view["breaks"][0]["may_answer"]
+
+
+def test_a_post_whose_task_ref_is_a_list_saves_its_break_on_the_first_task(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    conv = task_chat(api, task)
+    r = api.post(
+        f"/api/v2/threads/{conv}/messages",
+        json={"text": COLORED, "refs": {"task": [task["id"]]}},
+        headers=headers("ops-test"),
+    )
+    assert r.status_code == 200, r.text
+    [b] = breaks(api)
+    assert (b["message_id"], b["task_id"]) == (r.json()["id"], task["id"])

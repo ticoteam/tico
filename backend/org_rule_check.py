@@ -2237,14 +2237,12 @@ def run_late(store, primary, row):
         )
         if gate and gate.get("warn"):
             target = json.loads(row["target"] or "{}")
-            _warn_saved(c, target, gate)
-            if target.get("kind") == "message":
+            if not _warn_saved(c, target, gate):
+                rule_breaks.drop(c, gate)  # words edited or deleted since: their edit is asked about on its own
+            elif target.get("kind") == "message":
                 rule_breaks.link(c, gate, message=target.get("message") or "", task=target.get("task") or "")
-            elif target.get("task"):
-                c.execute(
-                    "UPDATE org_rule_breaks SET task_id=? WHERE id IN (SELECT value FROM json_each(?))",
-                    (target["task"], json.dumps(gate.get("breaks") or [])),
-                )
+            else:
+                rule_breaks.link(c, gate, task=target.get("task") or "")
             told = (gate.get("warned") or {}).get("text") or ""
             if H.is_bot(verdict["author"]) and not gate.get("breaks"):
                 _tell_bot(c, verdict["author"], told)
@@ -2256,14 +2254,14 @@ def run_late(store, primary, row):
 def _warn_saved(c, target, gate):
     """Today's warning line on the words a late-checked write saved (`late_on`). Words edited or deleted since are left
     as they are: an edit is checked on its own. The task's version is not moved, so nobody's next write is refused as
-    stale over a warning line."""
+    stale over a warning line. Whether the words checked are still there."""
     kind, ts = target.get("kind"), H.now()
     if kind == "message":
         found = c.execute(
             "SELECT body FROM messages WHERE id=? AND edited_at IS NULL AND deleted_at IS NULL", (target["message"],)
         ).fetchone()
         if found is None:
-            return
+            return False
         c.execute("UPDATE messages SET body=? WHERE id=?", (warned_text(gate, found[0]), target["message"]))
         if target.get("task"):
             c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, target["task"]))
@@ -2272,15 +2270,18 @@ def _warn_saved(c, target, gate):
         )
     elif kind == "answer":
         found = c.execute("SELECT notes FROM answers WHERE id=?", (target["answer"],)).fetchone()
-        if found is not None:
-            c.execute("UPDATE answers SET notes=? WHERE id=?", (warned_text(gate, found[0] or ""), target["answer"]))
+        if found is None:
+            return False
+        c.execute("UPDATE answers SET notes=? WHERE id=?", (warned_text(gate, found[0] or ""), target["answer"]))
     elif kind == "task_note":
         found = c.execute("SELECT note FROM tasks WHERE id=?", (target["task"],)).fetchone()
-        if found is not None and (found[0] or "") == target.get("note", found[0] or ""):
-            c.execute(
-                "UPDATE tasks SET note=?, updated_at=? WHERE id=?",
-                (warned_note(gate, found[0] or ""), ts, target["task"]),
-            )
+        if found is None or (found[0] or "") != target.get("note", found[0] or ""):
+            return False
+        c.execute(
+            "UPDATE tasks SET note=?, updated_at=? WHERE id=?",
+            (warned_note(gate, found[0] or ""), ts, target["task"]),
+        )
+    return True
 
 
 def late_tick(store):

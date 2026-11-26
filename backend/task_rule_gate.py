@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import org_rule_check as org_rule_check_module
+from . import rule_breaks
 from .store import H as hubdb, Problem
 
 H: Any = hubdb
@@ -427,6 +428,8 @@ class TaskRules:
         )
         if gate and gate.get("moved"):
             raise Problem("task_changed", CHANGED, 409, retryable=True)
+        # A Warn rule's question is on this task, whether or not the write leaves a message (an ask for an OK has none).
+        rule_breaks.link(c, gate, task=task_id)
         return gate
 
     @staticmethod

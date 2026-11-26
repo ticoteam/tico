@@ -8275,6 +8275,11 @@ class Execution:
                         # A paused or quarantined bot's full held queue withholds only this answer: the run is
                         # still done, its text kept on the attempt, so the runner's completion is not refused.
                         reply, full = H.unless_queue_full(c, post_reply)
+                        if reply and rule_gate and rule_gate.get("breaks"):
+                            from . import rule_breaks
+
+                            # A Warn rule's question goes on the reply it was about (backend/rule_breaks.py).
+                            rule_breaks.link(c, rule_gate, message=reply["id"], task=task["id"] if task else "")
                         if full:
                             H.event(
                                 c,
