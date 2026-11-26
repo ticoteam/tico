@@ -76,6 +76,9 @@ TAGS = {
     # Page history (backend/page_history.py): a person's own, kept 30 days; Tico reads it as the person.
     'Page history': "The pages the signed-in person opened in the app in the last 30 days, newest first, kept so Tico "
     "knows where they have been. Nobody else reads them; clearing removes the list.",
+    # Usage events (backend/usage_events.py): what people used, for the team's measures.
+    'Usage events': "Record that the signed-in person used a feature the team measures, such as an agent's chat "
+    "opened in its own window. Only listed event names are taken.",
     # Contacts (backend/entities/routes.py).
     'Contacts': "People, organizations and places as the caller sees them, records per connection, and "
     "relationship activity including outside conversations.",

@@ -22,7 +22,7 @@ import { tabTitle, useTabTitle } from './title';
 /* The root as the app draws it, with the features around the shell stood in: the second chat for Tico support, the
    desktop app's small call window, and what the page tells the desktop app. */
 
-const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, asks, hops, needsRead, shellDraws } = vi.hoisted(() => ({
+const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, asks, hops, needsRead, shellDraws, viewer } = vi.hoisted(() => ({
   /** Needs you read as the app reads it (GET /needs-you), where a test serves it: else the stand-in below. */
   needsRead: { real: false },
   /** Where `/task/<n>` passes on to, as its route does once the task is read: none unless a test names one. */
@@ -46,6 +46,8 @@ const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners
   catchUpRead: vi.fn(async () => ({ count: 0, items: [] })),
   /** How many times the shell drew itself (it asks whether a file is open, once a draw). */
   shellDraws: { n: 0 },
+  /** A file is open over the page (files.view). */
+  viewer: { open: false },
 }));
 
 // the router module only: the app's pages are not needed to know what it draws for a page that breaks
@@ -106,7 +108,8 @@ vi.mock('@/features/calls/routing', () => ({
   useCall: () => ({ muted: false, phase: call.phase }),
   isCallActive: (c: { phase: string }) => c.phase === 'live',
 }));
-vi.mock('@/features/library/routing', () => ({ useFileOpen: () => (shellDraws.n++, false), takeHelperCode: (at: string) => at }));
+vi.mock('@/features/library/routing', () => ({ useFileOpen: () => (shellDraws.n++, viewer.open), takeHelperCode: (at: string) => at }));
+vi.mock('@/features/library/exports', () => ({ FileViewerHost: () => <p>file viewer</p> }));
 vi.mock('@/features/tasks/routing', async () => {
   const real = await vi.importActual<typeof TasksRouting>('@/features/tasks/routing');
   return {
@@ -325,6 +328,7 @@ beforeEach(() => {
   resetDesktopReports();
 });
 afterEach(() => {
+  viewer.open = false;
   delete (window as { tico?: TicoDesktop }).tico;
 });
 
@@ -388,6 +392,14 @@ describe('the root', () => {
     await waitFor(() => expect(document.title).toBe('QA Owner · Tico'));
   });
 
+  it('shows a file opened from an agent’s chat window over that chat', async () => {
+    people(MAYA, QA);
+    viewer.open = true;
+    show('/team/qa?window=1');
+    expect(await screen.findByText('chat with qa')).toBeTruthy();
+    expect(await screen.findByText('file viewer')).toBeTruthy();
+  });
+
   it('in the desktop app, an agent’s chat window reports nothing for the company: its main window does', async () => {
     const t = fakeDesktop();
     people(MAYA, QA);
@@ -399,6 +411,20 @@ describe('the root', () => {
     await waitFor(() => expect(document.title).toBe('QA Owner · Tico'));
     expect(t.companies.reportSelf).not.toHaveBeenCalled();
     expect(t.setBadge).not.toHaveBeenCalled();
+  });
+
+  it('offers an agent’s chat in its own window from its menu row', async () => {
+    people(MAYA, QA);
+    show('/');
+    expect(await screen.findByRole('button', { name: 'Open QA Owner in new window' })).toBeTruthy();
+  });
+
+  it('offers no chat window in an older desktop app, where the window would open signed out', async () => {
+    fakeDesktop(); // a desktop app from before chat windows: no chatWindow on its bridge
+    people(MAYA, QA);
+    show('/');
+    expect(await screen.findByRole('link', { name: /QA Owner/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open QA Owner in new window' })).toBeNull();
   });
 
   it('draws a teammate’s chat as the second chat beside the page, from ?chat= @s1192', async () => {

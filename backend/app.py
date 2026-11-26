@@ -2459,6 +2459,9 @@ def _install_features(
     from . import page_history
 
     page_history.install(app, store, mutate)  # the pages a person opened, kept for Tico (backend/page_history.py)
+    from . import usage_events
+
+    usage_events.install(app, mutate)  # features people used, for the team's measures (backend/usage_events.py)
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
     from . import feedback
 

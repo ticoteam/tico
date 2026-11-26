@@ -123,6 +123,13 @@ describe('an agent’s chat window', () => {
     expect(nav('https://acme.tico.team/team/builder?window=1')).toMatchObject({ kind: 'switch', companyId: 'cacme' });
   });
 
+  it('opens a small window’s address as the full page in the main window, never as a chat or call alone', () => {
+    expect(nav('https://acme.tico.team/team/builder?window=1&tab=chat')).toEqual({ kind: 'switch', companyId: 'cacme', url: 'https://acme.tico.team/team/builder?tab=chat' });
+    expect(nav('https://beta.tico.team/team/builder?window=1')).toEqual({ kind: 'switch', companyId: 'cother', url: 'https://beta.tico.team/team/builder' });
+    const call = { ...ctx, companyId: 'cacme', callPath: '/call/abc' };
+    expect(keepOnCall('https://acme.tico.team/call/xyz?window=1', decideNavigation('https://acme.tico.team/call/xyz?window=1', call), call)).toEqual({ kind: 'switch', companyId: 'cacme', url: 'https://acme.tico.team/call/xyz' });
+  });
+
   it('sends outside pages and files to the browser, and leaves a sign-in chain to the usual rules', () => {
     expect(pop('https://example.com/a')).toEqual({ kind: 'external', url: 'https://example.com/a' });
     expect(nav('https://acme.tico.team/api/files/9')).toEqual({ kind: 'external', url: 'https://acme.tico.team/api/files/9' });

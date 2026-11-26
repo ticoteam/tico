@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type MouseEvent } from 'react';
+import { recordUsage } from '@/data/usageEvents';
 
 /* Its own folder, below the shell, so a feature (Settings' rows, the call page) can read it too.
    The desktop app's bridge, `window.tico` (desktop/src/bridge.d.ts, mirrored here so web/ imports nothing from desktop/).
@@ -284,23 +285,48 @@ export const isChatWindow = (pathname: string, search: string): boolean =>
 export const chatWindowWho = (pathname: string): string => decodeURIComponent(CHAT_PATH.exec(pathname)?.[1] ?? '');
 
 /** How the chat opened: the desktop app's own window, a browser window, a new tab (the browser blocked a window), or
-    not at all (the desktop app holds as many as it allows). */
-export type ChatWindowOpened = 'desktop' | 'window' | 'tab' | 'full';
+    not at all: the desktop app holds as many as it allows, or the browser blocked the tab too. */
+export type ChatWindowOpened = 'desktop' | 'window' | 'tab' | 'full' | 'blocked';
+
+/** Whether a chat can open in its own window here: a browser, or a desktop app that opens chat windows itself. An older
+    desktop app would send a browser window to the system browser, where the person is not signed in. */
+export const canOpenChatWindow = (): boolean => !inOldDesktopApp() && (!desktop() || !!desktop()?.chatWindow);
+
+/** The chat-only address for an agent, in this browser. */
+export const chatWindowUrl = (agent: string): string =>
+  `${window.location.origin}/team/${encodeURIComponent(agent)}?window=1`;
+
+/** The window shows the agent's chat: false once a link took it elsewhere, or for a blank window. */
+function onChat(win: Window, agent: string): boolean {
+  try {
+    const at = new URL(win.location.href);
+    return at.origin === window.location.origin && isChatWindow(at.pathname, at.search) && chatWindowWho(at.pathname) === agent;
+  } catch {
+    return false; // another site's page: its address cannot be read
+  }
+}
 
 /** Opens an agent's chat in its own window. The desktop app opens and keeps its own; a browser gets one window per
-    agent, by name, so opening it again brings that window forward without loading it again. */
+    agent, by name, so opening it again brings that window forward without loading it again. Each one opened is
+    counted for the measure (chat_window.opened, web or desktop). */
 export async function openChatWindow(agent: string): Promise<ChatWindowOpened> {
   const t = desktop();
-  if (t?.chatWindow) return (await t.chatWindow.open(agent)) === 'full' ? 'full' : 'desktop';
-  const url = `${window.location.origin}/team/${encodeURIComponent(agent)}?window=1`;
-  // An empty address finds the window of that name, or makes a blank one; only a blank one is sent to the chat.
+  if (t?.chatWindow) {
+    if ((await t.chatWindow.open(agent)) === 'full') return 'full';
+    recordUsage('chat_window.opened', 'desktop');
+    return 'desktop';
+  }
+  const url = chatWindowUrl(agent);
+  // An empty address finds the window of that name, or makes a blank one; it is sent to the chat unless it shows it.
   const win = window.open('', `tico-chat-${agent.replace(/[^\w-]/g, '_')}`, 'popup,width=420,height=720');
   if (!win) {
-    window.open(url, '_blank');
+    if (!window.open(url, '_blank')) return 'blocked';
+    recordUsage('chat_window.opened', 'web');
     return 'tab';
   }
-  if (win.location.href === 'about:blank') win.location.href = url;
+  if (!onChat(win, agent)) win.location.href = url;
   win.focus();
+  recordUsage('chat_window.opened', 'web');
   return 'window';
 }
 

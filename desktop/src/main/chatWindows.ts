@@ -16,7 +16,7 @@ export type ChatHooks = {
   switchTo(companyId: string, url?: string): void;
 };
 
-type Open = OpenChat & { win: BrowserWindow; owner: Company };
+type Open = OpenChat & { win: BrowserWindow; owner: Company; url: string };
 
 export class ChatWindows {
   private readonly open: Open[] = [];
@@ -32,8 +32,10 @@ export class ChatWindows {
   show(company: Company, agent: string): 'open' | 'full' {
     const step = chatWindowStep(this.open, company.id, agent);
     if (step === 'full') return 'full';
-    if (step === 'focus') {
-      const w = this.open.find((o) => o.companyId === company.id && o.agent === agent)!.win;
+    if (step === 'focus' || step === 'reload') {
+      const o = this.open.find((w) => w.companyId === company.id && w.agent === agent)!;
+      const w = o.win;
+      if (step === 'reload') this.load(o);
       if (w.isMinimized()) w.restore();
       w.show();
       w.focus();
@@ -61,13 +63,23 @@ export class ChatWindows {
       rule: (raw, base, ctx) => keepOnChat(raw, base, { ...ctx, companyId: company.id, chatPath: url.pathname }),
     });
     win.once('ready-to-show', () => win.show());
+    const entry: Open = { companyId: company.id, agent, win, owner: company, url: url.href };
+    // a page that did not load leaves the window blank: the next open loads it again (-3 is a load another one replaced)
+    win.webContents.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => {
+      if (mainFrame && code !== -3) entry.failed = true;
+    });
     win.on('closed', () => {
-      const at = this.open.findIndex((o) => o.win === win);
+      const at = this.open.indexOf(entry);
       if (at >= 0) this.open.splice(at, 1);
     });
-    this.open.push({ companyId: company.id, agent, win, owner: company });
-    win.loadURL(url.href).catch(() => log('warn', `chat window could not load for ${company.url}`));
+    this.open.push(entry);
+    this.load(entry);
     return 'open';
+  }
+
+  private load(o: Open): void {
+    o.failed = false;
+    o.win.loadURL(o.url).catch(() => log('warn', `chat window could not load for ${o.owner.url}`));
   }
 
   /** Closes every chat window of the company (sign-out, the company removed). */

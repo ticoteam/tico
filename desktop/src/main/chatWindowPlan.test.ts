@@ -22,6 +22,10 @@ describe('an agent’s chat windows', () => {
     expect(chatWindowStep([...six, ...open('c2', 'b1')], 'c2', 'b2')).toBe('open');
   });
 
+  it('loads an agent’s window again when its page failed to load, instead of bringing a blank window forward', () => {
+    expect(chatWindowStep([{ companyId: 'c1', agent: 'release-owner', failed: true }], 'c1', 'release-owner')).toBe('reload');
+  });
+
   it('takes only an agent’s slug from the page', () => {
     expect(agentArg('release-owner')).toBe('release-owner');
     expect(agentArg('01a1cc30-93ee-7a3c-b82f-ea9b3a965099')).toBe('01a1cc30-93ee-7a3c-b82f-ea9b3a965099');

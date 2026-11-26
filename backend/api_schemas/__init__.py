@@ -50,6 +50,7 @@ from . import (
     tools,
     updates,
     usage,
+    usage_events,
     webhook_relay,
 )
 from ._base import SCHEMAS
@@ -101,6 +102,7 @@ MODULES = (
     tools,
     updates,
     usage,
+    usage_events,
     webhook_relay,
 )
 

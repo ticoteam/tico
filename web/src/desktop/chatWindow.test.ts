@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chatWindowWho, isChatWindow, openChatWindow, type TicoDesktop } from '@/desktop';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { api } from '@/api/client';
+import { canOpenChatWindow, chatWindowWho, isChatWindow, openChatWindow, type TicoDesktop } from '@/desktop';
 
 const ORIGIN = window.location.origin;
 
@@ -19,8 +20,15 @@ function fakeWin(start = 'about:blank') {
   return { location, focus: vi.fn() } as unknown as Window & { focus: ReturnType<typeof vi.fn>; location: { loads: number } };
 }
 
+/** The usage events the app sent: the 28-day measure counts each chat window opened. */
+let post: MockInstance;
+beforeEach(() => {
+  post = vi.spyOn(api, 'post').mockResolvedValue({});
+});
+
 afterEach(() => {
   delete (window as { tico?: TicoDesktop }).tico;
+  delete (window as { ticoNative?: unknown }).ticoNative;
   vi.restoreAllMocks();
 });
 
@@ -76,6 +84,30 @@ describe('opening an agent’s chat in its own window, in a browser', () => {
     expect(await openChatWindow('release-owner')).toBe('tab');
     expect(open).toHaveBeenLastCalledWith(`${ORIGIN}/team/release-owner?window=1`, '_blank');
   });
+
+  it('says blocked, and counts nothing, when the browser blocks the tab too', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    expect(await openChatWindow('release-owner')).toBe('blocked');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('sends a window that was led to another page back to the chat', async () => {
+    const win = fakeWin(`${ORIGIN}/tasks/engineering/412`);
+    vi.spyOn(window, 'open').mockReturnValue(win);
+    await openChatWindow('release-owner');
+    expect(win.location.href).toBe(`${ORIGIN}/team/release-owner?window=1`);
+  });
+
+  it('counts each window or tab opened as used on the web', async () => {
+    vi.spyOn(window, 'open').mockReturnValueOnce(fakeWin()).mockReturnValueOnce(null).mockReturnValueOnce(fakeWin());
+    await openChatWindow('release-owner');
+    await openChatWindow('builder');
+    const body = { name: 'chat_window.opened', surface: 'web' };
+    expect(post.mock.calls).toEqual([
+      ['/api/v2/usage-events', body],
+      ['/api/v2/usage-events', body],
+    ]);
+  });
 });
 
 describe('opening an agent’s chat in its own window, in the desktop app', () => {
@@ -88,15 +120,31 @@ describe('opening an agent’s chat in its own window, in the desktop app', () =
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('says so when the app already holds as many chat windows as it allows', async () => {
+  it('says so when the app already holds as many chat windows as it allows, and counts nothing', async () => {
     (window as { tico?: unknown }).tico = { chatWindow: { open: vi.fn(async () => 'full' as const) } };
     expect(await openChatWindow('release-owner')).toBe('full');
+    expect(post).not.toHaveBeenCalled();
   });
 
-  it('falls back to a browser window in an older app without the call', async () => {
+  it('counts a window the app opened as used in the desktop app', async () => {
+    (window as { tico?: unknown }).tico = { chatWindow: { open: vi.fn(async () => 'open' as const) } };
+    await openChatWindow('release-owner');
+    expect(post).toHaveBeenCalledWith('/api/v2/usage-events', { name: 'chat_window.opened', surface: 'desktop' });
+  });
+});
+
+describe('where a chat can open in its own window', () => {
+  it('is a browser, or a desktop app that opens chat windows itself', () => {
+    expect(canOpenChatWindow()).toBe(true);
+    (window as { tico?: unknown }).tico = { chatWindow: { open: vi.fn() } };
+    expect(canOpenChatWindow()).toBe(true);
+  });
+
+  it('is not an older desktop app, where a browser window would open signed out', () => {
     (window as { tico?: unknown }).tico = { companies: {} };
-    const open = vi.spyOn(window, 'open').mockReturnValue(fakeWin());
-    expect(await openChatWindow('release-owner')).toBe('window');
-    expect(open).toHaveBeenCalled();
+    expect(canOpenChatWindow()).toBe(false);
+    delete (window as { tico?: unknown }).tico;
+    (window as { ticoNative?: unknown }).ticoNative = {};
+    expect(canOpenChatWindow()).toBe(false);
   });
 });

@@ -371,6 +371,8 @@ HISTORY = {
     "ci_runs": "created_at",
     # The pages each person opened (backend/page_history.py): kept 30 days anyway.
     "page_visits": "created_at",
+    # Features people used (backend/usage_events.py), for the team's measures.
+    "usage_events": "created_at",
 }
 # Kept whole, except rows whose parent went (a pruned attempt's events). Tokens on runners are replaced.
 KEEP = (

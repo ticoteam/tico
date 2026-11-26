@@ -2,7 +2,7 @@ import * as z from 'zod/mini';
 import { defineAction, refusalFor, toldOf, type Ctx } from '@/actions';
 import { ApiError } from '@/api/client';
 import { directoryQuery } from '@/data';
-import { openChatWindow } from '@/desktop';
+import { chatWindowUrl, openChatWindow } from '@/desktop';
 import { toast } from '@/kit/Toast';
 import {
   addAgent,
@@ -115,9 +115,23 @@ export const popOutChat = defineAction({
     const opened = await openChatWindow(who);
     if (opened === 'tab') toast({ text: 'Your browser blocked a new window, so the chat opened in a new tab' });
     if (opened === 'full') toast({ text: 'Close a chat window first: six are open', kind: 'failed' });
+    // the browser blocked the tab too: a click on Open is the person's own, which a browser lets open one
+    if (opened === 'blocked')
+      toast({
+        text: 'Your browser blocked the chat window',
+        kind: 'failed',
+        action: { label: 'Open', run: () => void window.open(chatWindowUrl(who), '_blank') },
+      });
     return opened;
   },
-  did: () => 'Opened the chat in a new window',
+  did: (_input, opened) =>
+    opened === 'full'
+      ? 'Did not open the chat: six chat windows are open'
+      : opened === 'blocked'
+        ? 'Did not open the chat: the browser blocked it'
+        : opened === 'tab'
+          ? 'Opened the chat in a new tab'
+          : 'Opened the chat in a new window',
 });
 
 export const ADD_STEPS = ['pick', 'new', 'template', 'person', 'cloud'] as const;

@@ -103,13 +103,21 @@ export function keepOnChat(raw: string, base: NavDecision, ctx: NavContext & { c
 }
 
 function keepOnOwnPage(raw: string, base: NavDecision, ctx: NavContext & { companyId: string }, own: (url: URL) => boolean): NavDecision {
+  if (base.kind === 'switch' && base.url) return { ...base, url: fullPage(base.url) };
   if (ctx.signingIn || (base.kind !== 'stay' && base.kind !== 'external')) return base;
   const url = parse(raw);
   if (!url || url.origin !== ctx.origin) return base;
   const path = url.pathname.replace(/\/+$/, '');
   if (own(url) || path.startsWith('/auth/')) return base;
   if (path.startsWith('/api/')) return externalOrBlock(url);
-  return { kind: 'switch', companyId: ctx.companyId, url: url.href };
+  return { kind: 'switch', companyId: ctx.companyId, url: fullPage(url.href) };
+}
+
+/** A main window shows the full page: a small window's `?window=1` (a chat or a call alone) is dropped from it. */
+function fullPage(href: string): string {
+  const url = new URL(href);
+  url.searchParams.delete('window');
+  return url.href;
 }
 
 /** A top-level page committed: back on the company origin, a sign-in chain is over. */
