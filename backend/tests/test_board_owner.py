@@ -168,6 +168,12 @@ def test_a_board_owner_cannot_hand_a_persons_ok_to_someone_else(c):
         with _refused("Sign off"):
             PS.save(c, CARA, swapped)
     assert PS.read(c, saved["id"])["stages"][1]["requirements"][1]["person_ids"] == [BEN, ANA]
+    # Nor what the approvers are asked to check: that is part of the OK too.
+    rubric = copy.deepcopy(saved)
+    rubric["stages"][1]["requirements"][1]["settings"]["rubric"] = "Anything goes."
+    with _refused("Sign off"):
+        PS.save(c, CARA, rubric)
+    assert PS.read(c, saved["id"])["stages"][1]["requirements"][1]["settings"]["rubric"] == "States the goal."
 
 
 def test_only_the_company_owner_and_admins_make_a_board_private_or_company_wide(c):
@@ -196,12 +202,26 @@ def test_a_late_time_change_is_in_the_log_and_the_owner_and_manager_are_told(c):
     assert line["version"] is None  # a rule is not a save of the pipeline's settings
     assert [n.split(" [")[0] for n in _notices(c, "bot:manager")] == [line["text"] + " on Operations."]
     assert _notices(c, CARA) == []  # whoever made the change is not told
+    rule = SR.get(c, rule["id"])
+    SR.edit(c, CARA, rule["id"], {"timer": {"kind": "quiet", "hours": 4}}, rule["revision"])
+    assert _log(c, saved["id"])[0]["text"] == "Cara changed the Late time on Sign off from 4 h, in_stage to 4 h, quiet"
     SR.retire(c, BEN, rule["id"])
     assert _log(c, saved["id"])[0]["text"] == "Ben retired the rule Late on Sign off"
     assert len(_notices(c, CARA)) == 1
     # A bot's change is only a suggestion until a person takes it: nothing changed, so nothing is logged.
     SR.add(c, "bot:manager", {"name": "Nudge", "pipeline_id": saved["id"], "stages": [sign["id"]], **_TIMER})
     assert _log(c, saved["id"])[0]["text"] == "Ben retired the rule Late on Sign off"
+
+
+def test_a_rule_moved_off_a_board_is_in_its_log(c):
+    from backend import stage_rules as SR
+
+    saved = _board(c)
+    sign = saved["stages"][1]
+    rule = SR.add(c, BEN, {"name": "Nudge", "pipeline_id": saved["id"], "stages": [sign["id"]], **_TIMER})
+    SR.edit(c, BEN, rule["id"], {"pipeline_id": "", "stages": []}, SR.get(c, rule["id"])["revision"])
+    assert _log(c, saved["id"])[0]["text"] == "Ben moved the rule Nudge off this pipeline"
+    assert len(_notices(c, CARA)) == 2  # told when it was added and when it left
 
 
 _TIMER = {"event": "timer", "timer": {"kind": "in_stage", "hours": 2}, "then": "tell_owner", "reason": "Two hours"}
@@ -224,3 +244,7 @@ def test_the_log_says_where_each_stage_moved_and_what_an_approval_changed_from_a
         'changed "Ben OKs it" on Sign off: who OKs from people only to people, with exceptions',
         'changed "Ben OKs it" on Sign off: person from Ben to Ana',
     ]
+    after = PS.read(c, saved["id"])
+    after["stages"][0]["requirements"][0]["line"] = ""
+    PS.save(c, BEN, after)
+    assert _log(c, saved["id"])[0]["changes"] == ["changed the wording on Sign off from Ben OKs it to none"]

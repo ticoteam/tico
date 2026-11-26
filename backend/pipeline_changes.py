@@ -153,7 +153,8 @@ def lines(c: sqlite3.Connection, pipeline_id: str, changes: Row) -> list[str]:
                     if key in req and key != "line"
                 ]
                 if "line" in req:
-                    out.append(f"changed the wording on {name} from {_word(c, 'line', req['line'][0])} to {words}")
+                    old_words, new_words = (_word(c, "line", w) for w in req["line"])
+                    out.append(f"changed the wording on {name} from {old_words} to {new_words}")
                 if "position" in req:
                     out.append(f"moved {what} on {name} from {req['position'][0] + 1} to {req['position'][1] + 1}")
     return out
@@ -185,11 +186,13 @@ RULE = (
 )
 
 
-def _hours(timer: object) -> str:
-    """A rule's timer as a person reads it: "24 h", else as stored."""
+def _hours(timer: object, kind: bool = False) -> str:
+    """A rule's timer as a person reads it: "24 h", with its kind ("24 h, in_stage") when `kind`, else as stored."""
     found: dict[str, object] = cast("dict[str, object]", timer) if isinstance(timer, dict) else {}
     hours = found.get("hours")
-    return f"{hours:g} h" if isinstance(hours, int | float) else _word_plain(found or None)
+    if not isinstance(hours, int | float):
+        return _word_plain(found or None)
+    return f"{hours:g} h, {found.get('kind') or 'no kind'}" if kind else f"{hours:g} h"
 
 
 def _word_plain(value: object) -> str:
@@ -216,10 +219,14 @@ def rule_lines(c: sqlite3.Connection, pipeline_id: str, detail: Row) -> list[str
         return [f"added the rule {rule} on {on}"]
     if "retired" in changes:
         return [f"retired the rule {rule} on {on}"]
+    if "removed" in changes:
+        return [f"moved the rule {rule} off this pipeline"]
     out: list[str] = []
     if "timer" in changes:
         old, new = changes["timer"]
-        out.append(f"changed the {rule} time on {on} from {_hours(old)} to {_hours(new)}")
+        kinds = (cast("dict[str, object]", t).get("kind") if isinstance(t, dict) else None for t in (old, new))
+        both = len(set(kinds)) > 1  # a change of kind alone reads differently from a change of hours
+        out.append(f"changed the {rule} time on {on} from {_hours(old, both)} to {_hours(new, both)}")
     for key, label in RULE:
         if key not in changes:
             continue

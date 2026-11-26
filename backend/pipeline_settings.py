@@ -1517,8 +1517,10 @@ def _loosens_people_only(
             if not found or found[0]["id"] != stage["id"]:
                 return str(stage["name"])
             now = found[1]
-            if now["who_oks"] != "people_only" or any(
-                now.get(key) != req.get(key) for key in ("kind", "source", "condition")
+            if (
+                now["who_oks"] != "people_only"
+                or any(now.get(key) != req.get(key) for key in ("kind", "source", "condition"))
+                or (_as_dict(_loads(now.get("settings"))) or {}) != (_as_dict(_loads(req.get("settings"))) or {})
             ):
                 return str(stage["name"])
             person: object = now.get("person_id")
@@ -1753,13 +1755,17 @@ def rule_changed(conn: "sqlite3.Connection", by: str, before: Row | None, after:
     """A person's change to a rule in force on a pipeline (stage_rules: add, edit, retire, accept), such as a stage's
     Late time: the pipeline's Log records it (`pipeline.rule`, {path: [old, new]} as a save does) and its owner and
     manager are told, as for a save. A company rule, Tico's own write and a change that changed nothing say nothing."""
-    from . import pipeline_changes
-
+    was, now = (str((r or {}).get("pipeline_id") or "") for r in (before, after))
+    if before and after and was != now:
+        # Moved to another pipeline or to the company: it leaves the one it was on (removed there) and joins the other.
+        _rule_logged(conn, by, was, before, {"removed": [None, True]} if _live(before) else {})
+        _rule_logged(conn, by, now, after, {"added": [None, True]} if _live(after) else {})
+        return
     rule = after or before
     pid = str((rule or {}).get("pipeline_id") or "")
     if by == SYSTEM or not rule or not pid:
         return
-    live = [r if r and r.get("status") == "active" and not r.get("retired_at") else None for r in (before, after)]
+    live = [r if _live(r) else None for r in (before, after)]
     if live[0] is None and live[1] is None:
         return
     changes: Row = {
@@ -1767,7 +1773,18 @@ def rule_changed(conn: "sqlite3.Connection", by: str, before: Row | None, after:
     }
     if live[0] is None or live[1] is None:
         changes = {"added" if live[0] is None else "retired": [None, True]}
-    if not changes:
+    _rule_logged(conn, by, pid, rule, changes)
+
+
+def _live(rule: Row | None) -> bool:
+    return bool(rule and rule.get("status") == "active" and not rule.get("retired_at"))
+
+
+def _rule_logged(conn: "sqlite3.Connection", by: str, pid: str, rule: Row, changes: Row) -> None:
+    """One rule change on one pipeline: its Log line (`pipeline.rule`) and the notice to its owner and manager."""
+    from . import pipeline_changes
+
+    if by == SYSTEM or not pid or not changes:
         return
     detail: Row = {"rule": rule["id"], "name": rule.get("name"), "stages": rule.get("stages") or [], "changes": changes}
     _h().event(conn, by, "pipeline.rule", pid, detail)
