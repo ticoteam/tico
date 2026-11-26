@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
 import { useActor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
@@ -14,7 +14,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
-import { VirtualList } from '@/kit/VirtualList';
+import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { ReadFault, type FailedRead } from '@/pagekinds';
 import { endAfter, lastDay } from './words';
 
@@ -80,9 +80,22 @@ export function PanelRead({ q, what }: { q: FailedRead & { isPending: boolean; i
 }
 
 /** A section's rows; past 100 only what is on screen is drawn, in a scroller of its own. */
-export function Rows<T>({ items, getKey, draw, label }: { items: readonly T[]; getKey: (x: T) => string; draw: (x: T) => ReactNode; label: string }) {
-  if (items.length <= 100) return items.map(draw);
-  return <VirtualList className="rr-long" label={label} items={items} getKey={getKey} estimateSize={34} measure renderItem={draw} />;
+type RowsProps<T> = { items: readonly T[]; getKey: (x: T) => string; draw: (x: T) => ReactNode; label: string; open?: string };
+
+/** Rows of a group; past 100 a virtual list, which scrolls the `open` row into view (it may not be drawn yet). */
+export function Rows<T>(props: RowsProps<T>) {
+  if (props.items.length <= 100) return props.items.map(props.draw);
+  return <LongRows {...props} />;
+}
+
+function LongRows<T>({ items, getKey, draw, label, open }: RowsProps<T>) {
+  const list = useRef<VirtualListHandle>(null);
+  const shown = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // once per opened row: a page read after it must not pull the list back to it
+    if (open && shown.current !== open && list.current?.scrollToKey(open)) shown.current = open;
+  }, [open, items]);
+  return <VirtualList ref={list} className="rr-long" label={label} items={items} getKey={getKey} estimateSize={34} measure renderItem={draw} />;
 }
 
 /** Their face, 22 unless asked; a gap the same size when the directory does not know them. */

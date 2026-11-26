@@ -152,10 +152,11 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
   const matches = useInfiniteQuery({ ...matchesQuery(id), enabled: tab !== 'sources' });
   // A link to a match past the loaded pages reads on, a page at a time, until that match is loaded or the list ends.
   const unread = !!match && tab !== 'sources' && !matches.data?.pages.some((p) => p.items.some((m) => m.id === match));
-  const { hasNextPage, isFetching, fetchNextPage } = matches;
+  // a failed read stops here: the list's Try again reads it again, never a loop of retries
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = matches;
   useEffect(() => {
-    if (unread && hasNextPage && !isFetching) void fetchNextPage();
-  }, [unread, hasNextPage, isFetching, fetchNextPage]);
+    if (unread && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [unread, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   const w = one.data ?? listed;
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -180,7 +181,7 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
   return (
     <RecordPage
       {...head}
-      state={tab === 'sources' ? 'ready' : matches.isPending ? 'loading' : matches.isError ? 'fault' : found.length ? 'ready' : 'empty'}
+      state={tab === 'sources' ? 'ready' : matches.isPending ? 'loading' : matches.isError && !matches.data ? 'fault' : found.length ? 'ready' : 'empty'}
       reads={[matches]}
       empty={{ title: 'No matches yet' }}
       actions={
@@ -229,7 +230,7 @@ function Matches({ id, list, open, read }: { id: string; list: Match[]; open?: s
     <>
       {groups.map(([d, ms]) => (
         <Section key={d} name={d} count={read.hasNextPage ? undefined : ms.length} target={`section:${d}`}>
-          <Rows label={d} items={ms} getKey={(m) => m.id} draw={(m) => (m.id === open ? <MatchOpen key={m.id} watch={id} m={m} /> : <MatchRow key={m.id} watch={id} m={m} />)} />
+          <Rows label={d} items={ms} open={open} getKey={(m) => m.id} draw={(m) => (m.id === open ? <MatchOpen key={m.id} watch={id} m={m} /> : <MatchRow key={m.id} watch={id} m={m} />)} />
         </Section>
       ))}
       {paged && (

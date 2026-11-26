@@ -275,4 +275,30 @@ describe('One watch', () => {
     show('/company/listening?watch=w1&match=m120');
     expect(await screen.findByText('Text of post 120')).toBeTruthy();
   });
+
+  it('when the next page fails, the matches read stay, it asks once, and Try again asks again', async () => {
+    const at = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const match = (n: number) => ({ id: `m${n}`, source: 'r1', site: 'Reddit', title: `Post ${n}`, text: '', status: 'kept', created_at: at, posted_at: at });
+    const later: string[] = [];
+    record((u) => {
+      if (!u.includes('/listening/items')) return nothing();
+      if (u.includes('cursor=c100')) {
+        later.push(u);
+        return { status: 500, body: { error: { code: 'internal', detail: 'down' } } };
+      }
+      return ok({ items: Array.from({ length: 100 }, (_, i) => match(i)), total: 150, counts: { kept: 150 }, next_cursor: 'c100' });
+    });
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    // a link to a match on the failing page: it reads on once, then waits for the person
+    show('/company/listening?watch=w1&match=m120');
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(later).toHaveLength(1);
+    expect(screen.getByText('Showing 100 of 150')).toBeTruthy();
+    expect(screen.getByText('Post 0')).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() => expect(later).toHaveLength(2));
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.getByText('Post 0')).toBeTruthy();
+  });
 });

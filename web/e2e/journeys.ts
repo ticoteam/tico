@@ -612,6 +612,24 @@ test('settings: change the model a new agent uses; add a Cloud agent', async ({ 
   clean(page);
 });
 
+test("a listening's matches past the first page: the count says how many of how many, Show more reads the rest, and the last is reached (desktop and phone)", async ({ browser, hub }) => {
+  const { id } = await call<{ id: string }>(hub, '/_e2e/listening', 'POST');
+  for (const [options, width] of [[DESKTOP, 1440], [PHONE, 390]] as const) {
+    const page = await open(browser, hub, `/company/listening?watch=${id}`, options);
+    await expect(page.getByText('Showing 100 of 150')).toBeVisible();
+    await page.getByRole('button', { name: 'Show more' }).click();
+    await expect(page.getByText('Showing 150 of 150')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+    // one day of 150 is a virtual list: scrolled to its end, the first post gathered is drawn
+    const list = page.locator('.rr-long');
+    await list.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect(list.getByText('Post 0', { exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath(`listening-matches-${width}.png`) });
+    clean(page);
+    await page.context().close();
+  }
+});
+
 test("a read that failed says why in the page's one line; a restart has no Try again (it is read again by itself)", async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   await expect(page.locator('.pk-head h1')).toHaveText('Tasks');

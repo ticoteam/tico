@@ -15,7 +15,9 @@ Launch task on which the Engineering Lead asks Dana a ❓, two numbered question
 calls it, so the others' Needs you holds the two emails alone) and POST /_e2e/made (a task on which the Engineering Lead
 made a video, two pictures and a page; only the journey that looks at them calls it) and POST /_e2e/turn (an agent's
 next run, as the fake runner runs it: `step=start` claims and starts it and writes the first words of its reply,
-`step=done` completes it with the whole reply, or with none when `text` is empty).
+`step=done` completes it with the whole reply, or with none when `text` is empty) and POST /_e2e/listening (a
+listening of Dana's that gathered 150 posts, more than the Matches tab reads at once; only the journey that pages
+through them calls it).
 """
 
 import base64
@@ -302,9 +304,43 @@ def thread(world):
     return _ok(world.api("get", "/api/v2/threads/dm?with=human:omar", who=DANA), "the thread with Omar")["id"]
 
 
+NOTE = {"id": "tell", "type": "action", "do": "note", "args": {"text": "{{listening.text}}"}}
+
+
+def listened(world):
+    """POST /_e2e/listening: Dana's listening on one Reddit search, with 150 posts saved from it."""
+
+    def listening():
+        source = {"id": "s1", "kind": "search", "site": "reddit", "target": "standup tools"}
+        trigger = {
+            "type": "listening",
+            "sources": [source],
+            "rules": [],
+            "limits": [{"count": 5, "per": "day"}],
+            "at": "08:00",
+            "tz": "UTC",
+        }
+        body = {"name": "Standup tools", "owner": "person:" + DANA_ID, "trigger": trigger, "steps": [NOTE]}
+        made = _ok(world.api("post", "/api/v2/automations", body, who=DANA), "the listening")
+        made = made.get("automation", made)
+        with world.store.read() as c:
+            sid = c.execute("SELECT id FROM listening_sources WHERE automation_id=?", (made["id"],)).fetchone()[0]
+        for at in (0, 100):
+            items = [
+                {"native_id": str(n), "url": f"https://acme.example/post/{n}", "author": "@host", "text": f"Post {n}"}
+                for n in range(at, at + 100 if at == 0 else 150)
+            ]
+            payload = {"status": "ok", "error": "", "items": items}
+            _ok(world.api("post", f"/api/v2/listening/sources/{sid}/items", payload, who=DANA), "the posts")
+        return JSONResponse({"id": made["id"]})
+
+    _route(world, "/_e2e/listening", listening, ["POST"])
+
+
 def seed(world):
     providers(world)
     asks(world)
     made(world)
     turns(world)
+    listened(world)
     return {"mail": mail(world), "board": board(world), "thread": thread(world)}

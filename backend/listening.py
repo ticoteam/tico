@@ -1186,7 +1186,9 @@ def item_cursor(row):
 def _after(cursor):
     try:
         at, rowid = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if isinstance(at, str) and type(rowid) is int:
+        # a time as the list stores it and a rowid SQLite can bind: anything else compares wrong or fails at bind
+        if isinstance(at, str) and type(rowid) is int and 0 <= rowid < 2**63:
+            datetime.fromisoformat(at.replace("Z", "+00:00"))
             return at, rowid
     except (binascii.Error, ValueError, TypeError, UnicodeDecodeError):
         pass

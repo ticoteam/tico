@@ -6,6 +6,8 @@ from urllib.parse import urlencode
 
 import time_machine
 
+from backend.listening import item_cursor
+
 from backend.tests.helpers.api import get, headers
 from backend.tests.helpers.listening import SEARCH, item, listening, save, source_id
 
@@ -102,28 +104,55 @@ def test_since_and_until_list_what_was_gathered_in_between_since_included_until_
     assert page(api, aid, since="2026-11-10")["total"] == 2  # a date is its midnight, UTC
 
 
-def test_paging_while_items_are_sent_and_new_ones_arrive_repeats_and_skips_nothing(api):
-    """Offset paging fails this both ways: the sent item on page one shifts the rest up (a skip), the new item pushes
-    them down (a repeat)."""
-    aid = made(api)
-    source = source_id(api, aid)
-    fill(api, source, range(30))
-    mark(api, "kept")
-    first = page(api, aid, status="kept", limit=10)
-    at_first = set(ordered(api, aid, "kept"))
-    on_page_one, on_page_three = first["items"][0]["id"], ordered(api, aid, "kept")[25]
-    mark(api, "sent", "id IN (?, ?)", (on_page_one, on_page_three))
-    fill(api, source, [99], when=START + timedelta(hours=1))
-    mark(api, "kept", "native_id='99'")
-    seen = [i["id"] for i in first["items"]]
-    cursor, left = first["next_cursor"], 10
-    while cursor and (left := left - 1):
+def kept_pages(api, aid, first):
+    """The ids of every kept page from `first` on, following the route's cursor."""
+    seen, cursor = [i["id"] for i in first["items"]], first["next_cursor"]
+    for _ in range(20):
+        if not cursor:
+            return seen
         later = page(api, aid, status="kept", limit=10, cursor=cursor)
         seen += [i["id"] for i in later["items"]]
         cursor = later["next_cursor"]
-    assert not cursor
+    raise AssertionError("still a next_cursor after 20 pages")
+
+
+def by_offset(api, aid, first):
+    """What offset paging would answer after `first`: pages two on read at offset 10, 20, ... of the list as it is now."""
+    now = ordered(api, aid, "kept")
+    return [i["id"] for i in first["items"]] + now[10:]
+
+
+def kept(api, n=30):
+    aid = made(api)
+    source = source_id(api, aid)
+    fill(api, source, range(n))
+    mark(api, "kept")
+    return aid, source
+
+
+def test_an_item_sent_from_page_one_while_paging_skips_none_of_the_rest(api):
+    aid, _ = kept(api)
+    at_first = ordered(api, aid, "kept")
+    first = page(api, aid, status="kept", limit=10)
+    mark(api, "sent", "id=?", (at_first[0],))
+    rest = set(at_first) - {at_first[0]}
+    assert not rest <= set(by_offset(api, aid, first))  # offset paging skips the item that moved up to page one
+    seen = kept_pages(api, aid, first)
     assert len(seen) == len(set(seen))
-    assert at_first - {on_page_one, on_page_three} <= set(seen)
+    assert rest <= set(seen)
+
+
+def test_an_item_gathered_while_paging_repeats_none_of_what_was_read(api):
+    aid, source = kept(api)
+    at_first = ordered(api, aid, "kept")
+    first = page(api, aid, status="kept", limit=10)
+    fill(api, source, [99], when=START + timedelta(hours=1))
+    mark(api, "kept", "native_id='99'")
+    offset = by_offset(api, aid, first)
+    assert len(offset) != len(set(offset))  # offset paging reads the last item of page one again
+    seen = kept_pages(api, aid, first)
+    assert len(seen) == len(set(seen))
+    assert seen == at_first  # the new item waits for the next read from the top
 
 
 def test_a_few_items_come_on_one_page_and_none_give_an_empty_last_page(api):
@@ -145,6 +174,12 @@ def test_a_broken_cursor_a_backwards_range_or_another_listenings_source_is_refus
     for query, param in (
         ({"cursor": "not-a-cursor"}, "cursor"),
         ({"cursor": "eyJ4IjoxfQ"}, "cursor"),  # base64 of a JSON object, not a position
+        ({"cursor": item_cursor({"created_at": "x", "rowid": 1})}, "cursor"),  # not a time: would compare as text
+        (
+            {"cursor": item_cursor({"created_at": "2026-11-02T07:30:00.000000Z", "rowid": 2**70})},
+            "cursor",
+        ),  # past int64
+        ({"cursor": item_cursor({"created_at": "2026-11-02T07:30:00.000000Z", "rowid": -1})}, "cursor"),
         ({"since": "2026-11-09", "until": "2026-11-03"}, "since"),
         ({"since": "yesterday"}, "since"),
         ({"until": "soon"}, "until"),
