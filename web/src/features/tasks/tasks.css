@@ -12,6 +12,9 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
    under the longest column and stays at the board's left edge as the board scrolls across. */
 div.tk-end{height:1px}
 .board>.tk-end{position:sticky;left:0;width:max-content}
+/* a phone's board runs down to the bottom bar: the board itself ends clear of the bar (phone.css), so the page's own
+   room under its body would only leave empty space under the columns */
+html[data-layout="cards"] .tasks-page .board-wrap{padding-bottom:0}
 
 /* a row's or a card's "⋯": shown under a pointer and on focus, over the row's right end */
 .tk-item{position:relative}

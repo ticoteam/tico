@@ -1,7 +1,7 @@
 import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { keys, queryClient } from '@/data';
@@ -19,6 +19,7 @@ import { NeedsYouPage } from './NeedsYouPage';
 import { NeedsYouViews } from './NeedsYouViews';
 import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
+import type { TasksSearch } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 type VirtualLists = typeof VirtualListModule;
@@ -850,6 +851,56 @@ describe('Task lists run on, with no "more" @3535', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
+  // Board and List keep one ReadOn while the filters change: the list it reads on must be the one now shown
+  function Flipping({ start }: { start: TasksSearch }) {
+    const [search, setSearch] = useState(start);
+    flip = setSearch;
+    return <TasksPage pipeline="eng" search={search} />;
+  }
+  let flip: (s: TasksSearch) => void = () => undefined;
+  const lateKey = keys.tasks.list(listParams('eng', { late: true }));
+  const twoLists = (first: (url: string) => Reply | Promise<Reply>) => {
+    const reads: string[] = [];
+    serve((url) => {
+      if (url.includes('after=nextA')) return first(url);
+      if (!url.includes('after=nextB')) return { status: 200, body: {} };
+      reads.push(url);
+      return { status: 200, body: { tasks: [task('l2', 91, 'Late page two', 's2')], cursor: 'c3' } };
+    });
+    seed([]);
+    queryClient.setQueryData(listKey, { tasks: many(20), cursor: 'c1', next_after: 'nextA' });
+    queryClient.setQueryData(lateKey, { tasks: [task('l1', 90, 'Late page one', 's1')], cursor: 'c2', next_after: 'nextB' });
+    return reads;
+  };
+
+  it('a filter changed after a failed page reads the new list on, with no "Try again" carried over', async () => {
+    watchNear();
+    const reads = twoLists(() => ({ status: 500, body: {} }));
+    show(<Flipping start={{}} />, '/tasks/eng');
+    await screen.findByTitle('Task 20');
+    await nearEnd();
+    await screen.findByRole('button', { name: 'Try again' });
+    act(() => flip({ late: true }));
+    await screen.findByTitle('Late page one');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await nearEnd();
+    expect(await screen.findByTitle('Late page two')).toBeTruthy();
+    expect(reads).toHaveLength(1);
+  });
+
+  it('a filter changed while a page is still reading reads the new list on when its end nears', async () => {
+    watchNear();
+    const reads = twoLists(() => new Promise<Reply>(() => undefined));
+    show(<Flipping start={{}} />, '/tasks/eng');
+    await screen.findByTitle('Task 20');
+    await nearEnd();
+    act(() => flip({ late: true }));
+    await screen.findByTitle('Late page one');
+    await nearEnd();
+    expect(await screen.findByTitle('Late page two')).toBeTruthy();
+    expect(reads).toHaveLength(1);
+  });
+
   it('Needs you and Archived past 12 rows show every row, with no "N more" or "Show more"', async () => {
     serve(() => ({ status: 200, body: { items: [] } }));
     const rows = Array.from({ length: 13 }, (_, n) => ({ id: `t${n}`, number: n + 1, title: `Task ${n + 1}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null, late: false, stuck: false, since: ago(5) }));
@@ -866,6 +917,32 @@ describe('Task lists run on, with no "more" @3535', () => {
     expect(titles()).toHaveLength(13);
     noMore();
   });
+});
+
+describe('Needs you Snoozed and Done run on, with no "more" @3535', () => {
+  for (const shelf of ['snoozed', 'done'] as const) {
+    it(`${shelf} past 12 rows shows every row and reads the next page as its end nears`, async () => {
+      watchNear();
+      const first = Array.from({ length: 13 }, (_, i) => task(`h${i}`, i + 1, `Task ${i + 1}`, 's1', { owner_id: ME, snoozed: shelf === 'snoozed', status: shelf === 'done' ? 'done' : 'open' }));
+      const reads: string[] = [];
+      serve((url) => {
+        if (!url.startsWith('/api/v2/tasks?')) return { status: 200, body: { items: [] } };
+        if (url.includes('after=p2')) {
+          reads.push(url);
+          return { status: 200, body: { tasks: [task('h99', 99, 'Page two task', 's1', { owner_id: ME })], cursor: 'c2' } };
+        }
+        return { status: 200, body: { tasks: first, cursor: 'c1', next_after: 'p2' } };
+      });
+      show(<NeedsYouViews view={shelf} />, `/needs-you?view=${shelf}`);
+      await screen.findByTitle('Task 13');
+      expect(screen.queryAllByTitle(/^Task \d+$/)).toHaveLength(13);
+      expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toBeNull();
+      expect(reads).toEqual([]);
+      await nearEnd();
+      expect(await screen.findByTitle('Page two task')).toBeTruthy();
+      expect(reads).toHaveLength(1);
+    });
+  }
 });
 
 describe('Needs you @s5 @s112', () => {

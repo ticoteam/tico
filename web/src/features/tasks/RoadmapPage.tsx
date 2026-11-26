@@ -167,7 +167,7 @@ function Horizons({ p, rows, done, needs, folds, fold, cut, shippedCut, shippedC
     return (
       <Section name={name} count={count} open={!folds.includes(h)} onOpenChange={(o) => fold(h, o)} target={`horizon:${h}`}>
         <AllRows list={list} height={ROW_H} draw={(t) => <RoadmapRow key={t.id} t={t} p={p} needs={needs} />} />
-        {h === 'shipped' && <ReadOn more={moreShipped} />}
+        {h === 'shipped' && <ReadOn of={JSON.stringify(['shipped', p.id, filters])} more={moreShipped} />}
       </Section>
     );
   };
@@ -179,7 +179,7 @@ function Horizons({ p, rows, done, needs, folds, fold, cut, shippedCut, shippedC
         return (
           <Fragment key={h}>
             {/* Now, Next and Later are one read: where they end, its next page comes in */}
-            {h === 'shipped' && <ReadOn more={more} />}
+            {h === 'shipped' && <ReadOn of={JSON.stringify(['open', p.id, filters])} more={more} />}
             {horizon(h, name, list)}
           </Fragment>
         );

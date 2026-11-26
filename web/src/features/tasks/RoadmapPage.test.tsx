@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { watchNear, nearEnd } from '@/test/near';
 import { listParams, pipelinesQuery, shelfParams, type Pipeline, type Requester, type TaskItem } from './queries';
 import { RequestersDialog } from './Requesters';
 import { RoadmapPage } from './RoadmapPage';
@@ -86,6 +87,45 @@ afterEach(() => {
 });
 
 describe('Roadmap @s2', () => {
+  it('Now and Shipped past 12 show every feature, and each reads its next page as its end nears, with no More @3535', async () => {
+    watchNear();
+    const reads: string[] = [];
+    serve((url) => {
+      if (url.includes('after=openNext')) {
+        reads.push('open');
+        return { status: 200, body: { tasks: [task('o99', 99, 'Open page two', 'build')], cursor: 'c2' } };
+      }
+      if (url.includes('after=shippedNext')) {
+        reads.push('shipped');
+        return { status: 200, body: { tasks: [task('s99', 199, 'Shipped page two', 'done', { status: 'done' })], cursor: 'c2' } };
+      }
+      return { status: 200, body: {} };
+    });
+    seed([]);
+    queryClient.setQueryData(keys.tasks.list(listParams('feat', {})), {
+      tasks: Array.from({ length: 13 }, (_, i) => task(`o${i}`, i + 1, `Open ${i + 1}`, 'build')),
+      cursor: 'c1',
+      next_after: 'openNext',
+    });
+    queryClient.setQueryData(keys.tasks.list(shelfParams('feat', 'done', {})), {
+      tasks: Array.from({ length: 13 }, (_, i) => task(`s${i}`, 100 + i, `Shipped ${i + 1}`, 'done', { status: 'done' })),
+      cursor: 'c1',
+      next_after: 'shippedNext',
+    });
+    show(<RoadmapPage search={{}} />, '/roadmap');
+    const shipped = await screen.findByRole('region', { name: 'Shipped' });
+    fireEvent.click(within(shipped).getByRole('button', { name: 'Shipped' }));
+    await within(shipped).findByTitle('Shipped 13');
+    expect(screen.queryAllByTitle(/^Open \d+$/)).toHaveLength(13);
+    expect(within(shipped).queryAllByTitle(/^Shipped \d+$/)).toHaveLength(13);
+    expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toBeNull();
+    expect(reads).toEqual([]);
+    await nearEnd();
+    expect(await screen.findByTitle('Open page two')).toBeTruthy();
+    expect(await within(shipped).findByTitle('Shipped page two')).toBeTruthy();
+    expect(reads.sort()).toEqual(['open', 'shipped']);
+  });
+
   it('can load the next page of shipped features', async () => {
     serve((url) =>
       url.includes('after=next')

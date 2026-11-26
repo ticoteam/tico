@@ -8,6 +8,7 @@ import type { Task } from '@/api/schema';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { watchNear, nearEnd } from '@/test/near';
 import { pipelinesQuery, tagQuery, tagsQuery, type Pipeline, type TaskItem } from './queries';
 import { TagPage, TagsPage } from './TagsPages';
 
@@ -183,6 +184,23 @@ describe('A tag @s4', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Bugs' })).toBeTruthy();
     await waitFor(() => expect(posted('/api/v2/tags/t1')?.body).toEqual({ version: 1, label: 'Bugs', markdown: '', metadata: {} }));
+  });
+
+  it("a tag's tasks past 12 all show, and the next 500 come in as the end nears, with no More @3535", async () => {
+    watchNear();
+    serve((url) =>
+      url === '/api/v2/tags/t1?offset=500'
+        ? { status: 200, body: { tag: tag('t1', 'bug'), editable: true, next_offset: null, tasks: [task('z', 900, 'The one after five hundred')] } }
+        : undefined,
+    );
+    seedTag(tag('t1', 'bug'), Array.from({ length: 13 }, (_, i) => task(`a${i}`, i + 1, `Task ${i + 1}`)), { next_offset: 500 });
+    show(<TagPage tag="t1" />, '/tags/t1');
+    await screen.findByTitle('Task 13');
+    expect(screen.queryAllByTitle(/^Task \d+$/)).toHaveLength(13);
+    expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toBeNull();
+    await nearEnd();
+    expect(await screen.findByTitle('The one after five hundred')).toBeTruthy();
+    expect(screen.queryAllByTitle(/^Task \d+$/)).toHaveLength(13);
   });
 
   it('reads the tasks past the first 500 on More @s4', async () => {

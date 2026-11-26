@@ -31,12 +31,23 @@ export function AllRows<T extends { id: string }>({
   return <>{list.map(draw)}</>;
 }
 
+type ReadOnProps = {
+  /** Which list this is (its query key): another list (a filter changed) starts over, with no read or failure carried. */
+  of: string;
+  more: (() => Promise<boolean>) | undefined;
+  look?: 'row' | 'col';
+};
+
 /**
  * Where a list ends while the server holds more of it. The next page is read as this comes near the screen, with no
  * click, and again after each page while the end stays near. It reads only when no read is running and none has
  * failed; a failed read leaves a "Try again" row. `more` resolves false when the read failed.
  */
-export function ReadOn({ more, look = 'row' }: { more: (() => Promise<boolean>) | undefined; look?: 'row' | 'col' }) {
+export function ReadOn({ of, ...rest }: ReadOnProps) {
+  return <EndOf key={of} {...rest} />;
+}
+
+function EndOf({ more, look = 'row' }: Omit<ReadOnProps, 'of'>) {
   const end = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const [failed, setFailed] = useState(false);

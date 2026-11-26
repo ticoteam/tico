@@ -722,3 +722,93 @@ test("Library: an app page an agent made is marked App in Pages; it opens as a p
   await expect(page.locator('.page-line').filter({ hasText: 'Creative library' })).toBeVisible();
   clean(page);
 });
+
+/** Files `n` tasks in Launch's first stage as Dana, a few at a time; their ids, in order. */
+async function fileMany(hub: Seeded, n: number, title: (i: number) => string): Promise<string[]> {
+  const ids: string[] = [];
+  for (let from = 0; from < n; from += 20) {
+    const batch = Array.from({ length: Math.min(20, n - from) }, async (_, k) => {
+      const i = from + k;
+      const r = await fetch(`${hub.url}/api/v2/tasks`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${hub.tokens.dana}`, 'Idempotency-Key': `e2e-many-${i}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title(i), owner: 'engineering-manager', pipeline: 'launch' }),
+      });
+      expect(r.ok, `POST tasks ${i}: ${r.status}`).toBe(true);
+      const made = (await r.json()) as { id: string; task?: { id: string } };
+      return (made.task ?? made).id;
+    });
+    ids.push(...(await Promise.all(batch)));
+  }
+  return ids;
+}
+
+/** Scrolls `scroller` from its top to its end, half a screen at a time, and gathers each `attr` drawn under `within`
+    on the way: a long list draws only the rows near the screen, so this is what a person scrolling down reaches. */
+function scrollThrough(page: Page, scroller: string, within: string, attr: string): Promise<{ seen: string[]; ownScroll: boolean }> {
+  return page.evaluate(
+    async ([scroller, within, attr]) => {
+      const el = document.querySelector<HTMLElement>(scroller)!;
+      const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const seen = new Set<string>();
+      let ownScroll = false;
+      el.scrollTop = 0;
+      await frame();
+      for (let last = -1; last !== el.scrollTop; ) {
+        last = el.scrollTop;
+        const box = document.querySelector<HTMLElement>(within)!;
+        for (const x of box.querySelectorAll(`[${attr}]`)) seen.add(x.getAttribute(attr)!);
+        // no box of its own: nothing between the list and the page's scroller scrolls by itself
+        for (let up = box as HTMLElement | null; up && up !== el; up = up.parentElement)
+          if (/auto|scroll/.test(getComputedStyle(up).overflowY) && up.scrollHeight > up.clientHeight + 1) ownScroll = true;
+        el.scrollTop += el.clientHeight / 2;
+        await frame();
+      }
+      return { seen: [...seen], ownScroll };
+    },
+    [scroller, within, attr] as const,
+  );
+}
+
+test('a long stage runs on: on a phone board its column fills the screen and scrolls to its last card; in the list every row is reached', async ({ browser, hub }) => {
+  test.setTimeout(240_000);
+  const made = await fileMany(hub, 299, (i) => `Long task ${String(i + 1).padStart(3, '0')}`);
+  const plan = `[data-target="stage:launch-plan"]`;
+  const all = new Set([...made, ...hub.facts.board.tasks.map((t) => t.id)]);
+
+  // a phone, Board view: the column runs down past the bottom of the screen, with no empty space under it
+  const phone = await open(browser, hub, '/tasks/launch?view=board', PHONE);
+  const col = phone.locator(`.col${plan}`);
+  await expect(col.locator('.tk-item[data-task]').first()).toBeVisible();
+  // a first visit's card keeps room for itself under the page: put away, as a person does
+  await phone.getByRole('button', { name: 'Got it' }).tap();
+  await expect(phone.locator('.intro-float')).toHaveCount(0);
+  const shape = await col.evaluate((c) => {
+    const r = c.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    // just above the bottom bar: still a card of this column, not empty space under the board
+    const bar = document.querySelector('.tabbar')!.getBoundingClientRect().top;
+    const low = document.elementFromPoint(x, bar - 12);
+    return { bottom: r.bottom, screen: window.innerHeight, low: !!low && c.contains(low) && !!low.closest('.tk-item') };
+  });
+  expect(shape.bottom, 'the column runs past the bottom of the screen').toBeGreaterThan(shape.screen);
+  expect(shape.low, 'a card, not empty space, near the bottom of the screen').toBe(true);
+  await phone.screenshot({ path: test.info().outputPath('long-column-390.png') });
+  const onPhone = await scrollThrough(phone, '.board', `.col${plan}`, 'data-task');
+  expect(onPhone.ownScroll, 'no scrolling box inside the board').toBe(false);
+  expect(new Set(onPhone.seen.filter((id) => all.has(id))).size, 'every card is reached by scrolling the board').toBe(all.size);
+  await expect(phone.getByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toHaveCount(0);
+  clean(phone);
+
+  // the desktop list: every row of the stage is reached in the page's own scroll
+  const desk = await open(browser, hub, '/tasks/launch?view=list');
+  await expect(desk.locator(`${plan} [data-target^="task:"]`).first()).toBeVisible();
+  const numbers = (await sql<{ number: number }>(hub, `SELECT number FROM tasks WHERE pipeline_id='launch' AND stage_id='launch-plan' AND status='open'`)).map((r) => `task:${r.number}`);
+  expect(numbers.length).toBe(all.size);
+  const inList = await scrollThrough(desk, '.pk-body', plan, 'data-target');
+  expect(inList.ownScroll, 'no scrolling box inside the page').toBe(false);
+  expect(numbers.filter((n) => !inList.seen.includes(n)), 'every row is reached by scrolling the page').toEqual([]);
+  await expect(desk.getByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toHaveCount(0);
+  clean(desk);
+});
+
