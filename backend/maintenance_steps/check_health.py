@@ -297,8 +297,8 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
     for check in page.get("checks", []):
         base = str(check.get("id", "")).split(":", 1)[0]
         if check.get("status") == "unknown":
-            # It could not read what it checks: its finding, if one is open, neither files again nor clears.
-            _unread(notes, f"page:{check.get('id')}")
+            # It could not read what it checks: its finding, if one is open, neither files again nor clears (apply).
+            notes.setdefault("cant_tell", []).append(f"page:{check.get('id')}")
             continue
         if check.get("status") not in ("warn", "bad") or base in PAGE_LEFT_OUT:
             continue
@@ -392,7 +392,8 @@ def apply(c, ctx, checked, found, notes):
     # An offline aggregate (OFFLINE_KEYS) is held instead while the computers it last named are silent: computer_silent files
     # that outage, so the aggregate is not cleared for it. Without the page's read this run, the offline state is left as it is.
     gone_sigs = set()
-    unread = set(notes.get("unread", []))
+    # A page check that could not read its data says nothing about its finding either way, as a failed reader does.
+    unread = set(notes.get("unread", [])) | set(notes.get("cant_tell", []))
     offline = notes.get("offline")
     silent = set(offline["silent"]) if offline is not None else set()
     named = _reg_get(c, OFFLINE_STATE) if offline is not None else {}

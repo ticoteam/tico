@@ -1157,8 +1157,9 @@ def _part_readers_write_nothing(api, runner, monkeypatch, hq=None, comments=None
             _, found, notes = check_health.gather(r, ctx)
         finally:
             r.execute("PRAGMA query_only=0")
-    # No reader failed. The page's offline record is a success, not a failure note.
-    assert {key: value for key, value in notes.items() if key != "offline"} == {}, notes
+    # No reader failed. The page's offline record is a success, not a failure note, and so is its list of checks that
+    # had nothing to read here (cant_tell: no computer for Models, no backup state, no hourly reading yet).
+    assert {key: value for key, value in notes.items() if key not in ("offline", "cant_tell")} == {}, notes
     assert any(row["key"].startswith("event_stream:") for row in found)
 
 

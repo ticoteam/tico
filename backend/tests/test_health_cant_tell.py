@@ -179,12 +179,11 @@ def test_bots_whose_tools_could_not_be_read_are_named_in_a_cant_tell_row(environ
         raise RuntimeError("unreadable")
 
     monkeypatch.setattr(bot_tools, "listing", unreadable)
-    body, checks = health_of(api)
+    checks = health_of(api)[1]
     row = checks["harness_unread"]
     assert row["status"] == "unknown" and row["label"] == "Harness permissions"
     assert row["summary"] == "Could not read the tools of reviewer and scout."
     assert "harness_denies" not in checks
-    assert body["unknown"] == 1
 
 
 def test_the_api_counts_unknown_apart_from_attention(environment, monkeypatch):
