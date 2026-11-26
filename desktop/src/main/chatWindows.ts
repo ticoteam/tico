@@ -82,8 +82,9 @@ export class ChatWindows {
     o.win.loadURL(o.url).catch(() => log('warn', `chat window could not load for ${o.owner.url}`));
   }
 
-  /** Closes every chat window of the company (sign-out, the company removed). */
+  /** Closes every chat window of the company (sign-out, the company removed). destroy, not close: a page holding an
+      unsent item cancels a close (held.ts's beforeunload), and once the session is gone that item cannot be sent. */
   closeAll(companyId: string): void {
-    for (const o of this.open.filter((w) => w.companyId === companyId)) if (!o.win.isDestroyed()) o.win.close();
+    for (const o of this.open.filter((w) => w.companyId === companyId)) if (!o.win.isDestroyed()) o.win.destroy();
   }
 }
