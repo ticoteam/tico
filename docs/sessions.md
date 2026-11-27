@@ -166,7 +166,9 @@ that holds nothing unsaved, other bots' tasks first; the next turn on the task c
 ([Low disk](worktrees.md#low-disk)).
 Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
 warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
-bot whose worktrees take the most.
+bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once; one left that way earlier is
+made again for the task's next turn, or removed when the task is finished, as long as it holds nothing beyond the
+files of its commit. One holding anything else is left as it is and the turn names it.
 Before making or reusing a session folder, the Computer checks its full path against the Tico install. A link
 such as `sessions` pointing into the install stops the turn with the path named in the error, before any folder
 or Git work. See [Task worktrees](worktrees.md) for code worktrees and cleanup.
