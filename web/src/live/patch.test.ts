@@ -463,6 +463,15 @@ describe('read-again topics', () => {
     expect(rosters.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, true]);
   });
 
+  it("reads Flow's All lists again when who is available changes, and leaves a person's Mine lists alone", () => {
+    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
+    for (const key of [all, mine]) queryClient.setQueryData(key, { pages: [], pageParams: [] });
+    FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'availability' }));
+    flushFrame();
+    expect([all, mine].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, false]);
+  });
+
   it('keeps a read-after-the-one-in-flight ask that comes while a read already waits for its gap', async () => {
     queryClient.setQueryData(['needs'], { items: [] });
     // a plain read of the same key, after the stream's own (which reads after the read in flight)

@@ -804,7 +804,7 @@ export const flowListParams = (owner: string | undefined, shelf: 'open' | 'snooz
 
 export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infiniteQueryOptions({
   // The list patcher refetches Flow's loaded pages for relevant task events.
-  queryKey: ['tasks', 'flow', params] as const,
+  queryKey: keys.tasks.flow(params),
   initialPageParam: null as string | null,
   queryFn: ({ pageParam, signal }): Promise<TaskPage> =>
     operation('GET /api/v2/tasks', { query: pageParam ? { ...params, after: pageParam } : params }, { signal }),

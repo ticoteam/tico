@@ -1,5 +1,12 @@
 // Query keys, shared by data/ and live/ so a live patch can find every query that holds a row.
 // A key is [root, ...parts]; features build keys only in their queries.ts, from these.
+/** A list's params as its key holds them: a boolean as the URL writes it ('true'), so a typed `brief: true` and the
+    `brief: 'true'` these keys always held name one cache entry. Entry order is kept. */
+const asWritten = (params: unknown): unknown =>
+  params && typeof params === 'object' && !Array.isArray(params)
+    ? Object.fromEntries(Object.entries(params).map(([k, v]) => [k, typeof v === 'boolean' ? String(v) : v]))
+    : params;
+
 export const keys = {
   me: () => ['me'] as const,
   directory: () => ['directory'] as const,
@@ -10,7 +17,9 @@ export const keys = {
     paidBy: () => ['team', 'paid-by'] as const,
   },
   tasks: {
-    list: (params: unknown) => ['tasks', 'list', params] as const,
+    list: (params: unknown) => ['tasks', 'list', asWritten(params)] as const,
+    /** Flow's lists (Needs you's Mine and All shelves), keyed like `list`. */
+    flow: (params: unknown) => ['tasks', 'flow', asWritten(params)] as const,
     detail: (id: string) => ['tasks', 'detail', id] as const,
   },
   /** Where one email send is (its state, `send_after`, `finished_at`, `detail`): its tasks' rows on the stream carry it. */
