@@ -117,7 +117,7 @@ ASSISTANT_WRITES.update('tico_email_' + action for action in EMAIL_ORGANIZE)
 
 
 # The email reads are everyone's: a person, the Assistant and a bot, at the mailbox level the server checks
-# (backend/mail.py), so they take the default audience.
+# (backend/modules/channels/mail/mail.py), so they take the default audience.
 AUDIENCE = {
     "tico_settings_plan_exit_routing": ("owner", "admin"),
     "tico_settings_burst_rehome": ("owner", "admin"),
@@ -283,7 +283,7 @@ AUDIENCE = {
     "tico_changelog_list": HUMANS_AND_ASSISTANT,
     "tico_changelog_mark_read": HUMANS_AND_ASSISTANT,
     "tico_proposal_decide": HUMANS_AND_ASSISTANT,
-    "tico_bot_mail": PEOPLE,  # backend/mail_settings.py: a person only
+    "tico_bot_mail": PEOPLE,  # backend/modules/channels/mail/mail_settings.py: a person only
     # Feedback is a person's own (backend/modules/feedback/feedback.py refuses a bot); a rule draft spends on a model, so no bot asks.
     **{
         name: PEOPLE

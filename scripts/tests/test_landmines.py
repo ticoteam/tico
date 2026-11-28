@@ -538,7 +538,8 @@ def test_core_imports_app_names_every_non_core_family():
     families = (
         "finance bookkeeper bills_address growth growth_sync market marketing_tasks market_sources lenses "
         "calendar_api call_notes calls live_meetings meetings meeting_items mail mail_lib mailboxes mailbox_access "
-        "email_sending letters postal_mail slack_app granola_mcp finance_routes finance_ads_routes call_ring callbacks"
+        "email_sending letters postal_mail slack_app granola_mcp gcal_live gcal_watch finance_routes finance_ads_routes call_ring "
+        "callbacks"
     ).split()
     assert hits(CORE, "".join(f"from . import {name}\n" for name in families)) == {"core-imports-app": len(families)}
     core = "tasks people entities turn_budgets calendar emails settings_admin".split()
@@ -789,6 +790,87 @@ def test_renames_since_reads_git_renames_against_the_base(tmp_path):
     (tmp_path / "backend/new.py").write_text("y = 2\n")
     git(tmp_path, "add", "-A")
     assert landmines.renames_since(tmp_path, "base") == {"backend/support.py": "backend/modules/support/support.py"}
+
+
+def test_a_core_import_of_a_module_moved_into_backend_modules_carries_over_and_no_more():
+    """C-4c: Core's imports of Mail and the other channels counted as core-imports-app until the channels moved into
+    backend/modules/channels/; from there they count as core-imports-module. The ones a file already had carry over,
+    and the core-imports-app slots they held go with them."""
+    base = {CORE: {"core-imports-app": 2, "core-imports-module": 1}}
+    rules = {"core-imports-app", "core-imports-module"}
+    moved = {"core-imports-app": 0, "core-imports-module": 3}
+    shift = {CORE: {"core-imports-app": -2, "core-imports-module": 2}}
+    assert landmines.growth({CORE: moved}, base, rules, moved_in=shift) == []
+    problems = landmines.growth({CORE: {"core-imports-module": 4}}, base, rules, moved_in=shift)
+    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 3 to 4" in problems[0]
+    assert len(landmines.growth({CORE: moved}, base, rules)) == 1  # without the carry, the move reads as growth
+    # A new Finance import in the slot the moved channel import left behind is new.
+    problems = landmines.growth({CORE: {"core-imports-app": 1, "core-imports-module": 3}}, base, rules, moved_in=shift)
+    assert len(problems) == 1 and "core-imports-app" in problems[0] and "grew from 0 to 1" in problems[0]
+
+
+def test_moved_imports_counts_the_base_imports_of_modules_that_moved_into_backend_modules(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend/mail_lib").mkdir(parents=True)
+    body = "".join(f"def f{i}():\n    return {i}\n" for i in range(40))
+    for name in ("mail.py", "mailboxes.py", "mail_lib/compose.py", "growth.py"):
+        (tmp_path / "backend" / name).write_text(body)
+    (tmp_path / "backend/tasks.py").write_text(
+        "from . import hubdb, mail, mailboxes\nfrom .mail_lib.compose import f1\nfrom . import growth\n"
+    )
+    (tmp_path / "backend/people.py").write_text("from . import hubdb\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/channels/mail/mail_lib").mkdir(parents=True)
+    for name in ("mail.py", "mailboxes.py", "mail_lib/compose.py"):
+        git(tmp_path, "mv", f"backend/{name}", f"backend/modules/channels/mail/{name}")
+    (tmp_path / "backend/tasks.py").write_text(
+        "from . import hubdb\nfrom .modules.channels.mail import mail, mailboxes\n"
+        "from .modules.channels.mail.mail_lib.compose import f1\nfrom . import growth\n"
+    )
+    (tmp_path / "backend/people.py").write_text("from . import hubdb\nfrom .modules.channels.mail import mail\n")
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    paths = ["backend/tasks.py", "backend/people.py"]
+    # tasks.py imported three moved modules (growth did not move) and still imports them, counted as core-imports-module
+    # counts them: two hits, one per statement. people.py imported none, so its new one is new.
+    # Its three core-imports-app hits on them (mail, mailboxes, mail_lib) leave that rule's allowance with it.
+    shift = {"backend/tasks.py": {"core-imports-app": -3, "core-imports-module": 2}}
+    assert landmines.moved_imports(tmp_path, "base", renames, paths) == shift
+    # The carry is never more than the file still has, so a merged import leaves no spare slot for a new one.
+    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail, mailboxes\n")
+    shift = {"backend/tasks.py": {"core-imports-app": -3, "core-imports-module": 1}}
+    assert landmines.moved_imports(tmp_path, "base", renames, paths) == shift
+
+
+def test_a_moved_import_swapped_for_another_moved_module_is_new(tmp_path):
+    """A Core file that imported Mail on the base and imports Calls instead after both moved carries nothing: the
+    request allows zero new Core imports of backend/modules/channels/, and Calls is new to that file."""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend").mkdir()
+    for name in ("mail", "calls"):
+        (tmp_path / f"backend/{name}.py").write_text("".join(f"def {name}{i}():\n    return {i}\n" for i in range(40)))
+    (tmp_path / "backend/tasks.py").write_text("from . import mail\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    for package, name in (("mail", "mail"), ("calls", "calls")):
+        (tmp_path / f"backend/modules/channels/{package}").mkdir(parents=True)
+        git(tmp_path, "mv", f"backend/{name}.py", f"backend/modules/channels/{package}/{name}.py")
+    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.calls import calls\n")
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    shift = landmines.moved_imports(tmp_path, "base", renames, ["backend/tasks.py"])
+    assert shift == {"backend/tasks.py": {"core-imports-app": -1}}
+    base = {"backend/tasks.py": {"core-imports-app": 1}}
+    head = {"backend/tasks.py": {"core-imports-module": 1}}
+    problems = landmines.growth(head, base, {"core-imports-app", "core-imports-module"}, renames, shift)
+    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
 
 
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():

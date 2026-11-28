@@ -9,7 +9,10 @@ from types import SimpleNamespace
 import pytest
 import time_machine
 
-from backend import calendar_api, calendar_store, call_prep, calls, gcal_live, gcal_watch, migrations
+from backend import migrations
+from backend.modules.channels.calendar import gcal_live, gcal_watch
+from backend.modules.channels.calendar import calendar_api, calendar_store
+from backend.modules.channels.calls import call_prep, calls
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.calls import join, meet, thread  # noqa: F401

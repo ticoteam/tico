@@ -1,0 +1,14 @@
+{
+    "files": {
+        "./backend/modules/channels/mail/email_sending.py": [
+            {
+                "code": "reportOptionalSubscript",
+                "range": {
+                    "startColumn": 59,
+                    "endColumn": 89,
+                    "lineCount": 1
+                }
+            }
+        ]
+    }
+}

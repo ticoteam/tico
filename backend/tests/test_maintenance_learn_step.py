@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from backend import judge, learnings, maintenance, market, slack_gateway, threads, updates
+from backend import judge, learnings, maintenance, market, threads, updates
+from backend.modules.channels.slack import slack_gateway
 from backend.docs import Docs
 from backend.maintenance_steps import learn as step
 from backend.maintenance_steps import update as update_step
@@ -344,7 +345,7 @@ def test_private_or_deleted_sources_stay_out_of_company_update(api, monkeypatch)
 
 
 def test_a_nights_sent_mail_is_read_from_gmail_and_a_silent_mailbox_is_passed_over(api, fake_gmail):
-    from backend import mailbox_access as MA
+    from backend.modules.channels.mail import mailbox_access as MA
 
     store = api.app.state.store
     with store.transaction() as c:

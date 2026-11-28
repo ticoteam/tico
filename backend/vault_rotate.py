@@ -82,7 +82,9 @@ class _Cipher(Protocol):
 _legacy_key = cast("Callable[[Path], bytes | None]", _credentials.legacy_key)
 
 GITHUB_KEY = "github-app.key"
-SLACK_KEY = "slack.key"  # an older server's Slack row (backend/slack_app.py); read here, never deleted
+SLACK_KEY = (
+    "slack.key"  # an older server's Slack row (backend/modules/channels/slack/slack_app.py); read here, never deleted
+)
 DONE, ALREADY, STOPPED = "done", "already_done", "stopped"
 EXIT = {DONE: 0, ALREADY: 0, STOPPED: 3}
 CONFIG_ERROR = 2

@@ -163,6 +163,20 @@ def test_replay_follows_moved_files_and_catches_any_failing_check(tmp_path):
     assert result["stale"] and not result["caught"]
 
 
+def test_replay_follows_a_backend_file_moved_into_a_module_package_when_its_name_is_shared(tmp_path):
+    """A recorded backend/mail.py that moved to backend/modules/channels/mail/mail.py (C-4c) still replays, though
+    clients/commands/mail.py has the same name; so does a file in a moved package (backend/mail_lib/)."""
+    runner = small_replay(tmp_path)
+    moved = ["backend/modules/channels/mail/mail.py", "backend/modules/channels/mail/mail_lib/lint.py"]
+    for path in [*moved, "clients/commands/mail.py", "scripts/lint.py"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+        runner.graph.by_base[Path(path).name].add(path)
+    assert runner.resolve("backend/mail.py") == "backend/modules/channels/mail/mail.py"
+    assert runner.resolve("backend/mail_lib/lint.py") == "backend/modules/channels/mail/mail_lib/lint.py"
+    assert runner.resolve("clients/mail.py") is None  # not a backend/ path: still ambiguous
+
+
 def test_replay_counts_a_browser_script_outside_the_pr_checks(tmp_path):
     runner = small_replay(tmp_path)
     path = tmp_path / "ui/tests/check.cts"

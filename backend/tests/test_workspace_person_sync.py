@@ -2,7 +2,8 @@
 
 import pytest
 
-from backend import mailbox_access, routines
+from backend import routines
+from backend.modules.channels.mail import mailbox_access
 from backend.store import encode
 from backend.tests.helpers.api import get, setup_attempt  # noqa: F401
 from backend.tests.helpers.assistant import assistant_turn

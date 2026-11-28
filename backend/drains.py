@@ -223,7 +223,8 @@ class Drains:
         on_error: OnError | None = None,
         stopping: Callable[[], bool] | None = None,
     ) -> None:
-        from . import email_sending, gmail_watch, system_routines
+        from . import gmail_watch, system_routines
+        from .modules.channels.mail import email_sending
         from . import google_workspace as workspace_checks
 
         hub = store.automations
@@ -255,9 +256,9 @@ class Drains:
             on_error=on_error,
             stopping=stopping,
         )
-        from . import gcal_watch
+        from .modules.channels.calendar import gcal_watch
 
-        # Google calendars' own changes, as calendar.event.* (backend/gcal_watch.py); each calendar every 90 s.
+        # Google calendars' own changes, as calendar.event.* (backend/modules/channels/calendar/gcal_watch.py); each calendar every 90 s.
         self.calendar_watch = Worker(
             "calendar_watch",
             lambda budget: gcal_watch.tick(store, budget=budget),

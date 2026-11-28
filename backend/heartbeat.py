@@ -229,7 +229,7 @@ def entity_links(ctx: Context) -> tuple[str | None, bool]:
 
 
 def call_sweeps(ctx: Context) -> tuple[str, bool]:
-    # Live-meeting windows a lost routing thread (a restart) had not routed (backend/live_meetings.py), and
+    # Live-meeting windows a lost routing thread (a restart) had not routed (backend/modules/channels/calls/live_meetings.py), and
     # calls kept to their threads: people and bots whose access ended, and a LiveKit that restarted.
     failed = None
     for name, sweep in (
@@ -248,7 +248,7 @@ def call_sweeps(ctx: Context) -> tuple[str, bool]:
 
 
 def call_prep(ctx: Context) -> tuple[str, bool]:
-    # Scheduled calls (backend/call_prep.py): their bots' prep tasks 30 minutes before, the calendar's moves and
+    # Scheduled calls (backend/modules/channels/calls/call_prep.py): their bots' prep tasks 30 minutes before, the calendar's moves and
     # cancellations, and the ones nobody joined.
     app: Any = ctx.app
     done = cast("dict[str, int]", app.state.call_prep.sweep())

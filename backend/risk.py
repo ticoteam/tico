@@ -13,7 +13,7 @@
   one of the two, and when it was done (`done_at`). Each date is a day or a time; a time given without an offset is the
   company's (updates.ZONE). The same people set them as the facts, and each write bumps the matter's version. The
   matter's own `starts_at`, `due_at` and `dates_label` mirror its first date (the oldest row), which is what they edit.
-  Open dates of open matters show on the calendar of the task's owner, else its requester (backend/calendar_derived.py
+  Open dates of open matters show on the calendar of the task's owner, else its requester (backend/modules/channels/calendar/calendar_derived.py
   `matter_dates`); a change to them is a row on the `calendar` topic.
 - `risk_links` ties a risk to org rules (role `rule`) and Directory documents (role `source`, or `covers` for a policy).
 - Who sees what: every teammate lists every risk (backend/task_privacy.py `_listed_alone`); the counts, sums, dates and
@@ -580,7 +580,7 @@ def _calendar_changed(c: Any, who: Any, task_id: str) -> None:
         "INSERT INTO changes(topic, kind, subject_id, ref, actor, created_at) VALUES('calendar','due',?,?,?,?)",
         ("matter:" + task_id, owner[0] if owner else None, who.actor, H.now()),
     )
-    from . import email_sending
+    from .modules.channels.mail import email_sending
 
     # A send of the case held for these dates reads its day again on the case's row.
     mail: Any = email_sending

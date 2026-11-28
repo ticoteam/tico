@@ -1,7 +1,8 @@
 """Helpers that other tests share, moved out of test_mail_live.py so they import no test file."""
 
 import pytest
-from backend import google_workspace, mailbox_access
+from backend import google_workspace
+from backend.modules.channels.mail import mailbox_access
 from backend.tests.helpers.assistant import assistant_turn
 
 

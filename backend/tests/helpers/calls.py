@@ -6,7 +6,8 @@ from contextlib import aclosing
 
 import httpx
 import pytest
-from backend import call_media, call_voice, gateway_connection
+from backend import gateway_connection
+from backend.modules.channels.calls import call_media, call_voice
 from backend.store import H
 from backend.tests.helpers.api import assign, headers, post, runner
 from backend.tests.helpers.call_media import CONFIG

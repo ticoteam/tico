@@ -1,4 +1,4 @@
-"""Tico's own calendar (backend/calendar_store.py) on a real hub database: series stored as rules and read as
+"""Tico's own calendar (backend/modules/channels/calendar/calendar_store.py) on a real hub database: series stored as rules and read as
 occurrences, the three edit scopes, stale edits, cancel-not-delete, private events, search, time away and the purge.
 The company is the fictional Acme (backend/tests/helpers/company.py): Ana, Ben and Cara, and the bots."""
 
@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from backend import calendar_store as CS
+from backend.modules.channels.calendar import calendar_store as CS
 from backend.store import Problem
 
 

@@ -2454,7 +2454,7 @@ def _write_message(
 
 
 def feed(conn, target, body, conv, refs=None):
-    """Context the system hands a bot to read: a Slack channel digest (backend/slack_gateway.py).
+    """Context the system hands a bot to read: a Slack channel digest (backend/modules/channels/slack/slack_gateway.py).
 
     Written by Tico, not by a bot or a person: nobody said it. It is a turn for the bot
     (enqueue queues its job, as for any message to a bot), but it is quoted Slack text, so the
@@ -2564,7 +2564,8 @@ def task_private_readable(conn, actor, row):
     nobody = own = False
     if isinstance(actor, RunPrincipal) and actor != assistant_actor(conn):
         if actor == bot_actor(RELATIONSHIP_WORKER):
-            from . import calls, read_cache, relationship_runs
+            from . import read_cache, relationship_runs
+            from .modules.channels.calls import calls
 
             # As Auth.relationship_scope reads it, from the same snapshot cache: a run whose sponsor may no longer read
             # the relationship reads nothing.
@@ -2631,7 +2632,7 @@ def task_private_readable(conn, actor, row):
     inherited = private_subjects(conn, actor)
     if any(row[k] in inherited for k in ("owner_id", "requester_id")):
         return True
-    from .meeting_audience import participant_tasks
+    from .modules.channels.calls.meeting_audience import participant_tasks
 
     if row['id'] in participant_tasks(conn, actor):
         return True
@@ -2640,7 +2641,7 @@ def task_private_readable(conn, actor, row):
         row = _one(conn, "SELECT readers FROM tasks WHERE id=?", (task_id,)) or {}
     if task_reader(conn, actor, row):
         return True
-    from . import call_follow_ups
+    from .modules.channels.calls import call_follow_ups
 
     return call_follow_ups.thread_reader(conn, actor, task_id)
 

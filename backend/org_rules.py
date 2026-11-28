@@ -872,7 +872,7 @@ def settings_for(c, bot, ctx=None):
         text = f"Only {_join(names)} can message {name}" if names else f"Nobody can message {name}"
     out.append({"text": text, "source": "bot_access", "edit": {"page": "bot", "anchor": "access"}})
 
-    from .email_sending import effective
+    from .modules.channels.mail.email_sending import effective
     from .google_workspace import permissions
 
     mode = effective(c, bot=bot)["mode"] if permissions(c)["send_mail"] else "never"  # the company's Send mail too

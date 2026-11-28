@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from backend.granola_mcp import GranolaMCP
+from backend.modules.channels.calls.granola_mcp import GranolaMCP
 from backend.tests.helpers.granola_mcp import BASE, Provider, headers  # noqa: F401
 
 
@@ -184,7 +184,7 @@ def test_a_short_named_wait_is_waited_out_in_the_sync(api):
 
 
 def test_repeated_throttling_backs_off_and_caps(api):
-    from backend import granola_mcp as G
+    from backend.modules.channels.calls import granola_mcp as G
 
     provider = NotesProvider(api)
     provider.connect()
@@ -298,7 +298,7 @@ def test_a_long_named_wait_ends_the_sync_and_a_short_one_is_waited_out(api):
 
 
 def test_a_wait_saved_before_the_cap_cannot_park_the_import_and_sync_now_retries(api):
-    from backend import granola_mcp as G
+    from backend.modules.channels.calls import granola_mcp as G
     from backend.auth import Identity
 
     provider = NotesProvider(api)

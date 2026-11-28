@@ -10,9 +10,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend import automation_actions as A, automations as M, egress, email_sending as S, gmail_watch
-from backend import mail_unsubscribe as U
-from backend import mailbox_access as MA
+from backend import automation_actions as A, automations as M, egress, gmail_watch
+from backend.modules.channels.mail import email_sending as S
+from backend.modules.channels.mail import mail_unsubscribe as U
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
@@ -409,7 +410,8 @@ def test_a_new_draft_is_sent_without_a_thread_it_does_not_answer(api, box):
 
 def test_two_requests_for_the_same_draft_at_once_make_one(api, box, monkeypatch):
     """The second asks while the first is between Gmail's "no such draft" and making it: it is told to try again."""
-    from backend import gmail_live, mail_compose
+    from backend import gmail_live
+    from backend.modules.channels.mail import mail_compose
     from backend.store import Problem
 
     store, mid = api.app.state.store, mail_compose.message_id("draft", "same", BOX)
@@ -481,7 +483,7 @@ REPLY = {"mailbox": BOX, "reply_to": "t1", "body": "Thanks for the invoice.\n\nO
 
 
 def test_a_draft_carries_tico_files_and_is_found_again_with_them(api, box):
-    from backend import mail_compose
+    from backend.modules.channels.mail import mail_compose
 
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
@@ -515,7 +517,7 @@ def test_a_file_the_caller_may_not_open_is_refused_and_nothing_is_drafted(api, b
 
 
 def test_files_over_the_email_limit_are_refused(api, box, monkeypatch):
-    from backend import mail_compose
+    from backend.modules.channels.mail import mail_compose
 
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
@@ -1035,7 +1037,7 @@ def test_a_reply_to_all_goes_to_everyone_on_the_message_but_the_mailbox(api, box
 
 
 def test_a_forward_carries_the_whole_text_and_refuses_a_file_it_cannot_read(api, box):
-    from backend.mail_lib import TRUNCATED
+    from backend.modules.channels.mail.mail_lib import TRUNCATED
 
     long_text = "Statement line.\n" * 2500 + "Footer: reference 4471."  # over the read API's 32,768 characters
     box.add(BOX, "m7", thread="t7", sender=SENDER, subject="Statement", body=long_text)
@@ -1117,7 +1119,7 @@ def test_an_attachment_is_saved_into_tico_files_as_the_bots_file(api, box):
 
 
 def test_an_html_email_with_the_gmail_signature_stays_fully_reviewable(api, box):
-    from backend.email_content import snapshot
+    from backend.modules.channels.mail.email_content import snapshot
 
     post(api, "mail/drafts", {**NEW, "signature": True}, expected=422)  # no Gmail signature set yet
     box.box(BOX)["signature"] = '<div style="color:red">Ana Lee<br><img src="https://x.example/l.png" alt="Acme"></div>'

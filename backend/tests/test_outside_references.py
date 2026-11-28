@@ -13,7 +13,7 @@ import pytest
 
 from backend import api_tools
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend import item_metadata as IM
 from backend import migrations
 from backend import tool_services as TS

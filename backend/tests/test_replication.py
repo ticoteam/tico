@@ -309,7 +309,7 @@ SLACK_BOT, SLACK_APP = "xoxb-synthetic-0000000000", "xapp-synthetic-0000000000"
 
 def seal_secrets(data):
     """A local-key install (no TICO_CREDENTIAL_KMS_KEY) with a GitHub App, directory sync credentials and Slack tokens."""
-    from backend import slack_app
+    from backend.modules.channels.slack import slack_app
     from backend.config import Settings
     from backend.directory import Directory
     from backend.github_app import GitHubApp
@@ -343,7 +343,7 @@ def seal_secrets(data):
 
 def open_secrets(data):
     """What a server on `data` can decrypt: {github, directory, slack}, each the plaintext or the error."""
-    from backend import slack_app
+    from backend.modules.channels.slack import slack_app
     from backend.config import Settings
     from backend.directory import Directory
     from backend.github_app import GitHubApp

@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/calls/meeting_importers.py": {
+    "no-install-closure": 1
+  }
+}

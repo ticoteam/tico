@@ -430,7 +430,7 @@ MODEL_CATALOG = tuple(
             "default_effort": "low",
         },
         # MiniMax's M3.1 Flash (text only, tools) through OpenRouter: the meeting model's next step on a computer that
-        # cannot run the Gateway's (backend/live_meetings.py turn_config), and what the Gateway's meeting row runs. A
+        # cannot run the Gateway's (backend/modules/channels/calls/live_meetings.py turn_config), and what the Gateway's meeting row runs. A
         # meeting model, never a bot's pick. It replaced Inception's Mercury 3 when OpenRouter withdrew it (2026-11): a
         # saved `mercury-3` reads as this id (gateway_tiers.ALIASES).
         {
@@ -941,7 +941,7 @@ def _record(value):
         "check_models": [current_entry(entry) for entry in stored.get("check_models") or [] if isinstance(entry, str)],
         # The models choice (backend/models_preset.py); '' is the choice as it was before presets.
         "preset": models_preset.normalize(stored.get("preset")),
-        # The model live-meeting replies run on (backend/live_meetings.py): None is unset (the Gateway's default
+        # The model live-meeting replies run on (backend/modules/channels/calls/live_meetings.py): None is unset (the Gateway's default
         # while the Gateway is on), '' the bot's own model, else a model id.
         "meeting_model": (
             None

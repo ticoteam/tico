@@ -305,7 +305,7 @@ NEVER = [
         (None, r"/api/v2/google/oauth-client"),
         # What Tico may do in Google: Send mail lets every bot write outside, a person's own word as a bot's Mail sending is.
         (None, r"/api/v2/google/permissions"),
-        # Who can use a mailbox (Tools, backend/mailboxes.py): connecting one, sharing it, each access and
+        # Who can use a mailbox (Tools, backend/modules/channels/mail/mailboxes.py): connecting one, sharing it, each access and
         # stopping it are the person's own tap, never a chat's.
         (None, r"/api/v2/mailboxes(/.*)?"),
         (None, r"/api/v2/letters/(settings|outboxes/.*|bots/.*/settings)"),
@@ -531,7 +531,7 @@ def call_turn(c, who):
     the recorder for them, whatever a correction says since. Else None, and `turn` names the run's message as in their
     chat."""
     from . import rooms
-    from .call_voice import GATHERED_SOURCE
+    from .modules.channels.calls.call_voice import GATHERED_SOURCE
 
     if rooms.pinned_person(c, who.attempt_id) != who.actor:
         return None
@@ -572,7 +572,7 @@ def cited_message(c, cited):
     message = H.message(c, cited)
     if message:
         return message
-    from .call_voice import GATHERED_SOURCE
+    from .modules.channels.calls.call_voice import GATHERED_SOURCE
 
     row = c.execute(
         "SELECT t.id,t.bot,t.created_at,v.authored_by,COALESCE(NULLIF(r.root_id,''),r.id) AS room,t.voice_input,"

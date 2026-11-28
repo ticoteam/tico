@@ -542,7 +542,8 @@ def build(store, settings, auth, who, census, github=None, config=None, performa
     person attaching diagnostics chooses `performance_hours` (0 leaves performance out). `shell` is the desktop app the
     page runs in ({version, lines, mac}: support.AppShell), whose version and log go in labelled `app`. `report` is what
     the person reports (support.Report), redacted with the rest."""
-    from . import beta, health, onboarding, replication, runner_versions, setup_failures, slack_app
+    from . import beta, health, onboarding, replication, runner_versions, setup_failures
+    from .modules.channels.slack import slack_app
     from . import runner_online
     from .views import roster
 

@@ -8,7 +8,7 @@ rerun on the same text writes the same mentions; and the cursor pass reads a cha
 changes.
 """
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import linker as LK
 from backend.entities import store as ES
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401  (api is the pytest fixture)

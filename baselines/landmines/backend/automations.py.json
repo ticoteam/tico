@@ -1,6 +1,6 @@
 {
   "backend/automations.py": {
-    "core-imports-app": 12,
+    "core-imports-module": 11,
     "no-install-closure": 1
   }
 }

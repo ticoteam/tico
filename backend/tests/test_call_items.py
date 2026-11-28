@@ -1,11 +1,11 @@
-"""A call's notes from its one model call (backend/call_items.py): the summary and the action items, each item's quote
+"""A call's notes from its one model call (backend/modules/channels/calls/call_items.py): the summary and the action items, each item's quote
 found in the transcript and its owner one of the speakers. The Gateway is replaced; every name is synthetic."""
 
 import json
 
 import pytest
 
-from backend import call_items
+from backend.modules.channels.calls import call_items
 from clients import gateway
 
 ROWS = [

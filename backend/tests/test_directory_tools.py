@@ -6,7 +6,7 @@ route answers what the store says over the API's real request path, and that a r
 import pytest
 
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.tests.helpers.api import headers  # noqa: F401
 from backend.tests.helpers.mcp import call

@@ -605,7 +605,7 @@ def test_the_pending_migrations_apply_in_any_order(company, tmp_path, monkeypatc
 
 
 def test_email_cutover_keeps_operation_receipts_bound_to_the_original_request(company, tmp_path):
-    from backend import email_sending
+    from backend.modules.channels.mail import email_sending
     from backend.store import Problem
 
     path = tmp_path / "pre-email.db"

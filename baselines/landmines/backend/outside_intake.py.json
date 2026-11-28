@@ -1,5 +1,5 @@
 {
   "backend/outside_intake.py": {
-    "core-imports-app": 2
+    "core-imports-module": 2
   }
 }

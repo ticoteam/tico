@@ -11,7 +11,8 @@ import yaml
 
 from backend import bills_address as BA
 from backend import bookkeeper as BK
-from backend import groups, postal_mail
+from backend import groups
+from backend.modules.channels.mail import postal_mail
 from backend.finance import actions as FA
 from backend.finance import reads as FR
 from backend.onboarding import helper_templates

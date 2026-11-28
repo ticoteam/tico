@@ -1,6 +1,6 @@
 """Personal import review protects drafts and publishes exactly once."""
 
-from backend import meetings
+from backend.modules.channels.calls import meetings
 from backend.tests.helpers.api import as_member, get, headers, post, restrict, runner, setup_attempt  # noqa: F401
 from backend.tests.helpers.mcp import call
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401

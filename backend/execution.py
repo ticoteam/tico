@@ -74,7 +74,7 @@ from . import run_diagnostics as RD
 from .store import H, P, Problem, bot_readiness, digest, encode, readiness_document
 from .config import Settings
 from . import bot_settings as BS
-from . import call_sessions
+from .modules.channels.calls import call_sessions
 from . import sources as SRC
 
 # The wait after a usage limit whose provider gave no reset time; a reported reset is used instead.
@@ -3088,7 +3088,7 @@ def turn_meeting(msg, bot):
 def meeting_model(c, settings, config, bot, runner_id, job_id, ref, *, preview=False):
     if not ref:
         return config
-    from .live_meetings import turn_config
+    from .modules.channels.calls.live_meetings import turn_config
 
     return turn_config(
         c, settings, config, bot, ref.get("meeting_id"), runner_id, job_id, ref.get("turn_id"), preview=preview
@@ -5833,7 +5833,7 @@ class Execution:
                     call_sessions.dispatch_pending(c, standing["live_meeting_id"], row["bot_id"])
                 return {"attempt": None, "dropped": True}
         elif live_ref:
-            from .live_meetings import claim_runner_turn
+            from .modules.channels.calls.live_meetings import claim_runner_turn
 
             meeting_claim = claim_runner_turn(
                 c,
@@ -5912,7 +5912,7 @@ class Execution:
                     for entry in subscribed
                 )
             ):
-                from . import live_meetings
+                from .modules.channels.calls import live_meetings
 
                 turn = c.execute(
                     "SELECT * FROM live_meeting_turns WHERE id=? AND meeting_id=? AND bot=?",
@@ -6323,9 +6323,9 @@ class Execution:
                 notes=len(notes),
             )
         )
-        # The mailboxes this turn may ask its runner for mail access to (backend/mailbox_access.py): the bot's own, or
+        # The mailboxes this turn may ask its runner for mail access to (backend/modules/channels/mail/mailbox_access.py): the bot's own, or
         # for a person's own Assistant turn, exactly that person's. `mailboxes` is the list older runners read.
-        from . import mailbox_access
+        from .modules.channels.mail import mailbox_access
 
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
@@ -8659,7 +8659,7 @@ class Execution:
             if live_ref.get("voice_call"):
                 call_sessions.finish(c, live_ref["meeting_id"], aid)
             else:
-                from .live_meetings import complete_runner_turn
+                from .modules.channels.calls.live_meetings import complete_runner_turn
 
                 complete_runner_turn(
                     c,

@@ -4,7 +4,7 @@ only what the reader may see, and a merge moves the memory link and tasks so tha
 
 import pytest
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.mcp import call

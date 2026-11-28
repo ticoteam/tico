@@ -388,7 +388,7 @@ DO = _routes(
     ("POST", r"slack/channels"),
     ("POST", r"slack/channels/remove"),
     # Linking a thread to a Slack channel, taking the link away and checking a suspended one again: an owner's or an
-    # admin's call, which the route checks (backend/slack_threads.py).
+    # admin's call, which the route checks (backend/modules/channels/slack/slack_threads.py).
     ("POST", r"slack/links"),
     ("DELETE", rf"slack/links/{_S}"),
     ("POST", rf"slack/links/{_S}/resume"),
@@ -999,7 +999,7 @@ def fix(path, code, status, acting, names, base=""):
     elif status != 403:
         return None
     elif slug and re.fullmatch(API + rf"bots/{_S}/mail-settings", normalize(path) or ""):
-        # Mail sending is a person's switch (backend/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
+        # Mail sending is a person's switch (backend/modules/channels/mail/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
         # in chat would not help. Say who sets it and where.
         text = mail_settings_hint(bot, slug)
         link = "#/settings"

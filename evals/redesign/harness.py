@@ -209,7 +209,7 @@ class Org(World):
             owner.update(email="dana@acme.example", updated_by="environment")
             c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (json.dumps(owner, sort_keys=True), OWNER))
             # Dana admits her team to the sign-in list (backend/access.py ACCESS). The Slack gateway hears only an admitted
-            # sender (backend/slack_gateway.py verify_sender), so a teammate's channel message is heard once they are on it.
+            # sender (backend/modules/channels/slack/slack_gateway.py verify_sender), so a teammate's channel message is heard once they are on it.
             from backend.access import ACCESS, _load_json, _store
 
             access = _load_json(c, ACCESS) or {}

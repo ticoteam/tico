@@ -109,7 +109,7 @@ def test_a_person_reads_and_books_only_calendars_they_may_see(api):
     assert get_("ben@acme.example", "ben-test").status_code == 200
     # The owner holds no bypass: ben's calendar follows ben's mailbox, which ben shares or not.
     assert get_("ben@acme.example", "ana-test").status_code == 403
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
 
     with api.app.state.store.transaction() as c:
         row = mailbox_access.ensure_mailbox(c, "ben@acme.example")

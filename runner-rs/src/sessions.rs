@@ -44,7 +44,7 @@ pub const UPSTREAM_LOOKUP_FAILED: &str = "the bot's checkout's upstream could no
 /// checkout: in the checkout it would hold every chat with the bot behind it for its whole turn.
 const WORKTREE_WAIT_S: u64 = 120;
 /// How a private meeting's turn with no copy of its own fails: the server ends that turn and says so in the meeting
-/// (backend/live_meetings.py `meeting.bot_turn_failed`) rather than resuming it, since every retry would fail alike.
+/// (backend/modules/channels/calls/live_meetings.py `meeting.bot_turn_failed`) rather than resuming it, since every retry would fail alike.
 pub const PRIVATE_COPY_FAILED: &str = "A private meeting's turn runs in a copy of the bot's repository kept for that meeting alone, and none could be made here";
 const WORKTREE_RETRY_S: u64 = 10;
 

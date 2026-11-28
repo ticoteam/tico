@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/calendar/calendar_api.py": {
+    "no-install-closure": 1
+  }
+}

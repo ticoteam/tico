@@ -268,6 +268,36 @@ def test_scrubber_drops_email_token_and_customer_text(settings):
     }
 
 
+def test_a_failure_inside_a_module_package_keeps_its_frame(settings, recording):
+    """A module moved into backend/modules/ (mail sending, here) is still Tico's own source: its frame is reported."""
+    from backend.config import ROOT
+
+    moved = ROOT / "backend/modules/channels/mail/email_sending.py"
+    code = {}
+    exec(compile("def send_now():\n    raise RuntimeError('smtp refused')\n", str(moved), "exec"), code)
+    telemetry = Observability(settings)
+    telemetry.start()
+    try:
+        code["send_now"]()
+    except RuntimeError as exc:
+        telemetry.capture("scheduler", exc)
+    frames = events(recording)[0]["exception"]["values"][0]["stacktrace"]["frames"]
+    assert {
+        "filename": "backend/modules/channels/mail/email_sending.py",
+        "lineno": 2,
+        "in_app": True,
+        "function": "send_now",
+    } in frames
+    outside = {"filename": "backend/modules/../../../etc/passwd", "lineno": 1}
+    assert (
+        sanitize_event(
+            {"tags": {"source": "request"}, "exception": {"values": [{"stacktrace": {"frames": [outside]}}]}}
+        )["exception"]["values"][0]["stacktrace"]["frames"]
+        == []
+    )
+    telemetry.close()
+
+
 def test_hub_limits_what_one_runner_token_sends(settings, recording):
     from backend.models import RunnerPanic
 

@@ -457,9 +457,9 @@ def person_for_mailbox(address, boxes, roster):
 
 def token_mailboxes(c, bot, roster=None):
     """The mailboxes a bot's turn may ask its runner for a token for: every mailbox it holds a level on
-    (backend/mailbox_access.py), a person's message bot included only through its grant. `roster` is unused (kept
+    (backend/modules/channels/mail/mailbox_access.py), a person's message bot included only through its grant. `roster` is unused (kept
     for callers that pass it)."""
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
 
     return [box["address"] for box in mailbox_access.mailboxes_for(c, "bot:" + str(bot))]
 

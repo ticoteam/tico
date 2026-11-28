@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/mail/letters.py": {
+    "no-install-closure": 1
+  }
+}

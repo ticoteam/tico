@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import audit_log, call_items, call_media, calls, events, live_privacy, teammate_access, threads
+from backend import audit_log, events, live_privacy, teammate_access, threads
+from backend.modules.channels.calls import call_items, call_media, calls
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401

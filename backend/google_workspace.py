@@ -48,7 +48,7 @@ READ_ONLY_SCOPES = {
     "gmail": ["https://www.googleapis.com/auth/gmail.readonly"],
     "calendar": ["https://www.googleapis.com/auth/calendar.readonly"],
 }
-# Google Meet calls in threads (backend/calls.py, docs/meet.md): Tico makes a space as the caller and reads who is in it.
+# Google Meet calls in threads (backend/modules/channels/calls/calls.py, docs/meet.md): Tico makes a space as the caller and reads who is in it.
 # This scope covers only the spaces Tico made. It is asked for in the setup link and proved by the check, but it is not
 # one of What Tico may do: a key without it keeps narrowing as before, and Meet calls stay off for it (`meet_ready`).
 MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created"
@@ -57,7 +57,7 @@ MEET_SCOPES = {"meet": [MEET_SCOPE]}
 MEET_PROBE = "https://meet.googleapis.com/v2/spaces/tico-scope-check-0"
 # What Tico may do in Google beyond reading (Tools > Settings > Email), one JSON row in registry_metadata. Each is on until an
 # admin turns it off. Organize mail and Send mail both need gmail.modify (Google has no narrower scope Tico uses), so
-# Send mail is also held in Tico: off, no bot sends (backend/mailbox_access.py, backend/email_sending.py).
+# Send mail is also held in Tico: off, no bot sends (backend/modules/channels/mail/mailbox_access.py, backend/modules/channels/mail/email_sending.py).
 PERMISSIONS_KEY = "google_permissions"
 PERMISSIONS = ("organize_mail", "send_mail", "change_calendar")
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -165,7 +165,7 @@ def authorized(row):
 def minting_scopes(service, may, row):
     """What a token for `service` is minted with on `row`: What Tico may do narrows it only to scopes the key was
     authorized for, since Google refuses any other (unauthorized_client). A key authorized for the write scope only
-    keeps minting it; the server then holds What Tico may do itself (backend/mailbox_access.py caps each action)."""
+    keeps minting it; the server then holds What Tico may do itself (backend/modules/channels/mail/mailbox_access.py caps each action)."""
     wanted, held = workspace_scopes(service, may), set(authorized(row))
     if set(wanted) <= held or not set(WORKSPACE_SCOPES[service]) <= held:
         return wanted
@@ -316,7 +316,7 @@ def authority(c, mailbox):
 
 def workspace_mailboxes(c):
     """Known active Workspace mailboxes that need a sync even without a message bot. Awaiting people stay private."""
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
 
     row, live = active(c), _live_mailboxes(c)
     if not row:
@@ -1119,7 +1119,7 @@ def install(app, store):
     def set_permissions(request: Request, body: PermissionsBody):
         """What Tico may do in Google, for the whole company: an admin acting as themselves (Send mail lets bots
         write to outside parties, so no bot, Agent Ops or the Assistant sets it, as with a bot's own Mail sending)."""
-        from .mail_settings import require_person
+        from .modules.channels.mail.mail_settings import require_person
 
         who = request.state.identity
         require_person(who)

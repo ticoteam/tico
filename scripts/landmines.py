@@ -10,7 +10,9 @@ baselines/ruff (scripts/baseline_files.py), and the count of each (file, rule) m
 
     python3 scripts/landmines.py --check                     compare every count with its baseline, and check LESSONS.md
     python3 scripts/landmines.py --check --base origin/main  also fail when a baseline count is higher than on the ref
-                                                             (a file git sees as renamed keeps its old path's count)
+                                                             (a file git sees as renamed keeps its old path's count,
+                                                             and a Core file's imports of a module since moved under
+                                                             backend/modules/ carry over to core-imports-module)
     python3 scripts/landmines.py --write                     record today's counts (ban rules are never recorded)
     python3 scripts/landmines.py --lessons                   check skills/honest-code/LESSONS.md alone
 
@@ -93,9 +95,11 @@ def big_t(match):
 # Product areas outside Tico's Core. Core backend code may not import them; they may import Core and each other. Matched
 # against the first name under backend/ (a module or a package). finance.actions is the one bridge Core may import: the
 # agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
+# The channel names (calendar_ to gcal_) moved to backend/modules/channels/ (C-4c) and stay here, so a new file
+# under one of them at the top of backend/ is Non-Core too; Core imports of the moved ones count as core-imports-module.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
-    r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp"
+    r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp|gcal_\w+"
 )
 CORE_BRIDGE = ("finance", "actions")
 
@@ -109,6 +113,8 @@ MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/_
 # Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
 # and the scheduler runs its sync. The scheduler's other module imports stay on core-imports-module.
 GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
+MODULE_RULE = "core-imports-module"
+APP_RULE = "core-imports-app"
 
 
 def py_prod(path):
@@ -810,7 +816,8 @@ RULES = [
         "ratchet",
         core_without_registrars,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo). Core never imports one: the module "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, and the channels: Mail, Calls, "
+        "Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
         "the only Core files that may import from backend/modules/.",
         "L37",
@@ -1081,9 +1088,65 @@ def renames_since(root, ref):
     return renames
 
 
-def growth(baseline, base_baseline, base_rules, renames=None):
+def moved_imports(root, ref, renames, paths):
+    """How a move under backend/modules/ shifts the Core import allowances of each Core file in `paths`, as
+    {path: {rule id: change}}. `renames` maps old paths to new ones since `ref`.
+
+    A Core file's imports of a module that moved (backend/mail.py to backend/modules/channels/mail/mail.py) counted as
+    core-imports-app on the base and count as core-imports-module now. Its core-imports-app allowance loses each base
+    hit that only those modules made, so the freed slot takes no new Non-Core import. Its core-imports-module
+    allowance gains one for each import statement that still imports, at its new path, a module the file imported
+    on the base, and never more than the base had such statements. A file that imported Mail and now imports Calls
+    instead carries nothing: each carried import is matched to its own base module."""
+    moved = {}
+    for old, new in renames.items():
+        if (
+            old.startswith("backend/")
+            and not old.startswith(f"backend/{MODULES}/")
+            and new.startswith(f"backend/{MODULES}/")
+        ):
+            dotted = [p.removesuffix(".py").removesuffix("/__init__").replace("/", ".") for p in (old, new)]
+            moved[dotted[0]] = dotted[1]
+    landed = {new: old for old, new in moved.items()}
+
+    def named(parts, names):
+        return next((name for k in range(2, len(parts) + 1) if (name := ".".join(parts[:k])) in names), None)
+
+    def kept_out(parts):
+        return None if named(parts, moved) else non_core_module(parts)
+
+    before = {new: old for old, new in renames.items()}
+    found = {}
+    for path in paths if moved else ():
+        old = before.get(path, path)
+        text = baseline_files.show_at(root, ref, old)
+        if not text:
+            continue
+        had, statements = set(), set()
+        for index, _, target in import_statements(text):
+            if name := named(resolve(old, target).split("."), moved):
+                had.add(name)
+                statements.add(index)
+        if not had:
+            continue
+        change = {APP_RULE: len(imports_matching(old, text, kept_out)) - len(core_imports_app(old, text))}
+        current = root / path
+        here = current.read_text(encoding="utf-8") if current.is_file() else ""
+        carried = set()
+        for index, _, target in import_statements(here):
+            parts = resolve(path, target).split(".")
+            if landed.get(named(parts, landed)) in had:
+                carried.add((index, module_package(parts)))
+        change[MODULE_RULE] = min(len(statements), len(carried))
+        if changed := {rule: n for rule, n in change.items() if n}:
+            found[path] = changed
+    return found
+
+
+def growth(baseline, base_baseline, base_rules, renames=None, moved_in=None):
     """A baseline count higher than on the base, for a rule the base already has. A file renamed since the base
-    (`renames`, old path to new) is held to its old path's counts."""
+    (`renames`, old path to new) is held to its old path's counts. `moved_in` (moved_imports) shifts a Core file's
+    allowances when modules it imported moved under backend/modules/."""
     if base_rules is None:
         return []
     carried = {(renames or {}).get(path, path): rules for path, rules in base_baseline.items()}
@@ -1093,6 +1156,7 @@ def growth(baseline, base_baseline, base_rules, renames=None):
             if rule_id not in base_rules:
                 continue
             before = carried.get(path, {}).get(rule_id, 0)
+            before += (moved_in or {}).get(path, {}).get(rule_id, 0)
             if count > before:
                 problems.append(
                     f"{rule_id}: the baseline for {path} grew from {before} to {count}. A baseline only goes down. "
@@ -1201,7 +1265,13 @@ def check(base):
     baseline = read_baseline()
     problems = compare(found, baseline)
     if base:
-        problems += growth(baseline, baseline_at(base), rules_at(base), renames_since(ROOT, base))
+        renames = renames_since(ROOT, base)
+        base_baseline = baseline_at(base)
+        importers = {path for path, rules in baseline.items() if rules.get(MODULE_RULE)}
+        importers |= {renames.get(path, path) for path, rules in base_baseline.items() if rules.get(APP_RULE)}
+        problems += growth(
+            baseline, base_baseline, rules_at(base), renames, moved_imports(ROOT, base, renames, sorted(importers))
+        )
         problems += new_hubdb_defs(ROOT, base)
     problems += check_lessons()
     return problems

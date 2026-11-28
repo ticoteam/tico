@@ -724,7 +724,7 @@ def postal_task(c, who, letter):
 
 def postal_scan(c, auth, who, ident, rest, query):
     """Only bytes that are a readable letter's scan, at the exact requested file version."""
-    from . import postal_mail
+    from .modules.channels.mail import postal_mail
 
     file = c.execute("SELECT current_version FROM bot_files WHERE id=?", (ident,)).fetchone()
     if file:

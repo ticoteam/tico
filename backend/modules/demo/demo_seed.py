@@ -24,7 +24,8 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, market, onboarding, providers, question_marks, routines, slack_app, updates
+from backend import docs, goals as G, hubdb, market, onboarding, providers, question_marks, routines, updates
+from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
 from backend.store import H, encode

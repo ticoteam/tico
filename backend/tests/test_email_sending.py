@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from backend import email_sending as S
-from backend import gmail_live, mailbox_access, outside_intake, task_asks
+from backend.modules.channels.mail import email_sending as S
+from backend import gmail_live, outside_intake, task_asks
+from backend.modules.channels.mail import mailbox_access
 from backend.entities import store as ES
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, headers, post, ready, runner, setup_attempt  # noqa: F401
@@ -104,7 +105,7 @@ def test_a_send_reads_back_the_email_it_answers(inbox):
 
 
 def test_reply_and_address_checks_ask_gmail_and_wait_while_it_does_not_answer(inbox, fake_gmail):
-    from backend import mail_facts
+    from backend.modules.channels.mail import mail_facts
     from backend.store import Problem
 
     autonomous(inbox, ask_new_address=True)
@@ -146,7 +147,7 @@ def test_a_gmail_refusal_is_not_remembered_as_a_fact_and_the_send_waits(inbox, f
 def test_mail_tico_composes_is_queued_while_gmail_is_down_and_decided_when_it_answers(inbox, fake_gmail, monkeypatch):
     """A calendar invitation (or any email Tico composes inside another write) never fails because Gmail cannot say
     who is known: it is queued pending, unchecked, and the drain decides it with Gmail's answer before it can go."""
-    from backend import email_sending as S
+    from backend.modules.channels.mail import email_sending as S
 
     autonomous(inbox, ask_new_address=True)
     fake_gmail.down.add(BOX)
@@ -904,7 +905,7 @@ def test_requeuing_a_verified_draft_is_a_new_send_that_retires_every_older_one(i
 def test_a_draft_requeued_by_a_sender_who_cannot_read_its_case_names_no_case(inbox):
     """A draft requeued with no task by another sender of the inbox took its earlier send's case, private or not, and
     a refusal about that case could tell them it existed. The case is kept only for a sender who reads it."""
-    from backend import mailbox_access as MA
+    from backend.modules.channels.mail import mailbox_access as MA
     from backend.tests.helpers import engine as X
 
     policy(inbox, undo_seconds=90, pacing_seconds=0)

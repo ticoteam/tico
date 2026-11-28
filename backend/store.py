@@ -116,7 +116,7 @@ def is_poll(operation, result):
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
     if operation.endswith("/complete"):
-        from .call_sessions import CLOSED_COMPLETION
+        from .modules.channels.calls.call_sessions import CLOSED_COMPLETION
 
         # A call's closed lease has a content-free, repeatable acknowledgement.
         return result == CLOSED_COMPLETION
@@ -1019,8 +1019,8 @@ class Store:
 
                 _finance_tico.watch_org(c)
                 # Tico no longer records: a meeting left waiting on audio or transcription is
-                # finished with what it has (backend/meetings.py). Idempotent, no migration number.
-                from .meetings import retire_capture
+                # finished with what it has (backend/modules/channels/calls/meetings.py). Idempotent, no migration number.
+                from .modules.channels.calls.meetings import retire_capture
 
                 retire_capture(c)
                 retire_health_rows(c)
@@ -1535,7 +1535,7 @@ class Store:
                 # Assistant room turn as that person.
                 privacy.require_payload(c, replay_principal, result, privacy.attempt_reader(c, replay_principal, aid))
                 if '/meetings/' in operation or operation.endswith('/meetings'):
-                    from .meeting_items import redact
+                    from .modules.channels.calls.meeting_items import redact
 
                     result = redact(c, replay_principal, replay_auth, result)
                 if operation.startswith('/api/v2/products'):

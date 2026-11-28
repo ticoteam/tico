@@ -265,7 +265,7 @@ def _build():
             "title": "A computer has not reported for an hour",
         },
     )
-    # A calendar event added, changed or cancelled, in Tico's own calendar or in Google (backend/calendar_events.py),
+    # A calendar event added, changed or cancelled, in Tico's own calendar or in Google (backend/modules/channels/calendar/calendar_events.py),
     # ids only: whoever acts reads the event through its own access. Automations hear them; no endpoint does.
     calendar = {
         "calendar_id": "google:ana@acme.example",

@@ -574,7 +574,7 @@ Each of the importers above is a small module that reads one tool's API, maps it
 and posts it; nothing on the Tico side changes when one is added. `runner_support/importers/base.py` is the
 shared shape: subclass `Importer`, say how to list credentials (`scopes`) and meetings (`fetch`), and it
 supplies the window, cursor, idempotent filing, roster fallback and status reporting. Add it to
-`runner_support/importers/__init__.py` and to `IMPORTERS` in `backend/meeting_importers.py` to get a card in
+`runner_support/importers/__init__.py` and to `IMPORTERS` in `backend/modules/channels/calls/meeting_importers.py` to get a card in
 Settings. The steps below are the same whether it is a module or a standalone script.
 
 1. **Pick the door.**

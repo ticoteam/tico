@@ -1,5 +1,6 @@
 {
   "backend/automation_actions.py": {
-    "core-imports-app": 4
+    "core-imports-app": 3,
+    "core-imports-module": 1
   }
 }

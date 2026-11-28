@@ -652,7 +652,7 @@ def version_refusal(c, auth, who, row, number, v, cache=None):
         return "audience"
     if v and not page_blob_visible(c, auth, who, v["blob_id"], cache):
         return "blob_fence"
-    from . import postal_mail
+    from .modules.channels.mail import postal_mail
 
     scan = postal_mail.scan_access(c, auth, who, v["blob_id"]) if v else None
     if scan is not None:

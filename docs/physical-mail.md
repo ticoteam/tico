@@ -29,7 +29,7 @@ sent to whoever handles that kind. Legal papers reach the owner at once, includi
 2. It is read through Tico Gateway (Low tier, which reads PDFs and images): sender, a one-line summary, the response
    deadline, if any.
 3. A Decide call ([question set](../questions/README.md) `physical-mail`) says its kind. Letters read in the same drain
-   can share one call, each judged from its own answer only (`GROUP` in `backend/postal_mail.py`, today one letter a
+   can share one call, each judged from its own answer only (`GROUP` in `backend/modules/channels/mail/postal_mail.py`, today one letter a
    call); a letter whose answer is missing is asked again alone, and a failed call leaves each letter to the reader's
    word.
 

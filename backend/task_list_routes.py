@@ -843,7 +843,7 @@ def readers(auth):
         value["request"] = H.task_request(c, row["id"])
         if filed := SRC.filers(c, [row["id"]]).get(row["id"]):
             value["filer"] = filed
-        from . import email_sending
+        from .modules.channels.mail import email_sending
 
         if sent := email_sending.for_tasks(c, [row["id"]]).get(row["id"]):
             value["email_send"] = sent
@@ -993,7 +993,7 @@ def readers(auth):
             origins[event["target"]] = origin if H.is_bot(origin) else None
 
         filed = SRC.filers(c, ids)
-        from . import email_sending
+        from .modules.channels.mail import email_sending
 
         email_sends = email_sending.for_tasks(c, ids)
         summaries = H.children_summaries(c, ids, visible_sql)

@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import time_machine
 
-from backend import automations, mailbox_access
+from backend import automations
+from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.automation_api import patch

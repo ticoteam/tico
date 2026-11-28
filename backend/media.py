@@ -16,7 +16,7 @@ from fastapi import Query, Request, Response
 
 from pydantic import Field, ValidationError
 
-from . import meetings as MS
+from .modules.channels.calls import meetings as MS
 from . import models as M
 from . import task_text_keys
 from . import note_outcomes
@@ -308,7 +308,7 @@ def save(c, meta, *, transcript=None, notes=None, readable=None):
         readable=readable,
     )
     control(c, meta["id"])
-    from . import meeting_audience
+    from .modules.channels.calls import meeting_audience
 
     meeting_audience.revoke_saved(c, meta["id"])
     # Typed notes need version history too, including intentionally empty edits.
@@ -459,7 +459,7 @@ def outbox(c, rid, who, auth):
                 **({"proposed_task_id": row["proposed_task_id"]} if "proposed_task_id" in row.keys() else {}),
             }
         )
-    from .meeting_items import redact
+    from .modules.channels.calls.meeting_items import redact
 
     return redact(c, who, auth, groups)
 
@@ -615,7 +615,7 @@ def blob_for(c, auth, who, bid):
     row = c.execute("SELECT * FROM blobs WHERE id=?", (bid,)).fetchone()
     if not row:
         raise Problem("not_found", "File not found", 404)
-    from . import letters
+    from .modules.channels.mail import letters
 
     letter = letters.blob_access(c, auth, who, bid)
     if letter is False:
@@ -633,7 +633,7 @@ def blob_for(c, auth, who, bid):
     if not privacy.blob_readable(c, privacy.actor(who), bid):
         raise Problem("not_found", "File not found", 404)
     # Scan grants are checked for the represented person and the actual bot independently.
-    from . import postal_mail
+    from .modules.channels.mail import postal_mail
 
     scan = postal_mail.scan_access(c, auth, who, bid)
     if scan is not None:
@@ -1017,7 +1017,7 @@ def install_media(
             else:
                 status = "delayed"
             extra = []
-            from .meeting_importers import ERROR_TEXT, IMPORTERS, status_of
+            from .modules.channels.calls.meeting_importers import ERROR_TEXT, IMPORTERS, status_of
 
             for r in c.execute("SELECT source FROM meeting_importers WHERE enabled=1"):
                 if r["source"] not in IMPORTERS:
@@ -1178,7 +1178,7 @@ def install_media(
                 "UPDATE media_control SET deleted_at=coalesce(deleted_at,?),version=version+1 WHERE meeting_id=?",
                 (H.now(), rid),
             )
-            from . import meeting_audience
+            from .modules.channels.calls import meeting_audience
 
             meeting_audience.revoke_saved(c, rid)
             c.execute("DELETE FROM presences WHERE place=?", ("meeting:" + rid,))

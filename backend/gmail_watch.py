@@ -160,7 +160,7 @@ def _known(c: Conn, address: str, sender: str) -> bool | None:
         return None
     if outbound_email.reached(c, address, sender):
         return True
-    from . import mail_facts
+    from .modules.channels.mail import mail_facts
 
     try:
         return mail_facts.sent_to(c, address, sender)
@@ -172,7 +172,7 @@ class Reader:
     """One check's reads under no write lock: each message once, with what hearing it needs."""
 
     def __init__(self, c: Conn, address: str, budget: Left | None) -> None:
-        from . import mailbox_access
+        from .modules.channels.mail import mailbox_access
 
         self.c, self.address, self.budget = c, address, budget
         self.domains = cast("list[str]", cast("Callable[[Conn], Any]", mailbox_access.company_domains)(c))
@@ -283,7 +283,8 @@ def _gather(c: Conn, box: Json, now: str, budget: Left | None) -> tuple[list[Sim
 
 def check(store: Any, box: Json, budget: Left | None = None) -> int:
     """One mailbox's check: read Gmail, then hear each new message in one write. Returns the messages heard."""
-    from . import automations, email_sending, outside_intake, reconnects
+    from . import automations, outside_intake, reconnects
+    from .modules.channels.mail import email_sending
     from .entities import ingest
 
     address, now = str(box["address"]), _now()

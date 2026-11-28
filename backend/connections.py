@@ -114,14 +114,14 @@ def slack(v, after, n):
 
 
 def slack_rows(v):
-    from . import slack_app
+    from .modules.channels.slack import slack_app
 
     state = slack_app.status(v.c)
     if not state["configured"] and not v.admin:
         return []
     readers = []
     if table(v.c, "slack_channels"):
-        from . import slack_channels as SC
+        from .modules.channels.slack import slack_channels as SC
 
         readers = [bot for entry in SC.listing(v.c, None) for bot in entry["readers"]]
     bots, more = v.bots(readers)
@@ -185,7 +185,8 @@ def mailboxes(v, after, n):
 
 def mailbox_rows(v):
     """The mail bots' mailboxes: each person's inbox bot and the mailbox it keeps (one per person at most)."""
-    from . import mail, routines
+    from . import routines
+    from .modules.channels.mail import mail
 
     boxes = routines.message_bot_mailboxes(v.c)
     if not boxes:
@@ -269,7 +270,7 @@ def meetings(v, after, n):
 
 
 def meeting_rows(v):
-    from .meeting_importers import IMPORTERS, status_of
+    from .modules.channels.calls.meeting_importers import IMPORTERS, status_of
     from .updates import meeting_reader
 
     if not (v.admin or meeting_reader(v.who)):
@@ -448,7 +449,7 @@ def thread_links(v, after, n):
 
 
 def thread_link_rows(v):
-    """Slack channels linked to threads (backend/slack_threads.py): a read-only row for each link whose thread the reader
+    """Slack channels linked to threads (backend/modules/channels/slack/slack_threads.py): a read-only row for each link whose thread the reader
     can read. Only admins may change a link, so only they get Configure. Nothing here asks Slack."""
     from . import threads as TH
 

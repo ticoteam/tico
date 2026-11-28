@@ -1,4 +1,4 @@
-"""The pure email helpers the server keeps from the retired mail CLI (backend/mail_lib): the lint rules, the Gmail
+"""The pure email helpers the server keeps from the retired mail CLI (backend/modules/channels/mail/mail_lib): the lint rules, the Gmail
 normalizer, attachment references and decoding, the invitation and warning MIME, and the hub label names.
 
 Pure: no network, no Gmail, no store.
@@ -10,10 +10,10 @@ from email.message import EmailMessage
 
 import pytest
 
-from backend.email_content import attachment, parsed, snapshot
-from backend.mail_lib import MAX_BODY, Failure, Refused, zone
-from backend.mail_lib import compose, gmail as gm, labels as lb, lint as ln
-from backend.mail_lib.calendar import meeting_url
+from backend.modules.channels.mail.email_content import attachment, parsed, snapshot
+from backend.modules.channels.mail.mail_lib import MAX_BODY, Failure, Refused, zone
+from backend.modules.channels.mail.mail_lib import compose, gmail as gm, labels as lb, lint as ln
+from backend.modules.channels.mail.mail_lib.calendar import meeting_url
 from backend.store import Problem
 
 TZ = zone("America/Los_Angeles")

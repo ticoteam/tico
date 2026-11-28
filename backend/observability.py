@@ -14,7 +14,12 @@ from .slugs import slugify
 
 ENVIRONMENTS = frozenset({"development", "staging", "production", "test"})
 POSTHOG_HOSTS = frozenset({"https://us.i.posthog.com", "https://eu.i.posthog.com"})
-SOURCE_FILES = frozenset(p.relative_to(ROOT).as_posix() for p in (ROOT / "backend").glob("*.py"))
+# Tico's own server source, by path: backend/*.py and the module packages moved below backend/modules/ (mail sending is
+# backend/modules/channels/mail/email_sending.py). A frame from any other file is dropped.
+SOURCE_FILES = frozenset(
+    p.relative_to(ROOT).as_posix()
+    for p in [*(ROOT / "backend").glob("*.py"), *(ROOT / "backend" / "modules").rglob("*.py")]
+)
 
 
 def public_dsn(value):

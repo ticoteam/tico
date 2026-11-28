@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import bot_settings as BS
-from backend import call_slots as CS
+from backend.modules.channels.calls import call_slots as CS
 from backend import org_rule_check as K
 from backend import roadmaps
 from backend import thread_attention, threads, updates
@@ -2303,11 +2303,11 @@ def test_the_market_pointer_keeps_a_warned_daily_line_on_top(ruled, monkeypatch)
 
 @pytest.mark.parametrize("if_broken", ["block", "warn"])
 def test_the_send_queue_checks_a_bots_own_email_against_the_rules(ruled, monkeypatch, if_broken):
-    # The mail CLI only queues: POST email/sends runs the org rule check itself (backend/email_sending.py rule_gate).
+    # The mail CLI only queues: POST email/sends runs the org rule check itself (backend/modules/channels/mail/email_sending.py rule_gate).
     import base64
 
-    from backend import email_sending as S
-    from backend import mailbox_access as MA
+    from backend.modules.channels.mail import email_sending as S
+    from backend.modules.channels.mail import mailbox_access as MA
     from backend.tests.helpers.email_sending import BOX, mime  # noqa: F401
 
     api, judge = ruled

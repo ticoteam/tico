@@ -7,7 +7,7 @@ import time
 import pytest
 from starlette.requests import Request
 
-from backend import live_meetings as live_meetings_module
+from backend.modules.channels.calls import live_meetings as live_meetings_module
 from backend import gateway_connection, providers, task_models
 from backend.auth import Identity
 from backend.store import H, encode

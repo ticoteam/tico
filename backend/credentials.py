@@ -62,7 +62,7 @@ LOGIN = 'login'
 # run only as a proxy token.
 OAUTH = 'oauth'
 # A secret the server itself uses: sealed here, never listed, granted, revealed or handed to a run (`Vault.row` answers
-# 404 for one). The Slack app's tokens (backend/slack_app.py), each Settings > Providers subscription's value
+# 404 for one). The Slack app's tokens (backend/modules/channels/slack/slack_app.py), each Settings > Providers subscription's value
 # (backend/model_subscriptions.py), the Tico AI Gateway key and install secret (backend/gateway_connection.py) and the
 # Tico company server key (backend/company_server.py).
 SERVICE = 'service'
@@ -435,7 +435,7 @@ def _kind(row):
 
 def legacy_key(path):
     """A key file an install sealed secrets with before TICO_CREDENTIAL_KMS_KEY was set (github-app.key, and slack.key
-    for the move of an older server's row, backend/slack_app.py `_move_old`): its 32 bytes, or None when it is
+    for the move of an older server's row, backend/modules/channels/slack/slack_app.py `_move_old`): its 32 bytes, or None when it is
     absent or not a key. Read only: a read never makes a key file."""
     try:
         data = Path(path).read_bytes()
@@ -776,7 +776,7 @@ class CredentialCipher:
         return self._open(c, row)
 
     def open_service(self, c, row):
-        """A service row's sealed value (the Slack app's tokens, backend/slack_app.py), and nothing else's."""
+        """A service row's sealed value (the Slack app's tokens, backend/modules/channels/slack/slack_app.py), and nothing else's."""
         if _kind(row) != SERVICE:
             raise Problem('not_found', 'Credential not found', 404)
         return self._open(c, row)

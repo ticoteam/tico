@@ -2,12 +2,12 @@
 
 import pytest
 from backend import hubdb as H
-from backend import slack_gateway as G
+from backend.modules.channels.slack import slack_gateway as G
 from backend.config import Settings
 from backend.store import Store, encode
 from clients import judge as J
 from backend import bot_settings as BS
-from backend import slack_channels as SC
+from backend.modules.channels.slack import slack_channels as SC
 from backend.auth import Identity
 
 

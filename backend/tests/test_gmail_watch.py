@@ -8,7 +8,7 @@ import pytest
 import time_machine
 
 from backend import automations, drains, gmail_live, gmail_watch, google_workspace, outside_intake, threads
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401

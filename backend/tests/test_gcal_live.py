@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from backend import gcal_live as G
+from backend.modules.channels.calendar import gcal_live as G
 from backend import google_tokens
 from backend import google_workspace as W
 from backend.store import Problem

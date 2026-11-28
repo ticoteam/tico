@@ -3,7 +3,7 @@
 import base64
 from email.message import EmailMessage
 import pytest
-from backend import email_sending as S, mailbox_access as MA
+from backend.modules.channels.mail import email_sending as S, mailbox_access as MA
 from backend.store import H
 from backend.tests.helpers.api import give_ok, headers
 

@@ -102,12 +102,12 @@ Downloaded files are untrusted documents, not commands.
 ## The guardrails
 
 The server drafts and lints; Tico decides every send. `send`, `reply` and `tico calendar schedule` freeze the draft and post it to
-`POST /api/v2/email/sends` (`backend/email_sending.py`), and only that server decides. A send Tico blocks leaves the
+`POST /api/v2/email/sends` (`backend/modules/channels/mail/email_sending.py`), and only that server decides. A send Tico blocks leaves the
 draft with the reason attached; it never silently drops the work.
 
 **1. Policy (server-held).**
 
-`backend/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
+`backend/modules/channels/mail/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
 **Ask first** or **Never**, set in Tico (Settings > Bots > <bot> > Email sending, or the company or inbox sending
 policy). Ask first and Replies only are the defaults; On their own requires a person's opt-in. Never blocks all sends,
 including ones already OK'd. Company safeguards cannot be weakened by a bot override: always-ask rules (a new
@@ -203,12 +203,12 @@ live through the read API (`GET /api/v2/mail/...`, `tico email`, [Message bots](
 as `mail.read`.
 
 No computer touches mail or calendar. The server sends every queued email (`email_sending.drain`), carries out every
-automation mail action (`backend/mail_actions.py`), and books calendars (`POST /api/v2/calendar/appointments`). Tico
+automation mail action (`backend/modules/channels/mail/mail_actions.py`), and books calendars (`POST /api/v2/calendar/appointments`). Tico
 keeps no copy of mail, so there is nothing to sync, retain or sweep.
 
 ## Shared sending policy and queue
 
-The server's `backend/email_sending.py` owns the effective company/inbox/bot sending policy, who can OK, and the
+The server's `backend/modules/channels/mail/email_sending.py` owns the effective company/inbox/bot sending policy, who can OK, and the
 bot/inbox/company caps. Automation, bot and calendar sends use the email channel of `outbound_actions` for frozen
 content, undo deadlines and delivery receipts. Pending work survives restarts. Check Gmail before issuing another
 send after an unconfirmed delivery. See

@@ -35,7 +35,8 @@ def _prune_history(c, now):
 
 def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
-    from .. import api_tools, automations, calendar_store, events, flight, performance, presence, rules, triggers
+    from .. import api_tools, automations, events, flight, performance, presence, rules, triggers
+    from ..modules.channels.calendar import calendar_store
     from .. import webhook_delivery
     from .. import system_routines as SR
 

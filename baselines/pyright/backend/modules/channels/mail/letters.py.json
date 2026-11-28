@@ -1,0 +1,22 @@
+{
+    "files": {
+        "./backend/modules/channels/mail/letters.py": [
+            {
+                "code": "reportCallIssue",
+                "range": {
+                    "startColumn": 11,
+                    "endColumn": 105,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportArgumentType",
+                "range": {
+                    "startColumn": 95,
+                    "endColumn": 104,
+                    "lineCount": 1
+                }
+            }
+        ]
+    }
+}

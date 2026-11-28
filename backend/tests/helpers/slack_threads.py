@@ -3,7 +3,7 @@
 import copy
 import time
 from backend import hubdb as H
-from backend import slack_gateway as G
+from backend.modules.channels.slack import slack_gateway as G
 
 
 TEAM, APP, BOT_USER, BOT_ID = "T02F3S2SD", "A0BU75YSGT1", "U0BUS6WA4SY", "B0BUNG973DY"

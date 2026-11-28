@@ -107,7 +107,7 @@ def register(
         who = request.state.identity
         auth.domain(who)
         with store.read() as c:
-            from .meetings import pending_count
+            from .modules.channels.calls.meetings import pending_count
 
             return {
                 "unread": updates.count_unread(

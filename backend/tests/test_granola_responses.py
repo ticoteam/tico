@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from backend.granola_mcp import GranolaError, GranolaMCP
+from backend.modules.channels.calls.granola_mcp import GranolaError, GranolaMCP
 from backend.tests.helpers.granola_mcp import BASE, Provider, headers  # noqa: F401
 
 
@@ -163,6 +163,8 @@ def test_failures_name_the_step_and_log_only_a_fixed_code(api, caplog, step):
     provider.sync()
     status = api.get(BASE, headers=headers("ana-test")).json()
     assert status["last_error"] == "bad_response: " + step
-    messages = [record.getMessage() for record in caplog.records if record.name == "backend.granola_mcp"]
+    messages = [
+        record.getMessage() for record in caplog.records if record.name == "backend.modules.channels.calls.granola_mcp"
+    ]
     assert messages == ["bad_response: " + step]
     assert "fake-access-sensitive" not in caplog.text and "fake-refresh-sensitive" not in caplog.text

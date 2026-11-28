@@ -1,4 +1,4 @@
-"""Calendar on the server: the Google calendar watcher (backend/gcal_watch.py) announcing Google's own changes as
+"""Calendar on the server: the Google calendar watcher (backend/modules/channels/calendar/gcal_watch.py) announcing Google's own changes as
 `calendar.event.*`, the appointment routes read live and booked in the request (backend/connectors.py), and the token
 door (backend/google_tokens.py). Google is a fake behind `gcal_live.gcal_call`; nothing here reaches the network."""
 
@@ -8,7 +8,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from backend import gcal_live, gcal_watch, google_tokens
+from backend import google_tokens
+from backend.modules.channels.calendar import gcal_live, gcal_watch
 from backend import google_workspace as W
 from backend.store import Problem
 from backend.tests.helpers.api import get, headers, post
@@ -296,7 +297,7 @@ def test_a_google_edit_after_ticos_own_write_is_announced_and_the_write_never_is
 def test_ticos_write_to_one_instance_is_its_own_not_its_series(api, google):
     from types import SimpleNamespace
 
-    from backend import calendar_api
+    from backend.modules.channels.calendar import calendar_api
 
     google.put(ANA, "s1", recurrence=["RRULE:FREQ=WEEKLY"])
     tick(api)
@@ -404,7 +405,7 @@ def test_an_automation_hears_a_google_change_only_when_its_owner_reads_that_cale
             for aid in (mine["id"], theirs["id"])
         }
     assert runs == {mine["id"]: 1, theirs["id"]: 0}
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
 
     with api.app.state.store.transaction() as c:
         row = mailbox_access.ensure_mailbox(c, ANA)
@@ -418,7 +419,7 @@ def test_an_automation_hears_a_google_change_only_when_its_owner_reads_that_cale
 
 
 def test_tico_calendars_wake_the_same_automations_as_google_ones(api, google):
-    from backend import calendar_store
+    from backend.modules.channels.calendar import calendar_store
 
     trigger = {"type": "event", "name": "calendar.event.*"}
     aid = post(api, "automations", {"name": "Any", "owner": "person:ana", "trigger": trigger, "steps": [NOTE_STEP]})[

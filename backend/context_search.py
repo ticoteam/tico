@@ -10,7 +10,8 @@ from urllib.parse import quote
 
 from fastapi import Query, Request
 
-from . import documents, market, media, meetings, threads
+from . import documents, market, media, threads
+from .modules.channels.calls import meetings
 from .store import Problem
 from . import task_privacy as privacy
 from .api_contract import api_v2

@@ -7,7 +7,7 @@ import pytest
 
 from backend import gmail_live as G
 from backend import google_tokens, outbound_http
-from backend.mail import gmail_query
+from backend.modules.channels.mail.mail import gmail_query
 from backend.store import Problem
 from backend.tests.helpers.gmail_live import BOX, NEXT, gmail_http
 

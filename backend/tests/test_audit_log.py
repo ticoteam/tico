@@ -8,7 +8,8 @@ from urllib.parse import urlencode
 
 import pytest
 
-from backend import audit_log, mailbox_access, outside_intake
+from backend import audit_log, outside_intake
+from backend.modules.channels.mail import mailbox_access
 from backend.entities import store as entities
 from backend.tests.helpers.api import get, headers, post
 

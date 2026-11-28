@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from . import hubdb as _H
 from . import outbox as _O
 from .store import Problem
-from .slack_errors import RATE_LIMIT_DEFAULT, SlackError, SlackUnreachable
+from .modules.channels.slack.slack_errors import RATE_LIMIT_DEFAULT, SlackError, SlackUnreachable
 
 if TYPE_CHECKING:
     from .outbound_actions import AttemptResult, SafeRejection

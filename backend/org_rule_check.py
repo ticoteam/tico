@@ -79,7 +79,7 @@ from . import groups as G
 from . import team_rules
 from . import threads as T
 from .batch_work import isolated
-from .call_slots import NEUTRAL, Calls
+from .modules.channels.calls.call_slots import NEUTRAL, Calls
 from .store import H, Problem
 from . import sources as SRC
 from .entities import rules as DR
@@ -3124,7 +3124,7 @@ def supersede_mail(c, hold_id):
 @replayer("mail")
 def _replay_mail(c, bot, hold, replay, ingest, gate=None):
     """A held mail is never queued: Send anyway lets that exact mail pass its next check in the send queue
-    (backend/email_sending.py), once, and tells the bot to send it again."""
+    (backend/modules/channels/mail/email_sending.py), once, and tells the bot to send it again."""
     _tell_bot(
         c,
         hold["author"],
@@ -3411,7 +3411,7 @@ def install(app, store, auth, mutate):
     @app.post("/api/v2/bots/{bot}/mail-check")
     def mail_check(request: Request, bot: str, body: MailCheck):
         """The org rule check of one mail without sending it (a draft read before it goes): the same check the send
-        queue runs on every bot's email (backend/email_sending.py `rule_gate`). Only the bot itself asks, and Agent Ops
+        queue runs on every bot's email (backend/modules/channels/mail/email_sending.py `rule_gate`). Only the bot itself asks, and Agent Ops
         asks for a person it acts for, whose mail is checked as that person (`checked_as`). A person's own mail is not
         checked (`not_checked`); another bot's token is refused."""
         who = request.state.identity

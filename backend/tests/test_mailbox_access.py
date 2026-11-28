@@ -1,11 +1,11 @@
-"""Who may use which mailbox (backend/mailbox_access.py), the one check every mail call goes through.
+"""Who may use which mailbox (backend/modules/channels/mail/mailbox_access.py), the one check every mail call goes through.
 
 The fixture's team (backend/tests/helpers/api_app.py): ana is the owner, ben an admin, cara a member, all at acme.example.
 """
 
 import pytest
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers  # noqa: F401

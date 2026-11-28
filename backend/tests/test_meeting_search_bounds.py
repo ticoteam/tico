@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from backend import context_search, meetings
+from backend import context_search
+from backend.modules.channels.calls import meetings
 from backend.tests.helpers import meeting_search as fixture
 from backend.tests.helpers.api import headers, setup_attempt
 

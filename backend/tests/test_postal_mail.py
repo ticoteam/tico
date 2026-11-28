@@ -1,4 +1,4 @@
-"""Physical mail (backend/postal_mail.py) against a fake Tico HQ: `_mail` deliveries on the system relay are kept once,
+"""Physical mail (backend/modules/channels/mail/postal_mail.py) against a fake Tico HQ: `_mail` deliveries on the system relay are kept once,
 read, classified and routed by the table, legal mail reaches the owner's Needs you with its deadline, a check the
 provider flags or the reader sees is always the owner's, a letter (and its scan) shows only to who may read it, the
 email-in adapter turns an attachment into a letter, and a failure marks the letter failed and retries without a second
@@ -12,7 +12,7 @@ import pytest
 
 from backend import hubdb as H
 from backend import decide_groups as DG
-from backend import postal_mail as P
+from backend.modules.channels.mail import postal_mail as P
 from backend import sources as SRC
 from backend.tests.helpers.api import get, post, put  # noqa: F401
 from backend.tests.helpers.api import headers

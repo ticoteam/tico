@@ -1,7 +1,7 @@
 {
   "backend/inbound.py": {
-    "core-imports-app": 3,
-    "core-imports-module": 1,
+    "core-imports-app": 2,
+    "core-imports-module": 2,
     "no-install-closure": 1
   }
 }

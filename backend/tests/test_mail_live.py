@@ -5,7 +5,8 @@ import json
 import jwt
 import pytest
 
-from backend import google_connect, google_workspace, mailbox_access
+from backend import google_connect, google_workspace
+from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.api import get, headers, setup_attempt  # noqa: F401
 from backend.tests.helpers.assistant import assistant_turn

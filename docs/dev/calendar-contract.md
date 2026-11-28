@@ -73,7 +73,7 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
 
 ## Python modules (exact signatures; the routes track imports these)
 
-`backend/calendar_recur.py` (core): pure, no DB.
+`backend/modules/channels/calendar/calendar_recur.py` (core): pure, no DB.
 - `parse_repeat(text: str) -> str`: accepts an RRULE (with or without `RRULE:`) or words ("daily", "weekly",
   "weekly on mon,wed", "every 2 weeks on fri", "monthly on the 2nd tue", "monthly on day 15", "yearly"), optionally
   "until YYYY-MM-DD" / "for N times"; returns a normalized RRULE string. Anything outside the spec §7 rule 9 subset
@@ -83,7 +83,7 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
   applying exceptions (moved / cancelled by original start). Wall time + IANA zone; spring-forward gaps move forward
   by the gap, fall-back ambiguity takes the first (fold=0).
 
-`backend/calendar_store.py` (core): the Tico home. `c` is a sqlite connection (store.read/transaction).
+`backend/modules/channels/calendar/calendar_store.py` (core): the Tico home. `c` is a sqlite connection (store.read/transaction).
 - `calendar_for(c, owner_type, owner_id, *, create=True) -> dict | None` (lazily makes a teammate's Tico calendar;
   name = teammate name; time_zone from humans.time_zone or 'UTC').
 - `create_shared(c, name, actor, time_zone='UTC') -> dict`, `get(c, calendar_id) -> dict | None`,
@@ -104,9 +104,9 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
   ends_on, note, actor) -> dict`.
 - `purge_cancelled(c, now) -> int` (cancelled rows older than 90 days; called from the hourly Maintenance job).
 - Every write: `audit_log` row + `calendar_events.emit(c, actor, 'created|changed|cancelled', event_id, {...})`: the
-  `calendar.event.*` event row, heard by `event` automations (backend/calendar_events.py).
+  `calendar.event.*` event row, heard by `event` automations (backend/modules/channels/calendar/calendar_events.py).
 
-`backend/gcal_live.py` (google): the Google home, nothing stored but the token cache; modelled on gmail_live.py.
+`backend/modules/channels/calendar/gcal_live.py` (google): the Google home, nothing stored but the token cache; modelled on gmail_live.py.
 - `gcal_call(url, *, token, method='GET', data=None) -> (status, dict)`: tests replace this.
 - `events(c, as_mailbox, calendar_id, start_utc, end_utc, *, q=None, limit=250, calendar=None) -> list[dict]`
   occurrences (singleEvents=true, orderBy=startTime, timeMin/timeMax, q). `calendar` = the occurrence's `calendar`
@@ -127,14 +127,14 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
 - `changes_page(c, as_mailbox, calendar_id, sync_token, page_token=None) -> (items, next_page, next_sync)`: one
   page of the sync-token read the watcher uses (raises `SyncExpired` on 410, `PageExpired` for a refused page token).
 
-`backend/gcal_watch.py` (google): the watcher, a drain worker. Every ~90 s per calendar whose home is Google it asks
+`backend/modules/channels/calendar/gcal_watch.py` (google): the watcher, a drain worker. Every ~90 s per calendar whose home is Google it asks
 Google what changed (sync token) and emits `calendar.event.created|changed|cancelled` for changes made in Google
 itself, the same events and shape (`{calendar_id: 'google:<id>', home, occurrence_id}`, subject = the event or its
 series) Tico's own Google writes emit. Deduped on calendar, event (an instance by its own id) and sequence; a 410
 re-lists and diffs; Tico's own writes are recorded at the version Google gave them (`own_write`), so only another
 version is news. A listing saves its page each write and goes on from it in the next pass.
 
-`backend/calendar_derived.py` (derived): read-only, from existing tables.
+`backend/modules/channels/calendar/calendar_derived.py` (derived): read-only, from existing tables.
 - `runs(c, bot_ids, start_utc, end_utc, now) -> list[dict]`: one occurrence per `attempts` row overlapping the window
   (end = finished_at or settled_at, or now while running), `links.attempt`, `links.task`, `links.thread`,
   `links.automation` when the trigger names one.
@@ -156,7 +156,7 @@ version is news. A listing saves its page each write and goes on from it in the 
 same chain as `mode` (bot, its team, teams above, Everyone, default 'anyone'). 'nearby' = the same neighbors as the
 `nearby` reach mode. A person's own Assistant and people are never limited. The reason names the setting.
 
-## HTTP (track routes; `backend/calendar_api.py`, `install_calendar(app, store, mutate)` from app.py)
+## HTTP (track routes; `backend/modules/channels/calendar/calendar_api.py`, `install_calendar(app, store, mutate)` from app.py)
 
 All under `/api/v2/calendar`. Callers: people, owner, bots. Reads use `store.read()`; writes use `mutate`.
 

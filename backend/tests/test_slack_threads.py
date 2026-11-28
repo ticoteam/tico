@@ -1,4 +1,4 @@
-"""The Slack bridge for native threads (`backend/slack_threads.py`, `_threads-plan.md` §5 and §9).
+"""The Slack bridge for native threads (`backend/modules/channels/slack/slack_threads.py`, `_threads-plan.md` §5 and §9).
 
 Only Slack is faked (FakeSlack), and the screening door. Core is the real `backend/threads.py`, and the org rule check
 is the real one with the test judge from test_org_rule_check.
@@ -15,9 +15,9 @@ import pytest
 from backend import hubdb as H
 from backend import task_engine as E
 from backend import screening
-from backend import slack_channels as SC
-from backend import slack_gateway as G
-from backend import slack_threads as ST
+from backend.modules.channels.slack import slack_channels as SC
+from backend.modules.channels.slack import slack_gateway as G
+from backend.modules.channels.slack import slack_threads as ST
 from backend import threads as TH
 from backend.auth import Auth, Identity
 from backend.config import Settings

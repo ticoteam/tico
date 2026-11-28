@@ -61,7 +61,7 @@ it reads a key, deleting that key or its tool (or the vault's credential) is a 4
 is fine.
 
 tool-index rows other than API tools come from backend/connections.py's gatherers with their visibility already
-applied (mailboxes from backend/mailboxes.py, whose rows say who may use each): Tico addresses and numbers, mailing
+applied (mailboxes from backend/modules/channels/mail/mailboxes.py, whose rows say who may use each): Tico addresses and numbers, mailing
 mail, Slack, GitHub, meeting importers, Listening and outgoing webhooks. Incoming webhooks and triggers are not tools:
 they live in Automations. A tool a bot's bot.yaml declares with no tools row of its own is a `declared` row. tool_calls
 and tool_checks older than RETENTION_DAYS go with the storage trim (`sweep`).
@@ -2170,10 +2170,10 @@ MAILBOX_STATE = {
 
 
 def _mailbox_rows(c, who, view):
-    """Google mailboxes (backend/mailboxes.py) the reader may use or manage, then the mail bots' mailboxes not among
+    """Google mailboxes (backend/modules/channels/mail/mailboxes.py) the reader may use or manage, then the mail bots' mailboxes not among
     them (connections.py)."""
     from . import connections as CN
-    from . import mailboxes as MB
+    from .modules.channels.mail import mailboxes as MB
 
     out, seen = [], set()
     if CN.table(c, "mailboxes") and who.role in ("owner", "human"):

@@ -45,7 +45,7 @@ from . import task_calls as task_calls_
 from . import task_requirements as R_
 from . import updates as updates_
 from . import views as views_
-from .call_slots import NEUTRAL, Calls
+from .modules.channels.calls.call_slots import NEUTRAL, Calls
 from .store import H as H_
 from .api_contract import api_v2
 

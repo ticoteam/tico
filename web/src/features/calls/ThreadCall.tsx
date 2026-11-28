@@ -17,7 +17,7 @@ import { PickRow } from './PeoplePick';
 import { callQuery, threadCallsQuery, threadLiveQuery } from './queries';
 import './calls.css';
 
-/** A thread with more people than this rings nobody (backend/call_ring.py RING_MAX). */
+/** A thread with more people than this rings nobody (backend/modules/channels/calls/call_ring.py RING_MAX). */
 const RING_MAX = 8;
 
 export interface ThreadCallHeadProps {

@@ -708,7 +708,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         if timers:
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
             workers.task("hook_relay", app.state.hook_relay.loop(stop))
-            # Physical mail (backend/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
+            # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
             workers.task("postal_mail", app.state.postal_mail.loop(stop))
             workers.task("letters", app.state.letters.loop(stop))
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
@@ -2311,7 +2311,7 @@ def _install_features(
     from .team_icon import install_team_icon
 
     install_team_icon(app, store)
-    from .meeting_items import install_meeting_items
+    from .modules.channels.calls.meeting_items import install_meeting_items
 
     install_meeting_items(app, store, mutate, task_create, auth)
     pipeline_judges.install(app, store, mutate, auth)
@@ -2324,23 +2324,23 @@ def _install_features(
     from . import screen_actions
 
     screen_actions.install(app, store)
-    from .meeting_task_links import install as install_meeting_task_links
+    from .modules.channels.calls.meeting_task_links import install as install_meeting_task_links
 
     install_meeting_task_links(app, store, auth, mutate)
     from . import connectors, google_connect
 
     google_connect.install(app, store, mutate)
     connectors.install(app, store, execution, mutate)
-    from .calendar_api import install_calendar
+    from .modules.channels.calendar.calendar_api import install_calendar
 
     install_calendar(app, store, mutate)
     from .imports import install_imports
 
     install_imports(app, store, auth, execution, mutate)
-    from .granola_mcp import install_granola
+    from .modules.channels.calls.granola_mcp import install_granola
 
     install_granola(app)
-    from .meeting_review import install_meeting_review
+    from .modules.channels.calls.meeting_review import install_meeting_review
 
     install_meeting_review(app, store, auth, mutate)
     from .credentials import install_credentials
@@ -2380,7 +2380,7 @@ def _install_features(
     from . import web_push
 
     web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
-    from .mailboxes import install as install_mailboxes
+    from .modules.channels.mail.mailboxes import install as install_mailboxes
 
     install_mailboxes(app, store)
     install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
@@ -2491,16 +2491,18 @@ def _install_features(
 
     bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
     outcome_stats.install(app, store, auth)
-    from .live_meetings import install_live_meetings
+    from .modules.channels.calls.live_meetings import install_live_meetings
 
     install_live_meetings(app, store, auth, mutate)
-    from .calls import install_calls
+    from .modules.channels.calls.calls import install_calls
 
-    install_calls(app, store, auth, mutate)  # Tico Meet calls in threads (backend/calls.py)
-    from .call_notes import install_call_notes
+    install_calls(app, store, auth, mutate)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
+    from .modules.channels.calls.call_notes import install_call_notes
 
-    install_call_notes(app, store, auth, mutate)  # the meeting window's notes and ringing (backend/call_notes.py)
-    from .mail import install_mail
+    install_call_notes(
+        app, store, auth, mutate
+    )  # the meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py)
+    from .modules.channels.mail.mail import install_mail
 
     install_mail(app, store, auth)
     from .messaging import install_messaging
@@ -2555,17 +2557,17 @@ def _install_features(
 
     worktrees.install(app, store, auth, mutate)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
-    from .slack_app import install_slack_app
+    from .modules.channels.slack.slack_app import install_slack_app
 
     install_slack_app(app, settings, store)
-    from .slack_channels import install as install_slack_channels
+    from .modules.channels.slack.slack_channels import install as install_slack_channels
 
     install_slack_channels(app, settings, store, auth)
     # Bots read and post in Slack through the gateway, never with a token of their own (connectors/slack.py).
-    from .slack_bots import install as install_slack_bots
+    from .modules.channels.slack.slack_bots import install as install_slack_bots
 
     install_slack_bots(app, settings, store, auth, checked_write, say)
-    from .slack_threads import install as install_slack_threads
+    from .modules.channels.slack.slack_threads import install as install_slack_threads
 
     install_slack_threads(app, settings, store, auth)
     from .directory import install_directory
@@ -2621,10 +2623,10 @@ def _install_features(
     from . import tool_guides
 
     tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
-    from .mail_settings import install as install_mail_settings
+    from .modules.channels.mail.mail_settings import install as install_mail_settings
 
     install_mail_settings(app, store, auth, mutate)
-    from .email_sending import install as install_email_sending
+    from .modules.channels.mail.email_sending import install as install_email_sending
 
     install_email_sending(app, store, auth, mutate)
     from . import personal_alerts
@@ -2677,10 +2679,10 @@ def _install_features(
     from .hook_relay import install as install_hook_relay
 
     install_hook_relay(app, settings, store, auth)
-    from .postal_mail import install as install_postal_mail
+    from .modules.channels.mail.postal_mail import install as install_postal_mail
 
     install_postal_mail(app, settings, store, auth)
-    from .letters import install as install_letters
+    from .modules.channels.mail.letters import install as install_letters
 
     install_letters(app, settings, store, auth, mutate)
     from .sleep_idle import install as install_sleep_idle

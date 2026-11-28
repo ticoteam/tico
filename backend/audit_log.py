@@ -57,7 +57,8 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
             sql += f" AND {column}=?"
             args.append(value)
     if who is not None:
-        from . import mailbox_access, threads
+        from . import threads
+        from .modules.channels.mail import mailbox_access
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
         inboxes = mailbox_access.readable_intake_inboxes(c, who)

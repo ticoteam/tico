@@ -1,4 +1,4 @@
-"""Google Meet calls in threads (backend/calls.py, backend/google_meet.py, docs/meet.md): the provider a start picks,
+"""Google Meet calls in threads (backend/modules/channels/calls/calls.py, backend/google_meet.py, docs/meet.md): the provider a start picks,
 the space it makes once, who it rings, the call view each viewer gets, the status Google's polls give, and the
 privacy of all of it. Google is never asked: `google_meet.meet_call` and the
 Workspace token mint are replaced. Every name is synthetic (Acme, acme.example)."""
@@ -11,8 +11,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import call_items, call_ring, google_meet, threads
-from backend import calls as calls_module
+from backend import google_meet, threads
+from backend.modules.channels.calls import call_items, call_ring
+from backend.modules.channels.calls import calls as calls_module
 from backend import google_workspace as W
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post
@@ -555,7 +556,7 @@ def test_a_call_nobody_was_seen_in_has_no_duration_and_says_whether_google_watch
     assert view["state"] == "ended" and view["duration_s"] is None and view["status_source"] is None
 
 
-# ----------------------------------------------------------------------------- the meeting window (backend/call_notes.py)
+# ----------------------------------------------------------------------------- the meeting window (backend/modules/channels/calls/call_notes.py)
 
 
 def test_the_notes_are_this_call_s_own_summary_and_items_with_who_took_each_on(meet, monkeypatch):
