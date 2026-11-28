@@ -281,12 +281,15 @@ def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_
     with store.transaction() as c:
         stored = CredentialCipher("test-key", kms).seal(c, "growth_sources:src1", "kept-before")
         c.execute("INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES ('src1', ?)", (stored,))
+        # Kept before sealing: it reads without the vault, but keeping it in the vault needs the key.
+        c.execute("INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES ('src2', 'plain-before')")
         c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
     reach["kms"] = Down()
     caplog.set_level("INFO")
     with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
         migrations.apply(conn)  # the start does not fail
     assert "category=vault_unavailable id=growth_source_secrets:src1" in caplog.text
+    assert "category=vault_unavailable id=growth_source_secrets:src2" in caplog.text
     move = importlib.import_module("backend.migrations." + MOVE)
     with store.read() as c:
         assert move.left(c)
@@ -296,4 +299,5 @@ def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_
     with store.read() as c:
         assert not move.left(c)
         assert GS.open_secret(c, CredentialCipher("test-key", kms), "src1") == "kept-before"
-    assert "kept-before" not in caplog.text
+        assert GS.open_secret(c, CredentialCipher("test-key", kms), "src2") == "plain-before"
+    assert "kept-before" not in caplog.text and "plain-before" not in caplog.text

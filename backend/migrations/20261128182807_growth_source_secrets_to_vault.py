@@ -44,7 +44,9 @@ def move(conn, cipher):
     moved = 0
     for sid, stored in conn.execute(LEFT).fetchall():
         try:
+            # A plaintext row opens without the vault's key, but keeping it needs the key: both stay in the try.
             value = cipher.unseal(conn, CONTEXT + sid, stored)
+            keep_service(conn, cipher, ROW + sid, NAME, value, "tico", "growth", reference=False)
         except Problem as exc:
             log.warning(
                 "secret not moved into the vault: category=%s id=growth_source_secrets:%s detail=%s",
@@ -53,7 +55,6 @@ def move(conn, cipher):
                 exc.detail,
             )
             continue
-        keep_service(conn, cipher, ROW + sid, NAME, value, "tico", "growth", reference=False)
         conn.execute("DELETE FROM growth_source_secrets WHERE source_id=?", (sid,))
         moved += 1
     return moved
