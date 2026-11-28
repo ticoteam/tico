@@ -1375,16 +1375,7 @@ impl Harnesses {
         if let Some(v) = self.versions.get(&key) {
             return v.clone();
         }
-        let version = run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
-            .ok()
-            .filter(|(code, _)| *code == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let version = version_of(m, path, timeout_s);
         if !version.is_empty() {
             self.versions.insert(key, version.clone());
         }
@@ -2157,7 +2148,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         if !path.exists() {
             return Err(format!("the install did not produce {}", m.bin_relative()));
         }
-        let found = answered_version(m, &path);
+        let found = version_of(m, &path, VERSION_TIMEOUT_S);
         if found.is_empty() {
             return Err(format!(
                 "{} does not answer {}",
@@ -2174,8 +2165,9 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
 }
 
 /// The version the copy at `path` answers, asked with the harness's own `[env]` (agy's no-self-update setting among
-/// them): its first start comes before it is made read-only, and must not update it. Empty when it does not answer.
-fn answered_version(m: &Manifest, path: &Path) -> String {
+/// them): a new copy's first start comes before it is made read-only, and must not update it. Every check of an
+/// installed copy asks the same way. Empty when it does not answer.
+fn version_of(m: &Manifest, path: &Path, timeout_s: u64) -> String {
     let mut env = m.env.clone();
     // agy unpacks its runtime on this start too: in a scratch folder of the runner's own, which goes when the check
     // ends, however it ends, or at the next runner start.
@@ -2196,7 +2188,7 @@ fn answered_version(m: &Manifest, path: &Path) -> String {
     } else {
         None
     };
-    run(path.as_os_str(), &m.version_args, &env, VERSION_TIMEOUT_S)
+    run(path.as_os_str(), &m.version_args, &env, timeout_s)
         .ok()
         .filter(|(c, _)| *c == 0)
         .and_then(|(_, out)| {
@@ -3203,13 +3195,21 @@ default_model = "acme-1"
         );
         place_download(&exe, script.as_bytes()).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(answered_version(&built_in()["antigravity"], &exe), "1.5.16");
-        let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
-        assert_eq!(
-            tmp.parent(),
-            Some(crate::hosts::antigravity::scratch_root().as_path())
-        );
-        assert!(!tmp.exists(), "{tmp:?} stayed");
+        let agy = built_in()["antigravity"].clone();
+        let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
+        // A new copy's check before it is sealed, and the check of the installed copy the report and updates make.
+        for found in [
+            version_of(&agy, &exe, VERSION_TIMEOUT_S),
+            h.detect(&agy, &exe, VERSION_TIMEOUT_S),
+        ] {
+            assert_eq!(found, "1.5.16");
+            let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+            assert_eq!(
+                tmp.parent(),
+                Some(crate::hosts::antigravity::scratch_root().as_path())
+            );
+            assert!(!tmp.exists(), "{tmp:?} stayed");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
