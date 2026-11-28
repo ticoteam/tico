@@ -829,6 +829,26 @@ def test_a_dotted_name_in_typescript_is_a_variable_not_a_bare_python_module(tmp_
     assert "e2e/website-tools/run.py" in graph.runs["scripts/go.sh"]
 
 
+def test_python_m_on_a_package_without_an_init_runs_its_main(tmp_path):
+    # `python -m backend.demo` runs backend/demo/__main__.py (a folder with no __init__.py), which runs the demo moved
+    # to backend/modules/demo/demo.py: the Docker entrypoint and a test that start the demo select the demo's tests.
+    source(tmp_path, "backend/__init__.py", "")
+    source(tmp_path, "backend/modules/__init__.py", "")
+    source(tmp_path, "backend/modules/demo/__init__.py", "")
+    source(tmp_path, "backend/modules/demo/demo.py", "def main(): pass\n")
+    source(tmp_path, "backend/demo/__main__.py", "from backend.modules.demo import demo\ndemo.main()\n")
+    source(tmp_path, "docker/entrypoint.sh", "#!/bin/sh\nexec python -m backend.demo --in-container\n")
+    source(
+        tmp_path,
+        "backend/tests/test_start.py",
+        "import subprocess, sys\ndef test_x():\n    subprocess.run([sys.executable, '-m', 'backend.demo', '--help'])\n",
+    )
+    graph = checks.DependencyMap(tmp_path)
+    for path in ("docker/entrypoint.sh", "backend/tests/test_start.py"):
+        assert "backend/demo/__main__.py" in graph.runs[path], path
+    assert "backend/modules/demo/demo.py" in graph.runs["backend/demo/__main__.py"]
+
+
 def test_docs_and_workflow_edits_run_the_tests_that_read_them_not_the_suite(tmp_path, mapped):
     # The manual reads docs/ and the app imports the manual: a page edit runs the tests that read docs/ and the tests of
     # the manual itself, not every test that imports the app. A deleted page still runs everything.
