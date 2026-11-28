@@ -7795,7 +7795,8 @@ class Execution:
         job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
         origin = H.message(c, job["message_id"]) if job else None
         task = H.task(c, work_task_id(origin) or "") if origin else None
-        woke = bool(origin) and (task is None or live(task))
+        # As the claim decides (obsolete_notices_sql): a Tico notice on a finished task is cancelled, so no turn comes.
+        woke = bool(origin) and (task is None or (live(task) and task["status"] != "done"))
         if woke:
             refs = {"task": task["id"]} if task else {}
             with H.session_of("bot:" + row["bot_id"], H.TICO_ACTOR):  # its session's run notice on a task's thread

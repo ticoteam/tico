@@ -753,3 +753,22 @@ def test_a_late_reply_needs_its_text_or_what_it_asks(api):
     r, _, a = setup_attempt(api)
     post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
     post(api, f"attempts/{a['id']}/late-reply", {"text": " ", "asked": []}, r["token"], expected=422)
+
+
+def test_a_late_reply_on_a_task_already_done_wakes_no_one_so_the_runner_refuses_what_it_held(api):
+    # The claim cancels a Tico notice on a finished task (obsolete_notices_sql): saying the bot woke would leave the
+    # runner holding agy's permission for a turn that never comes.
+    from backend import hubdb as H
+
+    r, t, a = setup_attempt(api, bot="assistant")
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "completed", "text": "Pushing.", "last_seq": 0}, r["token"])
+    with api.app.state.store.transaction() as c:
+        H.task_done(c, "human:ana", t["id"], "Done.")
+        assert H.task(c, t["id"])["status"] == "done"
+    late = {"text": "", "asked": ["Push the branch"]}
+    assert post(api, f"attempts/{a['id']}/late-reply", late, r["token"]) == {"woke": False}
+    with api.app.state.store.read() as c:
+        assert not c.execute(
+            "SELECT 1 FROM messages WHERE recipient_id='bot:assistant' AND kind='notice' AND body LIKE '%Push the branch%'"
+        ).fetchone()
