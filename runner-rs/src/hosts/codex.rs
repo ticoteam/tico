@@ -311,6 +311,8 @@ struct Shared {
     /// The keeper holds the process between turns (`Kept::park`) until a turn takes it (`take_kept`): a turn that
     /// starts meanwhile has no run to receive it.
     parked: AtomicBool,
+    /// Goal pauses `stop_unrun_goal_turn` has sent and not yet seen end, which a takeover waits for (`take_kept`).
+    pausing: Arc<tokio::sync::watch::Sender<usize>>,
     /// The last `turn/interrupt` was answered, so the turn it stopped is ending in the app server.
     interrupted: AtomicBool,
     /// True once the process has exited (and been waited for).
@@ -389,6 +391,7 @@ impl CodexHost {
             commands: Mutex::new(HashMap::new()),
             goals: Mutex::new(HashMap::new()),
             parked: AtomicBool::new(false),
+            pausing: Arc::new(tokio::sync::watch::channel(0).0),
             interrupted: AtomicBool::new(false),
             ended: tokio::sync::watch::channel(false).0,
             home: Mutex::new(None),
@@ -598,6 +601,11 @@ impl CodexHost {
         self.0.holds_token.store(holds_token, Ordering::SeqCst);
         let mut kept = keeper.take::<Kept>(previous?, &key, "").await?;
         let host = kept.0.take()?;
+        // A goal pause an unattended turn set off ends first: landing after this attempt sets its goal active, it would
+        // pause it. Bounded by the pause's own deadline; the interrupt that follows is not waited for.
+        let mut pausing = host.0.pausing.subscribe();
+        let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
+        let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
         // What it says from now on goes to this attempt. Its stderr is the process's, not a turn's: scrubbed of every
         // attempt's secrets it was lent (run_diagnostics::Stderr::lend), so an earlier turn's line in this one's is
         // still clean, and of this thread and bot.
@@ -1741,9 +1749,12 @@ impl CodexHost {
             "codex: goal turn {turn} started on thread {thread} while its app-server is kept: pausing the goal and interrupting it"
         ));
         let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
+        self.0.pausing.send_modify(|n| *n += 1);
         tokio::spawn(async move {
             let pause = json!({"threadId": thread, "status": "paused"});
-            if let Err(e) = host.set_goal(pause, GOAL_PAUSE_TIMEOUT).await {
+            let paused = host.set_goal(pause, GOAL_PAUSE_TIMEOUT).await;
+            host.0.pausing.send_modify(|n| *n -= 1);
+            if let Err(e) = paused {
                 log(&format!(
                     "codex: could not pause thread {thread}'s goal: {e}"
                 ));
@@ -3148,8 +3159,9 @@ for line in sys.stdin:
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
     /// `FAKE_CALLS`.
     const FAKE_KEPT: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
+def applied(p): open(os.environ["FAKE_CALLS"] + ".goals", "a").write(p["status"] + "\n")
 n = busy = 0
 live = set()
 for line in sys.stdin:
@@ -3198,7 +3210,12 @@ for line in sys.stdin:
     elif method == "thread/goal/set":
         if p.get("status") == "paused" and os.environ.get("FAKE_PAUSE_HANGS"):
             continue
-        say({"id": i, "result": {"goal": {"threadId": p["threadId"], "objective": p.get("objective", ""), "status": p["status"]}}})
+        answer = {"id": i, "result": {"goal": {"threadId": p["threadId"], "objective": p.get("objective", ""), "status": p["status"]}}}
+        if p.get("status") == "paused" and os.environ.get("FAKE_PAUSE_LATE"):  # applied and answered 0.5 s later
+            threading.Timer(0.5, lambda p=p, a=answer: (applied(p), say(a))).start()
+            continue
+        applied(p)
+        say(answer)
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
         say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}})
@@ -3460,6 +3477,61 @@ for line in sys.stdin:
         );
         drop(parked);
         host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A goal pause an unattended turn set off has ended before the next attempt takes the process: landing after
+    /// that attempt set its goal active, it would pause the goal that attempt runs.
+    #[tokio::test]
+    async fn the_next_attempt_takes_a_kept_app_server_only_after_its_goal_pause_has_landed() {
+        let (dir, mut env) = kept_rig("codex-kept-pause-late");
+        env.insert("FAKE_PAUSE_LATE".into(), "1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let first = CodexHost::on_home(env.clone(), events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let one = turn_settings("turn-1", "gpt-5.5");
+        assert!(first.take_kept(None, &one, None).await.is_none());
+        first.start().await.unwrap();
+        let th = first.start_thread("ops", &one).await.unwrap();
+        let turn = first
+            .start_goal_turn(&th, "Ship it", "Go", None)
+            .await
+            .unwrap();
+        ended(&first, &turn).await;
+        assert!(
+            first
+                .release(Some(&th), None, &AtomicBool::new(false))
+                .await
+        );
+        first
+            .on_message(json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": "turn-goal"}}}))
+            .await;
+        let next = CodexHost::on_home(env, events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let two = turn_settings("turn-2", "gpt-5.5");
+        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+        kept.start_goal_turn(&th, "Ship it", "Go on", None)
+            .await
+            .unwrap();
+        let goals = dir.join("calls.jsonl.goals");
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        let applied = loop {
+            let applied = std::fs::read_to_string(&goals).unwrap_or_default();
+            if applied.lines().count() >= 3 {
+                break applied;
+            }
+            assert!(tokio::time::Instant::now() < by, "{applied:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(
+            applied.lines().collect::<Vec<_>>(),
+            ["active", "paused", "active"]
+        );
+        kept.finish_turn().await;
+        drop((first, next, kept));
         std::fs::remove_dir_all(dir).ok();
     }
 
