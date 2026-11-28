@@ -1908,7 +1908,14 @@ impl ClaudeHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(&t.settings.cwd);
-        command.env_clear().envs(turn_env(&t.settings));
+        let mut env = turn_env(&t.settings);
+        // A resumed session's first request otherwise goes out before its MCP servers (the tico tools among them)
+        // connect, and Claude tells the turn they disconnected; T3 Code waits for them on every resume (a fork reads
+        // a session too). A value the turn sets still wins.
+        if (t.started || t.fork_from.is_some()) && !env.contains_key("MCP_CONNECTION_NONBLOCKING") {
+            env.insert("MCP_CONNECTION_NONBLOCKING".into(), "0".into());
+        }
+        command.env_clear().envs(env);
         // Inherited by all the turn starts, a job that leaves its session too: what is left when it ends is stopped.
         command.env(crate::turn_sweep::MARK_ENV, mark);
         #[cfg(test)]
@@ -6077,7 +6084,7 @@ def result(text, cost=None):
     if cost is not None:
         r["total_cost_usd"] = cost
     send(r)
-note("starts", {"pid": os.getpid(), "hub": hub, "args": args})
+note("starts", {"pid": os.getpid(), "hub": hub, "args": args, "mcp_nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING")})
 note("events", ["start", os.getpid()])
 sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
 helper = None
@@ -6409,6 +6416,38 @@ note("events", ["exit", os.getpid(), token()])
             ["--resume".to_string(), one.thread.clone()]
         );
         assert_eq!(rig.read_by(&starts[1]["pid"]), ["second"]);
+        rig.done().await;
+    }
+
+    #[tokio::test]
+    async fn a_cold_resume_waits_for_its_mcp_servers_unless_the_turn_says_otherwise() {
+        let rig = Rig::new();
+        let one = rig
+            .attempt_with(None, &rig.settings("opus"), "first", false, false)
+            .await;
+        let two = rig
+            .attempt_with(
+                Some(&one.thread),
+                &rig.settings("opus"),
+                "second",
+                false,
+                false,
+            )
+            .await;
+        assert_eq!(two.status(), "completed", "{:?}", two.events);
+        let mut given = rig.settings("opus");
+        given
+            .env
+            .insert("MCP_CONNECTION_NONBLOCKING".into(), "1".into());
+        rig.attempt_with(Some(&one.thread), &given, "third", false, false)
+            .await;
+        let starts = rig.starts();
+        assert_eq!(starts.len(), 3);
+        // A new session is left as Claude starts it; a resumed one's first request waits for its MCP servers (the
+        // tico tools among them), as T3 Code runs it; a value the turn sets still wins.
+        assert_eq!(starts[0]["mcp_nonblocking"], Value::Null);
+        assert_eq!(starts[1]["mcp_nonblocking"], "0");
+        assert_eq!(starts[2]["mcp_nonblocking"], "1");
         rig.done().await;
     }
 
