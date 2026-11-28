@@ -39,6 +39,9 @@ SETTING = "plan_exit_routing"
 MODEL_CAPABILITY = "model_exit_v1"
 CLAUDE_CAPABILITY = "model_exit_claude_v1"
 CODEX_CAPABILITY = "model_exit_codex_v1"
+# A runner that answers Codex's token refresh from the plan poll (runner-rs codex_plans.rs) and refreshes a ChatGPT
+# plan it is leased: its Codex turns get the access token alone on any computer (model_subscriptions._lease_value).
+CODEX_TOKENS_CAPABILITY = "codex_plan_tokens_v1"
 CODEX_KIND = "codex_login"
 PLAN_KINDS = ("claude_token", "claude_login", CODEX_KIND)
 _SELECTIONS = (
@@ -66,6 +69,11 @@ def carries(runner: Any, sub: Any) -> bool:
             and tuple(int(p) for p in parts) >= (0, 170, 0)
         )
     return CLAUDE_CAPABILITY in caps
+
+
+def takes_codex_tokens(runner: Any) -> bool:
+    """A runner whose Codex turns run on a ChatGPT plan's access token alone, wherever the plan's exit is."""
+    return CODEX_TOKENS_CAPABILITY in (H._json(runner["capabilities"], []) or [])
 
 
 class Route(NamedTuple):

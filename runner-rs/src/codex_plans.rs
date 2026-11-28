@@ -1,6 +1,7 @@
-//! ChatGPT plans a Codex app-server here runs on with the plan's access token alone (a turn on the plan's exit,
-//! backend/model_subscriptions.py `_lease_value`): the one computer that refreshes the plan is the exit (a lease,
-//! claude_login.rs), so the app-server never holds the refresh token and never refreshes it itself.
+//! ChatGPT plans a Codex app-server here runs on with the plan's access token alone (every direct Codex turn on a
+//! runner that sends `TOKENS_CAPABILITY`, backend/model_subscriptions.py `_lease_value`): one computer refreshes the
+//! plan, its exit or the one the server leases it to (claude_login.rs), so the app-server never holds the refresh
+//! token and never refreshes it itself.
 //!
 //! When a turn or a kept process outlives that access token, Codex gets a 401 and asks the runner for a new one
 //! (`account/chatgptAuthTokens/refresh`, answered within ten seconds or the turn fails). The answer is the newest
@@ -17,6 +18,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::Notify;
+
+/// Sent in the heartbeat: this runner answers Codex's token refresh from the plan poll, so the server hands its Codex
+/// turns a ChatGPT plan's access token alone wherever the plan's exit is, and may lease it the plan's refresh.
+pub const TOKENS_CAPABILITY: &str = "codex_plan_tokens_v1";
 
 #[derive(Default)]
 struct Plan {

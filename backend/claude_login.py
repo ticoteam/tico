@@ -231,6 +231,12 @@ def can_sign_in(runner: Any) -> bool:
     return can_refresh(runner) and _online(runner)
 
 
+def can_refresh_codex(runner: Any) -> bool:
+    """A computer that can refresh a ChatGPT plan that has no exit now: its Codex turns run on the access token alone and
+    take the new one from the plan poll (plan_exits.takes_codex_tokens)."""
+    return plan_exits.takes_codex_tokens(runner) and _online(runner)
+
+
 def _computers(c: Any, sub: Any, route: plan_exits.Route | None) -> list[tuple[Any, bool]]:
     """The computers of a plan, each `(runner row, live)`: those with a turn on it now first, then those given it (on
     its own or in its owner's plans), each by id. A computer using the plan through an exit cannot receive its login
@@ -448,7 +454,7 @@ def _refreshes(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kind
     ):
         route = plan_exits.routed(c, sub, exits)
         codex = sub["kind"] == plan_exits.CODEX_KIND
-        if (codex and not route) or (route and route.runner_id != runner_id):
+        if route and route.runner_id != runner_id:
             continue
         lease: Row = _lease(c, sub["id"])
         if codex and not sub["access_expires_at"]:
@@ -495,18 +501,21 @@ def _refreshes(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kind
                 codex
                 and c.execute(
                     "SELECT 1 FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
+                    "LEFT JOIN runner_states r ON r.runner_id=a.runner_id "
                     "WHERE s.subscription_id=? AND s.delivery<>'model_exit' AND a.state IN ('leased','running') "
                     "AND NOT EXISTS (SELECT 1 FROM plan_exit_bindings b WHERE b.kind='attempt' AND b.ref_id=a.id "
-                    "AND s.delivery<>'shell') LIMIT 1",
-                    (sub["id"],),
+                    "AND s.delivery<>'shell') AND (s.delivery='shell' OR NOT EXISTS "
+                    "(SELECT 1 FROM json_each(coalesce(r.capabilities,'[]')) WHERE value=?)) LIMIT 1",
+                    (sub["id"], plan_exits.CODEX_TOKENS_CAPABILITY),
                 ).fetchone()
             ):
-                continue  # a direct hosted turn may still rotate the login it was handed
+                continue  # a direct hosted turn handed the whole login may still rotate it
             if (lease.get("retry_at") or "") > now:
                 continue
-            if not codex:
-                others = [x for x in computers if x[0]["id"] != quiet and can_sign_in(x[0])]
-                if _chosen(others or computers, can_sign_in, lease.get("failures") or 0) != runner_id:
+            if not (codex and route):
+                ok = can_refresh_codex if codex else can_sign_in
+                others = [x for x in computers if x[0]["id"] != quiet and ok(x[0])]
+                if _chosen(others or computers, ok, lease.get("failures") or 0) != runner_id:
                     continue
             if not write:
                 raise _Write
@@ -661,11 +670,7 @@ def gap(c: Any, attempt_id: str, runtime: str) -> bool:
 
     handed = MS.handed(c, attempt_id, runtime)
     sub = MS.row(c, handed["subscription_id"]) if handed else None
-    if (
-        not handed
-        or not sub
-        or (sub["kind"] != KIND and (sub["kind"] != plan_exits.CODEX_KIND or not plan_exits.enabled(c)))
-    ):
+    if not handed or not sub or sub["kind"] not in (KIND, plan_exits.CODEX_KIND):
         return False
     attempt: Row = H._one(c, "SELECT job_id FROM attempts WHERE id=?", (attempt_id,)) or {}
     job: str = attempt.get("job_id") or ""
@@ -725,18 +730,18 @@ def paid_parks(c: Any, bots: list[str], job: str | None = None) -> set[tuple[str
 
 # ------------------------------------------------------------------------------------------------ tokens
 def _live_plans(
-    c: Any, runner_id: str, live: list["LiveToken"], exits: Row, codex: bool = False
+    c: Any, runner_id: str, live: list["LiveToken"], exits: Row, codex: bool = False, tokens: bool = False
 ) -> list[tuple["LiveToken", Row, int | None]]:
     """Resolve the poll's reported plans once, for both revision acknowledgments and token delivery. A ChatGPT plan
-    counts only on its exit (`codex`): only a turn there holds its access token alone (model_subscriptions._lease_value),
-    while a turn elsewhere holds the whole login and sends a refresh back itself."""
+    counts on its exit, and with no exit on a computer whose turns hold its access token alone (`codex`,
+    model_subscriptions._lease_value); a turn on an older computer holds the whole login and sends a refresh back."""
     plans: list[tuple[LiveToken, Row, int | None]] = []
     for item in live[:MAX_LIVE]:
         sub = H._one(c, "SELECT * FROM model_subscriptions WHERE id=?", (item.subscription,))
         if not sub or sub["kind"] not in ((KIND, plan_exits.CODEX_KIND) if codex else (KIND,)):
             continue
         route = plan_exits.for_turn(c, sub, runner_id, exits)
-        if sub["kind"] == plan_exits.CODEX_KIND and (route is None or route.runner_id != runner_id):
+        if sub["kind"] == plan_exits.CODEX_KIND and route is None and not tokens:
             continue
         if route is None or route.runner_id == runner_id:
             plans.append((item, sub, route.generation if route else None))
@@ -1130,13 +1135,15 @@ def poll(c: Any, vault: Any, runner_id: str, body: "Poll", write: bool = True) -
     `write` False, on a read snapshot: the same answer when it writes nothing, else `_Write` before any change."""
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)).fetchone()
     claude = takes_turns(runner)
-    codex = bool(runner and plan_exits.CODEX_CAPABILITY in _caps(runner) and plan_exits.enabled(c))
+    codex_exit = bool(runner and plan_exits.CODEX_CAPABILITY in _caps(runner) and plan_exits.enabled(c))
+    codex_tokens = bool(runner and plan_exits.takes_codex_tokens(runner))
+    codex = codex_exit or codex_tokens
     if not (claude or codex):
         return {"tokens": [], "refreshes": [], "usage": []}
     # What the computer's turns hold now: their record moves with it, so a later refusal is judged against the token
     # they really had (`gap`).
     exits = plan_exits.selections(c)
-    live = _live_plans(c, runner_id, body.live, exits, codex)
+    live = _live_plans(c, runner_id, body.live, exits, codex, codex_tokens)
     for item, sub, generation in live:
         args = (sub["id"], generation, item.revision, sub["id"], runner_id)
         if not write:
@@ -1161,7 +1168,7 @@ def poll(c: Any, vault: Any, runner_id: str, body: "Poll", write: bool = True) -
         "refreshes": _refreshes(c, vault, runner_id, write, exits, _upkeep_kinds(can_sign_in(runner), codex))
         if can_sign_in(runner) or codex
         else [],
-        "usage": _usage_jobs(c, vault, runner_id, write, exits, _upkeep_kinds(claude, codex)),
+        "usage": _usage_jobs(c, vault, runner_id, write, exits, _upkeep_kinds(claude, codex_exit)),
     }
 
 

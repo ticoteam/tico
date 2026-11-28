@@ -2989,14 +2989,19 @@ def _direct_payer(c, runner_id, given, sub):
     return plan_exits.matches(plan_exits.for_turn(c, sub, runner_id), runner_id, given["exit_generation"])
 
 
-def _lease_value(c, vault, given, sub):
+def _lease_value(c, vault, given, sub, shell=False):
     if not (value := open_payer(c, vault.cipher, sub)):
         return None
     payload = delivered(sub["kind"], value)
-    if sub["kind"] == plan_exits.CODEX_KIND and given["exit_generation"] is not None:
-        if not plan_exits.carries(given, sub) or not (access := codex_access(value)):
+    if sub["kind"] == plan_exits.CODEX_KIND and (
+        given["exit_generation"] is not None or (not shell and plan_exits.takes_codex_tokens(given))
+    ):
+        if given["exit_generation"] is not None and not plan_exits.carries(given, sub):
             return None
-        # A managed turn can sign in but cannot rotate the plan's refresh token.
+        if not (access := codex_access(value)):
+            return None
+        # The turn can sign in but cannot rotate the plan's refresh token: one computer refreshes it
+        # (claude_login._refreshes) and the turn gets the new access token from the plan poll.
         payload["value"] = json.dumps({"tokens": access, "auth_mode": "chatgptAuthTokens"})
     return {
         "id": sub["id"],
@@ -3027,7 +3032,8 @@ def claim_credential(c, vault, runner_id, attempt_id, delivery="claim"):
         or (delivery == "shell" and not for_shell(c, sub, runner_id))
     ):
         return None
-    return _lease_value(c, vault, given, sub)
+    # A Codex shell payer signs in the turn's shell commands from a login file (runner-rs `for_shell`).
+    return _lease_value(c, vault, given, sub, shell=delivery == "shell")
 
 
 def legacy_credential(c, vault, who):

@@ -27,7 +27,9 @@ def computer(api, label, platform="linux"):
     return machine
 
 
-def heartbeat(api, machine, bot=None, *, legacy=False, profile=None, full_login=True, tool="claude", **runtime):
+def heartbeat(
+    api, machine, bot=None, *, legacy=False, profile=None, full_login=True, tool="claude", codex_tokens=False, **runtime
+):
     claude = {"installed": True, **runtime}
     return post(
         api,
@@ -47,6 +49,7 @@ def heartbeat(api, machine, bot=None, *, legacy=False, profile=None, full_login=
                 "model_exit_v1",
                 "model_exit_claude_v1",
                 "model_exit_codex_v1",
+                *([plan_exits.CODEX_TOKENS_CAPABILITY] if codex_tokens else []),
             ],
             "readiness": {
                 "schema_version": 1,
@@ -911,3 +914,66 @@ def test_a_running_codex_turn_on_the_exit_gets_the_plans_refreshed_access_token_
     }
     assert poll(api, e, sid, revision=2)["tokens"] == []
     assert poll(api, a, sid)["tokens"] == []
+
+
+def codex_turn_on(api, machine, bot, sid, **kw):
+    on(api, bot, "codex", "")
+    assign(api, machine, bot)
+    heartbeat(api, machine, bot, tool="codex", **kw)
+    pick(api, bot, "codex", sid)
+    post(api, f"chat/{bot}", {"text": "Use my plan."})
+    got = claim(api, machine)
+    post(api, f"attempts/{got['id']}/started", {"thread_id": f"codex-{bot}"}, machine["token"])
+    return got
+
+
+def test_a_codex_turn_off_the_exit_gets_the_access_token_only(api, computers):
+    """With plan exit routing off, a ChatGPT plan turn on an updated computer gets the access token alone, as on the
+    exit: Codex cannot rotate the plan's single-use refresh token under another computer. A computer not yet updated
+    to answer Codex's token refresh still gets the whole login, as before."""
+    e, a = computers
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+    value = codex_value(1, 30)
+    sid = add(api, "codex_login", value)["id"]
+    updated = codex_turn_on(api, e, "ops", sid, codex_tokens=True)
+    assert json.loads(updated["attempt_credential"]["value"]) == {
+        "auth_mode": "chatgptAuthTokens",
+        "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+    }
+    older = codex_turn_on(api, a, "cpo", sid)
+    assert json.loads(older["attempt_credential"]["value"])["tokens"]["refresh_token"] == "codex-refresh-1"
+    # Codex may rotate the whole login on the older computer: no other computer is leased its refresh meanwhile.
+    assert poll(api, e, sid)["refreshes"] == []
+
+
+def test_two_computers_on_one_codex_plan_never_refresh_at_once(api, computers):
+    """Off the exit, one computer is leased each ChatGPT plan's refresh; the other runs its turn on the access token
+    and gets the new one from its poll once the refresh is kept. Before, each turn held the whole login and Codex
+    refreshed it on its own, so two computers could spend the same refresh token (refresh_token_reused)."""
+    e, a = computers
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    first = codex_turn_on(api, e, "ops", sid, codex_tokens=True)
+    second = codex_turn_on(api, a, "cpo", sid, codex_tokens=True)
+    for got in (first, second):
+        assert "refresh_token" not in json.loads(got["attempt_credential"]["value"])["tokens"]
+    jobs = {m["runner_id"]: poll(api, m, sid)["refreshes"] for m in (e, a)}
+    jobs.update({m["runner_id"]: jobs[m["runner_id"]] or poll(api, m, sid)["refreshes"] for m in (e, a)})
+    leased = [rid for rid, j in jobs.items() if j]
+    assert len(leased) == 1
+    [job] = jobs[leased[0]]
+    assert job["provider"] == "codex"
+    assert json.loads(job["value"])["tokens"]["refresh_token"] == "codex-refresh-1"
+    holder, other = (e, a) if leased[0] == e["runner_id"] else (a, e)
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    refreshed = f"runner-claude-logins/{sid}/refreshed"
+    assert post(api, refreshed, result, other["token"]) == {"stored": False}
+    assert post(api, refreshed, result, holder["token"]) == {"stored": True, "revision": 2}
+    for machine in (e, a):
+        [token] = poll(api, machine, sid)["tokens"]
+        assert token["revision"] == 2
+        assert json.loads(token["value"]) == {
+            "auth_mode": "chatgptAuthTokens",
+            "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+        }
