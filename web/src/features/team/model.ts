@@ -1,6 +1,6 @@
 // Pure rules for the teammate pages: which teammate an address names, who manages a team, the model line, the figures.
 import type { Actor, Directory } from '@/data';
-import type { AgentFile, AgentRow, Change, Group, Learned, ListRow, Model, PersonRow, Run, SlackThread } from './queries';
+import type { AgentFile, AgentRow, Change, Group, Learned, ListRow, Model, PersonRow, Run, Runtime, SlackThread } from './queries';
 
 /** A team address key uses the directory's team name and a prefix reserved for teams. */
 export const teamSlug = (name: string) => `team:${name}`;
@@ -109,6 +109,23 @@ export function pickable<M extends PickModel, H extends PickHarness>(
   );
   const harnesses = listed.filter((h) => models.some((m) => !m.harnesses || m.harnesses.includes(h.id)));
   return { models, harnesses };
+}
+
+const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?/;
+
+/**
+ * A Codex model the computer's Codex is too old for (T3 Code codexModelCatalog.ts): its `codex_min_version` is above
+ * the installed Codex, and the computer's own Codex login does not already list it (readiness `models`, read from
+ * Codex's models_cache.json). Undefined when it runs there or when there is nothing to compare.
+ */
+export function needsNewerCodex(model: Pick<Model, 'id' | 'codex_min_version'>, codex: Runtime | undefined): { min: string; installed: string } | undefined {
+  const min = SEMVER.exec(model.codex_min_version ?? '');
+  const have = SEMVER.exec(codex?.version ?? '');
+  if (!min || !have || codex?.models?.includes(model.id)) return undefined;
+  const step = [1, 2, 3].map((i) => Number(have[i]) - Number(min[i])).find((d) => d !== 0) ?? 0;
+  // The same x.y.z: a prerelease comes before its release, as semver orders them.
+  const older = step < 0 || (step === 0 && have[0].includes('-') && !min[0].includes('-'));
+  return older ? { min: min[0], installed: have[0] } : undefined;
 }
 
 /**

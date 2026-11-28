@@ -8,6 +8,7 @@ import {
   instructionsChange,
   managerOf,
   modelLine,
+  needsNewerCodex,
   pickable,
   resolveWho,
   routeTo,
@@ -177,5 +178,20 @@ describe('what a model picker offers', () => {
     expect(routeTo(['gemini', 'antigravity'], 'gemini', data.harnesses)).toBeUndefined();
     expect(routeTo(['cursor'], 'claude', data.harnesses)).toBe('cursor');
     expect(routeTo(undefined, 'claude', data.harnesses)).toBeUndefined();
+  });
+
+  it('marks a Codex model whose minimum is above the computer\'s Codex, unless its own login lists the model', () => {
+    const sol = { id: 'gpt-6.2-sol', codex_min_version: '0.166.0' };
+    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.165.2' })).toEqual({ min: '0.166.0', installed: '0.165.2' });
+    // a prerelease of the minimum is older than it, as semver orders them
+    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.166.0-alpha.3' })).toEqual({ min: '0.166.0', installed: '0.166.0-alpha.3' });
+    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.166.0' })).toBeUndefined();
+    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.172.1' })).toBeUndefined();
+    // the computer's own Codex login already offers it (models_cache.json): it runs there
+    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.165.2', models: ['gpt-6.2-sol'] })).toBeUndefined();
+    // nothing to compare: no version read, no Codex, or a model with no minimum
+    expect(needsNewerCodex(sol, { installed: true, version: '' })).toBeUndefined();
+    expect(needsNewerCodex(sol, undefined)).toBeUndefined();
+    expect(needsNewerCodex({ id: 'claude-opus-5' }, { installed: true, version: 'codex-cli 0.100.0' })).toBeUndefined();
   });
 });

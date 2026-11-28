@@ -160,6 +160,9 @@ for _row in PROVIDERS:
 # `deprecated` rows stay so bots already on them render, but nothing new may pick them. Rows
 # with no `provider` belong to external agents that bring their own model: they are never a
 # default, and any company may create a bot on one.
+# `codex_min_version`: the oldest Codex that runs a Codex model, Codex's own `minimal_client_version` for it
+# (codex-rs/models-manager/models.json at rust-v0.172.0; T3 Code's model manifest gives the same values). An older Codex
+# leaves the model out of its own list, so the picker marks it on such a computer (web/src/features/team/model.ts).
 MODEL_CATALOG = tuple(
     attach_harnesses(row)
     for row in (
@@ -168,6 +171,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6 astra",
             "runtime": "codex",
+            "codex_min_version": "0.153.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
             "default_effort": "medium",
@@ -178,6 +182,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6.2 sol",
             "runtime": "codex",
+            "codex_min_version": "0.166.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
             "default_effort": "medium",
@@ -187,6 +192,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6.1 sol",
             "runtime": "codex",
+            "codex_min_version": "0.153.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
@@ -197,6 +203,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6.2 astra",
             "runtime": "codex",
+            "codex_min_version": "0.166.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
             "default_effort": "medium",
@@ -208,6 +215,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6.1 terra",
             "runtime": "codex",
+            "codex_min_version": "0.153.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
@@ -217,6 +225,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6 sol",
             "runtime": "codex",
+            "codex_min_version": "0.155.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
@@ -227,6 +236,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 6 luna",
             "runtime": "codex",
+            "codex_min_version": "0.155.0",
             "provider": "openai",
             "recommended": True,
             "efforts": ("low", "medium", "high", "xhigh", "max"),
@@ -237,6 +247,7 @@ MODEL_CATALOG = tuple(
             "context_tokens": 1_050_000,
             "label": "gpt 5.6 sol",
             "runtime": "codex",
+            "codex_min_version": "0.144.0",
             "provider": "openai",
             "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
             "default_effort": "low",
