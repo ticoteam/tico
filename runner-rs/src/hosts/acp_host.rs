@@ -34,7 +34,8 @@ pub enum Reopen {
     Load,
     /// `session/resume`.
     Resume,
-    /// By what the agent's `initialize` answer says it can do (acp::resume_method).
+    /// By what the agent's `initialize` answer says it can do: `session/load` when offered, else `session/resume`
+    /// (T3 Code's order).
     Auto,
 }
 
@@ -102,6 +103,9 @@ pub struct AcpSpec {
     pub initialize_meta: Vec<(String, String)>,
     /// The request that puts a message into a running prompt (Grok: `_x.ai/interject`); empty: no steering.
     pub steer_method: String,
+    /// How long a cancelled turn waits for the agent to end it before the host ends it as interrupted and stops the
+    /// process (T3 Code's cancel timeout).
+    pub cancel_timeout: Duration,
 }
 
 const KEYS: &[&str] = &[
@@ -124,6 +128,7 @@ const KEYS: &[&str] = &[
     "api_key_auth_method",
     "initialize_meta",
     "steer_method",
+    "cancel_timeout_s",
 ];
 
 impl AcpSpec {
@@ -304,7 +309,8 @@ impl AcpSpec {
                 "refuse" => Permissions::Refuse,
                 _ => Permissions::Turn,
             },
-            request_timeout: seconds("request_timeout_s")?.unwrap_or(Duration::from_secs(120)),
+            // T3 Code's startup request timeout (90 s for initialize, session/new, load and resume).
+            request_timeout: seconds("request_timeout_s")?.unwrap_or(Duration::from_secs(90)),
             stop_wait: seconds("stop_wait_s")?.unwrap_or(Duration::from_secs(5)),
             cancel_wait: seconds("cancel_wait_s")?,
             session_model,
@@ -314,6 +320,7 @@ impl AcpSpec {
             api_key_env: vec![],
             initialize_meta,
             steer_method: text("steer_method")?,
+            cancel_timeout: seconds("cancel_timeout_s")?.unwrap_or(Duration::from_secs(15)),
             args,
         })
     }
@@ -1066,9 +1073,10 @@ impl AcpHost {
         });
     }
 
-    fn finish(&self, sid: &str, turn: &str, reply: Reply) {
+    /// End `turn` on session `sid` by `reply`; false when it had already ended.
+    fn finish(&self, sid: &str, turn: &str, reply: Reply) -> bool {
         if !self.0.done_turns.lock().unwrap().insert(turn.into()) {
-            return;
+            return false;
         }
         // Ended another way than by its answer: nothing waits for that answer any more.
         if let Some((client, id)) = self.0.prompts.lock().unwrap().remove(turn) {
@@ -1112,7 +1120,7 @@ impl AcpHost {
                 fields["limit"] =
                     json!((class.is_limit() || is_limit(&msg)) && class.retryable != Some(false));
                 self.emit(event("turn_failed", s, t, fields));
-                return;
+                return true;
             }
             Ok(result) => result,
         };
@@ -1145,6 +1153,7 @@ impl AcpHost {
             ));
         }
         self.emit(event("status", s, None, json!({"state": "idle"})));
+        true
     }
 
     /// Session `sid` no longer runs `turn`; a turn started on it since keeps its place.
@@ -1182,12 +1191,19 @@ impl AcpHost {
         match self.0.spec.resume {
             Reopen::Load => Ok("session/load"),
             Reopen::Resume => Ok("session/resume"),
-            Reopen::Auto => acp::resume_method(&self.0.init.lock().unwrap()).ok_or_else(|| {
-                failed(format!(
-                    "{} cannot open a saved conversation (no session/resume or session/load)",
-                    self.label()
-                ))
-            }),
+            Reopen::Auto => {
+                let init = self.0.init.lock().unwrap();
+                // T3 Code prefers session/load; acp::resume_method's order (resume first) stays Antigravity's.
+                if init["agentCapabilities"]["loadSession"] == true {
+                    return Ok("session/load");
+                }
+                acp::resume_method(&init).ok_or_else(|| {
+                    failed(format!(
+                        "{} cannot open a saved conversation (no session/resume or session/load)",
+                        self.label()
+                    ))
+                })
+            }
         }
     }
 
@@ -1272,6 +1288,51 @@ impl AcpHost {
         Ok(turn)
     }
 
+    /// T3 Code's cancel timeout: when `turn` has not ended `cancel_timeout` from now, it ends as interrupted and the
+    /// process that kept it is stopped with its process group. One process serves all the bot's threads, so a turn it
+    /// never ends would refuse that thread's next turn and every restart; the next thread starts a new process and
+    /// opens the bot's saved sessions again.
+    fn give_up_on(&self, thread_id: &str, turn: String) {
+        let (host, sid, client) = (self.clone(), thread_id.to_string(), self.client());
+        tokio::spawn(async move {
+            tokio::time::sleep(host.0.spec.cancel_timeout).await;
+            if !host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"}))) {
+                return;
+            }
+            log(&format!(
+                "{}[{}]: {} did not end a cancelled turn in {}s; stopping it",
+                host.0.runtime,
+                host.0.bot,
+                host.label(),
+                host.0.spec.cancel_timeout.as_secs()
+            ));
+            host.retire(&client).await;
+        });
+    }
+
+    /// Stop the process whose client is `client`, if it still runs; a process started since is left alone.
+    async fn retire(&self, client: &Arc<Client>) {
+        let child = {
+            let mut child = self.0.child.lock().unwrap();
+            if !Arc::ptr_eq(&self.client(), client) {
+                return;
+            }
+            child.take()
+        };
+        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
+        if let Some(running) = child {
+            running.stopper.terminate(STOP_GRACE);
+            if !reaped(running.exited, STOP_GRACE * 2).await {
+                log(&format!(
+                    "{}[{}]: {} did not exit after it was stopped",
+                    self.0.runtime,
+                    self.0.bot,
+                    self.label()
+                ));
+            }
+        }
+    }
+
     /// Whether a message can go into a running turn: the manifest names the agent's method for it.
     pub fn can_steer(&self) -> bool {
         !self.0.spec.steer_method.is_empty()
@@ -1322,11 +1383,14 @@ impl AcpHost {
     }
 
     /// `session/cancel`, given up after the cancel wait when the agent is not reading its input. The turn counts as
-    /// cancelled from before the notification goes, so no permission it asks for afterwards is given.
+    /// cancelled from before the notification goes, so no permission it asks for afterwards is given. One the agent
+    /// has not ended within the cancel timeout is ended as interrupted, and the process is stopped (`give_up_on`).
     pub async fn interrupt(&self, thread_id: &str) -> Result<(), HostError> {
         self.running()?;
-        if let Some(turn) = self.0.turns.lock().unwrap().get(thread_id) {
+        let turn = self.0.turns.lock().unwrap().get(thread_id).cloned();
+        if let Some(turn) = turn {
             self.0.cancelled.lock().unwrap().insert(turn.clone());
+            self.give_up_on(thread_id, turn);
         }
         let by = tokio::time::Instant::now() + self.0.spec.cancel_wait();
         if self.client().cancel_by(thread_id, by).await {
@@ -1417,7 +1481,16 @@ mod tests {
             "grok runs with --always-approve"
         );
         assert_eq!(g.mcp_servers, McpServers::Acp);
-        assert_eq!(g.request_timeout, Duration::from_secs(120));
+        assert_eq!(
+            g.request_timeout,
+            Duration::from_secs(90),
+            "T3 Code's startup request timeout"
+        );
+        assert_eq!(
+            g.cancel_timeout,
+            Duration::from_secs(15),
+            "T3 Code's cancel timeout"
+        );
         assert_eq!(g.stop_wait, Duration::from_secs(5));
         assert_eq!(
             g.cancel_wait, None,
@@ -1447,6 +1520,11 @@ default_model = "m1""#,
         assert_eq!(s.permission, Permissions::Turn);
         assert_eq!(s.mcp_servers, McpServers::Acp);
         assert_eq!(
+            (s.request_timeout, s.cancel_timeout),
+            (Duration::from_secs(90), Duration::from_secs(15)),
+            "T3 Code's startup and cancel timeouts"
+        );
+        assert_eq!(
             s.argv("acme", Some("m{effort}2"), None),
             ["acme", "--acp", "--model=m{effort}2"]
         );
@@ -1463,6 +1541,7 @@ mcp_servers = "none"
 request_timeout_s = 7
 stop_wait_s = 2
 cancel_wait_s = 3
+cancel_timeout_s = 4
 [env]
 ACME_NO_TELEMETRY = "1""#,
         )
@@ -1472,11 +1551,17 @@ ACME_NO_TELEMETRY = "1""#,
             (Reopen::Resume, Permissions::Refuse, McpServers::None)
         );
         assert_eq!(
-            (s.request_timeout, s.stop_wait, s.cancel_wait),
+            (
+                s.request_timeout,
+                s.stop_wait,
+                s.cancel_wait,
+                s.cancel_timeout
+            ),
             (
                 Duration::from_secs(7),
                 Duration::from_secs(2),
-                Some(Duration::from_secs(3))
+                Some(Duration::from_secs(3)),
+                Duration::from_secs(4)
             )
         );
         assert_eq!(s.env, [("ACME_NO_TELEMETRY".to_string(), "1".to_string())]);
@@ -1697,8 +1782,8 @@ ACME_NO_TELEMETRY = "1""#,
     /// FAKE_NEEDS_AUTH it refuses to open a session (-32000) until `authenticate`. A `session/load` of a `quiet-`
     /// session replays history and is never answered; `_x.ai/interject` is queued into a `wait` turn. A prompt's text picks the turn: `hi` streams "Hello", asks a tool's
     /// permission and ends with " there" once answered; `wait` ends only on `session/cancel`; `exit` exits mid-turn;
-    /// `ask after cancel` asks a permission once cancelled; `close` closes its output and exits a second later, deaf to
-    /// SIGTERM; anything else answers with an error. FAKE_LIFE records when it starts and exits; while the file
+    /// `ask after cancel` asks a permission once cancelled; `ignore cancel` never answers; `close` closes its output and
+    /// exits a second later, deaf to SIGTERM; anything else answers with an error. FAKE_LIFE records when it starts and exits; while the file
     /// FAKE_INIT_FAIL_ONCE exists, `initialize` is refused (once) and the agent keeps running.
     const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys, time
@@ -1788,6 +1873,8 @@ for line in sys.stdin:
             waiting["cancel"] = msg["id"]
         elif text == "ask after cancel":
             waiting["ask"] = msg["id"]
+        elif text == "ignore cancel":
+            pass
         elif text == "exit":
             sys.exit(3)
         elif text == "close":
@@ -2055,6 +2142,12 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         .await;
         assert_eq!(
             (got.unwrap(), last.as_str()),
+            ("saved-1".to_string(), "session/load"),
+            "T3 Code's order: session/load when the agent offers both"
+        );
+        let (got, last) = run("auto", r#"{"sessionCapabilities": {"resume": {}}}"#).await;
+        assert_eq!(
+            (got.unwrap(), last.as_str()),
             ("saved-1".to_string(), "session/resume")
         );
         let (got, last) = run("auto", r#"{"loadSession": true}"#).await;
@@ -2126,6 +2219,99 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         assert!(
             matches!(host.interrupt(&thread).await, Err(HostError::Failed(m)) if m == "acme agent is not running")
         );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_ignores_cancel_is_stopped_and_frees_the_bots_next_turn() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let s = settings(&fake, fake.env(r#"{"loadSession": true}"#, &[]));
+        let thread = host.start_thread("acme", &s).await.unwrap();
+        let other = host.start_thread("acme", &s).await.unwrap();
+        let pid: i32 = pid_of(&thread).parse().unwrap();
+        let turn = host.start_turn(&thread, "ignore cancel").await.unwrap();
+        let asked = tokio::time::Instant::now();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        let done = events.last().unwrap();
+        assert_eq!(
+            (
+                &done["kind"],
+                &done["status"],
+                &done["stop_reason"],
+                &done["turn_id"]
+            ),
+            (
+                &json!("turn_completed"),
+                &json!("interrupted"),
+                &json!("cancelled"),
+                &json!(turn)
+            ),
+            "the turn ends as interrupted once the cancel timeout passes"
+        );
+        assert!(
+            asked.elapsed() >= Duration::from_secs(1),
+            "not before the cancel timeout"
+        );
+        assert!(
+            host.0.turns.lock().unwrap().is_empty(),
+            "the thread is free"
+        );
+        for _ in 0..100 {
+            if !exists(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !exists(pid),
+            "the agent that kept the turn is stopped and reaped"
+        );
+        assert!(!host.alive());
+        // The bot's threads open again on a new agent, by session/load, and take turns.
+        for t in [&other, &thread] {
+            assert_eq!(&host.resume_thread(t, &s).await.unwrap(), t);
+        }
+        assert_eq!(
+            fake.methods().iter().filter(|m| *m == "initialize").count(),
+            2
+        );
+        host.start_turn(&thread, "hi").await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "completed");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_cancel_the_agent_answers_keeps_the_agent() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "wait").await.unwrap();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            host.alive(),
+            "a turn that ended in time leaves its agent running"
+        );
+        let late: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            late.iter()
+                .all(|e| e["kind"] != "turn_completed" && e["kind"] != "turn_failed"),
+            "the turn ends once: {late:?}"
+        );
+        host.stop().await;
     }
 
     fn pid_of(thread: &str) -> String {
