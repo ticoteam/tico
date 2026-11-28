@@ -69,6 +69,24 @@ SCHEMAS['ModelSubscription'] = obj(
                         'weekly_used_pct': NUM_N,
                         'near': 'b',
                         'models': items(obj({'model': 's', 'used_percent': 'f', 'resets_at': 's'})),
+                        'reset_credits': {
+                            **obj(
+                                {
+                                    'available': 'i',
+                                    'next_expires_at': 'n',
+                                    'options': items(
+                                        obj(
+                                            {
+                                                'kind': {'enum': ['session', 'weekly', 'fable', 'full']},
+                                                'count': 'i',
+                                                'expires_at': 'n',
+                                            }
+                                        )
+                                    ),
+                                }
+                            ),
+                            'description': "A Claude plan's reset credits it can use now, from its last usage read",
+                        },
                     },
                     required=['window', 'used_pct', 'cost_usd_month'],
                 ),

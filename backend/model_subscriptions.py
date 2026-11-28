@@ -1414,8 +1414,10 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
                     windows.append(
                         ("model", model["model"], own["used_percent"], _at(model["resets_at"]), _at(reported))
                     )
+    credits = claude_login.reset_credits(meta, since) if sub["kind"] == "claude_login" else None
     extra = {
         **({"models": models} if models else {}),
+        **({"reset_credits": credits} if credits else {}),
         **({"near": True} if (sub["kind"] == "claude_login" or route) and claude_login.near(meta) else {}),
     }
     if best:

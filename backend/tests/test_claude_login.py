@@ -589,6 +589,70 @@ def test_usage_is_read_on_a_schedule_waits_out_a_429_and_reports_all_windows(api
     assert sub_row(api, sid)["account"].startswith("bo@")
 
 
+def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
+    """A full login's usage read carries the plan's reset credits (runner-rs claude_login.rs `reset_credits`):
+    Settings > Models shows how many it can use and of which kind, drops a kind once it has expired, and the next read
+    that has none clears them. Showing only: nothing here redeems one."""
+    setup(api)
+    company(api)
+    sid = add(api, "claude_login", full(), name=None)["id"]
+    m = computer(api, bot="ops")
+    pick(api, "ops", "claude", sid)
+    [job] = poll(api, m)["usage"]
+    credits = {
+        "available": 3,
+        "next_expires_at": at(days=5),
+        "options": [
+            {"kind": "weekly", "count": 2, "expires_at": at(days=5)},
+            {"kind": "session", "count": 1, "expires_at": None},
+        ],
+    }
+    read = {
+        "id": job["id"],
+        "state": "succeeded",
+        "seven_day": {"used_percent": 40, "resets_at": at(days=3)},
+        "reset_credits": credits,
+    }
+    post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
+    [sub] = listed(api)
+    assert sub["usage"]["reset_credits"] == credits
+    # The weekly grant has expired since the read: only the 5-hour reset is left to show.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["reset_credits"]["options"][0]["expires_at"] = at(minutes=-1)
+        meta["reset_credits"]["next_expires_at"] = at(minutes=-1)
+        CL._save_usage_meta(c, sid, meta)
+    [sub] = listed(api)
+    assert sub["usage"]["reset_credits"] == {
+        "available": 1,
+        "next_expires_at": None,
+        "options": [{"kind": "session", "count": 1, "expires_at": None}],
+    }
+    # A read with none (or from a runner that predates them) clears them.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["schedule"]["next_at"] = at(minutes=-1)
+        CL._save_usage_meta(c, sid, meta)
+    [job] = poll(api, m)["usage"]
+    post(api, f"runner-claude-logins/{sid}/usage", {**read, "id": job["id"], "reset_credits": None}, m["token"])
+    [sub] = listed(api)
+    assert "reset_credits" not in sub["usage"]
+    # A kind the server does not know, or a count out of range, is refused rather than shown.
+    bad = {**credits, "options": [{"kind": "monthly", "count": 1, "expires_at": None}]}
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["schedule"]["next_at"] = at(minutes=-1)
+        CL._save_usage_meta(c, sid, meta)
+    [job] = poll(api, m)["usage"]
+    post(
+        api,
+        f"runner-claude-logins/{sid}/usage",
+        {**read, "id": job["id"], "reset_credits": bad},
+        m["token"],
+        expected=422,
+    )
+
+
 def test_a_new_login_tells_its_computers_to_read_its_usage_now(api):
     """A computer polls its full logins every five minutes while its live stream is up, so a new login's first reading
     waited that long and the plan looked broken. Signing in tells its computers to poll now (a `subscription_refresh`

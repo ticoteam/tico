@@ -158,16 +158,37 @@ function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => vo
   );
 }
 
+type ResetCredits = NonNullable<NonNullable<Subscription['usage']>['reset_credits']>;
+const RESET_KINDS: Record<ResetCredits['options'][number]['kind'], string> = {
+  session: '5-hour',
+  weekly: 'weekly',
+  fable: 'Fable',
+  full: 'full',
+};
+
+/** "5-hour reset, 2 weekly resets (expire Mar 4)": each kind of reset a Claude plan can use now, from its last usage read. */
+function resetCreditsText(credits: ResetCredits) {
+  return credits.options
+    .map(({ kind, count, expires_at }) => {
+      const what = count === 1 ? `${RESET_KINDS[kind]} reset` : `${count} ${RESET_KINDS[kind]} resets`;
+      const ends = expires_at && fmtDate(expires_at);
+      return ends ? `${what} (${count === 1 ? 'expires' : 'expire'} ${ends})` : what;
+    })
+    .join(', ');
+}
+
 function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const u = s.usage;
   if (u?.used_pct != null) {
     const reset = limitReset(s);
+    const credits = u.reset_credits?.available;
     return (
       <span className="provider-usage">
         <Meter pct={u.used_pct} over={atUsageLimit(s)} />
         <small>
           {Number(u.used_pct.toFixed(1))}%{u.window ? ` of ${u.window === 'week' ? 'week' : '5 hours'}` : ''}{reset && `, resets ${reset}`}
+          {!!credits && ` · ${credits} reset credit${credits === 1 ? '' : 's'}`}
         </small>
       </span>
     );
@@ -213,7 +234,8 @@ function ProviderRow({
   const agents = s.agents ?? [];
   const badge = providerBadge(s);
   const atLimit = atUsageLimit(s) || !!s.usage?.quota_hold_until;
-  const expandable = !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined);
+  const credits = s.usage?.reset_credits;
+  const expandable = !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined) || !!credits?.options.length;
   const { primary, customName, tokenPreview, by } = planDisplay(s, pooled);
   const byWhen = s.reconnect_by && !needsReconnect(s) && fmtDate(s.reconnect_by);
   const manage = admin || own;
@@ -280,6 +302,7 @@ function ProviderRow({
         <Facts label={primary}>
           {badge.detail && <Line label="State">{badge.detail}</Line>}
           {plan && s.max_live_turns !== undefined && <Line label="Max live turns">{s.max_live_turns}</Line>}
+          {!!credits?.options.length && <Line label="Reset credits">{resetCreditsText(credits)}</Line>}
           {agents.length > 0 && (
             <Line label="Picked by">
               {agents.map((a, i) => (

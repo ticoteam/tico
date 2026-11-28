@@ -985,9 +985,38 @@ def near(meta: Row) -> bool:
     return False
 
 
+def reset_credits(meta: Row, since: datetime) -> Row | None:
+    """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
+    of reset it can use, with how many and when its first grant expires. A kind whose grant has expired since the read
+    is left out; None when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
+    kept = meta.get("reset_credits")
+    if not isinstance(kept, dict):
+        return None
+    read = cast(Row, kept)
+    taken = H.parse_ts(read.get("reported_at"))
+    if taken is None or taken < since:
+        return None
+    now = datetime.now(timezone.utc)
+
+    def live(at: object) -> bool:
+        when = H.parse_ts(at) if isinstance(at, str) else None
+        return at is None or (when is not None and when > now)
+
+    kept_options: list[Row] = read.get("options") or []
+    options = [o for o in kept_options if live(o.get("expires_at"))]
+    if not options:
+        return None
+    nxt = read.get("next_expires_at")
+    return {
+        "available": sum(o["count"] for o in options),
+        "next_expires_at": nxt if nxt is not None and live(nxt) else None,
+        "options": [{"kind": o["kind"], "count": o["count"], "expires_at": o.get("expires_at")} for o in options],
+    }
+
+
 def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     """A computer's answer to a usage read. A read kept for its plan replaces the plan's reading (the week, the 5-hour
-    window, each model's week), unless the plan's account changed since it was asked; a refused read (429) waits as long
+    window, each model's week, its reset credits), unless the plan's account changed since it was asked; a refused read (429) waits as long
     as it was told; any other failure backs off. Never a Reconnect."""
     sub = H._one(c, "SELECT * FROM model_subscriptions WHERE id=?", (sid,))
     value = _usage_meta(c, sid)
@@ -1022,6 +1051,8 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reading"] = {**week, **mark}
             value["five_hour"] = {**five, **mark} if five else None
             value["models"] = models
+            credits = body.reset_credits
+            value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1082,12 +1113,28 @@ class ModelWindow(Window):
     model: str = Field(min_length=1, max_length=80)
 
 
+class ResetOption(M.Contract):
+    """One kind of reset a plan's credits give (runner-rs claude_login.rs `grant_kind`): its 5-hour window, its week,
+    a Fable reset (gives back what Fable used of the week) or both windows."""
+
+    kind: Literal["session", "weekly", "fable", "full"]
+    count: int = Field(ge=1, le=1000)
+    expires_at: str | None = Field(default=None, max_length=40)
+
+
+class ResetCredits(M.Contract):
+    available: int = Field(ge=0, le=100_000)
+    next_expires_at: str | None = Field(default=None, max_length=40)
+    options: list[ResetOption] = Field(default_factory=list, max_length=4)
+
+
 class UsageResult(M.Contract):
     id: M.ID
     state: Literal["succeeded", "failed", "limited"]
     seven_day: Window | None = None
     five_hour: Window | None = None
     models: list[ModelWindow] = Field(default_factory=list, max_length=20)
+    reset_credits: ResetCredits | None = None
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 
