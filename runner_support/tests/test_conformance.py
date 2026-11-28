@@ -211,10 +211,10 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     attempt = computer.attempts()[-1]
     assert attempt["state"] == "completed" and attempt["result"]["outcome"] == "completed"
     kinds = [e["kind"] for e in computer.events(attempt["id"])]
-    # cursor-agent's stream-json has whole messages only; Grok Build reports no token usage.
-    assert "message" in kinds and ("delta" in kinds or computer.harness == "cursor")
+    # Grok Build and cursor-agent report no token usage over ACP.
+    assert "message" in kinds and "delta" in kinds
     assert {f"started:{attempt['id']}", f"complete:{attempt['id']}"} <= computer.keys()
-    if computer.harness != "grok":
+    if computer.harness not in ("grok", "cursor"):
         usage = attempt["result"].get("usage") or {}
         assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
 
@@ -228,7 +228,7 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     # Only this harness's own calls: the runner's background Codex usage read logs to the same file at any moment.
     calls = (
         computer.prompts()
-        if computer.harness in ("claude", "pi", "cursor", "grok")
+        if computer.harness in ("claude", "pi", "cursor", "grok", "gemini")
         else [c for c in computer.calls() if c["harness"] == computer.harness]
     )
     if computer.harness == "claude":
@@ -237,41 +237,41 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert calls[1]["pid"] == calls[0]["pid"] and session_named(calls[1]) == session
         assert calls[-1]["pid"] != calls[0]["pid"]
         assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
-    elif computer.harness == "gemini":
-        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["argv"][calls[1]["argv"].index("--resume") + 1] == session
-        assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
     elif computer.harness == "antigravity":
         # The follow-up goes on in the agy kept for the thread, in its conversation; another thread begins its own.
         assert calls[0]["resumed"] is None and calls[1]["pid"] == calls[0]["pid"]
         assert calls[1]["conversation"] == calls[0]["conversation"]
         assert calls[-1]["pid"] != calls[0]["pid"] and calls[-1]["resumed"] is None
         assert (calls[-1]["model"], calls[-1]["level"]) == ("gemini-4-neon", "high")
-    elif computer.harness in ("pi", "cursor"):
-        # Pi's session id and Cursor's chat id are the thread: its turns name the first one, another thread its own.
-        option = "--session-id" if computer.harness == "pi" else "--resume"
-        named = [call["argv"][call["argv"].index(option) + 1] for call in calls]
+    elif computer.harness == "pi":
+        # Pi's session id is the thread: its turns name the first one, another thread its own.
+        named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
         assert len(calls) == 3 and named[0] == named[1] != named[2]
-        if computer.harness == "pi":
-            assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
-            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
-    elif computer.harness == "grok":
-        # The next turn loads the ACP session the first made; a tool permission Grok asks for is always allowed.
+        assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
+        assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
+    elif computer.harness in ("grok", "gemini", "cursor"):
+        # On the generic ACP host the next turn loads the session the first made; another thread has its own.
         assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
         assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
-        assert calls[0]["permission"] == {"outcome": "selected", "optionId": "always"}
-        # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
-        assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
-        models = [
-            (c["session"], c["model"], c["effort"]) for c in computer.calls() if c.get("method") == "session/set_model"
-        ]
-        assert (calls[0]["session"], "grok-4.6", "high") in models and (
-            calls[2]["session"],
-            "grok-4.6",
-            "high",
-        ) in models
-        inits = [c for c in computer.calls() if c.get("method") == "initialize"]
-        assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
+        if computer.harness == "grok":
+            # A tool permission Grok asks for is always allowed.
+            assert calls[0]["permission"] == {"outcome": "selected", "optionId": "always"}
+            # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
+            assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
+            models = [
+                (c["session"], c["model"], c["effort"]) for c in computer.calls() if c.get("method") == "session/set_model"
+            ]
+            assert (calls[0]["session"], "grok-4.6", "high") in models and (
+                calls[2]["session"],
+                "grok-4.6",
+                "high",
+            ) in models
+            inits = [c for c in computer.calls() if c.get("method") == "initialize"]
+            assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
+        elif computer.harness == "gemini":
+            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "gemini-3.8-flash"
+        else:
+            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
     elif computer.harness == "musecode":
         # Each thread's turns name the one Muse session Tico made for it; the launcher never updates itself.
         named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
@@ -465,7 +465,7 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
     assert third and third != first, (first, third)
     calls = computer.prompts()
     assert "Remember the Acme code word" not in calls[-1]["prompt"], "the cleared history stays out of the new thread"
-    if computer.harness in ("claude", "gemini"):
+    if computer.harness == "claude":
         argv = calls[-1]["argv"]
         assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == third
     elif computer.harness == "codex":
@@ -480,6 +480,10 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
         # A new epoch is a new thread: its turn begins a conversation of its own, not a resume of the old.
         assert calls[1]["conversation"] == calls[0]["conversation"] != calls[-1]["conversation"]
         assert calls[-1]["resumed"] is None
+    elif computer.harness in ("grok", "gemini", "cursor"):
+        # On the generic ACP host the new epoch's turn is on a new session, never a load of the old one.
+        assert calls[-1]["session"] == third != calls[0]["session"]
+        assert not any(c.get("method") == "session/load" and c["session"] == third for c in computer.calls())
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -573,8 +577,10 @@ def test_a_second_message_resumes_the_session(api, computer):
         assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
         assert "reply with the word ok" not in calls[1]["prompt"] and "and once more" in calls[1]["prompt"]
     else:
-        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["argv"][calls[1]["argv"].index("--resume") + 1] == session
+        # The second turn loads the ACP session the first made, in the bot's own Gemini home and settings.
+        assert calls[1]["session"] == calls[0]["session"]
+        assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
+        assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
         assert calls[0]["env"]["GEMINI_API_KEY"] == "gemini-synthetic-fixture-key-5531"
         settings = json.loads(Path(calls[0]["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
         assert settings["security"]["auth"]["selectedType"] == "gemini-api-key"
@@ -638,7 +644,7 @@ def test_a_runner_killed_mid_turn_files_the_turn_as_interrupted_when_it_restarts
 
 
 def running_with_text(computer):
-    # A delta, or for cursor-agent (whole messages only) a message.
+    # A delta, or a whole message.
     return next(
         (
             a

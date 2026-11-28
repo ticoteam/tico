@@ -2,7 +2,7 @@
 """A stand-in for every model CLI, for test_isolation_docker.py: mounted as each harness's executable.
 
 /fake/spec.json, written by the test from runner-rs/harnesses/*.toml, says per executable which wire format it speaks
-(the manifest's `host`), what `--version` prints and how its sign-in check is answered. A turn speaks just enough
+(the manifest's `host`, or ACP for one with `protocol = "acp"`), what `--version` prints and how its sign-in check is answered. A turn speaks just enough
 of that format for the runner to finish it, and its final answer is `probe <json>`: what bot code could do from
 where the runner started it (its user and capabilities, whether it reaches the runner's registration, state and
 legacy secrets, and a commit and pull in its working tree as itself).
@@ -197,14 +197,6 @@ def claude():
         pass
 
 
-def gemini():
-    sys.stdin.read()
-    text = probe(None)
-    say({"type": "init", "session_id": str(uuid.uuid4()), "model": "fake"})
-    say({"type": "message", "role": "assistant", "content": text, "delta": True})
-    say({"type": "result", "status": "success", "stats": {"total_tokens": 2, "input_tokens": 1, "output_tokens": 1}})
-
-
 def antigravity():
     # `agy acp` speaks ACP (JSON-RPC 2.0, one message per line), as runner-rs/src/hosts/antigravity.rs drives it:
     # `initialize`, `authenticate`, `session/resume` of the saved conversation (after a restart) or `session/new`,
@@ -254,24 +246,6 @@ def musecode():
     )
 
 
-def cursor():
-    if "create-chat" in sys.argv:
-        print(uuid.uuid4())
-        return
-    sys.stdin.read()
-    text = probe(None)
-    session = str(uuid.uuid4())
-    say({"type": "system", "subtype": "init", "session_id": session, "model": "Auto"})
-    say(
-        {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
-            "session_id": session,
-        }
-    )
-    say({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session})
-
-
 def pi():
     # `pi --mode rpc`: one process per thread, a command per line, a response to each; a prompt's run ends at agent_settled
     for msg in lines():
@@ -294,7 +268,9 @@ def pi():
         say({"type": "agent_settled", "aborted": False})
 
 
-def grok():
+def acp():
+    # A CLI on the generic ACP host (a manifest with protocol = "acp": Gemini, Cursor, Grok), as
+    # runner-rs/src/hosts/acp_host.rs drives it: `session/new` or `session/load`, then `session/prompt`.
     session, cwd = "sess-" + uuid.uuid4().hex[:8], None
     for msg in lines():
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -324,12 +300,10 @@ def grok():
 TURNS = {
     "codex": codex,
     "claude": claude,
-    "gemini": gemini,
     "antigravity": antigravity,
     "musecode": musecode,
-    "cursor": cursor,
     "pi": pi,
-    "grok": grok,
+    "acp": acp,
 }
 
 
@@ -347,7 +321,7 @@ def main():
         return
     if args[:1] == ["models"]:
         return
-    TURNS[SPEC["host"]]()
+    TURNS["acp" if SPEC.get("protocol") == "acp" else SPEC["host"]]()
 
 
 main()

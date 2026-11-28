@@ -33,16 +33,7 @@ const POLICIES: &[&str] = &["latest", "pinned"];
 const AUTH_METHODS: &[&str] = &["device-code", "subscription", "api-key"];
 const ACTIONS: &[&str] = &["update", "pin", "unpin"];
 /// The adapters hosts/mod.rs has (a manifest's `host` must name one, unless it runs on the generic ACP host).
-const HOSTS: &[&str] = &[
-    "antigravity",
-    "claude",
-    "codex",
-    "cursor",
-    "gemini",
-    "musecode",
-    "pi",
-    "fake",
-];
+const HOSTS: &[&str] = &["antigravity", "claude", "codex", "musecode", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
@@ -2713,15 +2704,17 @@ default_model = "acme-1"
             ["acme", "--acp", "--model", "acme-1"]
         );
         assert_eq!(spec.label, "acme");
-        // Grok Build is one: its manifest, not a Rust host, says how it runs.
+        // Grok Build, the Gemini CLI and Cursor's agent are three: their manifests, not Rust hosts, say how they run.
         let all = built_in();
         let acp: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.acp.is_some())
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(acp, ["grok"]);
+        assert_eq!(acp, ["cursor-agent", "gemini-cli", "grok"]);
         assert_eq!(acp_spec("grok"), all["grok"].acp);
+        assert_eq!(acp_spec("gemini"), all["gemini-cli"].acp);
+        assert_eq!(acp_spec("cursor"), all["cursor-agent"].acp);
         assert_eq!(
             acp_spec("pi"),
             None,
@@ -2757,12 +2750,21 @@ default_model = "acme-1"
         assert!(acp_manifest(&native)
             .unwrap_err()
             .contains("host 'acme' is not an adapter"));
-        let grok = BUILT_IN.iter().find(|(n, _)| *n == "grok.toml").unwrap().1;
-        let (before, after) = grok.split_once("\n[acp]").unwrap();
-        let rest = &after[after.find("# What Tico does differently").unwrap()..];
-        let native_grok = format!("{}\n{rest}", before.replace("protocol = \"acp\"\n", ""));
-        let got = parse(&toml::from_str(&native_grok).unwrap(), "grok.toml").unwrap_err();
-        assert!(got.contains("host 'grok' is not an adapter"), "{got}");
+        // Nor do the Gemini CLI and Cursor's agent since they moved onto the generic host.
+        for (file, host) in [
+            ("grok.toml", "grok"),
+            ("gemini-cli.toml", "gemini"),
+            ("cursor-agent.toml", "cursor"),
+        ] {
+            let text = BUILT_IN.iter().find(|(n, _)| *n == file).unwrap().1;
+            let mut native: toml::Table = toml::from_str(text).unwrap();
+            assert!(native.remove("protocol").is_some() && native.remove("acp").is_some());
+            let got = parse(&native, file).unwrap_err();
+            assert!(
+                got.contains(&format!("host '{host}' is not an adapter")),
+                "{got}"
+            );
+        }
         // Two ACP CLIs are two hosts: each claims its own name.
         let other = ACP_CLI
             .replace("acme-agent", "beta-agent")

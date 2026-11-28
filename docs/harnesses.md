@@ -25,9 +25,10 @@ not go through the catch-all. Tico uses the npm package because it installs into
 checks the tarball's integrity hash; the script installs into `~/.grok`.
 
 `runtime: cursor` was retired in v0.1.0. It is back as an
-ordinary harness: `runner-rs/src/hosts/cursor.rs` runs `cursor-agent -p --output-format stream-json --force --trust` once per
-run, with the prompt on stdin and the chat made by `cursor-agent create-chat`, so a restart resumes it. Cursor picks
-the model itself on `auto` (`cursor-auto` in the model list); a bot's config may name any other model Cursor offers.
+ordinary harness on the generic ACP host: `cursor-agent --model <model> --force --trust acp`, one process per bot, with
+each thread an ACP session the next turn loads, so a restart resumes it. Cursor picks the model itself on `auto`
+(`cursor-auto` in the model list, mapped by `[acp.models]`); a bot's config may name any other model Cursor offers.
+Its ACP answers carry no token usage, so a Cursor turn reports none.
 Cursor's installer only ever installs the newest release, so this harness follows `latest` and cannot be pinned to an
 older version (Pin to this version pins the one installed).
 
@@ -40,7 +41,7 @@ Grok has no status command. Cursor uses
 [`cursor-agent login`](https://cursor.com/docs/cli/reference/authentication) with `NO_OPEN_BROWSER=1`, and checks
 `cursor-agent status`. Neither flow asks for a code to paste into Tico.
 
-Cursor commands in Tico use `AGENT_CLI_CREDENTIAL_STORE=file`, its supported
+Cursor commands in Tico, its ACP agent included, use `AGENT_CLI_CREDENTIAL_STORE=file`, its supported
 [file credential mode](https://cursor.com/docs/release-notes), so the computer's default login home and switches have separate
 credentials on macOS too. The CLI stores these in `~/.config/cursor/auth.json` on Linux or `~/.cursor/auth.json`
 on macOS. An existing macOS Keychain login needs a fresh sign-in from Tico; its Keychain entry is untouched.
@@ -503,8 +504,8 @@ names what the CLI changed.
 A harness is a manifest plus a host adapter. A CLI that speaks ACP (Agent Client Protocol: JSON-RPC over its stdin and
 stdout) needs no adapter: its manifest says `protocol = "acp"` and how to run it (see **A CLI that speaks ACP** below).
 Claude Code, Codex and Antigravity keep hosts of their own; the other harnesses move to ACP as their CLIs gain it. Grok
-Build is the first; pi, Gemini CLI, Muse Code and Cursor still run on their own hosts until their ACP adapters are
-turned on.
+Build, Gemini CLI (`gemini --acp`) and Cursor Agent (`cursor-agent acp`) run on it; pi and Muse Code still run on their
+own hosts until their ACP adapters are turned on.
 
 1. **Host adapter**: `runner-rs/src/hosts/<host>.rs` (`start_thread`, `start_turn`, `interrupt`, and events on the
    host's channel). Add it to the `Host` enum in `runner-rs/src/hosts/mod.rs` and to `make_host` in
@@ -593,6 +594,7 @@ default_model = "acme-1"       # {model} when the bot names none (needed when ar
 efforts = ["low", "high"]      # the efforts the CLI takes; another is default_effort. Empty: any the bot names
 default_effort = "high"        # needed when args use {effort}
 mcp_servers = "acp"            # acp: the bot's servers in ACP's shape | none
+usage = "acp"                  # none (the default) | acp: inputTokens leaves out cachedRead/WriteTokens | input_holds_cache
 resume = "auto"                # auto: session/load, else session/resume, as initialize says | load | resume
 permission = "turn"            # turn: given while a turn runs on that session | allow | refuse
 request_timeout_s = 90         # one request's answer, and one write to the agent
@@ -611,13 +613,24 @@ cancel_timeout_s = 15          # how long a cancelled turn waits for the agent t
 [acp.initialize_meta]          # initialize's _meta (Grok: clientType = "extension")
 clientType = "extension"
 
-[acp.env]                      # set on the agent's process only; [env] also covers logins and version probes
+[acp.models]                   # Tico's model name -> the CLI's, also the models the host offers; another passes through
+"acme-auto" = "auto"
+
+[acp.env]                      # set on the agent's process only; [env] is set on it too, and on logins and version probes
 ACME_TELEMETRY = "off"
 ```
 
+`usage` reads the token usage a `session/prompt` answer carries (`inputTokens`, `outputTokens`, `cachedReadTokens`,
+`cachedWriteTokens`) into the turn's usage; a CLI whose answer has none says `none`. `input_holds_cache` is for a CLI
+whose `inputTokens` already counts its cached tokens, as the Gemini CLI's does.
+
 What stays different per CLI is its sign-in: a login store the runner hands to the bot user, or a `file` sign-in check,
 is a few lines in `runner-rs/src/hosts/<host>.rs` reached from `prepare_login_home` and `file_signed_in` in
-`runner-rs/src/hosts/mod.rs` (Grok's are in `hosts/grok.rs`). Everything else is the manifest.
+`runner-rs/src/hosts/mod.rs` (Grok's are in `hosts/grok.rs`). A CLI that needs files of its own before it starts adds
+them in `prepare_agent` there: the Gemini CLI's (`hosts/gemini.rs`) gives each bot its own `GEMINI_CLI_HOME` under the
+runner's state and a system settings file per effort (`settings-<level>.json`, its thinking level, API-key sign-in and
+trust), so a thread with another effort restarts the agent, and it refuses to start one without `GEMINI_API_KEY`.
+Everything else is the manifest.
 
 A new built-in ACP harness needs no Rust host module of its own: add its manifest, its entry in `BUILT_IN`
 (`runner-rs/src/harness_tools.rs`) and its provider in the backend catalog (`backend/providers.py`). The generic host

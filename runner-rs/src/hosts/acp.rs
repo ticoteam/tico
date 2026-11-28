@@ -209,12 +209,21 @@ pub fn resume_method(init: &Value) -> Option<&'static str> {
     }
 }
 
-/// What a refused request's error says: its message, else the error as it is.
+/// What a refused request's error says: its message, and the reason under `data.message` that follows a bare
+/// JSON-RPC message (Cursor's agent: "Internal error" with the usage limit in its data), else the error as it is.
 pub fn error_text(err: &Value) -> String {
-    err.get("message")
-        .filter(|m| truthy(Some(m)))
-        .map(text_of)
-        .unwrap_or_else(|| text_of(err))
+    let message = err.get("message").filter(|m| truthy(Some(m))).map(text_of);
+    let detail = err["data"]["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    match (message, detail) {
+        (Some(m), Some(d)) if d.starts_with(m.as_str()) => d.to_string(),
+        (Some(m), Some(d)) => format!("{m}: {d}"),
+        (Some(m), None) => m,
+        (None, Some(d)) => d.to_string(),
+        (None, None) => text_of(err),
+    }
 }
 
 /// Where a request's answer goes.
@@ -793,6 +802,32 @@ mod tests {
             Some(Line::Text("{\"half\":".into()))
         );
         assert_eq!(reader.next().await.unwrap(), None);
+    }
+
+    #[test]
+    fn an_errors_text_keeps_the_reason_its_data_gives() {
+        let text = |e: Value| error_text(&e);
+        assert_eq!(text(json!({"code": -32000, "message": "no"})), "no");
+        // Cursor's agent: a bare JSON-RPC message, the reason under data.
+        assert_eq!(
+            text(json!({"code": -32603, "message": "Internal error",
+                        "data": {"message": "You've hit your usage limit for this billing cycle"}})),
+            "Internal error: You've hit your usage limit for this billing cycle"
+        );
+        // A reason that already starts with the message is said once.
+        assert_eq!(
+            text(json!({"code": -32000, "message": "Authentication required",
+                        "data": {"message": "Authentication required. Run 'agent login' first."}})),
+            "Authentication required. Run 'agent login' first."
+        );
+        assert_eq!(
+            text(json!({"code": -32000, "data": {"message": "only here"}})),
+            "only here"
+        );
+        assert_eq!(
+            text(json!({"code": -32000, "message": "kept", "data": {"message": " "}})),
+            "kept"
+        );
     }
 
     #[test]

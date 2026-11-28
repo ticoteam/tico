@@ -5,6 +5,9 @@ host = "gemini"
 runtime = "gemini"
 executable = "gemini"
 providers = ["google"]
+# Runs on the generic ACP host (runner-rs/src/hosts/acp_host.rs), set up by [acp] below. Its home, settings file
+# and GEMINI_API_KEY check stay in runner-rs/src/hosts/gemini.rs.
+protocol = "acp"
 
 [install]
 method = "npm"
@@ -20,6 +23,25 @@ policy = "latest"
 [auth]
 methods = ["api-key"]
 api_key_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+
+# `gemini --acp --model <model> --approval-mode yolo --skip-trust`, one process per bot. The effort is the thinking
+# level in the settings file hosts/gemini.rs writes into the bot's own Gemini home.
+[acp]
+args = ["--acp", "--model", "{model}", "--approval-mode", "yolo", "--skip-trust"]
+label = "gemini agent"
+default_model = "gemini-3.8-flash"
+mcp_servers = "acp"
+resume = "load"
+# --approval-mode yolo: a tool's permission the agent still asks for is given.
+permission = "allow"
+# Gemini's inputTokens is its promptTokenCount, which already holds what it read from the cache.
+usage = "input_holds_cache"
+request_timeout_s = 120
+stop_wait_s = 5
+
+# The models Tico offers on it (model_list = "host"), by the name the CLI takes.
+[acp.models]
+"gemini-3.8-flash" = "gemini-3.8-flash"
 
 # What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
 [capabilities]

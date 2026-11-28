@@ -1,8 +1,11 @@
 //! The generic ACP host: any CLI that speaks ACP (Agent Client Protocol, hosts/acp.rs) over its stdin and stdout runs
 //! here, described by its harness manifest (`protocol = "acp"` and an `[acp]` table, docs/harnesses.md) rather than by
-//! a Rust host of its own. Grok Build is the first, driven as T3 Code drives it; its manifest says
+//! a Rust host of its own. Grok Build (driven as T3 Code drives it), the Gemini CLI and Cursor's agent run here; their
+//! manifests say
 //!
 //!     grok agent --always-approve --no-leader stdio
+//!     gemini --acp --model gemini-3.8-flash --approval-mode yolo --skip-trust
+//!     cursor-agent --model auto --force --trust acp
 //!
 //! with the model and effort set on each session (`session/set_model`). One process per bot, started with the first
 //! thread once the bot's environment is known; a thread with another command line or environment restarts it, as an
@@ -11,9 +14,11 @@
 //! `stopReason` becomes `turn_completed` (or `turn_failed`). Turn ids are the runner's own.
 //!
 //! What stays per CLI lives beside its manifest: how a login is read and handed to the bot user (hosts/grok.rs,
-//! reached through `prepare_login_home` and `file_signed_in` in hosts/mod.rs).
+//! reached through `prepare_login_home` and `file_signed_in` in hosts/mod.rs), and a home of the bot's own that the
+//! agent reads its settings from (hosts/gemini.rs, reached through `prepare_agent`).
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,6 +64,17 @@ pub enum McpServers {
     None,
 }
 
+/// What a `session/prompt` answer's `usage` says (`[acp] usage`), for the turn's `tokens` event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Usage {
+    /// Not read: the CLI sends none, or none Tico can price (Grok's, Cursor's).
+    None,
+    /// ACP's own counts: `inputTokens` leaves out the cache reads and writes, which Tico's input counts.
+    Acp,
+    /// `inputTokens` already holds the cache reads (the Gemini CLI's, from Gemini's `promptTokenCount`).
+    InputHoldsCache,
+}
+
 /// A manifest's `[acp]` table: everything the generic host needs to run one CLI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcpSpec {
@@ -68,6 +84,10 @@ pub struct AcpSpec {
     pub label: String,
     /// `{model}` when the bot names none.
     pub default_model: String,
+    /// `[acp.models]`: the models Tico offers on this CLI (`model_list = "host"`), each with the CLI's own name for
+    /// it. A model not listed passes through as the bot names it. Sorted.
+    pub models: Vec<(String, String)>,
+    pub usage: Usage,
     /// The efforts the CLI takes, lower case; another is `default_effort`. Empty: any the bot names.
     pub efforts: Vec<String>,
     pub default_effort: String,
@@ -112,6 +132,8 @@ const KEYS: &[&str] = &[
     "args",
     "label",
     "default_model",
+    "models",
+    "usage",
     "efforts",
     "default_effort",
     "env",
@@ -283,6 +305,30 @@ impl AcpSpec {
                 "{at}: acp.api_key_auth_method needs acp.auth_method"
             ));
         }
+        let mut models = vec![];
+        match t.get("models") {
+            None => {}
+            Some(toml::Value::Table(names)) => {
+                for (k, v) in names {
+                    match v.as_str().map(str::trim) {
+                        Some(v) if !k.trim().is_empty() && !v.is_empty() => {
+                            models.push((k.trim().to_string(), v.to_string()))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{at}: [acp.models] maps Tico's model names to the CLI's"
+                            ))
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(format!(
+                    "{at}: [acp.models] maps Tico's model names to the CLI's"
+                ))
+            }
+        }
+        models.sort();
         let label = text("label")?;
         Ok(AcpSpec {
             limit_codes,
@@ -292,6 +338,12 @@ impl AcpSpec {
                 label
             },
             default_model,
+            models,
+            usage: match choice("usage", "none", &["none", "acp", "input_holds_cache"])?.as_str() {
+                "acp" => Usage::Acp,
+                "input_holds_cache" => Usage::InputHoldsCache,
+                _ => Usage::None,
+            },
             efforts,
             default_effort,
             env,
@@ -335,12 +387,28 @@ impl AcpSpec {
         }
     }
 
-    /// `program` and `args`, with the bot's model (else the default) and effort in place.
-    pub fn argv(&self, program: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    /// The CLI's name for the bot's model (else the default).
+    pub fn model(&self, model: Option<&str>) -> String {
         let model = model
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .unwrap_or(&self.default_model);
+        self.models
+            .iter()
+            .find(|(ours, _)| ours == model)
+            .map_or(model, |(_, theirs)| theirs)
+            .to_string()
+    }
+
+    /// The models Tico offers on this CLI (`[acp.models]`), by Tico's names.
+    pub fn model_names(&self) -> Vec<String> {
+        self.models.iter().map(|(ours, _)| ours.clone()).collect()
+    }
+
+    /// `program` and `args`, with the bot's model (else the default) and effort in place.
+    pub fn argv(&self, program: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+        let model = self.model(model);
+        let model = model.as_str();
         let effort = self.effort(effort);
         // One pass: a model whose name holds "{effort}" stays as it is.
         std::iter::once(program.to_string())
@@ -418,6 +486,8 @@ struct Shared {
     bot: String,
     /// The manifest runtime this host runs (`grok`), for its capabilities and login glue.
     runtime: String,
+    /// A folder of this bot's own for the CLI's state, where its glue keeps one (`prepare_agent`).
+    home: Option<PathBuf>,
     program: String,
     spec: AcpSpec,
     tx: Events,
@@ -471,12 +541,26 @@ const XAI_TASK_WAKE_PREFIX: &str = "task-completed-";
 pub struct AcpHost(Arc<Shared>);
 
 impl AcpHost {
+    #[cfg(test)]
     pub fn new(bot: &str, runtime: &str, program: &str, spec: AcpSpec, tx: Events) -> AcpHost {
+        AcpHost::on_home(bot, runtime, program, spec, tx, None)
+    }
+
+    /// `new`, with `home` for the CLI's state when its glue keeps one (the Gemini CLI's home: crate::hosts::gemini).
+    pub fn on_home(
+        bot: &str,
+        runtime: &str,
+        program: &str,
+        spec: AcpSpec,
+        tx: Events,
+        home: Option<PathBuf>,
+    ) -> AcpHost {
         let write_wait = spec.request_timeout;
         AcpHost(Arc::new(Shared {
             allocation: super::Allocation::default(),
             bot: bot.into(),
             runtime: runtime.into(),
+            home,
             program: program.into(),
             spec,
             tx,
@@ -521,12 +605,14 @@ impl AcpHost {
             .is_some_and(Running::alive)
     }
 
-    /// Start the agent with `cmd` in `env` (and the manifest's `[acp.env]`) and say `initialize`. The process is
-    /// this host's only once it has answered: one that did not is stopped and reaped, never reused.
+    /// Start the agent with `cmd` in `env` (and the manifest's `[env]` and `[acp.env]`) and say `initialize`. The
+    /// process is this host's only once it has answered: one that did not is stopped and reaped, never reused.
     async fn launch(&self, cmd: Vec<String>, env: Env) -> Result<(), HostError> {
         let label = self.label().to_string();
         let mut command = super::harness_command(None, &cmd[0]);
         let mut full = env.clone();
+        // `[env]` is the CLI's on every run (Cursor's file credential store), `[acp.env]` the agent's only.
+        full.extend(crate::harness_tools::env_for(&self.0.runtime));
         full.extend(self.0.spec.env.iter().cloned());
         command
             .args(&cmd[1..])
@@ -666,7 +752,7 @@ impl AcpHost {
             .unwrap()
             .as_ref()
             .map(|r| (r.cmd.clone(), r.env.clone()));
-        let env = if !settings.env.is_empty() {
+        let mut env = if !settings.env.is_empty() {
             settings.env.clone()
         } else {
             current
@@ -674,6 +760,13 @@ impl AcpHost {
                 .map(|(_, e)| e.clone())
                 .unwrap_or_else(crate::env::process_environment)
         };
+        // The CLI's own home and the settings it reads there, rewritten for every new or resumed thread (the Gemini
+        // CLI's). What it writes into `env` belongs to the command: a change restarts the agent below.
+        if let Some(home) = &self.0.home {
+            let model = self.0.spec.model(settings.model.as_deref());
+            super::prepare_agent(&self.0.runtime, home, &model, settings, &mut env)
+                .map_err(failed)?;
+        }
         // A CLI's login store can need handing to the bot user while the agent stays alive (Grok's, API-key sessions
         // included): repair before every new or resumed thread, even when the process can be reused.
         super::prepare_login_home(&self.0.runtime, &env);
@@ -1153,6 +1246,7 @@ impl AcpHost {
             }
             Ok(result) => result,
         };
+        self.tokens(s, t, &result["usage"]);
         let stop = result
             .get("stopReason")
             .filter(|v| truthy(Some(v)))
@@ -1183,6 +1277,40 @@ impl AcpHost {
         }
         self.emit(event("status", s, None, json!({"state": "idle"})));
         true
+    }
+
+    /// The turn's `tokens` event from its `session/prompt` answer's `usage`, as `[acp] usage` reads it. A turn that
+    /// spent nothing sends none.
+    fn tokens(&self, s: Option<&str>, t: Option<&str>, usage: &Value) {
+        let n = |k: &str| crate::execute::count(&usage[k]);
+        let (input, cached, written, output) = match self.0.spec.usage {
+            Usage::None => return,
+            Usage::Acp => {
+                let (read, written) = (n("cachedReadTokens"), n("cachedWriteTokens"));
+                (
+                    n("inputTokens") + read + written,
+                    read,
+                    written,
+                    n("outputTokens"),
+                )
+            }
+            Usage::InputHoldsCache => (
+                n("inputTokens"),
+                n("cachedReadTokens"),
+                0,
+                n("outputTokens"),
+            ),
+        };
+        if input + output == 0 {
+            return;
+        }
+        self.emit(event(
+            "tokens",
+            s,
+            t,
+            json!({"input": input, "output": output, "total": input + output,
+                   "usage": {"input": input, "cached": cached, "cache_write": written, "output": output}}),
+        ));
     }
 
     /// Session `sid` no longer runs `turn`; a turn started on it since keeps its place.
@@ -1455,6 +1583,11 @@ impl AcpHost {
         }
     }
 
+    /// The turn running on `thread_id` now.
+    pub fn active_turn(&self, thread_id: &str) -> Option<String> {
+        self.0.turns.lock().unwrap().get(thread_id).cloned()
+    }
+
     /// `session/cancel`, given up after the cancel wait when the agent is not reading its input. The turn counts as
     /// cancelled from before the notification goes, so no permission it asks for afterwards is given. One the agent
     /// has not ended within the cancel timeout is ended as interrupted, and the process is stopped (`give_up_on`).
@@ -1596,6 +1729,86 @@ mod tests {
     }
 
     #[test]
+    fn the_gemini_cli_and_cursors_agent_keep_their_command_lines_on_the_generic_host() {
+        let gemini =
+            crate::harness_tools::acp_spec("gemini").expect("gemini-cli.toml is an ACP CLI");
+        assert_eq!(
+            gemini.argv("gemini", None, Some("low")).join(" "),
+            "gemini --acp --model gemini-3.8-flash --approval-mode yolo --skip-trust",
+            "the effort is the settings file's thinking level, not a flag (hosts::gemini)"
+        );
+        assert_eq!(
+            gemini.argv("gemini", Some("gemini-4-pro"), None)[1..4],
+            ["--acp", "--model", "gemini-4-pro"],
+            "a model not listed passes through"
+        );
+        assert_eq!(gemini.model_names(), ["gemini-3.8-flash"]);
+        assert_eq!(
+            (
+                gemini.label.as_str(),
+                gemini.resume,
+                gemini.permission,
+                gemini.mcp_servers,
+                gemini.usage
+            ),
+            (
+                "gemini agent",
+                Reopen::Load,
+                Permissions::Allow,
+                McpServers::Acp,
+                Usage::InputHoldsCache
+            )
+        );
+        assert!(gemini.env.is_empty());
+
+        let cursor =
+            crate::harness_tools::acp_spec("cursor").expect("cursor-agent.toml is an ACP CLI");
+        for model in [None, Some(""), Some("cursor-auto")] {
+            assert_eq!(
+                cursor.argv("cursor-agent", model, Some("high")).join(" "),
+                "cursor-agent --model auto --force --trust acp",
+                "Tico's cursor-auto is the CLI's auto: {model:?}"
+            );
+        }
+        assert_eq!(
+            cursor.argv("cursor-agent", Some("gpt-5.5"), None)[1..3],
+            ["--model", "gpt-5.5"]
+        );
+        assert_eq!(cursor.model_names(), ["cursor-auto"]);
+        assert_eq!(
+            crate::hosts::models("cursor", None),
+            ["cursor-auto"],
+            "model_list = \"host\" reads [acp.models]"
+        );
+        assert_eq!(crate::hosts::models("gemini", None), ["gemini-3.8-flash"]);
+        assert_eq!(
+            (
+                cursor.label.as_str(),
+                cursor.resume,
+                cursor.permission,
+                cursor.mcp_servers,
+                cursor.usage
+            ),
+            (
+                "cursor agent",
+                Reopen::Load,
+                Permissions::Turn,
+                McpServers::None,
+                Usage::None
+            ),
+            "no MCP servers: cursor-agent reads only its own mcp.json files"
+        );
+        // Its file credential store reaches the agent through the manifest's [env], with its logins'.
+        assert_eq!(
+            crate::harness_tools::env_for("cursor"),
+            [
+                ("AGENT_CLI_CREDENTIAL_STORE".to_string(), "file".to_string()),
+                ("NO_OPEN_BROWSER".to_string(), "1".to_string())
+            ]
+        );
+    }
+
+    #[test]
     fn an_acp_table_is_read_with_its_defaults_and_refused_when_wrong() {
         let s = spec(
             r#"args = ["--acp", "--model={model}"]
@@ -1603,6 +1816,7 @@ default_model = "m1""#,
         )
         .unwrap();
         assert_eq!(s.label, "acme", "the executable when no label is given");
+        assert_eq!((s.usage, s.model_names()), (Usage::None, vec![]));
         assert_eq!(s.resume, Reopen::Auto);
         assert_eq!(s.permission, Permissions::Turn);
         assert_eq!(s.mcp_servers, McpServers::Acp);
@@ -1724,6 +1938,22 @@ ACME_NO_TELEMETRY = "1""#,
                 "args = [\"a\"]\n[initialize_meta]\nclientType = 1",
                 "[acp.initialize_meta] maps names to strings",
             ),
+            (
+                "args = [\"a\"]\nusage = \"tokens\"",
+                "acp.usage is one of none, acp, input_holds_cache",
+            ),
+            (
+                "args = [\"a\"]\nmodels = [\"m\"]",
+                "[acp.models] maps Tico's model names",
+            ),
+            (
+                "args = [\"a\"]\n[models]\nm = 1",
+                "[acp.models] maps Tico's model names",
+            ),
+            (
+                "args = [\"a\"]\n[models]\nm = \" \"",
+                "[acp.models] maps Tico's model names",
+            ),
         ] {
             let got = spec(text).unwrap_err();
             assert!(got.contains(error), "{text:?}: {got}");
@@ -1733,13 +1963,13 @@ ACME_NO_TELEMETRY = "1""#,
         assert_eq!(not_a_table.unwrap_err(), "at: [acp] must be a table");
     }
 
-    // Paused time: a turn xAI ended well settles once `XAI_ANSWER_GRACE` passes with no answer.
-    #[tokio::test(start_paused = true)]
-    async fn every_grok_fixture_gives_the_python_hosts_events() {
-        // The agent's side of one turn on session `sess-1`, whose `session/prompt` was request 3.
-        for (path, expected) in crate::hosts::fixtures::cases("grok") {
+    /// Every fixture of `runtime` (tests/fixtures/<runtime>), played on its shipped manifest: the agent's side of one
+    /// turn on session `sess-1`, whose `session/prompt` was request 3.
+    async fn replay(runtime: &str) {
+        let spec = crate::harness_tools::acp_spec(runtime).expect("an ACP manifest");
+        for (path, expected) in crate::hosts::fixtures::cases(runtime) {
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let host = AcpHost::new("acme", "grok", "grok", grok(), tx);
+            let host = AcpHost::new("acme", runtime, runtime, spec.clone(), tx);
             host.0
                 .turns
                 .lock()
@@ -1810,6 +2040,24 @@ ACME_NO_TELEMETRY = "1""#,
             "the prompt's answer has no slot left waiting for it"
         );
         assert!(host.0.prompts.lock().unwrap().is_empty());
+    }
+
+    // Paused time: a turn xAI ended well settles once `XAI_ANSWER_GRACE` passes with no answer.
+    #[tokio::test(start_paused = true)]
+    async fn every_grok_fixture_gives_the_python_hosts_events() {
+        replay("grok").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_gemini_fixture_gives_its_events_and_usage_on_the_generic_host() {
+        // Gemini's usage counts its cache reads in its input; a cancelled turn still spent what it used.
+        replay("gemini").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_cursor_fixture_gives_its_events_on_the_generic_host() {
+        // Whole messages, told apart by messageId; its usage limit comes under a bare "Internal error".
+        replay("cursor").await;
     }
 
     /// A tool's permission, asked on `session`: the outcome the host wrote back to the agent.
@@ -1935,7 +2183,7 @@ for line in sys.stdin:
         os.remove(os.environ["FAKE_INIT_FAIL_ONCE"])
         say({"id": msg["id"], "error": {"code": -32000, "message": "refused by pid %d" % os.getpid()}})
     elif method == "initialize":
-        init = {"protocolVersion": 1, "agentCapabilities": json.loads(os.environ.get("FAKE_CAPS") or "{}"), "agentInfo": {"env": os.environ.get("ACME_ONLY_IN_THE_AGENT")}}
+        init = {"protocolVersion": 1, "agentCapabilities": json.loads(os.environ.get("FAKE_CAPS") or "{}"), "agentInfo": {"env": os.environ.get("ACME_ONLY_IN_THE_AGENT"), "seen": {k: os.environ.get(k) for k in ("GEMINI_CLI_HOME", "GEMINI_CLI_SYSTEM_SETTINGS_PATH", "AGENT_CLI_CREDENTIAL_STORE")}}}
         if os.environ.get("FAKE_AUTH_METHODS"):
             init["authMethods"] = json.loads(os.environ["FAKE_AUTH_METHODS"])
         say({"id": msg["id"], "result": init})
@@ -1979,6 +2227,9 @@ for line in sys.stdin:
             chunk(sid, "Hello", "m1")
             say({"id": "perm-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t1"}, "options": [{"kind": "allow_once", "optionId": "once"}, {"kind": "reject_once", "optionId": "no"}]}})
             waiting["perm"] = (msg["id"], sid)
+        elif text == "usage":
+            chunk(sid, "Counted", "m1")
+            say({"id": msg["id"], "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 4, "cachedWriteTokens": 1, "totalTokens": 17}}})
         elif text == "wait":
             waiting["cancel"], waiting["cancel_sid"] = msg["id"], sid
         elif text == "ask after cancel":
@@ -2228,6 +2479,138 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         assert!(!host.can_steer());
         host.stop().await;
         assert!(!host.alive());
+    }
+
+    /// The `tokens` event of one turn that says "usage" (the fake answers with ACP's usage), if any.
+    async fn usage_of(
+        host: &AcpHost,
+        thread: &str,
+        rx: &mut mpsc::UnboundedReceiver<Value>,
+    ) -> Option<Value> {
+        host.start_turn(thread, "usage").await.unwrap();
+        let events = until(rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "completed", "{events:?}");
+        events
+            .into_iter()
+            .find(|e| e["kind"] == "tokens")
+            .map(|mut e| {
+                e.as_object_mut()
+                    .unwrap()
+                    .retain(|k, _| k != "thread_id" && k != "turn_id");
+                e
+            })
+    }
+
+    #[tokio::test]
+    async fn the_gemini_cli_runs_from_the_bots_own_home_and_restarts_for_a_new_effort() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let home = fake.dir.join("gemini/acme");
+        let mut spec = acme("load", "turn");
+        spec.usage = Usage::InputHoldsCache;
+        let host = AcpHost::on_home(
+            "acme",
+            "gemini",
+            &fake.program,
+            spec,
+            tx,
+            Some(home.clone()),
+        );
+        let mut s = settings(&fake, fake.env("{}", &[("HUB_TOKEN", "synthetic-token")]));
+        // No key: nothing starts, and nothing is written for it.
+        assert!(matches!(
+            host.start_thread("acme", &s).await,
+            Err(HostError::Failed(m)) if m == "Gemini API key is not configured for this bot"
+        ));
+        assert!(!host.alive() && fake.calls().is_empty() && !home.exists());
+
+        s.env
+            .insert("GEMINI_API_KEY".into(), "gemini-synthetic-key".into());
+        s.effort = Some("low".into());
+        let thread = host.start_thread("acme", &s).await.unwrap();
+        let low = home.join("settings-low.json");
+        assert_eq!(
+            host.0.init.lock().unwrap()["agentInfo"]["seen"],
+            json!({"GEMINI_CLI_HOME": home.display().to_string(),
+                   "GEMINI_CLI_SYSTEM_SETTINGS_PATH": low.display().to_string(),
+                   "AGENT_CLI_CREDENTIAL_STORE": null}),
+            "the agent reads the bot's own home and settings"
+        );
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&low).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            crate::hosts::gemini::settings_file("acme-1", Some("low")),
+            "the thinking level is set for the model the agent runs"
+        );
+        assert_eq!(
+            usage_of(&host, &thread, &mut rx).await,
+            Some(
+                json!({"kind": "tokens", "input": 10, "output": 2, "total": 12,
+                        "usage": {"input": 10, "cached": 4, "cache_write": 0, "output": 2}})
+            ),
+            "Gemini's input already holds its cache reads"
+        );
+        let _ = rx.try_recv();
+
+        // The same effort reuses the agent; a new one is a new settings file, read only at start.
+        host.resume_thread(&thread, &s).await.unwrap();
+        s.effort = Some("medium".into());
+        host.resume_thread(&thread, &s).await.unwrap();
+        assert_eq!(
+            fake.methods().iter().filter(|m| *m == "initialize").count(),
+            2,
+            "{:?}",
+            fake.methods()
+        );
+        assert_eq!(
+            host.0.init.lock().unwrap()["agentInfo"]["seen"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"],
+            json!(home.join("settings-medium.json").display().to_string())
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_manifests_env_reaches_the_agent_and_its_usage_is_read_as_it_says() {
+        let fake = Fake::new();
+        // Cursor's agent: its [env] (the file credential store) on the agent too, no home of its own, no usage.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let home = fake.dir.join("cursor/acme");
+        let host = AcpHost::on_home(
+            "acme",
+            "cursor",
+            &fake.program,
+            acme("load", "turn"),
+            tx,
+            Some(home.clone()),
+        );
+        let s = settings(&fake, fake.env("{}", &[("HUB_TOKEN", "synthetic-token")]));
+        let thread = host.start_thread("acme", &s).await.unwrap();
+        assert_eq!(
+            host.0.init.lock().unwrap()["agentInfo"]["seen"]["AGENT_CLI_CREDENTIAL_STORE"],
+            "file"
+        );
+        assert!(
+            !home.exists(),
+            "only the Gemini CLI keeps a home of its own"
+        );
+        assert_eq!(usage_of(&host, &thread, &mut rx).await, None);
+        host.stop().await;
+
+        // ACP's own counts: the cache reads and writes are input too.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.usage = Usage::Acp;
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let thread = host.start_thread("acme", &s).await.unwrap();
+        assert_eq!(
+            usage_of(&host, &thread, &mut rx).await,
+            Some(
+                json!({"kind": "tokens", "input": 15, "output": 2, "total": 17,
+                        "usage": {"input": 15, "cached": 4, "cache_write": 1, "output": 2}})
+            )
+        );
+        assert_eq!(host.active_turn(&thread), None, "the turn is over");
+        host.stop().await;
     }
 
     #[tokio::test]
