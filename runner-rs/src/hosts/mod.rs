@@ -1,7 +1,8 @@
 //! The runtime hosts: one runtime behind start/thread/turn/steer/interrupt calls and
 //! one event channel. Events are the Python host's dicts, as JSON, so the outbox rows match it field for field:
 //!
-//! delta {text}, message {text, final}, turn_completed {status}, turn_failed {error, limit, auth_retry},
+//! delta {text}, message {text, final}, turn_completed {status},
+//! turn_failed {error, limit, auth_retry, and from hosts::failure: class, code, retryable, resets_at, capacity, auth_rejected},
 //! status {state}, tokens {input, output, total, usage{input, cached, output}}, rate_limits, error, diagnostic.
 
 mod acp;
@@ -10,6 +11,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod failure;
 pub mod gemini;
 pub mod grok;
 mod hub_paths;

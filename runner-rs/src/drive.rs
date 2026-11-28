@@ -179,6 +179,8 @@ impl Runner {
         let (mut limited, mut capacity, mut retryable, mut acted, mut complete) =
             (false, false, false, false, false);
         let (mut continues, mut tool_ran) = (false, false);
+        // When the limit that failed the turn lifts, as the harness's own failure named it (hosts::failure).
+        let mut resets_at: Option<String> = None;
         let mut earlier = String::new();
         let mut earlier_tokens: Option<Value> = None;
         let mut last_flush: Option<Instant> = None;
@@ -358,6 +360,7 @@ impl Runner {
                     capacity: false,
                     continues: false,
                     retryable: false,
+                    resets_at: None,
                     turn,
                     yielded: false,
                 });
@@ -379,6 +382,7 @@ impl Runner {
                     capacity: false,
                     continues: false,
                     retryable: false,
+                    resets_at: None,
                     turn,
                     yielded: true,
                 });
@@ -677,16 +681,24 @@ impl Runner {
                         scrub(&error)
                     });
                     limited = truthy(event.get("limit"));
-                    capacity = limited && hosts::is_capacity(&error);
+                    // The harness's own fields first (hosts::failure): a 529, a sign-in failure, a reset; then words.
+                    capacity = limited
+                        && (truthy(event.get("capacity")) || hosts::is_capacity(&error));
+                    resets_at = event["resets_at"]
+                        .as_str()
+                        .filter(|_| limited)
+                        .map(String::from);
                     if capacity && acted {
                         // A busy model after the bot acted is not a turn that never ran: no fallback or replay may
                         // repeat what it did. Only this same thread, which knows what it did, may take the rest
                         // (`continues`); without it the run ends as a failed run saved for review.
                         (limited, capacity, continues) = (false, false, true);
+                        resets_at = None;
                     }
                     // A sign-in the runtime could not renew refuses the turn before it starts, so the job can go
                     // back in the queue; `acted` guards a token that died after the bot had done something.
-                    let rejected = hosts::is_auth_rejected_on(d.runtime, &error);
+                    let rejected = truthy(event.get("auth_rejected"))
+                        || hosts::is_auth_rejected_on(d.runtime, &error);
                     if rejected {
                         *auth_rejected = Some((d.runtime.to_string(), scrub(&error)));
                     }
@@ -885,6 +897,7 @@ impl Runner {
             capacity,
             continues,
             retryable,
+            resets_at,
             turn,
             yielded: false,
         })
@@ -1114,9 +1127,34 @@ mod tests {
         thread: &str,
         runtime: &str,
         chat_goal: Option<Value>,
-        mut carried: BTreeMap<String, Value>,
+        carried: BTreeMap<String, Value>,
         within: Duration,
     ) -> (Result<Drove, Fail>, BTreeMap<String, Value>, GoalRun) {
+        let (drove, carried, goal, _) = drive_rejected(
+            runner, host, rx, f, thread, runtime, chat_goal, carried, within,
+        )
+        .await;
+        (drove, carried, goal)
+    }
+
+    /// `drive_within`, with the sign-in refusal the drive found (runtime, reason).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    async fn drive_rejected(
+        runner: &Runner,
+        host: &Host,
+        rx: &mut UnboundedReceiver<Value>,
+        f: &Flags,
+        thread: &str,
+        runtime: &str,
+        chat_goal: Option<Value>,
+        mut carried: BTreeMap<String, Value>,
+        within: Duration,
+    ) -> (
+        Result<Drove, Fail>,
+        BTreeMap<String, Value>,
+        GoalRun,
+        Option<(String, String)>,
+    ) {
         runner.state.record(&json!({"id": "acme-late"})).unwrap();
         let wake = Notify::new();
         let d = Drive {
@@ -1163,7 +1201,7 @@ mod tests {
         )
         .await
         .expect("the drive ends");
-        (drove, carried, goal)
+        (drove, carried, goal, rejected)
     }
 
     #[test]
@@ -1267,6 +1305,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(drove.reply, "Sent the Acme invoice.");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_harness_s_own_reset_and_sign_in_failure_reach_the_run() {
+        // Fields hosts::failure set on the event decide, though no text rule knows these words.
+        let (url, _seen) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        tx.send(json!({"kind": "turn_failed", "thread_id": "th-r", "turn_id": "turn-1", "limit": true,
+                       "class": "usage_limit", "resets_at": "2027-01-01T01:30:00+00:00",
+                       "error": "API Error: Request rejected (429) (reset after 1h30m)"})).unwrap();
+        let (drove, _, _, rejected) = drive_rejected(
+            &runner, &host, &mut rx, &flags(false), "th-r", "claude", None, BTreeMap::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+        let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
+        assert_eq!(
+            (drove.limited, drove.resets_at.as_deref(), rejected),
+            (true, Some("2027-01-01T01:30:00+00:00"), None)
+        );
+        std::fs::remove_dir_all(dir).ok();
+
+        let (url, _seen) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        tx.send(json!({"kind": "turn_failed", "thread_id": "th-a", "turn_id": "turn-1", "limit": false,
+                       "auth_retry": false, "class": "permission_error", "auth_rejected": true,
+                       "error": "Your Claude session could not be verified."})).unwrap();
+        let (drove, _, _, rejected) = drive_rejected(
+            &runner, &host, &mut rx, &flags(false), "th-a", "claude", None, BTreeMap::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+        let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
+        assert_eq!((drove.outcome.as_str(), drove.retryable), ("failed", false));
+        assert_eq!(
+            rejected,
+            Some(("claude".into(), "Your Claude session could not be verified.".into()))
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 

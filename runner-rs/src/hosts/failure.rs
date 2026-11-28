@@ -1,0 +1,292 @@
+//! What kind of failure ended a turn, read from the harness's own fields first and its words only after.
+//!
+//! Classes follow T3 Code's provider failures (packages/provider-core/src/server/failure.ts and
+//! apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts at b3b67b31860d, MIT, Copyright (c) 2026 T3 Tools Inc.;
+//! NOTICE): `usage_limit`, `provider_error`, `transport_error`, `permission_error`, `validation_error`. A field a
+//! harness sets (Claude's `api_error_status`, `terminal_reason`, `error: "authentication_failed"`) decides; the text
+//! rules in hosts/mod.rs (`is_limit`, `is_auth_rejected`) are the fallback for what it leaves out.
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::{json, Value};
+
+pub const USAGE_LIMIT: &str = "usage_limit";
+pub const PROVIDER_ERROR: &str = "provider_error";
+pub const TRANSPORT_ERROR: &str = "transport_error";
+pub const PERMISSION_ERROR: &str = "permission_error";
+pub const VALIDATION_ERROR: &str = "validation_error";
+
+/// The longest wait a gateway's "reset after" may name before it is not believed (profiles::limit_reset's 8 days).
+const RESET_MAX_S: f64 = 8.0 * 86400.0;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Failure {
+    pub class: &'static str,
+    /// The field that decided it: `api_error_429`, a `terminal_reason`, `authentication_failed`, `request_too_large`.
+    pub code: Option<String>,
+    /// Whether the same request can succeed later; None when nothing says.
+    pub retryable: Option<bool>,
+    /// When a usage limit lifts, ISO-8601 UTC, when the failure names it.
+    pub resets_at: Option<String>,
+    /// The provider is busy for the moment (529 overloaded), not the login's quota.
+    pub capacity: bool,
+    /// The sign-in is gone: a person must sign in again.
+    pub sign_in: bool,
+}
+
+impl Failure {
+    /// The fields a `turn_failed` event carries for this failure.
+    pub fn fields(&self) -> Value {
+        let mut out = json!({"class": self.class});
+        if let Some(c) = &self.code {
+            out["code"] = json!(c);
+        }
+        if let Some(r) = self.retryable {
+            out["retryable"] = json!(r);
+        }
+        if let Some(at) = &self.resets_at {
+            out["resets_at"] = json!(at);
+        }
+        if self.capacity {
+            out["capacity"] = json!(true);
+        }
+        if self.sign_in {
+            out["auth_rejected"] = json!(true);
+        }
+        out
+    }
+
+    pub fn is_limit(&self) -> bool {
+        self.class == USAGE_LIMIT
+    }
+}
+
+fn too_large_status() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b").unwrap())
+}
+
+fn too_large_reason() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\b(?:Request Entity|Payload|Content) Too Large\b").unwrap())
+}
+
+/// An HTTP 413: the request is bigger than the provider or a gateway takes, and sending the same history again fails
+/// the same way, so it is never retried.
+pub fn too_large(text: &str) -> bool {
+    too_large_status().is_match(text) || too_large_reason().is_match(text)
+}
+
+fn reset_after_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)").unwrap())
+}
+
+/// A gateway's own cooldown, "(reset after 1h2m3s)", as the time it ends after `now` (epoch seconds). API-key
+/// sessions get no `rate_limit_info`, so this text is the only place their reset is.
+pub fn reset_after(text: &str, now: f64) -> Option<String> {
+    let c = reset_after_re().captures(text)?;
+    let part = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
+    let seconds = part(1) * 3600.0 + part(2) * 60.0 + part(3);
+    (seconds > 0.0 && seconds <= RESET_MAX_S).then(|| crate::util::text_of(&crate::util::iso(&json!(now + seconds))))
+}
+
+fn unsupported_version_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"^API Error: 400 Claude Code (\d+\.\d+\.\d+) does not support this model; version (\d+\.\d+\.\d+) or newer is required\.").unwrap()
+    })
+}
+
+/// The class an error's words alone show, for a harness that set no field: the old regex rules.
+pub fn from_text(runtime: &str, text: &str) -> Failure {
+    if too_large(text) {
+        return Failure {
+            class: VALIDATION_ERROR,
+            code: Some("request_too_large".into()),
+            retryable: Some(false),
+            ..Default::default()
+        };
+    }
+    if super::is_limit(text) {
+        return Failure {
+            class: USAGE_LIMIT,
+            capacity: super::is_capacity(text),
+            ..Default::default()
+        };
+    }
+    if super::is_auth_rejected_on(runtime, text) {
+        return Failure {
+            class: PERMISSION_ERROR,
+            sign_in: true,
+            retryable: Some(false),
+            ..Default::default()
+        };
+    }
+    if super::is_edge_outage(text) {
+        return Failure {
+            class: TRANSPORT_ERROR,
+            ..Default::default()
+        };
+    }
+    Failure {
+        class: PROVIDER_ERROR,
+        ..Default::default()
+    }
+}
+
+/// Claude's failed turn, from its `result` and whether an assistant message of the turn said
+/// `error: "authentication_failed"` (Claude's own sign-in failure, in any words); `error` is the text the turn fails with and `now` is when the result came.
+/// Structured fields decide, the text rules fill in what they leave unsaid.
+pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) -> Failure {
+    let text = result.and_then(|r| r["result"].as_str()).unwrap_or(error);
+    let status = result.and_then(|r| r["api_error_status"].as_i64());
+    let terminal = result
+        .and_then(|r| r["terminal_reason"].as_str())
+        .filter(|t| !t.is_empty());
+    if too_large(text) || too_large(error) || status == Some(413) {
+        return Failure {
+            class: VALIDATION_ERROR,
+            code: Some("request_too_large".into()),
+            retryable: Some(false),
+            ..Default::default()
+        };
+    }
+    // A refresh another Claude process holds says so in words and is retried first (hosts::is_auth_retryable).
+    if auth_failed && !super::is_auth_retryable(error) {
+        return Failure {
+            class: PERMISSION_ERROR,
+            code: Some("authentication_failed".into()),
+            retryable: Some(false),
+            sign_in: true,
+            ..Default::default()
+        };
+    }
+    // A gateway in front of Claude can answer 503 for an upstream 429 rate limit, with its own cooldown.
+    let gateway_429 = status == Some(503)
+        && terminal == Some("api_error")
+        && text.contains("[429]")
+        && text.contains("\"rate_limit_error\"");
+    if status == Some(429) || gateway_429 {
+        return Failure {
+            class: USAGE_LIMIT,
+            code: Some("api_error_429".into()),
+            retryable: Some(true),
+            resets_at: text
+                .trim_start()
+                .starts_with("API Error:")
+                .then(|| reset_after(text, now))
+                .flatten(),
+            ..Default::default()
+        };
+    }
+    if status == Some(529) {
+        return Failure {
+            class: USAGE_LIMIT,
+            code: Some("api_error_529".into()),
+            retryable: Some(true),
+            capacity: true,
+            ..Default::default()
+        };
+    }
+    if status == Some(400) && unsupported_version_re().is_match(text) {
+        return Failure {
+            class: VALIDATION_ERROR,
+            code: Some("unsupported_version".into()),
+            retryable: Some(false),
+            ..Default::default()
+        };
+    }
+    let mut f = from_text("claude", error);
+    if f.code.is_none() {
+        f.code = status
+            .map(|s| format!("api_error_{s}"))
+            .or(terminal.map(String::from));
+    }
+    f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: f64 = 1_798_761_600.0; // 2027-01-01T00:00:00Z
+
+    fn result(status: i64, text: &str) -> Value {
+        json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error",
+               "api_error_status": status, "result": text})
+    }
+
+    #[test]
+    fn a_gateway_cooldown_names_its_reset() {
+        let text = "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 1h30m)";
+        let f = claude(Some(&result(429, text)), false, text, NOW);
+        assert_eq!(
+            (f.class, f.retryable, f.resets_at.as_deref()),
+            (USAGE_LIMIT, Some(true), Some("2027-01-01T01:30:00+00:00"))
+        );
+        // A 503 that wraps an upstream 429 rate limit is the same limit, with the gateway's cooldown.
+        let wrapped = r#"API Error: 503 [proxy] [429]: {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}} (reset after 45s)"#;
+        let f = claude(Some(&result(503, wrapped)), false, wrapped, NOW);
+        assert_eq!((f.class, f.resets_at.as_deref()), (USAGE_LIMIT, Some("2027-01-01T00:00:45+00:00")));
+    }
+
+    #[test]
+    fn a_limit_shown_only_as_a_status_is_still_a_limit() {
+        // No words any text rule knows: only the status says it.
+        let f = claude(Some(&result(429, "API Error: Request rejected")), false, "API Error: Request rejected", NOW);
+        assert!(f.is_limit() && f.resets_at.is_none(), "{f:?}");
+        assert!(!super::super::is_limit("API Error: Request rejected"));
+        let busy = claude(Some(&result(529, "API Error: Repeated server errors")), false, "API Error: Repeated server errors", NOW);
+        assert!(busy.is_limit() && busy.capacity, "{busy:?}");
+    }
+
+    #[test]
+    fn a_request_too_large_is_never_retried_whatever_else_it_says() {
+        for text in [
+            "API Error: 413 {\"error\":{\"type\":\"request_too_large\"}} rate limited, retry after 30 seconds",
+            "HTTP 413",
+            "<html><title>413 Request Entity Too Large</title></html>",
+        ] {
+            let f = claude(Some(&result(413, text)), false, text, NOW);
+            assert_eq!((f.class, f.retryable), (VALIDATION_ERROR, Some(false)), "{text}");
+            assert!(!f.is_limit());
+            assert_eq!(from_text("codex", text).retryable, Some(false), "{text}");
+        }
+        assert!(!too_large("Changed 1413 lines"));
+    }
+
+    #[test]
+    fn a_failed_sign_in_asks_for_a_new_one_however_it_is_worded() {
+        let text = "Your Claude session could not be verified.";
+        assert!(!super::super::is_auth_rejected(text));
+        let f = claude(Some(&json!({"is_error": true, "result": text})), true, text, NOW);
+        assert_eq!((f.class, f.sign_in, f.retryable), (PERMISSION_ERROR, true, Some(false)));
+        assert_eq!(f.fields()["auth_rejected"], true);
+    }
+
+    #[test]
+    fn an_unsupported_claude_version_is_not_retried() {
+        let text = "API Error: 400 Claude Code 2.0.1 does not support this model; version 2.1.0 or newer is required.";
+        let f = claude(Some(&result(400, text)), false, text, NOW);
+        assert_eq!((f.class, f.code.as_deref(), f.retryable), (VALIDATION_ERROR, Some("unsupported_version"), Some(false)));
+    }
+
+    #[test]
+    fn with_no_field_the_words_decide_as_before() {
+        let f = claude(None, false, "You've hit your usage limit", NOW);
+        assert!(f.is_limit());
+        let f = claude(Some(&json!({"is_error": true, "terminal_reason": "budget_exhausted", "result": "stopped"})), false, "stopped", NOW);
+        assert_eq!((f.class, f.code.as_deref()), (PROVIDER_ERROR, Some("budget_exhausted")));
+        assert_eq!(from_text("claude", "Invalid API key · Please run /login").class, PERMISSION_ERROR);
+        assert_eq!(from_text("claude", super::super::tests::CLOUDFLARE_502).class, TRANSPORT_ERROR);
+    }
+
+    #[test]
+    fn a_reset_too_far_or_zero_is_not_believed() {
+        assert_eq!(reset_after("(reset after 0s)", NOW), None);
+        assert_eq!(reset_after("(reset after 300h)", NOW), None);
+        assert_eq!(reset_after("(reset after 2m5s)", NOW).as_deref(), Some("2027-01-01T00:02:05+00:00"));
+    }
+}

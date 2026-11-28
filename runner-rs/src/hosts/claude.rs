@@ -1113,6 +1113,8 @@ struct Inner {
     /// Each turn's last thinking block of the bot's own messages (Claude 5.1+ writes its progress lines as thinking).
     thinking: HashMap<String, Thinking>,
     limited: HashSet<String>,
+    /// Turns an assistant message of which said `error: "authentication_failed"`: Claude's sign-in is gone.
+    auth_failed: HashSet<String>,
     usage: HashMap<String, Usage>,
     interrupted: HashSet<String>,
     done_turns: HashSet<String>,
@@ -2825,6 +2827,9 @@ impl ClaudeHost {
                 if msg["error"] == "rate_limit" || msg["api_error"] == "usage_limit_reached" {
                     self.rate_limit_info(&msg["api_error_params"]["rate_limit_info"], tid, turn);
                 }
+                if msg["error"] == "authentication_failed" {
+                    self.inner().auth_failed.insert(turn.into());
+                }
                 let m = &msg["message"];
                 let text: String = m["content"]
                     .as_array()
@@ -3209,7 +3214,7 @@ impl ClaudeHost {
         stderr: &str,
         failure: Option<String>,
     ) {
-        let (interrupted, usage, reply, limited) = {
+        let (interrupted, usage, reply, limited, auth_failed) = {
             let mut inner = self.inner();
             if inner.turn.as_ref().is_some_and(|(_, t)| t == turn) {
                 inner.turn = None;
@@ -3219,6 +3224,7 @@ impl ClaudeHost {
             inner.last_message.remove(turn);
             inner.thinking.remove(turn);
             let limited = inner.limited.remove(turn);
+            let auth_failed = inner.auth_failed.remove(turn);
             if !inner.done_turns.insert(turn.into()) {
                 return;
             }
@@ -3236,7 +3242,7 @@ impl ClaudeHost {
                     inner.context.insert(tid.into(), last);
                 }
             }
-            (inner.interrupted.contains(turn), usage, reply, limited)
+            (inner.interrupted.contains(turn), usage, reply, limited, auth_failed)
         };
         if let Some(u) = usage.as_ref().filter(|u| u.input + u.output > 0) {
             self.emit(event("tokens", Some(tid), Some(turn), u.token_event()));
@@ -3281,12 +3287,21 @@ impl ClaudeHost {
         } else {
             let process_exit = failure.is_none() && (rc < 0 || result.is_none() && rc != 0);
             let error = failure.unwrap_or_else(|| error_text(result.as_ref(), rc, stderr));
-            let mut failure = event(
-                "turn_failed",
-                Some(tid),
-                Some(turn),
-                json!({"error": error, "limit": limited || is_limit(&error), "auth_retry": is_auth_retryable(&error)}),
+            // Claude's own fields first (`api_error_status`, `terminal_reason`, a sign-in failure); the words after.
+            let class = super::failure::claude(
+                result.as_ref(),
+                auth_failed,
+                &error,
+                crate::util::epoch_s(),
             );
+            let mut fields = class.fields();
+            fields["error"] = json!(error);
+            fields["limit"] = json!((limited || class.is_limit() || is_limit(&error))
+                && class.retryable != Some(false));
+            fields["auth_retry"] = json!(
+                is_auth_retryable(&error) && class.retryable != Some(false) && !class.sign_in
+            );
+            let mut failure = event("turn_failed", Some(tid), Some(turn), fields);
             if process_exit {
                 failure["exit_code"] = json!(rc);
                 failure["process_exit"] = json!(true);
@@ -5753,6 +5768,71 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let (got, _) = limit_turn(&format!("{overage}\n"), &format!("{result}\n"), false).await;
         assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
         assert!(!got.iter().any(|e| e["kind"] == "turn_failed"), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_429_fails_the_turn_as_a_limit_until_its_reset() {
+        // An API-key session gets no rate_limit_info: the gateway's cooldown in the result is the only reset.
+        let result = r#"{"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "api_error_status": 429, "result": "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 1h30m)"}"#;
+        let before = crate::util::epoch_s();
+        let (got, _) = limit_turn(&format!("{result}\n"), "", false).await;
+        let failed = got.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(
+            (&failed["limit"], &failed["class"], &failed["retryable"]),
+            (&json!(true), &json!("usage_limit"), &json!(true)),
+            "{failed}"
+        );
+        let at = crate::util::parse_iso(failed["resets_at"].as_str().unwrap());
+        assert!(
+            at >= (before + 5400.0).floor() && at <= crate::util::epoch_s() + 5400.0,
+            "{failed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_authentication_failed_turn_is_a_sign_in_to_renew_not_a_retry() {
+        // Claude's own field says the sign-in failed; its words match none of the text rules.
+        let said = r#"{"type": "assistant", "message": {"id": "m", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "Your Claude session could not be verified."}]}, "parent_tool_use_id": null, "error": "authentication_failed"}"#;
+        let result = r#"{"type": "result", "subtype": "success", "is_error": true, "result": "Your Claude session could not be verified."}"#;
+        let (got, _) = limit_turn(&format!("{said}\n{result}\n"), "", false).await;
+        let failed = got.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(
+            (
+                &failed["auth_rejected"],
+                &failed["class"],
+                &failed["auth_retry"],
+                &failed["limit"]
+            ),
+            (
+                &json!(true),
+                &json!("permission_error"),
+                &json!(false),
+                &json!(false)
+            ),
+            "{failed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_too_large_is_not_retried_or_taken_for_a_limit() {
+        let result = r#"{"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "api_error_status": 413, "result": "API Error: 413 Request Entity Too Large (rate_limit_error)"}"#;
+        let (got, _) = limit_turn(&format!("{result}\n"), "", false).await;
+        let failed = got.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(
+            (
+                &failed["class"],
+                &failed["retryable"],
+                &failed["limit"],
+                &failed["auth_retry"]
+            ),
+            (
+                &json!("validation_error"),
+                &json!(false),
+                &json!(false),
+                &json!(false)
+            ),
+            "{failed}"
+        );
     }
 
     #[tokio::test]

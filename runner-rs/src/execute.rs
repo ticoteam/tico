@@ -1070,6 +1070,9 @@ pub(crate) struct Drove {
     /// continue it in a later turn (backend/execution.py capacity_continuation).
     pub(crate) continues: bool,
     pub(crate) retryable: bool,
+    /// When the limit that failed the turn lifts, from the harness's own failure (a gateway's "reset after"); None
+    /// leaves it to the login's remembered windows (profiles::limit_reset).
+    pub(crate) resets_at: Option<String>,
     /// The turn running when the drive ended (a goal's continuation, a carried input's turn).
     pub(crate) turn: String,
     /// The turn gave its place up and its job goes back in the queue to continue.
@@ -1088,6 +1091,7 @@ impl Drove {
             capacity: false,
             continues: false,
             retryable: false,
+            resets_at: None,
             turn: String::new(),
             yielded: false,
         }
@@ -4506,7 +4510,7 @@ impl Runner {
         if drove.limited {
             completion.insert("limited".into(), json!(true));
             // The provider's own reset, so the bot resumes then; only a server that takes the field is sent it.
-            let reset = segments.last().and_then(|s| {
+            let reset = drove.resets_at.clone().or_else(|| segments.last().and_then(|s| {
                 if crate::hosts::pi::is_gateway(s.config["model"].as_str()) {
                     gateway_reset.clone()
                 } else {
@@ -4516,7 +4520,7 @@ impl Runner {
                         crate::util::epoch_s(),
                     )
                 }
-            });
+            }));
             if let Some(at) = reset.filter(|_| crate::follow::feature("limit_resets_at")) {
                 completion.insert("limit_resets_at".into(), json!(at));
             }
@@ -4914,6 +4918,7 @@ impl Runner {
             capacity: false,
             continues: false,
             retryable: true,
+            resets_at: None,
             turn: drove.turn.clone(),
             yielded: false,
         };
