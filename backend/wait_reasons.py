@@ -44,6 +44,12 @@ REASONS: dict[str, Reason] = {
     "cloud_locked": _r("Pay to continue: bots run again once the plan is paid", BILLING, "the plan to be paid"),
     "company_limit": _r("Your company is at its limit; Tico is fixing what's stuck.", RUNS, "the company's limit"),
     "task_wait": _r("Its task is snoozed: its work starts when the snooze ends", RUNS, "a snoozed task"),
+    # A login whose account the provider wants verified (backend/reconnects.py verify_needed).
+    "verify_wait": _r(
+        "Its task waits for a person to verify the Google account its model signs in with, then reply on the task",
+        RUNS,
+        "an account to be verified",
+    ),
     # A task made from a draft an agent wrote in setup (backend/setup_drafts.py).
     "draft_wait": _r("Its draft from setup waits for your Send", RUNS, "a setup draft's Send"),
     "draft_needs_plan": _r(

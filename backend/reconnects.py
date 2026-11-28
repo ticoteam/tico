@@ -23,6 +23,10 @@ owed line in one wake (`deliver`, or folded into the next wake H._wake sends it)
   (`auth_rejected` on a run, backend/execution.py; `_default` is the computer's own login, named apart from every
   profile); fixed when that computer reports that profile's login ready, or a run on that profile completes. A
   runtime-wide ready says nothing of a named profile, nor one profile's of another's.
+- `verify:<computer>:<runtime>:<profile>`: the provider wants a person to verify the account that login signs in with
+  (Antigravity's VALIDATION_REQUIRED, runner-rs hosts/antigravity.rs `verification`); the card carries the provider's
+  link. The computer still reports that login signed in, so no heartbeat fixes it: a run on that login that completes
+  does. Until then the task's turn waits for a person to write on it (`verify_waits`, execution.job_refusal).
 - `secret:<bot>:<ENV>`: a credential the task's bot asked for (Agent Ops may ask for another bot's: the card's `bot` is the
   one it is for, the task's `owner` is Agent Ops) (backend/credential_cards.py); fixed when that variable is stored for
   or granted to that bot (backend/credentials.py). Canceling its credential card ends the wait with a wake that
@@ -108,6 +112,13 @@ def line(c, bot, service, label, fix=None):
         return f"{name} needs {label} to go on."
     if service == "login":
         return f"{name} can't sign in to {label}."
+    if service == "verify":
+        link = (fix or {}).get("url") or ""
+        where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
+        return (
+            f"{name} can't go on until a person verifies the Google account for {label}. {where}, then reply here "
+            "and it tries again."
+        )
     if service == "access":
         return f"{name} asks for {label}."
     return f"{name} can't reach {label}."
@@ -416,7 +427,7 @@ def _said(c, wait):
         return f"{wait['label']} was declined."
     if wait["ended"] == "canceled":
         return f"{_H().actor_name(c, wait['person'])} canceled the card for {wait['label']}: it was not saved."
-    done = {"secret": "saved", "access": "granted"}.get(wait["service"], "reconnected")
+    done = {"secret": "saved", "access": "granted", "verify": "verified"}.get(wait["service"], "reconnected")
     return f"{wait['label']} is {done}."
 
 
@@ -583,8 +594,8 @@ def hold(c, task_id):
     card = pending(c, task_id)
     if not card:
         return None
-    verb = {"secret": "save", "access": "grant"}.get(card["service"], "reconnect")
-    done = {"secret": "saved", "access": "granted"}.get(card["service"], "reconnected")
+    verb = {"secret": "save", "access": "grant", "verify": "verify"}.get(card["service"], "reconnect")
+    done = {"secret": "saved", "access": "granted", "verify": "verified"}.get(card["service"], "reconnected")
     return {"why": f"{card['label']} to be {done}", "on": card["person"], "what": f"{verb} {card['label']}"}
 
 
@@ -698,9 +709,11 @@ def login_key(runner_id, runtime, profile=""):
     return f"login:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
 
 
-def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
-    """A run on `task_id` ended because the provider refused the computer's sign-in or key for `runtime` on `profile`
-    ("" for the computer's own login)."""
+def verify_key(runner_id, runtime, profile=""):
+    return f"verify:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
+
+
+def _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, service, extra=None):
     if not task_id or not runtime:
         return None
     task = _H().task(c, task_id)
@@ -710,12 +723,97 @@ def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
         c,
         task_id,
         bot,
-        login_key(runner_id, runtime, profile),
-        "login",
+        key,
+        service,
         label,
         person_for(c, settings, bot, task) if task else None,
-        {"kind": "login", "runner": runner_id, "runtime": runtime, "machine": machine, "profile": profile or ""},
+        {
+            "kind": service,
+            "runner": runner_id,
+            "runtime": runtime,
+            "machine": machine,
+            "profile": profile or "",
+            **(extra or {}),
+        },
     )
+
+
+def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
+    """A run on `task_id` ended because the provider refused the computer's sign-in or key for `runtime` on `profile`
+    ("" for the computer's own login)."""
+    return _login_card(
+        c, settings, bot, runner_id, runtime, task_id, profile, login_key(runner_id, runtime, profile), "login"
+    )
+
+
+LINK_CHARS = 2048
+
+
+def google_link(link):
+    """Whether `link` is an https link on Google's own host (google.com or a subdomain), with no user part, port or
+    spaces: the only verification link a card passes on (runner-rs hosts/antigravity.rs `google_link`)."""
+    from urllib.parse import urlsplit
+
+    if (
+        not isinstance(link, str)
+        or not link
+        or len(link) > LINK_CHARS
+        or any(ch.isspace() or ord(ch) < 32 for ch in link)
+    ):
+        return False
+    try:
+        parts = urlsplit(link)
+        port = parts.port
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (
+        parts.scheme == "https"
+        and "@" not in parts.netloc
+        and port is None
+        and (host == "google.com" or host.endswith(".google.com"))
+    )
+
+
+def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", link=""):
+    """A run on `task_id` ended because the provider wants a person to verify the account `runtime` signs in with on
+    `profile`: a card with the provider's link (none unless it is Google's own, `google_link`). Each such failure marks
+    the card (`fix.failed_at`), and the task's turn waits until a person writes on the task after it (`verify_waits`)."""
+    link = link if google_link(link) else ""
+    key = verify_key(runner_id, runtime, profile)
+    record = _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, "verify", {"url": link})
+    if record:
+        c.execute(
+            "UPDATE task_reconnects SET fix=json_set(fix,'$.failed_at',?) WHERE task_id=? AND key=? AND fixed_at IS NULL",
+            (_H().now(), task_id, key),
+        )
+    return record
+
+
+def verify_waits(c, task_id):
+    """Whether the task's turn waits for a person to verify an account (`verify_needed`): its card stands and nobody
+    has written on the task since the last turn the provider refused for it. Retrying before then is refused the same
+    way, so a person's message is the one sign the account may be verified."""
+    if not task_id or not _present(c):
+        return False
+    H = _H()
+    live, args = _live()
+    rows = c.execute(
+        f"SELECT json_extract(r.fix,'$.failed_at') AS failed_at FROM task_reconnects r "
+        f"WHERE r.task_id=? AND r.key LIKE 'verify:%' AND {live}",
+        (task_id, *args),
+    ).fetchall()
+    if not rows:
+        return False
+    since = max(r["failed_at"] or "" for r in rows)
+    task = H.task(c, task_id)
+    if not task or not task.get("conversation_id"):
+        return True
+    wrote = c.execute(
+        f"SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.created_at>? AND {H.typed_by_person_sql()} LIMIT 1",
+        (task["conversation_id"], since),
+    ).fetchone()
+    return wrote is None
 
 
 def login_works(c, runner_id, logins):
@@ -726,6 +824,15 @@ def login_works(c, runner_id, logins):
     for runtime, profile in logins:
         woken += fixed(c, login_key(runner_id, runtime, profile), why="signed_in")
     return woken
+
+
+def run_works(c, runner_id, runtime, profile=""):
+    """A run on that login completed: it is signed in, and the account it signs in with needs no verifying (a
+    heartbeat says only the first, `login_report`)."""
+    woken = login_works(c, runner_id, [(runtime, profile)])
+    if _present(c):
+        woken += fixed(c, verify_key(runner_id, runtime, profile), why="verified")
+    return list(dict.fromkeys(woken))
 
 
 def _login_state(readiness, runtime, profile):

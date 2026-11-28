@@ -671,3 +671,92 @@ def test_agent_ops_asking_for_a_credential_cards_the_task_and_waits_on_each_bots
     post(api, f"credential-requests/{first['id']}/save", {"value": "crm-token-9876543210"})
     [woke] = agent_ops_wakes(api, t)
     assert "ops's Acme CRM token is saved." in woke and "cpo's Acme CRM token is saved." in woke
+
+
+VERIFY_LINK = (
+    "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP"
+)
+VERIFY_TEXT = (
+    "Authentication required: verify the Google account Antigravity signs in with, then retry this turn "
+    "(VALIDATION_REQUIRED)"
+)
+
+
+def verify_refused(api, machine, attempt, link=VERIFY_LINK):
+    """A turn the model API refused until a person verifies its Google account (runner-rs hosts/antigravity.rs
+    `verification`): a sign-in refusal whose error row carries the link, whole."""
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(
+        api,
+        f"attempts/{attempt['id']}/events",
+        {
+            "events": [
+                {"seq": 1, "kind": "error", "payload": {"error": VERIFY_TEXT, "limit": False, "verify_url": link}}
+            ]
+        },
+        machine["token"],
+    )
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": 1,
+            "auth_rejected": {"runtime": "codex", "reason": VERIFY_TEXT},
+        },
+        machine["token"],
+    )
+
+
+def card_text(api, t):
+    with api.app.state.store.read() as c:
+        return [
+            r["body"]
+            for r in c.execute(
+                "SELECT m.body FROM messages m JOIN conversations cv ON cv.id=m.conversation_id "
+                f"WHERE {H.MESSAGE_TASK_SQL}=? AND json_extract(m.refs,'$.reconnect') IS NOT NULL",
+                (t["id"],),
+            )
+        ]
+
+
+def test_an_account_to_verify_asks_a_person_with_its_link_and_its_turn_waits_for_them(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine))
+    # One card for the person, its own kind, with the link they open: no sign-in card beside it.
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:{machine['runner_id']}:codex:_default"
+    assert (card["service"], card["status"], card["person"]) == ("verify", "open", "human:ana")
+    assert card["fix"]["url"] == VERIFY_LINK
+    [text] = card_text(api, t)
+    assert VERIFY_LINK in text and "reply here" in text
+    with api.app.state.store.read() as c:
+        assert R.hold(c, t["id"])["why"] == "Codex on Test Mac to be verified"
+    # The computer still reports that login signed in: unlike a refused sign-in, its heartbeat does not end the card.
+    heartbeat(api, machine, True)
+    assert [c["status"] for c in cards(api, t)] == ["open"]
+    # The turn is not retried until a person writes on the task.
+    assert next_turn(api, machine) is None
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it, go ahead", "to": "bot:ops"}, token="ana-test")
+    again = next_turn(api, machine)
+    assert again is not None
+    # Still refused: the card stays the one card, and the turn waits for the person again.
+    verify_refused(api, machine, again)
+    assert [c["status"] for c in cards(api, t)] == ["open"]
+    heartbeat(api, machine, True)
+    assert next_turn(api, machine) is None
+    # A turn on that login that works ends it, with one wake.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified now", "to": "bot:ops"}, token="ana-test")
+    done = next_turn(api, machine)
+    post(api, f"attempts/{done['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(api, f"attempts/{done['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
+    assert wakes(api, t) == [f"Reconnected: {t['title']}\nCodex on Test Mac is verified. Continue."]
+    # A link that is not Google's own is never passed on: the card says where to verify instead.
+    drain(api)
+    heartbeat(api, machine, True)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine), link="https://accounts.google.com.evil.example/verify")
+    [card] = cards(api, t)
+    assert card["fix"]["url"] == "" and "evil" not in card_text(api, t)[0]
