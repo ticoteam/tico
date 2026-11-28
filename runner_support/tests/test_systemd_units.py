@@ -70,29 +70,27 @@ def test_a_unit_file_is_private_and_lands_where_systemd_looks(tmp_path):
     assert su.user_unit_dir({"TICO_SYSTEMD_USER_DIR": "/y"}) == Path("/y")
 
 
-def run_through_forwarder(argv):
-    """Runs a unit's command (its python swapped for this one) with --help, and the same under the legacy `runner` name
-    that units written before this release still say: both parse it alike. `run` would exec the Rust runner, so for it
-    the top-level help must offer `run`."""
+def run_unit_command(argv):
+    """Runs a unit's command (its python swapped for this one) with --help: it parses. `run` would exec the Rust
+    runner, so for it the top-level help must offer `run`."""
     assert argv[1:3] == ["-m", "runner_support"], argv
     command = argv[-1]
     args = [*argv[3:-1], "--help"] if command == "run" else [*argv[3:], "--help"]
-    old, new = (
-        subprocess.run([sys.executable, "-m", module, *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
-        for module in ("runner", "runner_support")
+    said = subprocess.run(
+        [sys.executable, "-m", "runner_support", *args], cwd=ROOT, capture_output=True, text=True, timeout=60
     )
-    assert old.returncode == new.returncode == 0, old.stderr
-    assert old.stdout == new.stdout and command in old.stdout
+    assert said.returncode == 0, said.stderr
+    assert command in said.stdout
 
 
 @pytest.mark.parametrize("kind", ["bot", "close-calls", "importers"])
 def test_a_unit_starts_its_job_through_runner_support(kind):
     # Every release a computer may run (MIN_RUNNER_RELEASE 0.6.0) has runner_support/ (since 0.5.94), so a new unit
-    # names it and not the legacy runner/ forwarder, which is to be deleted.
+    # names it and not the legacy runner/ package, which is deleted.
     exec_line = next(line for line in su.render(kind, **KW).splitlines() if line.startswith("ExecStart="))
     argv = shlex.split(exec_line.removeprefix("ExecStart="))
     assert argv == [KW["python"], "-m", "runner_support", "--config", KW["config"], su.COMMANDS[kind]]
-    run_through_forwarder(argv)
+    run_unit_command(argv)
 
 
 @pytest.mark.parametrize("kind", ["bot", "close-calls", "importers"])
@@ -120,7 +118,7 @@ def test_a_launchd_plist_starts_its_job_through_runner_support(kind):
     )
     argv = plistlib.loads(rendered.stdout)["ProgramArguments"]
     assert argv == ["/py", "-m", "runner_support", "--config", "/cfg/runner.json", command]
-    run_through_forwarder(argv)
+    run_unit_command(argv)
 
 
 # -- scripts/tico-computer on Linux, with systemctl and loginctl faked ----------------------------------------------
