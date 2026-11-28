@@ -8,7 +8,9 @@ from pathlib import Path
 from backend import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
+from backend.tests.helpers.docs import ANA, BEN, call, make
 from backend.tests.helpers.market import _librarian
+from backend.tests.helpers.task_privacy_reads import sql
 
 MIGRATION = next((Path(__file__).parents[1] / "migrations").glob("*_market_pages_onto_docs.py"))
 
@@ -47,10 +49,8 @@ def test_a_curator_write_is_a_locked_core_doc_with_versions_and_the_market_route
         ).fetchall()
         assert [h["field"] for h in history][-2:] in (["created", "body"], ["body", "body"])
         assert history[-1]["new"] == "Overview"
-        assert (
-            c.execute("SELECT 1 FROM market_pages WHERE id='market/overview' AND body LIKE '%Second%'").fetchone()
-            is None
-        )
+        mirror = c.execute("SELECT body, seeded FROM market_pages WHERE id='market/overview'").fetchone()
+        assert tuple(mirror) == ("# Overview\n\nSecond read of the market.", 0)  # kept a copy until it is dropped
     assert get(api, "market/pages/overview")["body"] == "# Overview\n\nSecond read of the market."
     listed = api.get("/api/company-docs", headers=headers("ana-test")).json()["documents"]
     overview = next(d for d in listed if d["id"] == "market/overview")
@@ -142,3 +142,85 @@ def test_a_page_archived_in_docs_is_gone_from_market_until_the_curator_writes_it
         )
         assert M.read_page(c, "market/open-questions")["content"] == "# Q2"
         assert core_doc(c, "market/open-questions")["archived"] == 0
+
+
+def test_an_archived_page_whose_path_another_doc_took_survives_a_restart_and_restores_at_a_free_path(api):
+    """Review finding: the seed brought an archived page back at its old path, and the live-path index failed the
+    start once another doc held it. The seed leaves it archived; the curator's next write restores it elsewhere."""
+    _librarian(api)
+    store = api.app.state.store
+    with store.transaction() as c:
+        M.seed_pages(c)
+        c.execute("UPDATE docs SET archived=1 WHERE path='market/theses.md'")
+    make(api, "Theses", "A person's theses.", path="market/theses.md")
+    with store.transaction() as c:
+        assert "market/theses" not in M.seed_pages(c)
+        assert M.read_page(c, "market/theses") is None and core_doc(c, "market/theses")["archived"] == 1
+        M.write_page(c, M.CURATOR, "market/theses", "Theses", "# Theses\n\nBack.", "Market / Theses", replace=True)
+        back = core_doc(c, "market/theses")
+        assert back["archived"] == 0 and back["path"] == "market/theses-2.md"
+        assert M.read_page(c, "market/theses")["content"] == "# Theses\n\nBack."
+        mine = c.execute("SELECT body FROM docs WHERE path='market/theses.md' AND archived=0").fetchone()
+        assert mine["body"] == "A person's theses."
+
+
+def test_the_docs_routes_cannot_change_a_market_page_so_markets_writers_and_history_always_apply(api):
+    """Review finding: a bot administrator Market refuses could edit, unlock, archive or restore a page's doc through
+    Docs, skipping Market's writers rule and history. Every Docs write to it is refused; reading it is not."""
+    _librarian(api)
+    post(api, "market/pages/overview", {"body": "# Overview\n\nThe curator's text."})
+    post(api, "market/pages/overview", {"body": "# Overview\n\nThe curator's second text."})
+    with api.app.state.store.read() as c:
+        row = core_doc(c, "market/overview")
+        events = c.execute(f"SELECT COUNT(*) FROM {M.EVENTS} AND subject_id='market/overview'").fetchone()[0]
+    post(api, "market/pages/overview", {"body": "# Overview\n\nBen's text."}, token=BEN, expected=403)
+    for who in (BEN, ANA):
+        for fields in ({"body": "Edited in Docs."}, {"locked": False}, {"archived": True}, {"path": "elsewhere.md"}):
+            refused = call(api, "PATCH", "docs/" + row["id"], {"version": row["version"], **fields}, who, 409)
+            assert refused["error"]["code"] == "managed", fields
+        call(api, "POST", "docs/%s/restore" % row["id"], {"version": 1}, who, 409)
+    assert call(api, "GET", "docs/" + row["id"], who=BEN)["doc"]["body"] == "# Overview\n\nThe curator's second text."
+    with api.app.state.store.read() as c:
+        after = core_doc(c, "market/overview")
+        assert (after["version"], after["locked"], after["archived"]) == (row["version"], 1, 0)
+        assert c.execute(f"SELECT COUNT(*) FROM {M.EVENTS} AND subject_id='market/overview'").fetchone()[0] == events
+
+
+def test_docs_search_leaves_skipped_docs_out_before_ranking(api):
+    """Review finding: the combined search dropped market docs after Core ranked and cut them, in a second read."""
+    _librarian(api)
+    post(api, "market/pages/theses", {"body": "# Theses\n\nQuixotic quokka pricing."})
+    team = make(api, "Notes", "A quokka.")
+    with api.app.state.store.read() as c:
+        pages = M.page_doc_ids(c)
+        assert [h["id"] for h in api.app.state.docs.find(c, "quixotic quokka", 1)] != [team["id"]]
+        assert [h["id"] for h in api.app.state.docs.find(c, "quixotic quokka", 1, skip=pages)] == [team["id"]]
+    found = get(api, "context/search?q=quokka&limit=2")["results"]
+    assert sorted((r["id"], r["collection"]) for r in found) == sorted(
+        [(team["id"], "docs"), ("market/theses", "market")]
+    )
+
+
+def test_the_sql_tool_and_the_setup_check_read_the_pages_market_serves(api):
+    """Review finding: the SQL tool's market_pages and the Market setup check read older state than Market's routes.
+    market_pages is kept a copy of every write; the setup check reads live Core pages and unmoved old rows."""
+    from backend.setup_gaps import MARKET_PAGE_WRITTEN, _one
+
+    _librarian(api)
+    post(api, "market/pages/channels", {"body": "# Channels\n\nNew in Core."})
+    assert sql(api, "SELECT body, seeded FROM market_pages WHERE id='market/channels'") == [
+        ["# Channels\n\nNew in Core.", 0]
+    ]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM entities")
+        c.execute("UPDATE market_docs SET seeded=1 WHERE page_id!='market/channels'")
+        assert _one(c, MARKET_PAGE_WRITTEN)
+        c.execute(
+            "UPDATE docs SET archived=1 WHERE id=(SELECT doc_id FROM market_docs WHERE page_id='market/channels')"
+        )
+        assert not _one(c, MARKET_PAGE_WRITTEN)  # an archived page is not a written one
+        c.execute(
+            "INSERT INTO market_pages(id,title,category,body,seeded,updated_at) VALUES('market/old','Old','Old','x',0,?)",
+            (H.now(),),
+        )
+        assert _one(c, MARKET_PAGE_WRITTEN)  # an old row not yet moved still counts

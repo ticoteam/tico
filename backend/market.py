@@ -1688,6 +1688,35 @@ def _page_rows(conn):
     return conn.execute(f"SELECT * FROM ({PAGE_ROWS} UNION ALL {OLD_PAGE_ROWS}) ORDER BY id").fetchall()
 
 
+def _manages(conn, core_id):
+    """The Docs routes' check (docs.MANAGERS): a Market page's doc is changed on the Market page only, so Market's
+    writers rule, its history and the strategy watch it trips always apply."""
+    page = conn.execute("SELECT page_id FROM market_docs WHERE doc_id=?", (core_id,)).fetchone()
+    if page:
+        return f"This doc is the Market page {page[0]}: change it from the Market page"
+    return None
+
+
+def _register_manager():
+    from . import docs
+
+    if _manages not in docs.MANAGERS:
+        docs.MANAGERS.append(_manages)
+
+
+_register_manager()
+
+
+def _archived_page(conn, doc_id):
+    """Whether the page has a Core doc that is archived: the seed leaves it as it is."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE m.page_id=? AND d.archived=1", (doc_id,)
+        ).fetchone()
+        is not None
+    )
+
+
 def page_doc_ids(conn):
     """The Core doc ids that are market pages."""
     return frozenset(row[0] for row in conn.execute("SELECT doc_id FROM market_docs"))
@@ -1725,8 +1754,8 @@ def page_payload(row):
 
 
 def _store_page(conn, actor, doc_id, title, body, category, seeded):
-    """Write the page's Core doc: a new locked doc at version 1, or the next version of the one it has (restored when
-    a person archived it in Docs). Bypasses the Docs routes' lock and Librarian rewording: the page text is the
+    """Write the page's Core doc: a new locked doc at version 1, or the next version of the one it has (restored, at a
+    free path, when it was archived). Bypasses the Docs routes' lock and Librarian rewording: the page text is the
     curator's as sent, and Market's own writers rule (`H._writer`) has already been checked."""
     from . import docs
 
@@ -1749,15 +1778,26 @@ def _store_page(conn, actor, doc_id, title, body, category, seeded):
         event = "docs.created"
     else:
         core_id = row["id"]
+        path = row["path"]
+        if row["archived"]:  # a restore: another doc may hold its path since
+            path = docs.Docs(None, None, None, None).free_path(conn, path, own=core_id, unique=True)
         conn.execute(
-            "UPDATE docs SET title=?,body=?,archived=0,version=version+1,updated_by_id=?,updated_at=? WHERE id=?",
-            (title, body, writer, now, core_id),
+            "UPDATE docs SET title=?,body=?,path=?,archived=0,version=version+1,updated_by_id=?,updated_at=? WHERE id=?",
+            (title, body, path, writer, now, core_id),
         )
         conn.execute("UPDATE market_docs SET category=?, seeded=? WHERE page_id=?", (category, seeded, doc_id))
         event = "docs.updated"
     fresh = conn.execute("SELECT rowid AS rid,* FROM docs WHERE id=?", (core_id,)).fetchone()
     docs.Docs(None, None, None, None).snapshot(conn, fresh, writer, "Market page " + doc_id)
     docs.index(conn, fresh["rid"], fresh["title"], fresh["path"], fresh["body"])
+    # market_pages stays a copy of every page until a later release drops it: the SQL tool, the Market setup check's
+    # triggers and an older release after a rollback still read it.
+    conn.execute(
+        "INSERT INTO market_pages(id,title,category,body,seeded,updated_at) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(id) DO UPDATE SET title=excluded.title, category=excluded.category, "
+        "body=excluded.body, seeded=excluded.seeded, updated_at=excluded.updated_at",
+        (doc_id, title, category, body, seeded, now),
+    )
     if actor != SEED_ACTOR:  # the seed's own text left no audit row before the move, and leaves none now
         H.event(conn, writer, event, core_id, {"path": fresh["path"], "version": fresh["version"], "market": doc_id})
 
@@ -1930,6 +1970,8 @@ def seed_pages(conn, actor=SEED_ACTOR):
         existing = read_page(conn, doc_id)
         if existing and existing.get("content") not in placeholders:
             continue
+        if not existing and _archived_page(conn, doc_id):
+            continue  # archived as a Core doc: a start never brings it back
         write_page(
             conn,
             actor,

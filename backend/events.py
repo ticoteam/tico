@@ -1710,6 +1710,13 @@ SETUP_TRIGGERS = [
     ("changes_setup_market_docs_insert", "INSERT", "market_docs", "NEW.seeded=0", _setup("market")),
     ("changes_setup_market_docs_update", "UPDATE", "market_docs", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
     ("changes_setup_market_docs_delete", "DELETE", "market_docs", "OLD.seeded=0", _setup("market")),
+    (
+        "changes_setup_market_docs_archive",
+        "UPDATE",
+        "docs",
+        "OLD.archived IS NOT NEW.archived AND NEW.id IN (SELECT doc_id FROM market_docs)",
+        _setup("market"),
+    ),
     ("changes_setup_market_task_insert", "INSERT", "tasks", _MARKET_TASK, _setup("market")),
     (
         "changes_setup_market_task_update",
@@ -1762,6 +1769,7 @@ TRIGGERS += SETUP_TRIGGERS
 # Tables (and `table.column`s) a trigger's body reads besides its own: without them it is skipped,
 # so a write never fails on a table this install does not have.
 NEEDS = {
+    "changes_setup_market_docs_archive": ("market_docs",),
     "changes_tags_update": ("task_tags",),
     "changes_rule_due_dates_insert": ("rule_due_dates.task_id",),
     "changes_rule_due_dates_update": ("rule_due_dates.task_id",),
