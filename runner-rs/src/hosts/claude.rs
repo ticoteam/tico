@@ -162,24 +162,27 @@ fn dotted((a, b, c): (u64, u64, u64)) -> String {
     format!("{a}.{b}.{c}")
 }
 
-/// What a turn refused with Claude Code's "does not support this model" 400 says instead: update Claude Code. When the
-/// computer's own Claude Code (`installed`, its `--version` line) already meets the requirement and the refusal names
-/// an older release, an endpoint or a proxy rewrote the version, and an update would not help (as T3 Code says it).
+/// What a turn refused with Claude Code's "does not support this model" 400 says instead: update Claude Code, followed
+/// by Claude Code's own line, which the server reads as a refused request (backend/login_holds.py `_REFUSED_RE`) on a
+/// turn also flagged limited. When the computer's own Claude Code (`installed`, its `--version` line) already meets the
+/// requirement and the refusal names an older release, the version was likely rewritten on the way (an API endpoint or
+/// a proxy), and an update would not help (as T3 Code says it).
 pub fn needs_update(error: &str, installed: &str) -> Option<String> {
     let (reported, required) = unsupported_version(error)?;
-    Some(match own_version(installed) {
+    let advice = match own_version(installed) {
         Some(own) if own >= required && reported < own => format!(
-            "The API endpoint reported Claude Code {}, but this computer runs Claude Code {}: updating Claude Code will \
-             not fix this; the endpoint or a proxy in front of it rewrote the version.",
-            dotted(reported),
-            dotted(own)
+            "This computer runs Claude Code {}, but the refusal names Claude Code {}: an API endpoint or a proxy in \
+             front of it may have rewritten the version, and updating Claude Code will not fix that.",
+            dotted(own),
+            dotted(reported)
         ),
         _ => format!(
             "Update Claude Code on this computer: version {} cannot run this model, which needs {} or newer.",
             dotted(reported),
             dotted(required)
         ),
-    })
+    };
+    Some(format!("{advice} Claude Code said: {}", error.trim()))
 }
 
 /// `claude --version` (or `--help`); "" when it cannot be read.
@@ -3790,14 +3793,20 @@ mod tests {
     #[test]
     fn a_model_the_installed_claude_code_cannot_run_asks_for_an_update() {
         let refused = "API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required. Run claude update.";
+        // Claude Code's own line stays after the guidance: the server reads it as a refused request
+        // (backend/login_holds.py _REFUSED_RE), not a usage limit, when the turn is also flagged limited.
         assert_eq!(
             needs_update(refused, "2.1.296 (Claude Code)").as_deref(),
-            Some("Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer.")
+            Some("Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer. Claude Code said: API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required. Run claude update.")
         );
         assert!(needs_update(refused, "").is_some_and(|m| m.starts_with("Update Claude Code")));
         // An endpoint that rewrote the version while this computer's Claude Code is new enough: no update can fix it.
         let rewritten = needs_update(refused, "2.1.330 (Claude Code)").unwrap();
         assert!(!rewritten.contains("Update Claude Code"), "{rewritten}");
+        assert!(
+            rewritten.contains("does not support this model"),
+            "{rewritten}"
+        );
         assert!(
             rewritten.contains("2.1.330") && rewritten.contains("2.1.296"),
             "{rewritten}"
@@ -3821,7 +3830,7 @@ mod tests {
             .expect("a failed turn");
         assert_eq!(
             text_of(&failed["error"]),
-            "Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer.",
+            "Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer. Claude Code said: API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required.",
             "{failed}"
         );
     }
