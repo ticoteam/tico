@@ -1304,7 +1304,7 @@ impl CodexHost {
                             .filter(|m| !m.is_empty())
                             .unwrap_or("the turn failed")
                             .to_string(),
-                        self.0.plan.is_some(),
+                        true,
                     );
                     self.emit(event(
                         "turn_failed",
@@ -1327,6 +1327,7 @@ impl CodexHost {
             }
             "error" => {
                 let err = &p["error"];
+                let will_retry = crate::util::truthy(p.get("willRetry"));
                 let msg = with_kind(
                     err,
                     err["message"]
@@ -1334,9 +1335,8 @@ impl CodexHost {
                         .filter(|m| !m.is_empty())
                         .map(String::from)
                         .unwrap_or_else(|| py_dumps(err).chars().take(500).collect()),
-                    self.0.plan.is_some(),
+                    !will_retry,
                 );
-                let will_retry = crate::util::truthy(p.get("willRetry"));
                 let fresh = turn
                     .as_ref()
                     .is_some_and(|x| !self.0.done_turns.lock().unwrap().contains(x));
@@ -2194,8 +2194,11 @@ fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
 
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
-// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity.
-fn with_kind(err: &Value, msg: String, managed: bool) -> String {
+// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
+// the login refused on any sign-in: a plan's temporary one cannot refresh, and Codex has already tried its own
+// login's refresh (T3 Code reads it the same way). Only the error that ends the turn (`ends`) says so: Codex retries a
+// 401 itself first ("Reconnecting... 2/5"). A message that already reads as a sign-in refusal is kept as it is.
+fn with_kind(err: &Value, msg: String, ends: bool) -> String {
     let info = &err["codexErrorInfo"];
     let kind = info
         .as_str()
@@ -2209,11 +2212,16 @@ fn with_kind(err: &Value, msg: String, managed: bool) -> String {
         .as_object()
         .and_then(|o| o.values().next())
         .and_then(|v| v["httpStatusCode"].as_u64());
-    let tag = if managed
+    let tag = if ends
         && (status == Some(401)
             || kind == "unauthorized"
             || msg.to_ascii_lowercase().contains("401 unauthorized"))
     {
+        // Already worded as a refusal, or a refresh Codex skipped because the login changed meanwhile (the new login
+        // is good, and the next turn reads it): kept as it is.
+        if super::is_auth_rejected(&msg) || super::is_login_changed(&msg) {
+            return msg;
+        }
         "authentication_error"
     } else if kind.contains("overloaded") {
         "overloaded"
@@ -2315,6 +2323,69 @@ pub(crate) mod tests {
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
+    /// Codex has already tried its own refresh, so the turn pauses for Reconnect instead of failing and retrying.
+    #[tokio::test]
+    async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // Codex retries a 401 itself first: that notice is not yet a refusal.
+        host.on_message(json!({"method": "error", "params": {"threadId": "th-1", "turnId": "t-0", "willRetry": true,
+            "error": {"message": "Reconnecting... 2/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}}))
+            .await;
+        let failed = |turn: &str, error: Value| json!({"method": "turn/completed", "params": {"threadId": "th-1", "turn": {"id": turn, "status": "failed", "error": error}}});
+        host.on_message(failed(
+            "t-1",
+            json!({"message": "Request failed", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-2",
+            json!({"message": "unexpected status 401 Unauthorized: "}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-3",
+            json!({"message": "Request failed", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut errors = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "error" {
+                assert_eq!(ev["error"], "Reconnecting... 2/5");
+            }
+            if ev["kind"] == "turn_failed" {
+                errors.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(errors.len(), 3);
+        for error in errors {
+            assert!(
+                crate::hosts::is_auth_rejected_on("codex", &error),
+                "{error}"
+            );
+        }
+        // A refresh skipped because the login changed meanwhile comes as `unauthorized` too (codex-cli 0.172): the new
+        // login is good, so the turn fails as usual and nothing is paused (#5512 review).
+        host.on_message(failed(
+            "t-4",
+            json!({"message": "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut changed = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "turn_failed" {
+                changed.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(changed.len(), 1);
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", &changed[0]),
+            "{}",
+            changed[0]
+        );
     }
 
     #[tokio::test]
