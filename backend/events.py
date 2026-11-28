@@ -2789,7 +2789,7 @@ def _threads(view, rows, threads_scope=()):
             ):
                 # A deleted thread reads as not found: who read it before hears only that it left, so its row goes.
                 left.add(tid)
-                gone = threads.thread_row(view.c, tid)
+                gone = threads.thread_row(view.c, tid) or {}
                 out.append((row, {"thread_id": tid, "root_id": gone.get("root_id") or tid, "kind": "archived"}))
             continue
         found = threads.thread_row(view.c, tid)
