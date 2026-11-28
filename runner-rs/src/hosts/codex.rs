@@ -1254,7 +1254,8 @@ impl CodexHost {
             }
             None => {
                 log("codex: answered account/chatgptAuthTokens/refresh: no newer plan token came");
-                let (reply, _, _) = server_request_reply("account/chatgptAuthTokens/refresh", &json!({}));
+                let (reply, _, _) =
+                    server_request_reply("account/chatgptAuthTokens/refresh", &json!({}));
                 json!({"jsonrpc": "2.0", "id": id, "error": reply.err()})
             }
         };
