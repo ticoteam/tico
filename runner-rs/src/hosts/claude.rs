@@ -2,7 +2,8 @@
 //! a stream-json user message and stdin stays open for steers; `--replay-user-messages` echoes each message as Claude
 //! reads it, so a `result` ends the runner's turn only when no steer is unread and no background task of the session
 //! still runs. Claude stays up for its background tasks either way; open stdin lets a follow-up in meanwhile. Steers
-//! and stops go in as the Agent SDK sends them: a user message with priority "now", and an `interrupt` control request.
+//! go in as T3 Code sends them: a user message with priority "next", behind a `background_tasks` control request for
+//! each subagent the bot runs in the foreground. Stops go in as the Agent SDK sends them: an `interrupt` request.
 //!
 //! With the runner's session keeper (crate::keeper, `with_keeper`) the process outlives the turn, as T3 Code's Claude
 //! adapter keeps its streaming-input query: the thread's next turn is the next user message on the same stdin. Whether
@@ -275,14 +276,22 @@ fn request_usage(msg: &Value) -> Option<(Option<&str>, [i64; 4])> {
         .then_some((id.filter(|id| !id.is_empty()), tokens))
 }
 
-/// A user message for stdin. `priority` "now" is a steer as the Agent SDK sends one: it ends the running step at once
-/// and the turn goes on with the message; with none, Claude reads it once the step ends.
+/// A user message for stdin. `priority` "next" is a steer: Claude reads it as soon as the calls in flight end, with
+/// their output kept ("now" would cancel them and report them to the model as the user refusing them).
 pub fn user_line(mid: &str, text: &str, priority: Option<&str>) -> String {
     let mut msg = json!({"type": "user", "uuid": mid, "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
     if let Some(p) = priority {
         msg["priority"] = json!(p);
     }
     py_dumps(&msg) + "\n"
+}
+
+/// The stream-json control request that moves the foreground task one tool call started (a subagent) to the
+/// background, as the Agent SDK's `backgroundTasks(toolUseId)` sends it: the call returns at once and the task goes on.
+pub fn background_line(request_id: &str, tool_use_id: &str) -> String {
+    py_dumps(&json!({"type": "control_request", "request_id": request_id,
+                     "request": {"subtype": "background_tasks", "tool_use_id": tool_use_id}}))
+        + "\n"
 }
 
 /// The stream-json control request that interrupts the running turn, as the Agent SDK's `interrupt()` sends it.
@@ -2919,7 +2928,7 @@ impl ClaudeHost {
         if inp + out > 0 {
             u.add_result_counts(result);
         } else {
-            // A step a "now" steer cut short ends on a result of no usage though its request ran, and a /compact's
+            // A step cut short ends on a result of no usage though its request ran, and a /compact's
             // summary request is in no stream at all. The session's count has both, when its start is known; else
             // the stream's requests since the last result do.
             match added.filter(|(_, t)| t.iter().any(|n| *n > 0)) {
@@ -3605,10 +3614,12 @@ impl ClaudeHost {
             .insert(thread_id.into(), offset + complete as u64);
     }
 
-    /// Write `text` into the running turn, or refuse with nothing written once it is over or ending. It goes as the
-    /// Agent SDK sends a steer (priority "now"): the running step ends and the turn goes on with it.
+    /// Write `text` into the running turn, or refuse with nothing written once it is over or ending. It goes as T3
+    /// Code sends a steer (ClaudeAdapterV2 `steerTurn`): with priority "next", so a running command finishes and the
+    /// model reads its output and then the message. Each subagent the bot runs in the foreground is first asked to
+    /// move to the background, so the message need not wait for it; one Claude cannot move still holds it back.
     pub fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
-        self.write_in(thread_id, turn_id, text, Some("now"))
+        self.write_in(thread_id, turn_id, text, Some("next"))
     }
 
     fn write_in(
@@ -3618,7 +3629,8 @@ impl ClaudeHost {
         text: &str,
         priority: Option<&str>,
     ) -> Result<(), HostError> {
-        let mut inner = self.inner();
+        let mut guard = self.inner();
+        let inner = &mut *guard;
         let running = inner
             .turn
             .as_ref()
@@ -3626,6 +3638,25 @@ impl ClaudeHost {
         match inner.pipe.as_mut() {
             // Not once Claude reported a limit: the turn is ending, so the input goes to the next one.
             Some(p) if running && p.open && p.limit_at.is_none() && p.interrupting.is_none() => {
+                if priority.is_some() {
+                    // The bot's own subagents only, as T3 Code does: a nested one ends with its parent.
+                    let mut foreground: Vec<&String> = inner
+                        .tools
+                        .iter()
+                        .filter(|(_, c)| {
+                            AGENT_TOOLS.contains(&c.name.as_str())
+                                && c.parent.is_none()
+                                && !c.background
+                                && !c.ended
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    foreground.sort();
+                    for id in foreground {
+                        let request = uuid::Uuid::new_v4().to_string();
+                        let _ = p.lines.send(Some(background_line(&request, id)));
+                    }
+                }
                 p.follow_up(text, priority);
                 Ok(())
             }
@@ -6383,6 +6414,86 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .find(|e| e["kind"] == "message" && e["final"] == true)
             .unwrap();
         assert_eq!(last["text"], "Docs too.");
+    }
+
+    #[tokio::test]
+    async fn a_steer_waits_for_the_running_command_and_moves_a_running_subagent_to_the_background()
+    {
+        // Mid-turn: a test command runs, a subagent runs in the foreground with one of its own, and one subagent
+        // already runs in the background.
+        let calls = r#"{"type": "assistant", "message": {"id": "m0", "content": [{"type": "tool_use", "id": "bash-1", "name": "Bash", "input": {"command": "cargo test"}}, {"type": "tool_use", "id": "agent-1", "name": "Agent", "input": {"prompt": "read"}}, {"type": "tool_use", "id": "agent-3", "name": "Agent", "input": {"prompt": "watch", "run_in_background": true}}]}}"#;
+        let nested = r#"{"type": "assistant", "parent_tool_use_id": "agent-1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "agent-2", "name": "Agent", "input": {"prompt": "deeper"}}]}}"#;
+        let prompt = r#"{"type": "user", "isReplay": true, "message": {"role": "user", "content": "hello"}}"#;
+        let first = format!(
+            "{prompt}\n{calls}\n{nested}\n{}\n",
+            assistant_line("m2", "Checking.")
+        );
+        let echo = r#"{"type": "user", "isReplay": true, "message": {"role": "user", "content": "Also the docs."}}"#;
+        let then = format!(
+            "{echo}\n{}\n{}\n",
+            assistant_line("m3", "Docs too."),
+            result_line("Docs too.")
+        );
+        let dir =
+            std::env::temp_dir().join(format!("claude-steer-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("first.jsonl"), first).unwrap();
+        std::fs::write(dir.join("then.jsonl"), then).unwrap();
+        let path = dir.join("claude");
+        // Every line after the prompt goes to `calls`, up to and with the steer.
+        crate::util::write_script(
+            &path,
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat first.jsonl\nwhile IFS= read -r l; do printf '%s\\n' \"$l\" >> calls; case \"$l\" in *'\"type\": \"user\"'*) break;; esac; done\ncat then.jsonl\ncat >/dev/null\n",
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let thread = host.start_thread(&settings);
+        let turn = host.start_turn(&thread, "hello", None).unwrap();
+        let mut got = vec![];
+        let mut steered = None;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            if steered.is_none() && ev["kind"] == "message" && ev["text"] == "Checking." {
+                steered = Some(host.steer(&thread, &turn, "Also the docs.").is_ok());
+            }
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        // Read only after the turn's end, which the fake gives after logging the steer.
+        let written: Vec<Value> = std::fs::read_to_string(dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(steered, Some(true), "{got:?}");
+        // The foreground subagent the bot started is asked to move to the background, so the steer need not wait
+        // for it; the test command, the nested subagent and the one already in the background are left alone.
+        let moves: Vec<&Value> = written
+            .iter()
+            .filter(|m| m["type"] == "control_request")
+            .map(|m| &m["request"])
+            .collect();
+        assert_eq!(
+            moves,
+            [&json!({"subtype": "background_tasks", "tool_use_id": "agent-1"})],
+            "{written:?}"
+        );
+        // The steer itself goes last, as "next": Claude reads it once the running calls end and keeps their output.
+        // "now" would cancel the test command and report it to the model as the user refusing it.
+        let steer = written.last().unwrap();
+        assert_eq!(steer["type"], "user", "{written:?}");
+        assert_eq!(steer["priority"], "next", "{written:?}");
+        assert_eq!(steer["message"]["content"][0]["text"], "Also the docs.");
+        assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
     }
 
     #[tokio::test]
