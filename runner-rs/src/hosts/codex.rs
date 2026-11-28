@@ -747,6 +747,17 @@ impl CodexHost {
         }
     }
 
+    /// `ev` to `to`, the attempt a turn that has ended belonged to (`end_turn`), or else to the current one.
+    fn emit_to(&self, to: Option<&Option<Events>>, ev: Value) {
+        match to {
+            Some(Some(tx)) => {
+                let _ = tx.send(ev);
+            }
+            Some(None) => {}
+            None => self.emit(ev),
+        }
+    }
+
     pub fn set_capture(&self, capture: Arc<crate::capture::Capture>) {
         capture.attach("codex");
         *self.0.capture.lock().unwrap() = Some(capture);
@@ -1203,18 +1214,18 @@ impl CodexHost {
                 {
                     return; // a subagent's turn: the parent's turn is still the one running
                 }
-                if let (Some(tid), Some(s), true) =
-                    (&tid, &started, self.0.parked.load(Ordering::SeqCst))
-                {
-                    self.stop_unrun_goal_turn(tid, s);
-                }
                 if let (Some(tid), Some(s)) = (&tid, &started) {
-                    self.0
-                        .active_turn
-                        .lock()
-                        .unwrap()
-                        .insert(tid.clone(), s.clone());
+                    // Noted and checked under the lock `Kept::park` parks under: a turn that starts as the process
+                    // is parked is stopped by one of the two.
+                    let parked = {
+                        let mut active = self.0.active_turn.lock().unwrap();
+                        active.insert(tid.clone(), s.clone());
+                        self.0.parked.load(Ordering::SeqCst)
+                    };
                     self.0.tools_sent.lock().unwrap().clear();
+                    if parked {
+                        self.stop_unrun_goal_turn(tid, s);
+                    }
                 }
                 // `tool_events`: this run reports every tool call, so a run with none provably called none.
                 self.emit(event(
@@ -1451,6 +1462,11 @@ impl CodexHost {
     /// `tool` events for an item starting or completing. A subagent's own items are reported on the turn of
     /// the thread that started it, with `parent_id` naming the subagent's thread.
     fn on_item(&self, done: bool, p: &Value) {
+        self.on_item_to(done, p, None)
+    }
+
+    /// `on_item`, its events sent `to` the given attempt (`emit_to`).
+    fn on_item_to(&self, done: bool, p: &Value, to: Option<&Option<Events>>) {
         let item = &p["item"];
         let kind = item["type"].as_str().unwrap_or_default();
         let tid = text_of(&p["threadId"]);
@@ -1506,7 +1522,7 @@ impl CodexHost {
             }
             let subagent = json!({"id": child, "parent_id": sub, "type": item.get("agentPath").cloned().unwrap_or(Value::Null),
                                   "model": item.get("model").cloned().unwrap_or(Value::Null), "status": status});
-            self.emit(event(
+            self.emit_to(to, event(
                 "tool",
                 t,
                 u,
@@ -1572,15 +1588,16 @@ impl CodexHost {
             fields["outside_actions"] = json!(shell_outside_actions(command));
             fields["reads_only"] = json!(shell_reads_only(command));
         }
-        self.emit(event("tool", t, u, fields));
+        self.emit_to(to, event("tool", t, u, fields));
         let exit_code = item["exitCode"].as_i64();
         // An earlier turn's call failing now is not this attempt's to keep.
         let earlier = u.is_some_and(|u| self.0.done_turns.lock().unwrap().contains(u));
         if done && !earlier && (status == "failed" || exit_code.is_some_and(|c| c != 0)) {
             let (command, output) = failed_detail(item);
-            self.emit(crate::run_diagnostics::failed_tool(
-                &id, &name, &command, &output, exit_code,
-            ));
+            self.emit_to(
+                to,
+                crate::run_diagnostics::failed_tool(&id, &name, &command, &output, exit_code),
+            );
         }
     }
 
@@ -1612,10 +1629,12 @@ impl CodexHost {
         };
         match (thread, turn) {
             (Some(thread), Some(turn)) if running(thread, turn) => {
+                // The attempt the turn ended in, not one that takes the process while the settle runs.
+                let to = self.0.tx.lock().unwrap().clone();
                 let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
                 tokio::spawn(async move {
-                    host.settle_commands(&thread, &turn).await;
-                    host.emit(end);
+                    host.settle_commands(&thread, &turn, &to).await;
+                    host.emit_to(Some(&to), end);
                 });
             }
             _ => self.emit(end),
@@ -1629,7 +1648,7 @@ impl CodexHost {
     /// command running past its turn, and the rest end as interrupted, their result unknown. A command whose process
     /// Codex never named may own any live terminal no other command claims. A list that fails leaves its commands as
     /// they were. After T3 Code's settleExitedCommandItems (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
-    async fn settle_commands(&self, thread: &str, turn: &str) {
+    async fn settle_commands(&self, thread: &str, turn: &str, to: &Option<Events>) {
         let live = tokio::time::timeout(
             Duration::from_secs(SETTLE_TIMEOUT),
             self.live_terminals(thread),
@@ -1666,10 +1685,11 @@ impl CodexHost {
             log(&format!(
                 "codex: command {id} ended with its turn {turn} and has no live terminal: ended as interrupted"
             ));
-            self.on_item(
+            self.on_item_to(
                 true,
                 &json!({"threadId": thread, "turnId": turn, "item": {"type": "commandExecution", "id": id,
                         "command": line, "status": "interrupted"}}),
+                Some(to),
             );
         }
     }
@@ -2302,7 +2322,17 @@ impl Session for Kept {
 
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
         let ended = self.0.as_ref().map(|host| {
-            host.0.parked.store(true, Ordering::SeqCst);
+            // A goal turn Codex started after `release` checked that no turn runs is stopped here (`turn/started`).
+            let active: Vec<(String, String)> = {
+                let active = host.0.active_turn.lock().unwrap();
+                host.0.parked.store(true, Ordering::SeqCst);
+                active.iter().map(|(t, u)| (t.clone(), u.clone())).collect()
+            };
+            for (thread, turn) in active {
+                if !host.0.done_turns.lock().unwrap().contains(&turn) {
+                    host.stop_unrun_goal_turn(&thread, &turn);
+                }
+            }
             *host.0.tx.lock().unwrap() = None;
             *host.0.capture.lock().unwrap() = None;
             host.0.allocation.0.lock().unwrap().turn = None;
@@ -3366,6 +3396,70 @@ for line in sys.stdin:
             crate::keeper::IDLE
         );
         drop((kept, host));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The end of a turn whose commands were being settled goes to the attempt it ended in, never to one that took
+    /// the process meanwhile (`take_kept` gives it the next attempt's sender).
+    #[tokio::test]
+    async fn a_settled_turns_end_goes_to_its_own_attempt_not_the_next() {
+        let (dir, env) = kept_rig("codex-kept-to");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None);
+        first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMD").await;
+        // Codex has ended the turn; the terminals' list is answered 0.3 s later. The next attempt takes over now.
+        let (next_tx, mut next_rx) = tokio::sync::mpsc::unbounded_channel();
+        *host.0.tx.lock().unwrap() = Some(next_tx);
+        let ends = events_until(&mut rx, |e| e["kind"] == "turn_completed").await;
+        assert!(
+            ends.iter()
+                .any(|e| e["kind"] == "tool" && e["status"] == "interrupted"),
+            "{ends:?}"
+        );
+        assert!(
+            next_rx.try_recv().is_err(),
+            "nothing of turn-1 for the next attempt"
+        );
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A goal turn Codex starts after `release` found no turn running, but before the process is parked, is stopped
+    /// when it is parked.
+    #[tokio::test]
+    async fn a_goal_turn_started_as_the_app_server_is_parked_is_paused_and_interrupted() {
+        let (dir, env) = kept_rig("codex-kept-handoff");
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        let one = turn_settings("turn-1", "gpt-5.5");
+        host.start().await.unwrap();
+        let th = host.start_thread("ops", &one).await.unwrap();
+        let turn = host
+            .start_goal_turn(&th, "Ship it", "Go", None)
+            .await
+            .unwrap();
+        ended(&host, &turn).await;
+        host.on_message(json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": "turn-goal"}}}))
+            .await;
+        let stops = |dir: &std::path::Path| -> Vec<Value> {
+            calls(dir)
+                .into_iter()
+                .filter(|c| c["params"]["status"] == "paused" || c["method"] == "turn/interrupt")
+                .collect()
+        };
+        assert!(stops(&dir).is_empty(), "not parked yet");
+        let (_wanted, wanted) = oneshot::channel();
+        let parked = Box::new(Kept(Some(host.clone()))).park(wanted);
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while stops(&dir).len() < 2 {
+            assert!(tokio::time::Instant::now() < by, "{:?}", stops(&dir));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops(&dir)[1]["params"],
+            json!({"threadId": th, "turnId": "turn-goal"})
+        );
+        drop(parked);
+        host.finish_turn().await;
         std::fs::remove_dir_all(dir).ok();
     }
 
