@@ -11,6 +11,7 @@ from .store import P
 from .store import Problem
 from . import providers as Providers
 from fastapi import Request
+from . import claude_login
 from . import gateway_page
 from . import gateway_tiers
 from . import people_remove
@@ -144,11 +145,13 @@ def register(app, auth, mutate, settings, store, visual_view):
         with store.read() as c:
             choice = Providers.load(c, settings)
             cat = gateway_page.catalog(c, settings)
+            # Codex rows as the company's ChatGPT plans list them (T3 Code's model/list), when one has.
+            catalog = claude_login.codex_catalog(c, MODEL_CATALOG)
         return {
             # Each with where a bot on it compacts when none is saved (the Compact list marks it "(default)").
             "models": [
                 {**row, "compact_default": Providers.compact_default(row["id"])}
-                for row in MODEL_CATALOG
+                for row in catalog
                 if not row.get("held")
             ],
             "harnesses": list(HARNESS_CATALOG),
