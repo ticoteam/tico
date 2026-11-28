@@ -82,7 +82,7 @@ def _filled(body: object) -> bool:
 
 
 def _market(c: sqlite3.Connection) -> bool:
-    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, "SELECT 1 FROM market_pages WHERE seeded=0"):
+    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, "SELECT 1 FROM market_docs WHERE seeded=0"):
         return False
     return not _one(
         c,

@@ -222,9 +222,11 @@ def install_context_search(app, store, auth):
                         }
                     )
             if source in ("all", "docs"):
-                # The company's own docs: internal ones (written or imported in Tico) and linked ones.
-                for hit in app.state.docs.find(c, q, limit):
-                    if not privacy.content_readable(c, privacy.actor(who), hit):
+                # The company's own docs: internal ones (written or imported in Tico) and linked ones. A market page is
+                # a Core doc too; with every source it is listed once, as the market page below.
+                pages = market.page_doc_ids(c) if source == "all" else frozenset()
+                for hit in app.state.docs.find(c, q, limit + len(pages)):
+                    if not privacy.content_readable(c, privacy.actor(who), hit) or hit["id"] in pages:
                         continue
                     if hit["type"] == "internal":
                         found.append(
