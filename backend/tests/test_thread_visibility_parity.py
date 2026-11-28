@@ -582,7 +582,9 @@ def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api,
 
 def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(api, world):
     """Deleting the company message that names the task, once the task is private: its tombstone goes live to Ben and
-    ops, who read it, and to no one else who reads the company thread (the owner and Cara do not read the message)."""
+    ops, who read it, and to no one else who reads the company thread (the owner and Cara do not read the message). The
+    thread activity the deletion moves (events._activity_shown) names it to the same readers alone, so no other reader's
+    thread row moves."""
     w = world
     auth, store = api.app.state.auth, api.app.state.store
     mid = w["messages"]["names_task"]
@@ -590,12 +592,12 @@ def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(
         H.task_update(c, "human:ben", w["task"], private=True)
         since = E.latest(c)
         threads.delete_message(c, "human:ana", mid)
-    tombstones, python = set(), set()
+    tombstones, activity, python = set(), set(), set()
     for reader in READERS:
         who = _identity(api, w, reader)
         with store.read() as c:
             sent, _, reset, _ = E.read(
-                c, auth, who, since, topics=("messages",), task_views=lambda *_, **__: [], task_view=None
+                c, auth, who, since, topics=("messages", "threads"), task_views=lambda *_, **__: [], task_view=None
             )
             if threads.readable(c, threads.viewer(auth, who), w["threads"]["company"]) and (
                 threads.readable_before_deletion(c, threads.viewer(auth, who), H.message(c, mid, include_deleted=True))
@@ -604,4 +606,8 @@ def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(
         assert not reset, reader
         if any(topic == "messages" and d.get("id") == mid and d.get("deleted") for _, topic, d in sent):
             tombstones.add(reader)
-    assert tombstones == python == {"ben", "ops"}
+        if any(
+            topic == "threads" and d.get("kind") == "activity" and d.get("message_id") == mid for _, topic, d in sent
+        ):
+            activity.add(reader)
+    assert tombstones == activity == python == {"ben", "ops"}
