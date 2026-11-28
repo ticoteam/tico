@@ -240,15 +240,17 @@ function Connection({ kind, subscription, owner, onClose, onRetry, inline }: Con
       )}
     </>
   );
+  // Said as it changes (a slow start's hint included): an end or an error as an alert, the rest politely.
+  const role = ended || cancelError || (pasting && error) ? 'alert' : 'status';
   if (inline) {
     return (
       <section className="connect-plan" aria-label={title}>
         <strong>{title}</strong>
-        {description && <div role={ended || cancelError || (pasting && error) ? 'alert' : 'status'}>{description}</div>}
+        {description && <div role={role}>{description}</div>}
         {fields}
         <div className="connect-plan-actions">{actions}</div>
       </section>
     );
   }
-  return <Dialog open onOpenChange={(open) => !open && onClose()} alert={!!restart} title={title} description={description} actions={actions}>{fields}</Dialog>;
+  return <Dialog open onOpenChange={(open) => !open && onClose()} alert={!!restart} title={title} description={description && <span role={role}>{description}</span>} actions={actions}>{fields}</Dialog>;
 }

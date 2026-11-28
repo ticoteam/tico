@@ -415,9 +415,10 @@ fn agy_session(
     env: &Env,
     most: Duration,
     hint: &dyn Fn(&'static str),
+    cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     use crate::hosts::antigravity as agy;
-    agy_acp(exe, home, env, true, most, hint, |cwd, ask| {
+    agy_acp(exe, home, env, true, most, hint, cancel, |cwd, ask| {
         ask("initialize", agy::initialize_params())?;
         ask("authenticate", json!({"methodId": agy::AUTH_METHOD}))?;
         let session = ask("session/new", json!({"cwd": cwd, "mcpServers": []}))?;
@@ -433,15 +434,24 @@ fn agy_session(
 fn agy_logout(exe: &str, home: &std::path::Path, env: &Env) -> Result<(), String> {
     use crate::hosts::antigravity as agy;
     let mut offered = true;
-    agy_acp(exe, home, env, false, AGY_LOGOUT, &|_| {}, |_, ask| {
-        let started = ask("initialize", agy::initialize_params())?;
-        let logout = &started["agentCapabilities"]["auth"]["logout"];
-        if logout.is_null() || *logout == json!(false) {
-            offered = false;
-            return Err("initialize: no logout".into());
-        }
-        ask("logout", json!({})).map(drop)
-    })
+    agy_acp(
+        exe,
+        home,
+        env,
+        false,
+        AGY_LOGOUT,
+        &|_| {},
+        &|| false,
+        |_, ask| {
+            let started = ask("initialize", agy::initialize_params())?;
+            let logout = &started["agentCapabilities"]["auth"]["logout"];
+            if logout.is_null() || *logout == json!(false) {
+                offered = false;
+                return Err("initialize: no logout".into());
+            }
+            ask("logout", json!({})).map(drop)
+        },
+    )
     .map_err(|why| {
         if !offered {
             AGY_NO_LOGOUT.into()
@@ -459,7 +469,9 @@ const AGY_SILENT: &str = "Antigravity did not answer";
 /// A short `agy acp` on `home` (a plan's sign-in, or the computer's own), in a scratch folder of its own, for `talk`:
 /// it is handed the folder agy works in and `ask`, which sends one request and waits for its answer, within `most` in
 /// all. `hint` is told when agy has not answered `initialize` after AGY_START, then when it has not finished the rest
-/// AGY_LINK after (T3 Code's starting hints). agy goes, with its whole process group, once `talk` is done.
+/// AGY_LINK after (T3 Code's starting hints). A wait ends at once when `cancel` says so (a person's Cancel). agy goes,
+/// with its whole process group, once `talk` is done.
+#[allow(clippy::too_many_arguments)]
 fn agy_acp<T>(
     exe: &str,
     home: &std::path::Path,
@@ -467,6 +479,7 @@ fn agy_acp<T>(
     plan: bool,
     most: Duration,
     hint: &dyn Fn(&'static str),
+    cancel: &dyn Fn() -> bool,
     talk: impl FnOnce(
         &std::path::Path,
         &mut dyn FnMut(&str, Value) -> Result<Value, String>,
@@ -526,6 +539,9 @@ fn agy_acp<T>(
                 let now = Instant::now();
                 if let Some(message) = hints.due(now) {
                     hint(message);
+                }
+                if cancel() {
+                    return Err(format!("{method}: cancelled"));
                 }
                 let left = deadline.saturating_duration_since(now);
                 if left.is_zero() {
@@ -1888,6 +1904,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                     &env,
                     deadline.saturating_duration_since(Instant::now()),
                     &|message| s.hint(message, false),
+                    &|| s.canceled.load(Ordering::SeqCst),
                 ) {
                     Ok(()) => {
                         crate::model_subscriptions::read_codex_auth(&side.join(&login.connect_file))
@@ -1909,6 +1926,10 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                     captured = true;
                     s.trace("credential_captured", None);
                     (String::new(), String::new())
+                }
+                // A person's Cancel during the session check.
+                None if s.canceled.load(Ordering::SeqCst) => {
+                    ("cancelled".into(), "Canceled".into())
                 }
                 None => {
                     // Why: the last screen since the code went in, scrubbed, and its category.
@@ -2753,6 +2774,11 @@ fn run_remove(s: Arc<Session>, runner: Arc<Runner>, config: Config) {
             "Subscription {} is this computer's own login; sign it out instead",
             s.profile
         ));
+    }
+    // Antigravity has no subscription profiles, and its `logout` is an ACP request (`agy_logout`), not a command: any
+    // other home than the computer's own would be signed out with nothing said to it.
+    if s.runtime == "antigravity" {
+        return fail("Removing a subscription from the app is not available for antigravity");
     }
     let (exe, env, profile) = match login_env(&s.runtime, &config, &s.profile) {
         Ok((exe, env, Some(profile))) => (exe, env, profile),

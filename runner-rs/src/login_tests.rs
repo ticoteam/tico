@@ -203,6 +203,7 @@ for line in sys.stdin:
     m = json.loads(line)
     i, method = m["id"], m["method"]
     if method == "initialize" and said("slow"): time.sleep(2.5)
+    if method == "initialize" and said("hangs"): time.sleep(30)
     if method == "session/new" and (said("refuses") or not os.path.getsize(token)):
         reply = {"error": {"code": -32000, "message": "Authentication required"}}
     elif method == "session/new" and said("subscription"):
@@ -274,6 +275,7 @@ for line in sys.stdin:
         ("g4", "exits"),
         ("g5", "slow"),
         ("g6", "silent"),
+        ("g7", "hangs"),
     ] {
         if !said.is_empty() {
             std::fs::write(root.join(said), "").unwrap();
@@ -310,8 +312,12 @@ for line in sys.stdin:
         assert_eq!(login.inner.lock().unwrap().message, "");
         login.submit("4/pasted-code");
         // The session check that follows is slow to start too: said, and still counted.
-        if said == "slow" {
+        if said == "slow" || said == "hangs" {
             wait_for(|| login.inner.lock().unwrap().message == AGY_NOT_STARTED);
+        }
+        // A person's Cancel while the check waits on agy ends the Connect then, not at its deadline.
+        if said == "hangs" {
+            login.canceled.store(true, Ordering::SeqCst);
         }
         running.join().unwrap();
         if let Ok(pid) = std::fs::read_to_string(root.join("helper.pid")) {
@@ -333,6 +339,13 @@ for line in sys.stdin:
                 std::fs::remove_file(root.join(said)).unwrap();
             }
         } else {
+            if said == "hangs" {
+                assert_eq!(i.state, "cancelled", "{}", i.message);
+                assert!(i.captured.is_none());
+                drop(i);
+                std::fs::remove_file(root.join(said)).unwrap();
+                continue;
+            }
             let why = match said {
                 "refuses" => AGY_NO_SESSION.to_string(),
                 "subscription" => AGY_SUBSCRIPTION.to_string(),
@@ -516,6 +529,24 @@ sys.exit(2)
         ("signed_out", AGY_SIGNED_OUT)
     );
     assert!(!token.exists());
+    drop(i);
+    // Antigravity has no subscription profiles: removing one is refused before any agy starts, so no home is ever
+    // signed out with a logout it was never sent.
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, "computer").unwrap();
+    let gone = Session::new(
+        &json!({"id": "c3", "runtime": "antigravity", "kind": "remove", "profile": "acme"}),
+    );
+    run_remove(gone.clone(), runner.clone(), config.clone());
+    let i = gone.inner.lock().unwrap();
+    assert_eq!(
+        (i.state.as_str(), i.message.as_str()),
+        (
+            "failed",
+            "Removing a subscription from the app is not available for antigravity"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&token).unwrap(), "computer");
 }
 
 /// A Connect relays the link, leaves the login it does not need alone, and holds its one result for the server.
