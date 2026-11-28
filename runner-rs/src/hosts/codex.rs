@@ -2217,7 +2217,9 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
             || kind == "unauthorized"
             || msg.to_ascii_lowercase().contains("401 unauthorized"))
     {
-        if super::is_auth_rejected(&msg) {
+        // Already worded as a refusal, or a refresh Codex skipped because the login changed meanwhile (the new login
+        // is good, and the next turn reads it): kept as it is.
+        if super::is_auth_rejected(&msg) || super::is_login_changed(&msg) {
             return msg;
         }
         "authentication_error"
@@ -2365,6 +2367,25 @@ pub(crate) mod tests {
                 "{error}"
             );
         }
+        // A refresh skipped because the login changed meanwhile comes as `unauthorized` too (codex-cli 0.172): the new
+        // login is good, so the turn fails as usual and nothing is paused (#5512 review).
+        host.on_message(failed(
+            "t-4",
+            json!({"message": "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut changed = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "turn_failed" {
+                changed.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(changed.len(), 1);
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", &changed[0]),
+            "{}",
+            changed[0]
+        );
     }
 
     #[tokio::test]

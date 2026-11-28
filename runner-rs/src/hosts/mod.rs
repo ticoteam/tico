@@ -228,6 +228,13 @@ pub fn is_auth_rejected_on(runtime: &str, text: &str) -> bool {
     is_auth_rejected(text) || (runtime == "antigravity" && agy_auth_rejected_re().is_match(text))
 }
 
+/// Codex's refresh it skipped because its login changed while it ran (codex-cli 0.172 `login/src/auth/manager.rs`):
+/// another process signed in or out, so this is not a sign-in to renew.
+pub fn is_login_changed(text: &str) -> bool {
+    text.to_lowercase()
+        .contains("since logged out or signed in to another account")
+}
+
 pub fn is_auth_retryable(text: &str) -> bool {
     auth_retry_re().is_match(text) && !is_auth_rejected(text)
 }
