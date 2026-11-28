@@ -70,7 +70,10 @@ in as an external agent. `runner-rs/src/hosts/musecode.rs` runs `muse exec --jso
 file (the CLI takes no prompt on stdin) and `--session-id <uuid>`: Tico makes the id, the first run creates the
 session and every later run with the same id continues it, so a restart resumes it. The hub and a bot's remote MCP
 servers are set for that run only (`-c mcp_servers.<name>=...`), with secrets left as `${VAR}` in the run's
-environment. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
+environment. Muse's default for such a server is required: one that cannot start ends the run. So on Muse Code 1.4.25
+or later (the version the readiness check last read) the hub is `"mode": "optional"`, as T3 Code marks its own server,
+and a hub server that cannot start leaves the run without Tico's tools instead of failing it; an older release refuses
+the key, so it keeps the default. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
 Muse also loads every MCP server in its own `settings.json` and refuses to switch those off per run, so bot runs
 never use the operator's `~/.config/muse`: they run with `XDG_CONFIG_HOME` set to a Muse folder of Tico's own (a
 subscription profile's `musecode/`, else the runner's host state), and any servers in it are removed before each
