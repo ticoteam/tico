@@ -883,3 +883,31 @@ def test_codex_exit_owns_refresh_and_usage_even_with_a_local_turn(api, computers
     assert post(api, endpoint, report, e["token"])["state"] == "succeeded"
     select(api, a)
     post(api, endpoint, report, e["token"], expected=404)
+
+
+def test_a_running_codex_turn_on_the_exit_gets_the_plans_refreshed_access_token_only(api, computers):
+    """A long Codex turn outlives its access token: Codex asks the runner for a new one, which the runner has from
+    this poll once the exit refreshed the plan (runner-rs codex_plans.rs). The refresh token never goes to a turn."""
+    e, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    select(api, e)
+    on(api, "ops", "codex", "")
+    assign(api, e, "ops")
+    heartbeat(api, e, "ops", tool="codex")
+    pick(api, "ops", "codex", sid)
+    post(api, "chat/ops", {"text": "Use my plan."})
+    local = claim(api, e)
+    post(api, f"attempts/{local['id']}/started", {"thread_id": "codex-long"}, e["token"])
+    [job] = poll(api, e, sid)["refreshes"]
+    assert poll(api, e, sid)["tokens"] == []
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, e["token"]) == {"stored": True, "revision": 2}
+    [token] = poll(api, e, sid)["tokens"]
+    assert token["subscription"] == sid and token["revision"] == 2
+    assert json.loads(token["value"]) == {
+        "auth_mode": "chatgptAuthTokens",
+        "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+    }
+    assert poll(api, e, sid, revision=2)["tokens"] == []
+    assert poll(api, a, sid)["tokens"] == []

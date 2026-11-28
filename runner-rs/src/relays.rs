@@ -147,7 +147,9 @@ pub fn poll(runner: &Arc<Runner>) {
         let me = runner.clone();
         tokio::spawn(async move {
             // Full Claude logins: new tokens for turns here, leased refreshes and usage reads (claude_login.rs).
-            let ask = wants(&me, "claude_logins", crate::claude_login::POLL_S);
+            // A Codex app-server asked for its ChatGPT plan's new access token (codex_plans.rs): asked now.
+            let ask = crate::codex_plans::take_asked()
+                | wants(&me, "claude_logins", crate::claude_login::POLL_S);
             note(
                 "claude_logins",
                 logins.poll(&me, ask).await,
