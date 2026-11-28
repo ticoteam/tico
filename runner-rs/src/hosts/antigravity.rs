@@ -77,6 +77,79 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
+/// The runner's own folder in the system's temp folder, where every `agy` it starts unpacks its runtime (about 1 GB a
+/// start): one folder per start, removed once that agy has gone, and whatever a killed run left is cleared at the next
+/// runner start (`clear_scratch`), as T3 Code clears its leftover runtime folders. One per runner user, made by it.
+pub fn scratch_root() -> PathBuf {
+    scratch_root_in(&std::env::temp_dir())
+}
+
+fn scratch_root_in(base: &Path) -> PathBuf {
+    // SAFETY: geteuid cannot fail.
+    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+}
+
+/// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
+/// to the folder of their own a start makes there, never list or write.
+fn own_scratch(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let root = scratch_root_in(base);
+    match std::fs::DirBuilder::new().mode(0o711).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("could not make {}: {e}", root.display())),
+    }
+    let md = std::fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+    // SAFETY: geteuid cannot fail.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err(format!(
+            "{} is not this runner's own folder",
+            root.display()
+        ));
+    }
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711))
+        .map_err(|e| e.to_string())?;
+    Ok(root)
+}
+
+/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `check`) in the scratch root, 0700 and, where
+/// turns are isolated, the bot user's.
+pub fn scratch(what: &str) -> Result<PathBuf, String> {
+    scratch_in(&std::env::temp_dir(), what)
+}
+
+fn scratch_in(base: &Path, what: &str) -> Result<PathBuf, String> {
+    let dir = own_scratch(base)?.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
+    crate::isolation::mkdir(&dir, 0o700).map_err(|e| e.to_string())
+}
+
+/// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
+pub fn clear_scratch() {
+    let cleared = clear_scratch_in(&std::env::temp_dir());
+    if cleared > 0 {
+        log(&format!(
+            "antigravity: cleared {cleared} folder(s) a stopped agy left in {}",
+            scratch_root().display()
+        ));
+    }
+}
+
+fn clear_scratch_in(base: &Path) -> usize {
+    let Ok(root) = own_scratch(base) else {
+        return 0;
+    };
+    let mut cleared = 0;
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let gone = match entry.file_type() {
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        cleared += usize::from(gone.is_ok());
+    }
+    cleared
+}
+
 /// `agy acp` on `home` (its `--gemini-dir`), everything of its own in APP_DATA_DIR there.
 pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
     let mut argv = cmd.to_vec();
@@ -106,7 +179,7 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     out.extend(crate::harness_tools::env_for("antigravity"));
     for (k, v) in [
         ("GEMINI_HOME", home),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         ("PYTHONUNBUFFERED", "1"),
     ] {
         out.insert(k.into(), v.into());
@@ -997,7 +1070,8 @@ impl AntigravityHost {
     }
 
     /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own (it unpacks its runtime there on every start), removed once it and its group have gone.
+    /// its own in the scratch root (it unpacks its runtime there on every start), removed once it and its group have
+    /// gone, else at the next runner start.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1013,11 +1087,15 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-        let made = crate::isolation::mkdir(&tmp, 0o700)
-            .map_err(|e| failed(format!("could not make Antigravity's TMPDIR: {e}")));
-        let started = made
-            .and_then(|_| self.command(settings, home, &tmp, Some(&file)))
+        let tmp = match scratch("run") {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tokens);
+                return Err(failed(format!("could not make Antigravity's TMPDIR: {e}")));
+            }
+        };
+        let started = self
+            .command(settings, home, &tmp, Some(&file))
             .and_then(|mut c| {
                 c.spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
@@ -2095,6 +2173,7 @@ env = os.environ.get
 log = env("ARGS_LOG")
 open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
 open(log + ".pid", "w").write(str(os.getpid()))
+open(log + ".tmpdir", "w").write(env("TMPDIR") or "")
 if env("STUCK"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(log + ".ready", "w").close()
@@ -2311,7 +2390,7 @@ for line in sys.stdin:
             assert_eq!(plan["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
-            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("1"));
+            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
             assert_eq!(
                 plan["TMPDIR"].as_deref(),
                 Some(rig.dir.join("tmp").to_str().unwrap())
@@ -2450,6 +2529,62 @@ for line in sys.stdin:
             "{}",
             rig.read(".replies")
         );
+    }
+
+    #[tokio::test]
+    async fn agy_unpacks_its_runtime_in_the_runners_own_scratch_folder() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let tmp = PathBuf::from(rig.read(".tmpdir"));
+        assert_eq!(tmp.parent(), Some(scratch_root().as_path()), "{tmp:?}");
+        host.stop().await;
+    }
+
+    /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
+    fn base() -> PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("agy-scratch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn a_killed_runs_unpacked_runtime_goes_at_the_next_runner_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = base();
+        let run = scratch_in(&base, "run").unwrap();
+        let check = scratch_in(&base, "check").unwrap();
+        for dir in [&run, &check] {
+            std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
+            std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
+        }
+        let root = scratch_root_in(&base);
+        assert_eq!(run.parent(), Some(root.as_path()));
+        assert_eq!(check.parent(), Some(root.as_path()));
+        // The run was killed: nothing removed its folder. The next runner start does.
+        clear_scratch_in(&base);
+        assert!(!run.exists() && !check.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_scratch_root_someone_else_put_there_is_never_used_or_cleared() {
+        let base = base();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep"), b"theirs").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, scratch_root_in(&base)).unwrap();
+        assert!(scratch_in(&base, "run").is_err());
+        clear_scratch_in(&base);
+        assert!(elsewhere.join("keep").exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]

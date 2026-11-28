@@ -15,6 +15,9 @@ sha256 = "142709241325e666df80c9d342e83aa2500896242f674347ca93c1fd95dfa036"
 requires = ["curl", "tar", "mktemp"]
 prefix_env = "AGY_PREFIX"
 bin = "bin/agy"
+# Each copy is made read-only once checked, so agy cannot replace itself with a release Tico never checked (as T3 Code
+# keeps its installed release); only the runner's own next install changes what runs.
+read_only = true
 latest_url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
 latest_pattern = '"version"\s*:\s*"(\d+\.\d+\.\d+)"'
 
@@ -45,9 +48,10 @@ files = ["antigravity-cli/antigravity-oauth-token"]
 connect = ["acp", "--login", "--gemini-dir", "{home}", "--app-data-dir", "antigravity-cli"]
 connect_file = "antigravity-cli/antigravity-oauth-token"
 
-# The CLI updates itself on every run unless this is set.
+# The CLI updates itself on every run unless this is set, and only "true" turns that off for the interactive CLI too
+# (T3 Code: "the interactive CLI keeps self-updating with 1").
 [env]
-AGY_CLI_DISABLE_AUTO_UPDATE = "1"
+AGY_CLI_DISABLE_AUTO_UPDATE = "true"
 
 # What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
 [capabilities]

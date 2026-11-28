@@ -505,6 +505,7 @@ turned on.
    package = "@acme/agent"      # npm and pip
    # script: url (https), prefix_env (variable that tells the script where to install), bin (path inside it)
    # binary: url with {os} and {arch}, and [install.sha256] "linux-arm64" = "<hex>" per platform (required)
+   # read_only = true          # optional: each checked copy is made read-only, so a self-updating CLI cannot replace it
 
    [version]
    args = ["--version"]
