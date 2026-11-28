@@ -90,7 +90,10 @@ def test_a_week_has_one_row_a_replacement_keeps_created_and_rewrites_the_page(se
     )
     assert len(get(seeded, "market/briefings")["briefings"]) == 1
     with seeded.app.state.store.read() as c:
-        rows = c.execute("SELECT body FROM market_pages WHERE id=?", ("market/briefings/" + WEEK,)).fetchall()
+        rows = c.execute(
+            "SELECT d.body FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE m.page_id=?",
+            ("market/briefings/" + WEEK,),
+        ).fetchall()
     assert len(rows) == 1 and rows[0]["body"] == "Final text."
     assert get(seeded, "market/briefings/2026-W01", expected=404)["error"]["code"] == "not_found"
 

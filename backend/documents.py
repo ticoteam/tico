@@ -1,5 +1,5 @@
-"""The market notes behind `/api/company-docs`, which the Market page reads (they live in market_pages,
-backend/market.py). Company docs are `backend/docs.py`, served from `/api/v2/docs`.
+"""The market notes behind `/api/company-docs`, which the Market page reads (Core docs under `market/`, reached through
+backend/market.py narrative pages). Company docs are `backend/docs.py`, served from `/api/v2/docs`.
 """
 
 from fastapi import Request

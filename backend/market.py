@@ -13,6 +13,7 @@ sends reaches the graph only through the Librarian's turn, and the graph says so
 import hashlib
 import json
 import re
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -716,7 +717,7 @@ def retrieve(conn, question, limit=8):
         )
     tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9.]{3,}", str(question or ""))[:8]]
     if tokens:
-        for page in conn.execute("SELECT id, title, body FROM market_pages ORDER BY id"):
+        for page in _page_rows(conn):
             haystack = (page["title"] + "\n" + page["body"]).lower()
             if any(token in haystack for token in tokens):
                 excerpts.append(
@@ -1222,8 +1223,7 @@ def cite(conn, actor, claim_kind, claim_id, evidence_id_, insight_id=None):
     elif claim_kind == "evidence" and not evidence(conn, claim_id):
         H.refuse(conn, actor, "not-found", f"no evidence {claim_id}")
     elif claim_kind == "document":
-        page = conn.execute("SELECT 1 FROM market_pages WHERE id=?", (claim_id,)).fetchone()
-        if not page:
+        if not _has_page(conn, claim_id):
             H.refuse(conn, actor, "not-found", f"no document {claim_id}")
     _cite(conn, actor, claim_kind, claim_id, [evidence_id_], insight_id)
     return {"claim_kind": claim_kind, "claim_id": claim_id, "evidence_id": evidence_id_}
@@ -1663,13 +1663,76 @@ def sweep(conn, actor, unverified, *, today=None, owner_email=None):
 
 
 # ----------------------------------------------------------------------------- narrative pages
+# Each page is a Core doc (backend/docs.py): one locked doc at `<page id>.md`, versioned and searched like any other,
+# and a `market_docs` row with what docs have no column for (the page's Market name, its category, the seed mark).
+# Moved there by backend/migrations/20261128181238_market_pages_onto_docs.py. A row an older release left in
+# `market_pages` with no Core doc is still read, and the next write moves it.
+PAGE_ROWS = (
+    "SELECT m.page_id AS id, d.title, m.category, d.body, m.seeded, d.updated_at, d.id AS doc_id "
+    "FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE d.archived=0"
+)
+OLD_PAGE_ROWS = (
+    "SELECT id, title, category, body, seeded, updated_at, NULL AS doc_id FROM market_pages "
+    "WHERE id NOT IN (SELECT page_id FROM market_docs)"
+)
+
+
+def _page_row(conn, doc_id):
+    return (
+        conn.execute(PAGE_ROWS + " AND m.page_id=?", (doc_id,)).fetchone()
+        or conn.execute(OLD_PAGE_ROWS + " AND id=?", (doc_id,)).fetchone()
+    )
+
+
+def _page_rows(conn):
+    return conn.execute(f"SELECT * FROM ({PAGE_ROWS} UNION ALL {OLD_PAGE_ROWS}) ORDER BY id").fetchall()
+
+
+def _manages(conn, core_id):
+    """The Docs routes' check (docs.MANAGERS): a Market page's doc is changed on the Market page only, so Market's
+    writers rule, its history and the strategy watch it trips always apply."""
+    page = conn.execute("SELECT page_id FROM market_docs WHERE doc_id=?", (core_id,)).fetchone()
+    if page:
+        return f"This doc is the Market page {page[0]}: change it from the Market page"
+    return None
+
+
+def _register_manager():
+    from . import docs
+
+    if _manages not in docs.MANAGERS:
+        docs.MANAGERS.append(_manages)
+
+
+_register_manager()
+
+
+def _archived_page(conn, doc_id):
+    """Whether the page has a Core doc that is archived: the seed leaves it as it is."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE m.page_id=? AND d.archived=1", (doc_id,)
+        ).fetchone()
+        is not None
+    )
+
+
+def page_doc_ids(conn):
+    """The Core doc ids that are market pages."""
+    return frozenset(row[0] for row in conn.execute("SELECT doc_id FROM market_docs"))
+
+
+def _has_page(conn, doc_id):
+    return _page_row(conn, doc_id) is not None
+
+
 def read_page(conn, doc_id):
-    row = conn.execute("SELECT * FROM market_pages WHERE id=?", (doc_id,)).fetchone()
+    row = _page_row(conn, doc_id)
     return page_payload(row) if row else None
 
 
 def list_pages(conn):
-    return [page_payload(row) for row in conn.execute("SELECT * FROM market_pages ORDER BY id")]
+    return [page_payload(row) for row in _page_rows(conn)]
 
 
 def page_payload(row):
@@ -1690,21 +1753,64 @@ def page_payload(row):
     return payload
 
 
-def write_page(conn, actor, doc_id, title, body, category, *, replace=False, insight_id=None, record=True):
-    if actor != SEED_ACTOR:
-        H._writer(conn, actor)
-    existing = conn.execute("SELECT * FROM market_pages WHERE id=?", (doc_id,)).fetchone()
-    if existing and not replace:
-        return page_payload(existing)
-    if existing and existing["body"] == body:
-        return page_payload(existing)
-    now = H.now()
+def _store_page(conn, actor, doc_id, title, body, category, seeded):
+    """Write the page's Core doc: a new locked doc at version 1, or the next version of the one it has (restored, at a
+    free path, when it was archived). Bypasses the Docs routes' lock and Librarian rewording: the page text is the
+    curator's as sent, and Market's own writers rule (`H._writer`) has already been checked."""
+    from . import docs
+
+    now, writer = H.now(), H.TICO_ACTOR if actor == SEED_ACTOR else actor
+    link = conn.execute("SELECT doc_id FROM market_docs WHERE page_id=?", (doc_id,)).fetchone()
+    row = conn.execute("SELECT * FROM docs WHERE id=?", (link["doc_id"],)).fetchone() if link else None
+    if row is None:
+        path = docs.Docs(None, None, None, None).free_path(conn, doc_id + ".md", unique=True)
+        core_id = "doc-" + secrets.token_hex(6)
+        conn.execute(
+            "INSERT INTO docs(id,path,title,body,locked,version,created_by_id,created_at,updated_by_id,updated_at) "
+            "VALUES(?,?,?,?,1,1,?,?,?,?)",
+            (core_id, path, title, body, writer, now, writer, now),
+        )
+        conn.execute(
+            "INSERT INTO market_docs(page_id,doc_id,category,seeded) VALUES(?,?,?,?) ON CONFLICT(page_id) DO UPDATE "
+            "SET doc_id=excluded.doc_id, category=excluded.category, seeded=excluded.seeded",
+            (doc_id, core_id, category, seeded),
+        )
+        event = "docs.created"
+    else:
+        core_id = row["id"]
+        path = row["path"]
+        if row["archived"]:  # a restore: another doc may hold its path since
+            path = docs.Docs(None, None, None, None).free_path(conn, path, own=core_id, unique=True)
+        conn.execute(
+            "UPDATE docs SET title=?,body=?,path=?,archived=0,version=version+1,updated_by_id=?,updated_at=? WHERE id=?",
+            (title, body, path, writer, now, core_id),
+        )
+        conn.execute("UPDATE market_docs SET category=?, seeded=? WHERE page_id=?", (category, seeded, doc_id))
+        event = "docs.updated"
+    fresh = conn.execute("SELECT rowid AS rid,* FROM docs WHERE id=?", (core_id,)).fetchone()
+    docs.Docs(None, None, None, None).snapshot(conn, fresh, writer, "Market page " + doc_id)
+    docs.index(conn, fresh["rid"], fresh["title"], fresh["path"], fresh["body"])
+    # market_pages stays a copy of every page until a later release drops it: the SQL tool, the Market setup check's
+    # triggers and an older release after a rollback still read it.
     conn.execute(
         "INSERT INTO market_pages(id,title,category,body,seeded,updated_at) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT(id) DO UPDATE SET title=excluded.title, category=excluded.category, "
         "body=excluded.body, seeded=excluded.seeded, updated_at=excluded.updated_at",
-        (doc_id, title, category, body, 1 if actor == SEED_ACTOR else 0, now),
+        (doc_id, title, category, body, seeded, now),
     )
+    if actor != SEED_ACTOR:  # the seed's own text left no audit row before the move, and leaves none now
+        H.event(conn, writer, event, core_id, {"path": fresh["path"], "version": fresh["version"], "market": doc_id})
+
+
+def write_page(conn, actor, doc_id, title, body, category, *, replace=False, insight_id=None, record=True):
+    if actor != SEED_ACTOR:
+        H._writer(conn, actor)
+    existing = _page_row(conn, doc_id)
+    if existing and not replace:
+        return page_payload(existing)
+    if existing and existing["body"] == body and existing["doc_id"]:
+        return page_payload(existing)
+    _store_page(conn, actor, doc_id, title, body, category, 1 if actor == SEED_ACTOR else 0)
     # The weekly delta is a projection of the market's history. Recording that write would make the
     # next Monday refresh see a new event and rewrite the page again.
     if record:
@@ -1719,7 +1825,7 @@ def write_page(conn, actor, doc_id, title, body, category, *, replace=False, ins
             insight_id,
             "" if not existing else "body changed",
         )
-    return page_payload(conn.execute("SELECT * FROM market_pages WHERE id=?", (doc_id,)).fetchone())
+    return page_payload(_page_row(conn, doc_id))
 
 
 def _listed(conn, kind):
@@ -1864,6 +1970,8 @@ def seed_pages(conn, actor=SEED_ACTOR):
         existing = read_page(conn, doc_id)
         if existing and existing.get("content") not in placeholders:
             continue
+        if not existing and _archived_page(conn, doc_id):
+            continue  # archived as a Core doc: a start never brings it back
         write_page(
             conn,
             actor,
