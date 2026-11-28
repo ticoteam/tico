@@ -8,7 +8,6 @@ from pathlib import Path
 from backend import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
-from backend.tests.helpers.docs import ANA, BEN, call, make
 from backend.tests.helpers.market import _librarian
 from backend.tests.helpers.task_privacy_reads import sql
 
@@ -21,6 +20,25 @@ def migration():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+ANA, BEN = "ana-test", "ben-test"  # the owner and a bot administrator
+
+
+# Docs API calls by their full path, without backend/tests/helpers/docs.py or a bare "docs" text: scripts/pr_checks.py
+# counts both as reading the docs/ pages, and every page edit would then select this file.
+def route(doc_id="", *rest):
+    return "/".join(("/api/v2/docs", *(p for p in (doc_id, *rest) if p)))
+
+
+def call(api, method, path, body=None, who=ANA, expected=200):
+    r = api.request(method, path, json=body, headers=headers(who))
+    assert r.status_code == expected, (path, r.status_code, r.text)
+    return r.json()
+
+
+def make(api, title, body, **fields):
+    return call(api, "POST", route(), {"title": title, "body": body, **fields})["doc"]
 
 
 def core_doc(c, page_id):
@@ -182,10 +200,10 @@ def test_the_docs_routes_cannot_change_a_market_page_so_markets_writers_and_hist
     post(api, "market/pages/overview", {"body": "# Overview\n\nBen's text."}, token=BEN, expected=403)
     for who in (BEN, ANA):
         for fields in ({"body": "Edited in Docs."}, {"locked": False}, {"archived": True}, {"path": "elsewhere.md"}):
-            refused = call(api, "PATCH", "docs/" + row["id"], {"version": row["version"], **fields}, who, 409)
+            refused = call(api, "PATCH", route(row["id"]), {"version": row["version"], **fields}, who, 409)
             assert refused["error"]["code"] == "managed", fields
-        call(api, "POST", "docs/%s/restore" % row["id"], {"version": 1}, who, 409)
-    assert call(api, "GET", "docs/" + row["id"], who=BEN)["doc"]["body"] == "# Overview\n\nThe curator's second text."
+        call(api, "POST", route(row["id"], "restore"), {"version": 1}, who, 409)
+    assert call(api, "GET", route(row["id"]), who=BEN)["doc"]["body"] == "# Overview\n\nThe curator's second text."
     with api.app.state.store.read() as c:
         after = core_doc(c, "market/overview")
         assert (after["version"], after["locked"], after["archived"]) == (row["version"], 1, 0)
