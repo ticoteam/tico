@@ -4684,6 +4684,81 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_quota_failure_keeps_the_reset_agy_named() {
+        // T3 Code's resetAtFrom: the stamp wins, else a delay (quotaResetDelay, retryDelay, "Resets in") from now.
+        let rig = Rig::new();
+        let turn = |vars: Vec<(&'static str, String)>| {
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            async move {
+                let thread = host.start_thread(&s);
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+                    .into_iter()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("the turn fails")
+            }
+        };
+        let details = "Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]";
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details.into())]).await;
+        assert_eq!(
+            (failed["error"].as_str(), failed["limit"].as_bool()),
+            (
+                Some(format!("{QUOTA}; it resets at 2026-11-09T01:05:00Z").as_str()),
+                Some(true)
+            )
+        );
+        // Antigravity 1.5 names the reset only in its message; a typed refusal reads the session log for it too.
+        let refusal = rig.dir.join("refusal.jsonl");
+        std::fs::write(
+            &refusal,
+            "{\"jsonrpc\": \"2.0\", \"id\": @ID@, \"result\": {\"stopReason\": \"refusal\"}}\n",
+        )
+        .unwrap();
+        let resets_in = "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 4m42s.";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", resets_in.into()),
+            ("FIXTURE", refusal.display().to_string()),
+        ])
+        .await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 282.0).floor() && at <= after + 283.0,
+            "{error}"
+        );
+        assert_eq!(failed["limit"], true);
+        // A plain rate limit carries google.rpc.RetryInfo instead: its delay is the reset, and a stamp that names no
+        // real time falls back to it.
+        let retry = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:30s] map[metadata:map[quotaResetTimeStamp:2026-13-45T99:00:00Z]]]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", retry.into())]).await;
+        let error = failed["error"].as_str().unwrap();
+        let (said, at) = error.split_once("; it resets at ").unwrap_or_else(|| panic!("{error}"));
+        assert_eq!(
+            said,
+            "Antigravity stopped this turn: HTTP 429 RESOURCE_EXHAUSTED: Too many requests."
+        );
+        let at = crate::util::parse_iso(at);
+        assert!(at >= (before + 30.0).floor() && at <= before + 40.0, "{error}");
+        // No reset named: the quota as it was.
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", "Details: [reason:QUOTA_EXHAUSTED]".into()),
+        ])
+        .await;
+        assert_eq!(failed["error"].as_str(), Some(QUOTA));
+    }
+
+    #[tokio::test]
     async fn a_conversation_agy_did_not_resume_is_replaced_and_the_turn_runs_once() {
         // agy refuses to resume the saved conversation. With no fuller prompt to give, the turn runs in the one it
         // begins instead: kept after its work, the thread reads restored, and the record asks for the history on the
