@@ -1007,7 +1007,7 @@ def register_placement(
         turn_counts = summaries(c, [r["id"] for r in runners], settings, limits)
         loads = load_statuses(c, [r["id"] for r in runners])
         entries = runner_versions.entries(c)
-        versions, wanted = runner_versions.load(c), runner_versions.desired()["version"]
+        versions = runner_versions.load(c)
         for r in runners:
             counts = turn_counts[r["id"]]
             turns = {"turn_counts": counts, "turn_summary": describe_turns(counts)}
@@ -1018,7 +1018,7 @@ def register_placement(
                     # and how it starts do: without them a closed computer reads as one that never reported (#4374).
                     update = runner_versions.bot_view(versions.get(r["id"]))
                     update.update(runner_versions.starts(entries.get(r["id"]), r["id"] in online))
-                    update["wanted_release"] = wanted
+                    update["wanted_release"] = runner_versions.desired(versions.get(r["id"]))["version"]
                     rows.append(
                         {
                             "id": r["id"],

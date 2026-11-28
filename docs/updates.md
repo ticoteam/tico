@@ -64,6 +64,12 @@ health check and automatic rollback described below.
 - The server knows its release (`GET /api/v2/runners/desired` returns it, and Settings > Computers shows it) and the
   oldest computer release it accepts, `MIN_RUNNER_RELEASE` in `backend/runner_versions.py`. The release that changes
   the contract between runner and server raises that number.
+- A Mac or Linux checkout below `TRANSITIONAL_RUNNER_RELEASE` (0.6.351, beside it), or one that reported no release,
+  is told that release instead of the server's, by `runners/desired` and the event stream's `ready` alike, and the
+  server's once it reports it. A checkout's update runs on its old release's code and its supervisor then starts what
+  its units name, so a computer from before v0.6.315 and v0.6.351 moved those units must pass through them before the
+  release that deletes the legacy `runner/` package. Computers and Health say "Updating through 0.6.351 first" for it.
+  Docker runners are image based and follow the server's release.
 - Every heartbeat carries the computer's release, the commit it runs (an image's `release-manifest.json`, else the
   checkout's HEAD), its kind (`mac`, `linux` or `docker`) and how its update stands.
   **Settings > General > Health > Details** and **Settings > Computers** show one state per computer:

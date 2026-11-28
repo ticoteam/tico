@@ -4,6 +4,7 @@ import pytest
 
 from backend import releases, runner_online, runner_versions
 from backend.tests.helpers.api import assign, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.events import live  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -557,3 +558,60 @@ def test_a_bot_reads_each_computers_release_and_how_it_starts(api):
     assert row["update"]["wanted_release"] == "0.3.0"
     assert "error" not in row["update"]
     assert not {"owner_id", "bots", "repositories", "readiness"} & set(row)
+
+
+def test_a_checkout_runner_below_the_transitional_release_is_told_that_release_first(api, monkeypatch):
+    """R-2 deletes the legacy runner/ package. A checkout computer's update runs on its old release's code, and its
+    supervisor then starts whatever command its units name; one from before the units moved (v0.6.315, v0.6.351) that
+    jumped straight past the deletion would start the old command, fail, roll back and stay stuck. So a Mac or Linux
+    runner below TRANSITIONAL_RUNNER_RELEASE, or one that reported no release, is told that release first, and the
+    server's own once it is on it. A Docker runner is image based and follows the server's release."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    via = runner_versions.TRANSITIONAL_RUNNER_RELEASE
+    assert via == "0.6.351"
+    linux, docker, unreported = (runner(api, label=name) for name in ("Linux", "Docker", "Unreported"))
+    report(api, linux, "0.6.300", kind="linux")
+    report(api, docker, "0.6.300", kind="docker")
+    told = lambda r: get(api, "runners/desired", token=r["token"])["version"]
+    assert told(linux) == via
+    assert told(docker) == "0.6.400"
+    assert told(unreported) == via  # never a jump past it
+    report(api, linux, via, kind="linux")
+    assert told(linux) == "0.6.400"
+    # A server not yet past the transitional release names its own, as before.
+    monkeypatch.setenv("TICO_VERSION", "0.6.340")
+    report(api, linux, "0.6.300", kind="linux")
+    assert told(linux) == "0.6.340"
+
+
+def test_the_event_stream_names_the_same_release_as_runners_desired(api, live, monkeypatch):
+    """A runner also reads the release from its event stream's `ready` frame, and moves when the two differ: the stream
+    names the transitional release to a computer below it, as runners/desired does."""
+    from backend.tests.helpers.events import topic
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, new = runner(api, label="Old"), runner(api, label="New")
+    report(api, old, "0.6.300", kind="mac")
+    report(api, new, "0.6.351", kind="mac")
+    said = lambda r: live(r["token"], path="/api/v2/runners/me/events").until(topic("ready"))["data"]["release"]
+    assert (said(old), said(new)) == ("0.6.351", "0.6.400")
+
+
+def test_computers_say_a_computer_is_updating_through_the_transitional_release_first(api, monkeypatch):
+    """So nobody reads a computer held on the transitional release as stuck, Computers, the operations list the web
+    reads and Health say it is updating through that release first."""
+    from backend import health
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, docker = runner(api, label="Old Mac"), runner(api, label="Docker")
+    report(api, old, "0.6.300", kind="mac", update={"state": "updating", "target": "0.6.351"})
+    report(api, docker, "0.6.300", kind="docker")
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Old Mac"]["through"] == "0.6.351"
+    assert rows["Old Mac"]["label"] == "Updating through 0.6.351 first"
+    assert rows["Old Mac"]["wanted_release"] == "0.6.351"
+    assert rows["Docker"]["through"] == "" and rows["Docker"]["label"] == "Needs update"
+    web = {row["label"]: row["update"] for row in get(api, "operations")["computers"]}
+    assert web["Old Mac"]["label"] == "Updating through 0.6.351 first"
+    line = runner_versions.health_check([{"online": True, "label": "Old Mac", "update": rows["Old Mac"]}])
+    assert "Old Mac (updating through 0.6.351 first)" in line["summary"]

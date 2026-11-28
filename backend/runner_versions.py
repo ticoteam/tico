@@ -20,6 +20,12 @@ from .store import H
 from . import sources as SRC
 
 MIN_RUNNER_RELEASE = "0.6.0"
+# The release a Mac or Linux checkout below it updates to first, never straight past it (`through`): v0.6.315 moved the
+# runner's units off the legacy runner/ package at start and v0.6.351 moved a cloud machine's boot unit. A computer's
+# update runs on its old release's code, and its supervisor then starts what its units name, so one that jumped past the
+# package's deletion would start the old command, fail and roll back. Deleting runner/ depends on this: keep it, keep
+# its tag, and ship the deletion only in a release after it. A Docker runner is image based and is not held.
+TRANSITIONAL_RUNNER_RELEASE = "0.6.351"
 # Templates sent to runners under an older name, {template: old name}: a runner's catalog is its own copy
 # (runner_support/catalog_job.py), an older one knows Agent Ops' only as `botops`, and a newer one reads either (#4863).
 OLD_TEMPLATE_NAMES = {H.AGENT_OPS_SLUG: "botops"}
@@ -32,6 +38,7 @@ LABELS = {
     "incompatible": "Incompatible (bots paused)",
     "unknown": "Release not reported",
 }
+THROUGH_LABEL = "Updating through {} first"
 # How a computer's runner starts (its report's `entry`), for deleting the legacy runner/ package (#4343): only a computer
 # online now that said runner_support is clear. One that says nothing (a release from before the report) or is offline
 # is not reported, never clear.
@@ -46,10 +53,30 @@ def clean(value):
     return str(value or "").strip().lstrip("v")
 
 
-def desired():
-    """What a runner should be on: this server's release, or "" for a build that has none (dev)."""
+def desired(row=None):
+    """What a runner should be on: this server's release, or "" for a build that has none (dev). `row` is the runner's
+    runner_versions row (None before it reported): a checkout below the transitional release is told that one."""
     server = releases.version()
-    return {"version": server if releases.parse(server) else "", "min_runner": MIN_RUNNER_RELEASE}
+    held = through(row, server)
+    return {"version": held or (server if releases.parse(server) else ""), "min_runner": MIN_RUNNER_RELEASE}
+
+
+def through(row, server=None):
+    """TRANSITIONAL_RUNNER_RELEASE when this computer must update to it before the server's release, else "": a runner
+    that is not Docker, on a release below it or none reported, while the server is past it."""
+    server = releases.version() if server is None else server
+    row = row or {}
+    want, via = releases.parse(server), releases.parse(TRANSITIONAL_RUNNER_RELEASE)
+    if not want or not via or want <= via or row.get("kind") == "docker":
+        return ""
+    have = releases.parse(row.get("release") or "")
+    return TRANSITIONAL_RUNNER_RELEASE if not have or have < via else ""
+
+
+def desired_for(c, runner_id):
+    """desired() for one runner, from its stored report."""
+    row = _version(c, runner_id)
+    return desired(dict(row) if row else None)
 
 
 def incompatible(release):
@@ -335,12 +362,15 @@ def view(row, server=None):
     release = row.get("release") or ""
     found = state(release, row.get("update_state") or "", server) if row else "unknown"
     server = releases.version() if server is None else server
+    via = through(row, server) if found in ("needs_update", "updating") else ""
     return {
         "release": release,
         "commit": row.get("commit_sha") or "",
         "kind": row.get("kind") or "",
         "state": found,
-        "label": LABELS[found],
+        "label": THROUGH_LABEL.format(via) if via else LABELS[found],
+        # The transitional release it is updating to first (TRANSITIONAL_RUNNER_RELEASE), or "".
+        "through": via,
         "outdated": outdated(release, server),
         "server_release": server if releases.parse(server) else "",
         "update_state": row.get("update_state") or "",
@@ -357,7 +387,18 @@ def view(row, server=None):
 # What a bot reads about a computer it may not open (fleet_runner_routes computer_rows): which release it runs and how
 # its update stands, so `tico computer versions` tells a closed computer that reported from one that did not (#4374).
 # Never the update's error text, which can name paths on that computer.
-BOT_FIELDS = ("release", "kind", "state", "label", "outdated", "server_release", "update_state", "target", "min_runner")
+BOT_FIELDS = (
+    "release",
+    "kind",
+    "state",
+    "label",
+    "through",
+    "outdated",
+    "server_release",
+    "update_state",
+    "target",
+    "min_runner",
+)
 
 
 def bot_view(row, server=None):
@@ -394,7 +435,11 @@ def health_check(computers, server=None):
     behind = [x for x in online if x["update"]["state"] in ("needs_update", "updating")]
     failed = [x for x in online if x["update"]["error"]]
     fixes = [{"label": "Open Computers", "href": "#/settings", "tab": "devices", "click": ""}]
-    names = lambda rows: ", ".join(x["label"] for x in rows[:5])
+    names = lambda rows: ", ".join(
+        x["label"]
+        + (f" ({THROUGH_LABEL.format(x['update']['through']).lower()})" if x["update"].get("through") else "")
+        for x in rows[:5]
+    )
     unknown = [x for x in online if x["update"]["state"] == "unknown"]
     newer = [
         x

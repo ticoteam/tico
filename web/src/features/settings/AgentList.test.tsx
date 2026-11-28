@@ -1298,6 +1298,18 @@ describe('Settings › Computers', () => {
     expect(await screen.findByText('Starts through the old runner package')).toBeTruthy();
   });
 
+  it('a computer held on the transitional release says it is updating through it first, so nobody reads it as stuck', async () => {
+    serve();
+    queryClient.setQueryData(agentsQuery.queryKey, []);
+    queryClient.setQueryData(teamComputers.queryKey, [
+      { id: 'r1', label: 'Old Mac', online: true, update: { starts: 'old_package', label: 'Updating through 0.6.351 first', through: '0.6.351' } },
+      { id: 'r2', label: 'New Mac', online: true, update: { starts: 'runner_support', label: 'Needs update', through: '' } },
+    ] as never);
+    show(<Computers open="computer:r1" />, '/settings/computers');
+    expect(await screen.findByText('Updating through 0.6.351 first')).toBeTruthy();
+    expect(screen.queryByText('Needs update')).toBeNull();
+  });
+
   it('Add computer makes a one-time code in the dialog; Tico cannot @s728', async () => {
     queryClient.setQueryData(computersQuery.queryKey, []);
     serve((url, method) => (url === '/api/v2/enrollments' && method === 'POST' ? ok({ code: 'JOIN-4821' }) : undefined));
