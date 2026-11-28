@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS org_rule_breaks(
   answered_by TEXT,
   answered_at TEXT,
   note TEXT,
-  retired_at TEXT
+  retired_at TEXT,
+  not_told TEXT
 );
 CREATE INDEX IF NOT EXISTS org_rule_breaks_rule ON org_rule_breaks(rule_id, created_at);
 CREATE INDEX IF NOT EXISTS org_rule_breaks_message ON org_rule_breaks(message_id) WHERE message_id <> '';

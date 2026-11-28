@@ -22,8 +22,12 @@ and the answer is saved on the rule. The stored setting stays `warn`; its label 
   result for words edited or deleted since saves nothing (`drop`).
 - Read (`view`): a rule's Admins and editors read a break's first line, note and where it was only while they may read
   that message or task; otherwise they read its answer and date, and it still counts in the tally.
-- Off switch: SWITCH=off saves no new break, shows no saved question on its message and refuses an answer, so the
-  warning line shows as before. Saved answers stay on the rule and its list.
+- Off switch (Rules Product Owner, 2026-11-26): SWITCH=off saves no new break, shows no question on any message (old
+  unanswered ones too) and refuses answers and undos, so the warning line shows as before. Answers already given stay
+  on the rule's list and tally, read only, and a message already blocked stays folded. On again, the unanswered
+  questions show again.
+- A bot that can no longer read the private task it wrote on is not told at all (no chat message, no notice): the
+  answer is saved, the message folded, and the break records that the bot was not told (`not_told`).
 """
 
 import json
@@ -186,7 +190,8 @@ def readable(c: Any, auth: Any, who: Any, row: Row) -> bool:
 def view(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None) -> Row:
     """One break as its reader reads it: what it said, and where, only while they may read where it was."""
     undoable = (
-        row.get("answered_by") == getattr(who, "actor", None)
+        on()
+        and row.get("answered_by") == getattr(who, "actor", None)
         and bool(row.get("answered_at"))
         and row["answered_at"] > H.shift(H.now(), hours=-UNDO_HOURS)
     )
@@ -208,6 +213,7 @@ def view(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None) -> Row:
         "answered_by_name": _name(c, row["answered_by"]) if row.get("answered_by") else None,
         "answered_at": row["answered_at"],
         "note": row["note"] if seen else None,
+        "bot_told": row["answer"] == "block" and not row.get("not_told"),
         "may_answer": not row["answer"] and seen and may_answer(c, auth, who, row, ctx),
         "may_undo": undoable,
     }
@@ -234,6 +240,7 @@ def answer(c: Any, auth: Any, who: Any, break_id: str, value: str, note: str | N
     row = _row(c, break_id)
     if value == "block":
         _block(c, who, row)
+        row = _row(c, break_id)  # _block may record that the bot was not told
     return {"break": view(c, auth, who, row)}
 
 
@@ -241,12 +248,15 @@ def undo(c: Any, auth: Any, who: Any, break_id: str) -> Row:
     row = _row(c, break_id)
     if not row.get("answer"):
         raise Problem("not_answered", NOT_ANSWERED, 409)
+    if not on():
+        raise Problem("switched_off", SWITCHED_OFF, 409)
     if row.get("answered_by") != who.actor:
         raise Problem("forbidden", NOT_YOUR_UNDO, 403)
     if row["answered_at"] <= H.shift(H.now(), hours=-UNDO_HOURS):
         raise Problem("too_late", TOO_LATE, 409)
     c.execute(
-        "UPDATE org_rule_breaks SET answer=NULL, answered_by=NULL, answered_at=NULL, note=NULL WHERE id=?", (break_id,)
+        "UPDATE org_rule_breaks SET answer=NULL, answered_by=NULL, answered_at=NULL, note=NULL, not_told=NULL WHERE id=?",
+        (break_id,),
     )
     H.event(c, who.actor, "rules.break_undone", "org_rule:" + row["rule_id"], {"break": break_id})
     return {"break": view(c, auth, who, _row(c, break_id))}
@@ -260,17 +270,9 @@ def feedback(c: Any, row: Row) -> str:
     )
 
 
-def unread_feedback(c: Any, row: Row) -> str:
-    """The feedback for a bot that may no longer read the task it wrote on: the rule, and no words from that task."""
-    return (
-        f'{_name(c, row["answered_by"])} said your rule "{row.get("rule_text") or "a rule"}" would block a message '
-        "you wrote on a task you can no longer read, so it was taken back. Keep the rule in what you write next."
-    )
-
-
 def _block(c: Any, who: Any, row: Row) -> None:
     """The message leaves its person's Needs you, and its bot is woken where it wrote, with the rule and the note. A
-    bot that may no longer read the task it wrote on is told in its own chat, without that task's words."""
+    bot that may no longer read the task it wrote on is told nothing anywhere: the break records it (`not_told`)."""
     if row.get("message_id"):
         cleared = c.execute(
             "UPDATE question_marks SET cleared_at=?, cleared_reason='rule_block', cleared_by_id=? "
@@ -290,7 +292,7 @@ def _block(c: Any, who: Any, row: Row) -> None:
 
         task: Row | None = E.task(c, row["task_id"])
         if task is None or not H.task_private_readable(c, row["author"], task):
-            H.say(c, H.TICO_ACTOR, row["author"], unread_feedback(c, row), kind="notice", refs=refs)
+            c.execute("UPDATE org_rule_breaks SET not_told='no_access' WHERE id=?", (row["id"],))
             return
         if task.get("status") == "open" and task.get("visit"):
             visit: Row = task["visit"]
@@ -316,12 +318,14 @@ def _block(c: Any, who: Any, row: Row) -> None:
 def for_messages(c: Any, auth: Any, who: Any, message_ids: list[str]) -> dict[str, list[Row]]:
     """{message id: its breaks as `who` reads them}, for the messages a page shows."""
     ids = [m for m in message_ids if m]
-    if not ids or not on():
+    if not ids:
         return {}
     rows: list[Any] = c.execute(
         "SELECT b.*, r.text AS rule_text, r.who AS rule_who FROM org_rule_breaks b "
         "LEFT JOIN org_rules r ON r.id=b.rule_id "
-        "WHERE b.message_id IN (SELECT value FROM json_each(?)) AND b.retired_at IS NULL ORDER BY b.created_at, b.rowid",
+        "WHERE b.message_id IN (SELECT value FROM json_each(?)) AND b.retired_at IS NULL "
+        + ("" if on() else "AND b.answer='block' ")  # switched off: only a message already blocked stays folded
+        + "ORDER BY b.created_at, b.rowid",
         (json.dumps(ids),),
     ).fetchall()
     out: dict[str, list[Row]] = {}

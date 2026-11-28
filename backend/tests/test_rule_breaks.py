@@ -314,7 +314,7 @@ def ok_ask(api, task, line, to="ana", token="ops-test"):
     version = sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"]
     r = api.post(
         f"/api/v2/tasks/{task['id']}/oks",
-        json={"to": to, "line": line, "version": version},
+        json={"to": to, "line": line, "subject": "post:forum-launch", "content": {"text": "Launch note"}, "version": version},
         headers=headers(token),
     )
     assert r.status_code == 200, r.text
@@ -406,7 +406,7 @@ def lead_support(api, person):
     with api.app.state.store.transaction() as c:
         raw = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0]
         doc = __import__("json").loads(raw)
-        doc["org_groups"]["support"]["lead"] = person
+        doc["org_groups"]["support"]["lead"] = "person:" + person
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(doc),))
 
 
@@ -435,39 +435,55 @@ def test_a_rule_editor_who_cannot_read_the_private_task_does_not_read_its_line_o
     assert (ben["first_line"], ben["note"]) == (COLORED, "Fine for the plan")
 
 
-def test_yes_block_tells_a_bot_that_can_no_longer_read_the_private_task_without_its_words(ruled):
+def test_yes_block_for_a_bot_that_can_no_longer_read_the_private_task_tells_it_nothing_and_says_so(ruled):
+    """Rules Product Owner, 2026-11-26: no chat message or notice carries a private task's words to a bot that lost it;
+    the answer is saved, the question cleared, and the break says the bot was not told."""
+    from backend.tests.helpers.api import post
+
     api, _ = ruled
     color_rule(api, if_broken="warn")
     task = private_task_for_ops(api)
-    ask_on(api, task, to="ben")
+    asked = ask_on(api, task, to="ben")
     [b] = breaks(api)
-    with api.app.state.store.transaction() as c:  # handed to Ben: ops no longer reads it
-        c.execute("UPDATE tasks SET owner_id='human:ben', assignee_id='human:ben' WHERE id=?", (task["id"],))
+    version = sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"]
+    post(api, f"tasks/{task['id']}/owner", {"version": version, "owner": "ben"}, "ben-test")
+    with api.app.state.store.read() as c:
         assert not H.task_private_readable(c, "bot:ops", H.task(c, task["id"]))
-    assert answer(api, b["id"], "block", token="ben-test", note="Secret plan words").status_code == 200
-    [told] = sql(
-        api,
-        "SELECT body, conversation_id, refs FROM messages WHERE recipient_id='bot:ops' AND body LIKE '%would block%'",
-    )
-    assert COLOR in told["body"]
-    assert (
-        COLORED not in told["body"]
-        and "Secret plan words" not in told["body"]
-        and task["id"] not in (told["refs"] or "")
-    )
-    assert told["conversation_id"] != task_chat(api, task)
+    before = len(sql(api, "SELECT id FROM messages WHERE recipient_id='bot:ops'"))
+    r = answer(api, b["id"], "block", token="ben-test", note="Secret plan words")
+    assert r.status_code == 200, r.text
+    assert r.json()["break"]["bot_told"] is False
+    assert len(sql(api, "SELECT id FROM messages WHERE recipient_id='bot:ops'")) == before, "told nothing, anywhere"
+    [after] = breaks(api)
+    assert (after["answer"], after["not_told"]) == ("block", "no_access")
+    [mark] = sql(api, "SELECT cleared_reason FROM question_marks WHERE message_id=?", (asked["comment"]["id"],))
+    assert mark["cleared_reason"] == "rule_block"
 
 
-def test_switched_off_the_saved_questions_are_not_shown_nor_answered_and_stay_on_the_rule(ruled, monkeypatch):
+def test_switched_off_no_question_shows_answers_and_undos_are_refused_and_a_blocked_message_stays_folded(
+    ruled, monkeypatch
+):
+    """Rules Product Owner, 2026-11-26: off brings today's warning line back for every break, old ones included."""
     api, _ = ruled
     made = color_rule(api, if_broken="warn")
-    task, asked, found = one_break(api)
+    task = task_for_ops(api)
+    conv = task_chat(api, task)
+    blocked = ask_on(api, task)["comment"]["id"]
+    open_one = ask_on(api, task)["comment"]["id"]
+    first, second = breaks(api)
+    assert answer(api, first["id"], "block").status_code == 200
     monkeypatch.setenv(RB.SWITCH, "off")
-    assert shown_breaks(api, task_chat(api, task), asked["comment"]["id"]) == []
-    r = answer(api, found["id"], "block")
-    assert r.status_code == 409, r.text
+    assert shown_breaks(api, conv, open_one) == []
+    [kept] = shown_breaks(api, conv, blocked)
+    assert kept["answer"] == "block" and not kept["may_answer"] and not kept["may_undo"]
+    assert answer(api, second["id"], "pass").status_code == 409
+    assert undo(api, first["id"]).status_code == 409
     view = get(api, f"rules/{made['id']}/breaks")
-    assert view["tally"]["breaks"] == 1 and not view["breaks"][0]["may_answer"]
+    assert view["tally"] == {"breaks": 2, "block": 1, "pass": 0, "open": 1}
+    assert not any(b["may_answer"] or b["may_undo"] for b in view["breaks"])
+    monkeypatch.setenv(RB.SWITCH, "on")
+    [back] = shown_breaks(api, conv, open_one)
+    assert back["may_answer"]
 
 
 def test_a_post_whose_task_ref_is_a_list_saves_its_break_on_the_first_task(ruled):
