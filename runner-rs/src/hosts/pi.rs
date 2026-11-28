@@ -796,6 +796,8 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 const ABORT_GRACE: Duration = Duration::from_secs(10);
 /// How long a command's own reply (`steer`) is waited for.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// pi processes kept between turns (Runner::pi), one per thread, each with a folder of its own under `dir` for the
 /// token file it reads HUB_TOKEN from (`tico-file:`, crate::warm): written with each attempt's token, blanked when the
@@ -1029,7 +1031,11 @@ impl Proc {
     }
 
     /// `command` with an id of its own, and pi's reply to it.
-    async fn ask(&self, mut command: Value) -> Result<Value, String> {
+    async fn ask(&self, command: Value) -> Result<Value, String> {
+        self.ask_within(command, ASK_TIMEOUT).await
+    }
+
+    async fn ask_within(&self, mut command: Value, wait: Duration) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4().to_string();
         command["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
@@ -1038,7 +1044,7 @@ impl Proc {
             self.live().asks.remove(&id);
             return Err("pi is not running".into());
         }
-        match tokio::time::timeout(ASK_TIMEOUT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(_)) => Err("pi exited".into()),
             Err(_) => {
@@ -1745,20 +1751,35 @@ impl PiHost {
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
 
-    /// `abort`, and the process stopped if the turn has not settled ABORT_GRACE later.
+    /// `clear_queue`, then `abort`, and the process stopped if the turn has not settled ABORT_GRACE later. pi before
+    /// 0.86 starts what it still has queued as soon as an abort lands, so a Stop takes the queued steers out first and
+    /// says on the turn which ones pi had not read, as T3 Code does.
     pub fn interrupt(&self, turn_id: &str) {
-        let proc = {
+        let (tid, proc) = {
             let mut inner = self.inner();
             let Some((tid, _)) = inner.turn.clone().filter(|(_, t)| t == turn_id) else {
                 return;
             };
             inner.interrupted.insert(turn_id.into());
-            inner.procs.get(&tid).cloned()
+            let proc = inner.procs.get(&tid).cloned();
+            (tid, proc)
         };
         let Some(proc) = proc else { return };
-        proc.send(json!({"type": "abort"}));
-        let turn = turn_id.to_string();
+        let (host, turn) = (self.clone(), turn_id.to_string());
         tokio::spawn(async move {
+            let reply = proc
+                .ask_within(json!({"type": "clear_queue"}), CLEAR_TIMEOUT)
+                .await
+                .unwrap_or_default();
+            if let Some(text) = cleared_notice(&reply) {
+                host.emit(event(
+                    "diagnostic",
+                    Some(&tid),
+                    Some(&turn),
+                    json!({"text": text}),
+                ));
+            }
+            proc.send(json!({"type": "abort"}));
             tokio::time::sleep(ABORT_GRACE).await;
             if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
                 proc.stopper.terminate(STOP_GRACE);
@@ -1806,6 +1827,24 @@ impl PiHost {
     }
 }
 
+/// What a Stop says of the steering and follow-up messages its `clear_queue` took back from pi, if any.
+fn cleared_notice(reply: &Value) -> Option<String> {
+    let cleared: Vec<String> = ["steering", "followUp"]
+        .iter()
+        .flat_map(|k| reply["data"][*k].as_array().cloned().unwrap_or_default())
+        .map(|m| text_of(&m))
+        .collect();
+    let n = cleared.len();
+    if n == 0 {
+        return None;
+    }
+    let noun = if n == 1 { "message" } else { "messages" };
+    let mut lines = vec![format!("Stop cleared {n} queued {noun} pi had not read:")];
+    // An image-only message comes back as empty text.
+    lines.extend(cleared.into_iter().filter(|t| !t.is_empty()));
+    Some(lines.join("\n\n").chars().take(2000).collect())
+}
+
 #[cfg(test)]
 pub mod testing {
     //! A fake `pi --mode rpc` for the Pi host and runner tests.
@@ -1814,9 +1853,10 @@ pub mod testing {
     use serde_json::Value;
 
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
-    /// messages; `HANG` runs until an `abort`; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail`
-    /// is in its folder. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command),
-    /// args.log (the command line, per prompt or compact), prompt-N, steer.log.
+    /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
+    /// after-abort.log; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail` is in its folder. Logs
+    /// there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
+    /// line, per prompt or compact), prompt-N, steer.log.
     const FAKE: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys
 args, pre = sys.argv[1:], []
@@ -1866,6 +1906,8 @@ def handle(c):
             elif word[0] == "HANG":
                 while not aborted:
                     nxt = read(); handle(nxt); aborted = nxt["type"] == "abort"
+                # pi before 0.86 starts what is still queued as soon as the abort lands.
+                if queue: log("after-abort.log", "\n\n".join(queue)); queue.clear(); queued()
                 break
             elif line.strip():
                 sys.stdout.write(line + "\n"); sys.stdout.flush()
@@ -2849,6 +2891,40 @@ mod tests {
             .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
         assert!(logged(&dir, "in.jsonl").contains(&json!({"type": "abort"})));
         assert!(!dir.join("exits.log").exists());
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_clears_pis_queue_before_its_abort_so_no_queued_steer_starts_a_turn() {
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        host.steer(&thread, &turn, "Also check the logs")
+            .await
+            .unwrap();
+        host.interrupt(&turn);
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        let sent: Vec<String> = logged(&dir, "in.jsonl")
+            .iter()
+            .map(|c| text_of(&c["type"]))
+            .filter(|t| t == "clear_queue" || t == "abort")
+            .collect();
+        assert_eq!(sent, ["clear_queue", "abort"]);
+        assert!(
+            !dir.join("after-abort.log").exists(),
+            "pi started the steer after Stop"
+        );
+        // What Stop took back out of pi is said on the turn, as T3 Code does.
+        assert!(
+            events.contains(&json!({"kind": "diagnostic",
+                "text": "Stop cleared 1 queued message pi had not read:\n\nAlso check the logs"})),
+            "{events:?}"
+        );
         host.stop().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
