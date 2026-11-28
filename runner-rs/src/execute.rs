@@ -2691,7 +2691,8 @@ impl Runner {
             if let Some(line) = crate::afterwatch::still_running(&bot, &key) {
                 tail = format!("{tail}\n\n{line}");
             }
-            let prompt = crate::prompt::before_header(&attempt, &built.text, &tail);
+            let sent = if h.instructions(&th, &built.standing_lines) { &built.turn_text } else { &built.text };
+            let prompt = crate::prompt::before_header(&attempt, sent, &tail);
             #[cfg(test)]
             tests::kill_kept_at(h).await;
             // A resumed session that turns out to be missing restarts as a new one under its id (hosts::Host::full_prompt),
@@ -3217,10 +3218,16 @@ impl Runner {
                     resuming["_repo_rules_changed"] = json!(true);
                     let after = self.state.cursor(&th, None).map_err(Fail::runtime)?;
                     let built = crate::prompt::build(&resuming, &names, after.as_deref(), true, "", &side_seen, "");
-                    let text = crate::prompt::before_header(&resuming, &built.text, &format!("\n\n{note}\n\n{}", crate::continuity::SIDE_RESUMED));
+                    let sent = if h.instructions(&th, &built.standing_lines) { &built.turn_text } else { &built.text };
+                    let text = crate::prompt::before_header(&resuming, sent, &format!("\n\n{note}\n\n{}", crate::continuity::SIDE_RESUMED));
                     (text, format!("{}\n{}", built.pipeline_notes, built.stage_notes), built.restore)
                 } else {
-                    (fresh_text.clone(), format!("{}\n{}", fresh.pipeline_notes, fresh.stage_notes), String::new())
+                    let text = if h.instructions(&th, &fresh.standing_lines) {
+                        crate::prompt::before_header(&attempt, &fresh.turn_text, &format!("\n\n{note}"))
+                    } else {
+                        fresh_text.clone()
+                    };
+                    (text, format!("{}\n{}", fresh.pipeline_notes, fresh.stage_notes), String::new())
                 };
                 h.compaction_refresh(&th, Some(side_restore.clone()).filter(|r| !r.is_empty()));
                 let _ = h.compacted(&th);

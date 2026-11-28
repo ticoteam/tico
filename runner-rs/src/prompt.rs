@@ -169,10 +169,14 @@ pub struct Seen {
 /// A turn's prompt: `text` is what is sent, `full` the whole prompt (the same unless `Seen` let parts out), and the
 /// digests of its standing and task parts, for the next turn's `Seen`. `restore` is what `text` left out, under
 /// RESTORED, for a compaction during the turn to give back (the repo rules a resumed thread already holds included);
-/// empty when nothing was left out. `rules` is whether `text` carries the repo rules.
+/// empty when nothing was left out. `rules` is whether `text` carries the repo rules. `standing_lines` are the standing
+/// lines `text` gives in full (none when it gives STANDING_SEEN instead), and `turn_text` is `text` without them, for a
+/// host that takes them as instructions of their own (hosts::Host::instructions).
 #[derive(Default, Clone, Debug)]
 pub struct Built {
     pub text: String,
+    pub turn_text: String,
+    pub standing_lines: Vec<String>,
     pub full: String,
     pub standing: String,
     pub task: String,
@@ -226,6 +230,7 @@ pub fn build(
         let text = s(&message["body"]);
         return Built {
             full: text.clone(),
+            turn_text: text.clone(),
             text,
             ..Built::default()
         };
@@ -353,11 +358,12 @@ fn assemble(
     } else {
         format!("{RESTORED}\n\n{}", left.join("\n\n"))
     };
-    let text = if short_standing || short_task || short_pipeline_notes || short_stage_notes {
+    let render = |standing: bool| {
         let mut out: Vec<String> = vec![];
         let (mut said_standing, mut said_task) = (false, false);
         for (part, line) in lines {
             match part {
+                Part::Standing if !standing && !short_standing => {}
                 Part::Standing if short_standing => {
                     if !said_standing {
                         said_standing = true;
@@ -376,11 +382,30 @@ fn assemble(
             }
         }
         out.join("\n\n")
+    };
+    let text = if short_standing || short_task || short_pipeline_notes || short_stage_notes {
+        render(true)
     } else {
         full.clone()
     };
+    let standing_lines: Vec<String> = if short_standing {
+        vec![]
+    } else {
+        lines
+            .iter()
+            .filter(|(p, l)| *p == Part::Standing && !l.is_empty())
+            .map(|(_, l)| l.clone())
+            .collect()
+    };
+    let turn_text = if standing_lines.is_empty() {
+        text.clone()
+    } else {
+        render(false)
+    };
     Built {
         text,
+        turn_text,
+        standing_lines,
         full,
         standing,
         task: task_digest,
