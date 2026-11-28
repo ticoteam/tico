@@ -2202,6 +2202,25 @@ pub(crate) mod probe_tests {
         assert_eq!(seen, ["missing", "ready", "ready"]);
     }
 
+    /// A Claude Code slow to start still has its version read, as T3 Code waits 20 s for it: read as unknown, every
+    /// turn on it would run with steering and `--effort` off.
+    #[tokio::test]
+    async fn a_claude_code_slow_to_answer_its_version_still_reports_it() {
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "2.1.332");
+        crate::util::write_script(
+            &root.join("bin/claude"),
+            "#!/bin/sh\n[ \"$1\" = --version ] && sleep 6\necho '2.1.332 (Claude Code)'\n",
+        );
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let row = runtime_readiness("claude", &sign, &client, &[], None).await;
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(row["version"], "2.1.332 (Claude Code)");
+    }
+
     #[test]
     fn the_timer_probes_once_per_ten_minutes_and_each_event_adds_one_probe() {
         let start = Instant::now();

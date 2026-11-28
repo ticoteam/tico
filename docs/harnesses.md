@@ -176,6 +176,27 @@ message. Unlike T3 Code, a turn never gets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`
 are removed from what it inherits): Claude would re-run the cut-off turn by itself before the new message, and the
 runner would take that answer for the new message's.
 
+A Claude turn follows T3 Code's Claude adapter (github.com/pingdotgg/t3code, read at b3b67b31860d on 28 Nov 2026) in
+these small things, and differs on purpose in one:
+- **Session name.** A new or forked session is started with `--name "Tico <bot>"` on a Claude Code that has the flag
+  (2.1.76 and later, read from its own version line), so Claude Code never makes its own request to title the
+  session. T3 Code passes the thread's title for the same reason. Tico passes the bot's name, not the task's title,
+  because a command line can be read by any user on the computer and a task title can be private. A resumed session
+  keeps the name it has. Started the way Tico starts it (`claude -p`, no Agent SDK), Claude Code 2.1.332 made no title
+  request either way when checked against a stand-in API; that rests on a switch Anthropic can change, so the name is
+  passed anyway.
+- **Version check.** `claude --version` gets 20 seconds to answer, in the readiness probe and at a turn's first start
+  (`VERSION_WAIT` in `hosts/claude.rs`), as T3 Code gives it. A slow start read as no version would turn steering,
+  `--effort` and `--name` off.
+- **MCP tool-call limit.** The `tico` server in `--mcp-config` has a `timeout` of 65 minutes, as T3 Code gives its own
+  server, so a long tico call is not cut at Claude Code's default. A bot's declared servers and the repository's
+  `.mcp.json` keep their own.
+- **Kept on purpose: another model or effort starts Claude again.** T3 Code changes them on the running query
+  (`setModel`, `applyFlagSettings`). Tico stops the kept process and starts Claude with `--resume`, so the
+  conversation is kept and only the start is lost. A bot's model and effort rarely change between two turns of one
+  thread, and the keeper's one rule (start the same way or start again, `fingerprint`) stays whole; a live change would
+  also need the case T3 Code handles where a failed change leaves the process on an unknown model.
+
 **Compact at** applies to a pi turn: the turn's `settings.json` (in the same agent folder) sets pi's
 `compaction.reserveTokens` to the model's context window less the bot's Compact at (`reserve_tokens` in `hosts/pi.rs`,
 kept between pi's default 16,384 and a compaction point of 100,000). The Tico Gateway's models have a 200,000-token window,

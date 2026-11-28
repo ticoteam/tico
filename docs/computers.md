@@ -327,7 +327,8 @@ such button.
 
 #### Full Claude logins
 
-A Claude plan connected with `claude auth login --claudeai` is a full login, as Orca and t3code use. There is one plan
+A Claude plan connected with `claude auth login --claudeai` is a full login, made with the same sign-in command Orca
+and t3code rely on (t3code has no Claude sign-in flow of its own: it uses the login Claude Code already has). There is one plan
 per account in the company. Connecting the same account again reconnects that plan.
 A setup-token plan reconnected this way becomes a full login and keeps its owner, computers and history; pasting a
 setup-token into a full login's Reconnect turns it back. It is offered only from a Linux computer, since a Mac keeps the

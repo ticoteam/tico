@@ -7093,6 +7093,93 @@ cat >/dev/null"#;
         assert_eq!(display("2.1.999").await, None);
     }
 
+    /// `--name` of a new, a resumed and a forked turn on a Claude Code whose `--version` the probe read as `version`.
+    async fn session_names(version: &str) -> [Option<String>; 3] {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cmd = vec![format!("claude-{}", uuid::Uuid::new_v4().simple())];
+        note_version(&cmd, version).await;
+        let host = ClaudeHost::new("acme", cmd, tx);
+        host.start().await.unwrap();
+        let settings = Settings::default();
+        let fresh = host.start_thread(&settings);
+        let resumed = host.resume_thread("saved-session", &settings);
+        let forked = host.start_thread_forked(&settings, "old-session");
+        [fresh, resumed, forked].map(|thread| {
+            let argv = host
+                .argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap();
+            argv.iter()
+                .position(|a| a == "--name")
+                .map(|i| argv[i + 1].clone())
+        })
+    }
+
+    /// Named, Claude Code skips the request it would make to title the session (T3 Code passes `title` for the
+    /// same reason). The name is the bot's, never the task's title: any user on the computer can read a command line.
+    #[tokio::test]
+    async fn a_new_session_is_named_so_claude_code_asks_for_no_title() {
+        let named = Some("Tico acme".to_string());
+        assert_eq!(
+            session_names("2.1.332 (Claude Code)").await,
+            [named.clone(), None, named.clone()],
+            "a new and a forked session are named; a resumed one keeps its own"
+        );
+        assert_eq!(
+            session_names("2.1.76 (Claude Code)").await,
+            [named.clone(), None, named]
+        );
+        // Older than `--name`, or a version that is not Claude Code's own: left out, so the turn is not refused.
+        assert_eq!(session_names("2.1.75 (Claude Code)").await, [None, None, None]);
+        assert_eq!(session_names("2.1.999").await, [None, None, None]);
+    }
+
+    /// A long tico call is not cut at Claude Code's default tool-call limit: the tico server gets 65 minutes, as T3 Code
+    /// gives its own server. A bot's declared server keeps whatever its own config says.
+    #[test]
+    fn the_tico_server_gives_a_tool_call_sixty_five_minutes() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-mcp-wait-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            mcp_servers: vec![json!({"name": "linear", "transport": "http", "url": "https://mcp.invalid/mcp"})],
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "http://hub.invalid"),
+            ("HUB_TOKEN", "synthetic-token"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        let thread = host.start_thread(&settings);
+        let argv = host
+            .argv(&thread, &host.inner().threads[&thread].clone(), None)
+            .unwrap();
+        let config: Value = serde_json::from_str(
+            &argv[argv.iter().position(|a| a == "--mcp-config").unwrap() + 1],
+        )
+        .unwrap();
+        assert_eq!(config["mcpServers"]["tico"]["timeout"], json!(3_900_000));
+        assert_eq!(config["mcpServers"]["linear"].get("timeout"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Claude Code slow to start (a cold disk, a busy computer) still answers `--version` within T3 Code's 20 s;
+    /// read as unknown, it would run with steering and `--effort` off.
+    #[tokio::test]
+    async fn a_claude_code_slow_to_answer_its_version_is_still_read() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-slow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude");
+        crate::util::write_script(&exe, "#!/bin/sh\nsleep 6\necho '2.1.332 (Claude Code)'\n");
+        let version = installed_version(&[exe.display().to_string()], "--version").await;
+        assert_eq!(version, "2.1.332 (Claude Code)");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_claude_codes_own_version_line_counts() {
         assert_eq!(own_version("2.1.326 (Claude Code)"), Some((2, 1, 326)));
