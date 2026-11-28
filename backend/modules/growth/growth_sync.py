@@ -45,10 +45,12 @@ from typing import Any, cast
 
 from . import growth_finance as GF
 from . import growth_customers as GC
+from ... import credentials as _credentials
 from ...store import H as _H
 from ...store import Problem
 
 H: Any = _H
+CRED: Any = _credentials
 
 FIELDS = (
     "spend",
@@ -97,7 +99,34 @@ def window(first: bool, at: datetime | None = None) -> tuple[str, str]:
 
 # ----------------------------------------------------------------------------- the source
 def sealed_as(sid: str) -> str:
+    """The context a file source's signing secret was sealed under in `growth_source_secrets`, before the vault kept it
+    (backend/migrations/20261128182807_growth_source_secrets_to_vault.py moves those rows)."""
     return "growth_sources:" + sid
+
+
+# A file source's signing secret is a service row of the credential vault (backend/credentials.py `keep_service`), like
+# the Slack tokens: never listed, granted or sent to a computer, and rotated with the vault's key.
+VAULT_ROW = "growth-source-"
+
+
+def keep_secret(c: Any, cipher: Any, sid: str, secret: str, actor: str) -> None:
+    """Keep `secret` as source `sid`'s signing secret, replacing any earlier one, a row kept before the vault included."""
+    CRED.keep_service(
+        c, cipher, VAULT_ROW + sid, "Growth file source signing secret", secret, actor, "growth", None, False
+    )
+    c.execute("DELETE FROM growth_source_secrets WHERE source_id=?", (sid,))
+
+
+def open_secret(c: Any, cipher: Any, sid: str) -> str | None:
+    """Source `sid`'s signing secret: from the vault, else from a row an older server kept that the move could not
+    open yet (the vault's key was out of reach). None when it has none."""
+    row = c.execute(
+        "SELECT id,kind,ciphertext,nonce FROM credentials WHERE id=? AND kind=?", (VAULT_ROW + sid, CRED.SERVICE)
+    ).fetchone()
+    if row:
+        return str(cipher.open_service(c, row))
+    kept = H._one(c, "SELECT signing_secret FROM growth_source_secrets WHERE source_id=?", (sid,))
+    return str(cipher.unseal(c, sealed_as(sid), kept["signing_secret"])) if kept else None
 
 
 def signed(secret: str, body: bytes, header: str) -> bool:
@@ -145,11 +174,15 @@ def listed(c: Any, alias: str = "") -> str:
     """The gtm_sources columns to select for a list: every column but the stored file, which can be 1 MB a source, with
     `has_payload` saying whether one is kept."""
     p = f"{alias}." if alias else ""
+    own = p or "gtm_sources."  # inside a subquery a bare `id` would be the subquery's own table's
     names = [str(r[1]) for r in c.execute("PRAGMA table_info(gtm_sources)") if r[1] != "last_payload"]
     return (
         ", ".join(p + n for n in names)
         + f", length({p}last_payload) > 0 AS has_payload, "
-        + (f"EXISTS (SELECT 1 FROM growth_source_secrets WHERE source_id={p}id) AS has_address")
+        + (
+            f"(EXISTS (SELECT 1 FROM credentials WHERE id='{VAULT_ROW}'||{own}id AND kind='service') "
+            f"OR EXISTS (SELECT 1 FROM growth_source_secrets WHERE source_id={own}id)) AS has_address"
+        )
     )
 
 
