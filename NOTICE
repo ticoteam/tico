@@ -19,3 +19,7 @@ It includes third-party software, kept under its own license:
   runner-rs/src/hosts/failure.rs
       Failure rules ported from T3 Code (github.com/pingdotgg/t3code, commit b3b67b31860d), MIT License.
       Copyright (c) 2026 T3 Tools Inc. License text: licenses/MIT-T3-Code.txt
+
+  runner-rs/src/hosts/codex_limits.rs
+      Codex usage-limit readings ported from T3 Code (github.com/pingdotgg/t3code, commit b3b67b31860d), MIT License.
+      Copyright (c) 2026 T3 Tools Inc. License text: licenses/MIT-T3-Code.txt

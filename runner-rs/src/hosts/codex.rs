@@ -346,8 +346,8 @@ struct Shared {
     skill_roots: Mutex<Vec<String>>,
     /// The plan's rate-limit snapshot so far: `account/rateLimits/updated` is partial (codex_limits::merge).
     rate_limits: Mutex<Option<Value>>,
-    /// The snapshot as last delivered to a turn: a parked host drops its events (`Kept::park`), so what changed is
-    /// measured from what a turn got, not from what came in.
+    /// The snapshot as last delivered in this turn: a parked host drops its events (`Kept::park`), so what changed is
+    /// measured from what was sent, not from what came in; cleared at each turn's start.
     rate_limits_sent: Mutex<Option<Value>>,
 }
 
@@ -1192,6 +1192,9 @@ impl CodexHost {
                 {
                     return; // a subagent's turn: the parent's turn is still the one running
                 }
+                // A sent reading is not a kept one: a compaction's wait (execute.rs compact_saved) or another turn's drive
+                // reads and drops it. Each turn gets the plan's windows again on their next notification.
+                *self.0.rate_limits_sent.lock().unwrap() = None;
                 if let (Some(tid), Some(s)) = (&tid, &started) {
                     self.0
                         .active_turn
@@ -2781,6 +2784,27 @@ pub(crate) mod tests {
             .map(|e| e["used_percent"].clone())
             .collect();
         assert_eq!(used, vec![json!(30), json!(100)]);
+    }
+
+    #[tokio::test]
+    async fn each_turn_gets_the_plans_windows_again_after_a_consumer_dropped_them() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        let update = json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": 100, "windowDurationMins": 10080}}}});
+        // Sent during a compaction, whose wait (compact_saved) reads and drops it.
+        host.on_message(update.clone()).await;
+        while rx.try_recv().is_ok() {}
+        host.on_message(json!({"method": "turn/started", "params": {"threadId": "thr", "turn": {"id": "turn_2"}}}))
+            .await;
+        host.on_message(update).await;
+        let kept = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .count();
+        assert_eq!(
+            kept, 1,
+            "the turn's drive gets the reading the compaction dropped"
+        );
     }
 
     #[test]
