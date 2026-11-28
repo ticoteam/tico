@@ -11,6 +11,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub(crate) mod codex_limits;
+pub mod copilot;
 pub mod failure;
 pub mod gemini;
 pub mod grok;
@@ -2355,6 +2356,7 @@ pub fn bot_key_sign_in(runtime: &str, assignments: &[Value]) -> (&'static str, S
     match runtime {
         "gemini" => gemini::sign_in(assignments),
         "pi" => pi::sign_in(assignments),
+        "copilot" => copilot::sign_in(assignments),
         _ => ("unknown", "This harness's key cannot be checked".into()),
     }
 }
@@ -2376,6 +2378,10 @@ pub fn bot_key_problem(
             pi::needs_grant(config).then_some("OPENROUTER_API_KEY")?,
             "OpenRouter",
         ),
+        "copilot" => {
+            return (!gemini::has_grant_in(grants, bot, copilot::KEY))
+                .then(|| "GitHub Copilot token required".to_string())
+        }
         _ => return None,
     };
     (!gemini::has_grant_in(grants, bot, key)).then(|| format!("{label} API key required"))
@@ -2392,6 +2398,7 @@ pub fn prepare_agent(
 ) -> Result<(), String> {
     match runtime {
         "gemini" => gemini::prepare_agent(home, model, settings, env),
+        "copilot" => copilot::prepare_agent(home, env),
         _ => Ok(()),
     }
 }

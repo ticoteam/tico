@@ -9,7 +9,17 @@ import sys
 
 from acp_agent import serve
 
-GRANTED = ("ACME_API_KEY", "HUB_TOKEN", "HUB_API_URL", "HUB_BOT", "TICO_CRED_SOCKET", "COPILOT_AUTO_UPDATE")
+GRANTED = (
+    "ACME_API_KEY",
+    "HUB_TOKEN",
+    "HUB_API_URL",
+    "HUB_BOT",
+    "TICO_CRED_SOCKET",
+    "COPILOT_GITHUB_TOKEN",
+    "COPILOT_HOME",
+    "COPILOT_AUTO_UPDATE",
+    "COPILOT_DISABLE_LOGIN_SHELL_ENV",
+)
 
 
 def main():

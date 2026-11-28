@@ -72,7 +72,7 @@ PROVIDERS = (
         "label": "GitHub Copilot",
         "runtime": "copilot",
         "harness": "copilot",
-        "detail": "GitHub's Copilot CLI, signed in with copilot login on the computer or a COPILOT_GITHUB_TOKEN",
+        "detail": "GitHub's Copilot CLI, with each bot's own GitHub token (COPILOT_GITHUB_TOKEN) in its secrets",
     },
     {
         "id": "deepseek",

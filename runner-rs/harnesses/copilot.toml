@@ -21,16 +21,19 @@ pattern = '(\d+\.\d+\.\d+)'
 [update]
 policy = "latest"
 
-# Copilot signs in from `copilot login` on the computer, or from a GitHub token in COPILOT_GITHUB_TOKEN, which wins
-# over the stored login. Without either it answers initialize and refuses session/new ("Authentication required").
+# Each bot signs in with its own GitHub token in COPILOT_GITHUB_TOKEN (its Credential, granted to it), which Copilot
+# reads ahead of the GH_TOKEN and GITHUB_TOKEN a turn's GitHub grant sets for `gh`, and ahead of any stored login.
+# There is no shared computer login: that would sit in a home every bot reads (runner-rs/src/hosts/copilot.rs).
 [auth]
-methods = ["subscription", "api-key"]
+methods = ["api-key"]
 api_key_env = ["COPILOT_GITHUB_TOKEN"]
 
-# `copilot --acp --model <model> --no-auto-update`, one process per bot. The registry's command line is `--acp`;
-# --model picks the model, and the runner, not the CLI, updates it.
+# `copilot --acp --model <model> --no-auto-update --disable-builtin-mcps --sync-session=off`, one process per bot, in
+# the bot's own COPILOT_HOME (hosts/copilot.rs). The registry's command line is `--acp`; --model picks the model, the
+# runner (not the CLI) updates it, a bot gets only the MCP servers it is given (not GitHub's built-in ones), and its
+# sessions are not synced with the account's history.
 [acp]
-args = ["--acp", "--model", "{model}", "--no-auto-update"]
+args = ["--acp", "--model", "{model}", "--no-auto-update", "--disable-builtin-mcps", "--sync-session=off"]
 label = "copilot agent"
 default_model = "auto"
 mcp_servers = "acp"
@@ -46,15 +49,18 @@ stop_wait_s = 5
 [acp.models]
 "copilot-auto" = "auto"
 
-# --no-auto-update stops the CLI's own download; this also stops the plugin updates a session start runs.
+# COPILOT_AUTO_UPDATE also stops the plugin updates a session start runs. Its shell commands get the turn's environment
+# only, never what the runner user's login shell profile exports.
 [acp.env]
 COPILOT_AUTO_UPDATE = "false"
+COPILOT_DISABLE_LOGIN_SHELL_ENV = "1"
 
 # What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
 [capabilities]
-terminal_login = ["login"]
-api_keys = "computer"
-api_key_in_turn = true
+api_keys = "bot"
 mcp_transports = ["http", "sse"]
 resume_command = "copilot --resume"
 model_list = "host"
+
+[capabilities.sign_in_status]
+check = "bot-key"

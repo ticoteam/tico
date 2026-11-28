@@ -17,7 +17,7 @@ and holds no harness.
 | Antigravity | `antigravity.toml` | Google | Its script from Google's updater manifest (sha512 checked) | The computer's Google account in `agy`, or an Antigravity plan through Connect, signed in per turn ([Antigravity](antigravity-runner.md)). Readiness checks the computer's sign-in with `agy models`; turns and Connect's check run `agy acp`. No MCP servers |
 | Grok Build | `grok.toml` | xAI | npm `@xai-official/grok` (xAI's own package) | Grok subscription (device code, from Settings) or `XAI_API_KEY` |
 | Cursor Agent | `cursor-agent.toml` | Cursor | Cursor's install script, run with `HOME` inside the tools directory | Cursor subscription (browser link, from Settings) or `CURSOR_API_KEY` |
-| GitHub Copilot | `copilot.toml` | GitHub | npm `@github/copilot` (GitHub's own package) | `copilot login` on the computer, or a GitHub token in `COPILOT_GITHUB_TOKEN` |
+| GitHub Copilot | `copilot.toml` | GitHub | npm `@github/copilot` (GitHub's own package) | Each bot's own GitHub token in `COPILOT_GITHUB_TOKEN` |
 | Muse Code | `muse-code.toml` | Meta | Meta's install script (`dev.meta.ai/install.sh`), run with `HOME` inside the tools directory | Meta account (device code, from Settings) or `META_API_KEY` |
 | pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
 
@@ -38,10 +38,14 @@ GitHub Copilot is the first harness taken from the public ACP registry
 through one ACP driver. The registry gives the package and its command line, `copilot --acp`; the manifest adds
 `--model` (`copilot-auto` is Copilot's own `auto`, mapped by `[acp.models]`; any other model the account offers passes
 through) and `--no-auto-update` with `COPILOT_AUTO_UPDATE=false`, since the runner updates it. It runs on the generic
-ACP host, one process per bot, each thread a session the next turn loads. Its ACP answers carry no token usage. It
-signs in outside ACP: `copilot login` on the computer, or a GitHub token in `COPILOT_GITHUB_TOKEN`, which wins over the
-stored login. Without either it refuses `session/new` with "Authentication required". It has no sign-in status command,
-so readiness reports its sign-in as unknown. Other registry agents (Kimi Code, and the registry's own install of any
+ACP host, one process per bot, each thread a session the next turn loads. Its ACP answers carry no token usage.
+Each bot runs it in a Copilot home of its own (`COPILOT_HOME`, `copilot/<bot>` in the runner's state), so its sessions,
+history, settings and MCP config are never another bot's or the operator's `~/.copilot`; `--disable-builtin-mcps` and
+`--sync-session=off` keep GitHub's built-in MCP servers and the account's history out, and
+`COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the runner user's login-shell exports out of its shell commands. It signs
+in only with the bot's own GitHub token, a Credential granted to it as `COPILOT_GITHUB_TOKEN`, which Copilot reads
+ahead of the `GH_TOKEN` and `GITHUB_TOKEN` a turn's GitHub grant sets and ahead of any stored login; there is no
+shared `copilot login`, and readiness wants each Copilot bot's grant (`bot-key`). Other registry agents (Kimi Code, and the registry's own install of any
 entry) are not wired yet.
 
 Grok Build and Cursor Agent sign in from **Settings > Computers**, using **Add connection** for the

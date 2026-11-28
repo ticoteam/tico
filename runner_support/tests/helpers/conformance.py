@@ -51,6 +51,7 @@ FAKE_PROGRAMS = {
 GRANTED_KEYS = {
     "gemini": ("Gemini", "GEMINI_API_KEY", "gemini-synthetic-fixture-key-5531"),
     "pi": ("OpenRouter", "OPENROUTER_API_KEY", "openrouter-synthetic-fixture-key-7702"),
+    "copilot": ("GitHub Copilot", "COPILOT_GITHUB_TOKEN", "copilot-synthetic-fixture-token-3307"),
 }
 
 
@@ -115,7 +116,7 @@ class Computer:
                 },
             )
         if harness in GRANTED_KEYS:
-            # The Gemini CLI and Pi sign in with the bot's own key; readiness wants it granted.
+            # The Gemini CLI, Pi and Copilot sign in with the bot's own key; readiness wants it granted.
             from backend.tests.helpers.credentials import create, setup
 
             setup(api)

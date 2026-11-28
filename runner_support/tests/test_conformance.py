@@ -273,9 +273,20 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         elif computer.harness == "gemini":
             assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "gemini-3.8-flash"
         elif computer.harness == "copilot":
-            # The registry's `copilot --acp`, on Copilot's own auto model, never updating itself mid-run.
-            assert calls[0]["argv"] == ["--acp", "--model", "auto", "--no-auto-update"]
-            assert calls[0]["env"]["COPILOT_AUTO_UPDATE"] == "false"
+            # The registry's `copilot --acp`, on Copilot's own auto model, with no built-in MCP servers or history sync.
+            assert calls[0]["argv"] == [
+                "--acp",
+                "--model",
+                "auto",
+                "--no-auto-update",
+                "--disable-builtin-mcps",
+                "--sync-session=off",
+            ]
+            env = calls[0]["env"]
+            assert (env["COPILOT_AUTO_UPDATE"], env["COPILOT_DISABLE_LOGIN_SHELL_ENV"]) == ("false", "1")
+            # The bot's own token and its own Copilot home, never the operator's ~/.copilot.
+            assert env["COPILOT_GITHUB_TOKEN"] == GRANTED_KEYS["copilot"][2]
+            assert env["COPILOT_HOME"].endswith("/copilot/ops") and "/.copilot" not in env["COPILOT_HOME"]
         else:
             assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
     elif computer.harness == "musecode":
