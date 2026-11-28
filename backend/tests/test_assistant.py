@@ -7,7 +7,8 @@ import hashlib
 import httpx
 import pytest
 
-from backend import assistant, support
+from backend import assistant
+from backend.modules.support import support
 from backend import bot_settings as BS
 from backend.store import H
 from backend.tests.helpers import engine as X

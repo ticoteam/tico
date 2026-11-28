@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from backend import support, support_access, task_asks
+from backend import task_asks
+from backend.modules.support import support, support_access
 from backend.auth import Identity
 from backend.store import H, Problem, digest
 from backend.tests.helpers.onboarding import as_person, environment, machine, signed_in  # noqa: F401

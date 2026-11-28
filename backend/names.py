@@ -44,7 +44,7 @@ ACTOR_KEYS = (
 # pipeline names its manager (`manager_id`), who may hold no stage of it.
 LISTED_KEYS = ("who", "asked_by", "by", "manager_id")
 ID = re.compile(r"\b(human|bot):([A-Za-z0-9._-]*[A-Za-z0-9_])")
-# Tico support in a session a person opened (backend/support_access.py): no roster row, always this name.
+# Tico support in a session a person opened (backend/modules/support/support_access.py): no roster row, always this name.
 SUPPORT_ACTOR, SUPPORT_NAME = "human:tico-support", "Tico support"
 TICO_FROM = re.compile(r"^New task from keeper: ")
 

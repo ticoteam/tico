@@ -20,7 +20,7 @@ APPROVAL_FIELDS = {
     "spend_limit": (),
     # A bot's mail sending a person has not approved (backend/proposals.py `MailAlert`, raised by Check health).
     "mail_alert": ("bot",),
-    # A report to the Tico team (backend/support.py `file_approved`): the message, its hash, and whether
+    # A report to the Tico team (backend/modules/support/support.py `file_approved`): the message, its hash, and whether
     # the version and install ID go with it. Nothing else may: no email, no diagnostics bundle.
     "support": ("message", "content_sha256"),
 }
@@ -940,7 +940,7 @@ def url_authority(url):
 def lint_support(payload):
     """A support report is sent exactly as the person read it: the message already clean (support.clean_message would
     leave it unchanged), its SHA-256 matching, and nothing but the three keys."""
-    from .support import CONTROL, MAX_MESSAGE
+    from .modules.support.support import CONTROL, MAX_MESSAGE
 
     problems = []
     extra = sorted(set(payload) - set(SUPPORT_APPROVAL_KEYS))

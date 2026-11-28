@@ -315,7 +315,7 @@ def hours(first, last, now):
 def query(c, key, join, slugs, first, last, filters=None):
     """Grouped sums for the runs that started in the window on these bots and have finished. `first` and `last` are
     dates (whole days, `last` included) or UTC datetimes (`last` excluded). Module level so the demo's billing sample
-    (backend/demo_billing.py) sums the same runs the usage page does."""
+    (backend/modules/demo/demo_billing.py) sums the same runs the usage page does."""
     if not slugs:
         return []
     where, args = runs_in(slugs, first, last, filters)

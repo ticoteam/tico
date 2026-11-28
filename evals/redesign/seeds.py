@@ -494,9 +494,9 @@ def finance(world):
 
 @seed("directory")
 def directory(world):
-    """The Directory's people, organizations and places, as the demo has them (backend/demo_sections/directory.py): Dana
+    """The Directory's people, organizations and places, as the demo has them (backend/modules/demo/demo_sections/directory.py): Dana
     makes them through the Directory's API, and the shared places tree writes the places they refer to."""
-    from backend.demo_sections.directory import fill
+    from backend.modules.demo.demo_sections.directory import fill
 
     from .harness import DANA, DANA_ID
 

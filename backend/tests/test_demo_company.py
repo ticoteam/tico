@@ -11,10 +11,11 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo, demo_seed, hubdb, judge, never_stuck
-from backend import demo_content as D
+from backend import hubdb, judge, never_stuck
+from backend.modules.demo import demo, demo_seed
+from backend.modules.demo import demo_content as D
 from backend import usage_limits as U
-from backend.demo_sections import budgets as B
+from backend.modules.demo.demo_sections import budgets as B
 from backend.app import create_app
 
 from backend.tests.helpers.demo_company import NOW  # noqa: F401

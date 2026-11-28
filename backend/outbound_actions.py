@@ -1555,7 +1555,8 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
-from . import outbound_jira, outbound_sms, support_hq
+from . import outbound_jira, outbound_sms
+from .modules.support import support_hq
 
 register(
     Adapter(

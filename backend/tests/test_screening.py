@@ -346,7 +346,7 @@ def test_a_watchers_new_task_is_held_notes_stay_quiet_and_handing_it_over_releas
 def test_support_tickets_stay_with_support_triage_and_short_watcher_text_gets_only_the_patterns(
     api, quiet, monkeypatch
 ):
-    from backend import support_triage
+    from backend.modules.support import support_triage
 
     monkeypatch.setattr(support_triage, "kick", lambda app, store, auth: None)
     r = hosted(api)

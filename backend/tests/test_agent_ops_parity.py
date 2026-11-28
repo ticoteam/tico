@@ -1059,7 +1059,7 @@ def test_a_persons_request_lends_rights_while_its_task_is_open_and_their_own_com
 # ------------------------------------------------------------------ support and the Librarian as the person who asked
 def test_agent_ops_files_support_and_turns_on_the_librarian_only_with_the_owners_rights(api, agent_ops, monkeypatch):
     import httpx
-    from backend import support
+    from backend.modules.support import support
     from backend.tests.helpers.support import FakeHQ
 
     hq = FakeHQ()

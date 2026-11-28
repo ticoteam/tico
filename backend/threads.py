@@ -198,7 +198,7 @@ def _backfill_sql(r):
 # ----------------------------------------------------------------------------- small helpers
 def _new_id():
     """A row id for the tables threads keeps. Not hubdb.new_id: the demo seeds that one as a counter
-    (backend/demo_seed.py), and rows written beside each message must not move the ids of the demo's own rows."""
+    (backend/modules/demo/demo_seed.py), and rows written beside each message must not move the ids of the demo's own rows."""
     return str(uuid.uuid4())
 
 

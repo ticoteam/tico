@@ -556,6 +556,49 @@ def test_core_imports_app_reads_only_core_backend_code():
         assert "core-imports-app" not in hits(path, text), path
 
 
+def test_core_imports_module_counts_each_module_package_core_imports():
+    text = (
+        "from .modules.support import support, support_hq\n"
+        "from backend.modules.demo.demo_sections.finance import CONTENT\n"
+        "from .modules.feedback import feedback\n"
+        "import backend.modules.demo.demo_clock\n"
+        "from . import modules\n"
+    )
+    assert hits(CORE, text) == {"core-imports-module": 5}
+    assert hits("backend/entities/places/x.py", "from ...modules.support import support_access\n") == {
+        "core-imports-module": 1
+    }
+
+
+def test_core_imports_module_lets_registration_and_the_modules_themselves_import():
+    text = "from .modules.support import support\nfrom backend.modules.demo import demo\n"
+    for path in (
+        "backend/app.py",
+        "backend/api_routing.py",
+        "backend/demo/__main__.py",
+        "backend/modules/feedback/feedback.py",
+        "backend/modules/demo/demo_sections/growth.py",
+        "backend/tests/test_support.py",
+        "backend/tests/helpers/support.py",
+        "clients/x.py",
+        "scripts/x.py",
+    ):
+        assert "core-imports-module" not in hits(path, text), path
+
+
+def test_a_module_under_backend_modules_is_not_core():
+    text = "from backend import mail\nfrom backend.finance import reads\nfrom backend import growth\n"
+    for path in ("backend/modules/demo/demo.py", "backend/modules/demo/demo_sections/finance.py"):
+        assert hits(path, text) == {}, path
+        assert hits(path, "from ...growth import x\nfrom .. import demo_content\n") == {}, path
+    assert hits(CORE, text) == {"core-imports-app": 3}
+
+
+def test_a_core_module_named_like_a_module_package_is_not_one():
+    text = "from . import modules_list, support, demo, feedback\nfrom .support_notes import x\n"
+    assert hits(CORE, text) == {}
+
+
 def test_a_production_module_named_like_a_test_is_read_and_a_test_folder_is_not():
     text = "from .mail import send\nimport runner_support.op\n"
     assert hits("backend/test_receipts.py", text) == {"core-imports-app": 1, "no-runner-support-import": 1}
@@ -688,6 +731,35 @@ def test_a_baseline_that_grew_against_the_base_fails():
 def test_a_rule_the_base_does_not_have_brings_its_own_baseline():
     assert landmines.growth({PY: {"no-fixed-sleep-py": 3}}, {}, {"no-retry"}) == []
     assert landmines.growth({PY: {"no-fixed-sleep-py": 3}}, {}, None) == []
+
+
+def test_a_renamed_file_carries_its_base_baseline():
+    old, new = "backend/support.py", "backend/modules/support/support.py"
+    base = {old: {"no-install-closure": 1}}
+    rules = {"no-install-closure"}
+    assert landmines.growth({new: {"no-install-closure": 1}}, base, rules, {old: new}) == []
+    problems = landmines.growth({new: {"no-install-closure": 2}}, base, rules, {old: new})
+    assert len(problems) == 1 and "grew from 1 to 2" in problems[0]
+    assert len(landmines.growth({new: {"no-install-closure": 1}}, base, rules)) == 1
+
+
+def test_renames_since_reads_git_renames_against_the_base(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend").mkdir()
+    body = "".join(f"def f{i}():\n    return {i}\n" for i in range(40))
+    (tmp_path / "backend/support.py").write_text(body)
+    (tmp_path / "backend/kept.py").write_text("x = 1\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/support").mkdir(parents=True)
+    git(tmp_path, "mv", "backend/support.py", "backend/modules/support/support.py")
+    (tmp_path / "backend/modules/support/support.py").write_text("from backend import hubdb\n" + body)
+    (tmp_path / "backend/new.py").write_text("y = 2\n")
+    git(tmp_path, "add", "-A")
+    assert landmines.renames_since(tmp_path, "base") == {"backend/support.py": "backend/modules/support/support.py"}
 
 
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():

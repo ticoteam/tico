@@ -482,7 +482,7 @@ def test_a_turn_answers_the_person_who_started_it_unless_its_post_already_reache
 
 def test_the_demo_answers_a_session_message_in_that_agents_session(api):
     """The demo's stand-in answer (demo.tick) is posted as a run's reply is: in its agent's session, never the comments."""
-    from backend import demo
+    from backend.modules.demo import demo
 
     row = ticket(api)
     sent = comment(api, row["id"], "Can retries resume from the last chunk?", to="ops")["comment"]

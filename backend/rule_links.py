@@ -3,7 +3,7 @@
 log-only for now.
 
 A link is one way out: a proxied tool (`tool:<id>`, backend/tool_proxy.py), outgoing webhooks (`webhook`), a release
-(`release`), a report to Tico support (`support`, checked at its first delivery to HQ: backend/support.py) and email
+(`release`), a report to Tico support (`support`, checked at its first delivery to HQ: backend/modules/support/support.py) and email
 (`email`). An agent's write on a link is checked the way a task
 write is (`org_rule_check.check_as`, outside any transaction, on a budget of one call: needing more is unchecked) and
 leaves exactly one outcome event on `link:<id>`: `rules.passed`, `rules.refused` (a Block rule broken), `rules.held`

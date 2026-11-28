@@ -1612,7 +1612,7 @@ def create_proposal(
     if path == "/api/v2/support/tickets":
         # The person approves the exact text, so it must be one the ticket will take: no card for a message that
         # would fail (too long, control characters) only after the click.
-        from .support import clean_message
+        from .modules.support.support import clean_message
 
         clean_message((body or {}).get("message"))
     if (

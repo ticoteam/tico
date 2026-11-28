@@ -1233,7 +1233,7 @@ export interface ScreeningCaught {
 }
 export type ScreeningFull = ScreeningView & { recent?: ScreeningCaught[] };
 
-// Tico support signs in for a while, from one of the person's own open requests (backend/support_access.py).
+// Tico support signs in for a while, from one of the person's own open requests (backend/modules/support/support_access.py).
 
 export interface SupportSession {
   id: string;

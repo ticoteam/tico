@@ -73,7 +73,7 @@ deploy/demo/deploy-demo <sha> [--url https://demo.tico.dev] [--image vX.Y.Z] [--
 
 ## Keeping the demo current
 
-Each area of the app has a module in `backend/demo_sections/` with a `seed(builder)` function. The module owns its
+Each area of the app has a module in `backend/modules/demo/demo_sections/` with a `seed(builder)` function. The module owns its
 words and its rows, and rows go through the same API a real install uses. A feature that adds or changes a page
 adds or updates its module in the same change. `backend/tests/test_demo_coverage.py` maps every navigation page to
 the list endpoint behind it and fails when a page has nothing to show, so a new page without demo data is caught

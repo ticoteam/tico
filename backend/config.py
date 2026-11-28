@@ -398,11 +398,11 @@ class Settings:
     slack_open_url: str = ""
     # Test-only identities are injected in memory, never enabled through HTTP or an env flag.
     test_identities: dict = field(default_factory=dict, repr=False)
-    # `python -m backend.demo`: sample data, no bots, no outbound calls (backend/demo.py). A public
+    # `python -m backend.demo`: sample data, no bots, no outbound calls (backend/modules/demo/demo.py). A public
     # demo is one someone put on a non-loopback address on purpose; it is read-only.
     demo: bool = False
     demo_public: bool = False
-    # The demo's own build (backend/demo_seed.py): its app runs with `demo` off so it takes the seed's writes, and like
+    # The demo's own build (backend/modules/demo/demo_seed.py): its app runs with `demo` off so it takes the seed's writes, and like
     # the demo it asks no decision model. The seed's provider keys are made up, so a call is a refused key or a timeout,
     # whichever the network gives, and two builds of one date would differ (test_demo_company's same-date test).
     demo_build: bool = False
@@ -467,7 +467,7 @@ class Settings:
         # Admins (backend/auth.py sync_access follows a transfer and the Admins list).
         self.credential_admins_follow_owner = not _emails(",".join(self.credential_admins))
         self.credential_admins = _emails(",".join(self.credential_admins)) or tuple(filter(None, [self.owner_email]))
-        # A public demo is that session on purpose: it is read-only (backend/demo.py).
+        # A public demo is that session on purpose: it is read-only (backend/modules/demo/demo.py).
         if self.local_owner_token_file and not self.loopback and not (self.demo and self.demo_public):
             raise RuntimeError(
                 "Local owner sign-in mints its own session and is only safe on loopback; "

@@ -1,5 +1,6 @@
 {
   "backend/maintenance_health.py": {
+    "core-imports-module": 6,
     "no-install-closure": 1
   }
 }

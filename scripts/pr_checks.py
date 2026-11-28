@@ -484,7 +484,11 @@ class DependencyMap:
         return Path(path).suffix in CODE or (not Path(path).suffix and self.shebang(path))
 
     def module(self, name, bare=False):
-        """The files importing a dotted name runs: the longest tracked prefix and its packages, else a sys.path module."""
+        """The files importing a dotted name runs: the longest tracked prefix and its packages, else a sys.path module.
+        A folder with a __main__.py and no __init__.py (backend/demo/, for `python -m backend.demo`) names its
+        __main__: nothing else can run under that name."""
+        if name not in self.modules and f"{name}.__main__" in self.modules:
+            name = f"{name}.__main__"
         parts = name.split(".")
         for end in range(len(parts), 0, -1):
             if ".".join(parts[:end]) in self.modules:
