@@ -140,7 +140,13 @@ async fn runtime_readiness_from(
             quiet.extend(crate::harness_tools::env_for(runtime));
             quiet.insert("NO_COLOR".into(), "1".into());
             let p = path.to_string_lossy().to_string();
-            if let Ok((true, out, err)) = run_env(&[&p, "--version"], 5, Some(&quiet)).await {
+            // Claude Code is given T3 Code's 20 s to answer; read as no version, its turns would lose their features.
+            let wait = if runtime == "claude" {
+                crate::hosts::claude::VERSION_WAIT.as_secs()
+            } else {
+                5
+            };
+            if let Ok((true, out, err)) = run_env(&[&p, "--version"], wait, Some(&quiet)).await {
                 let text = if out.trim().is_empty() { err } else { out };
                 version = text
                     .trim()

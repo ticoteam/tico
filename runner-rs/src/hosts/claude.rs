@@ -97,6 +97,15 @@ const STEER_MIN_VERSION: (u64, u64, u64) = (2, 1, 296);
 const EFFORT_MIN_VERSION: (u64, u64, u64) = (2, 1, 38);
 /// The first Claude Code with `--thinking-display` (2.1.92 lacks it). Print mode reads the display from this flag only.
 const THINKING_DISPLAY_MIN_VERSION: (u64, u64, u64) = (2, 1, 94);
+/// The first Claude Code with `--name` (2.1.76, found in its published `cli.js`): named, a new session is not titled by
+/// a model request of Claude Code's own.
+const NAME_MIN_VERSION: (u64, u64, u64) = (2, 1, 76);
+/// How long `claude --version` may take, in the readiness probe and at a turn's first start: T3 Code's 20 s
+/// (ClaudeProvider.ts `CLAUDE_VERSION_CHECK_TIMEOUT_MS`). A slow start read as no version turns its features off.
+pub const VERSION_WAIT: Duration = Duration::from_secs(20);
+/// The tool-call limit of the `tico` MCP server, T3 Code's for its own server (`CLAUDE_T3_MCP_TOOL_TIMEOUT_MS`): a
+/// long tico call is not cut at Claude Code's default.
+const TICO_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 /// The tools that start a subagent: `Agent`, called `Task` by older Claude Code.
 const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
 /// The tools whose every call keeps running in the background.
@@ -198,7 +207,7 @@ pub async fn installed_version(cmd: &[String], flag: &str) -> String {
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
-    match tokio::time::timeout(Duration::from_secs(5), run).await {
+    match tokio::time::timeout(VERSION_WAIT, run).await {
         Ok(Ok(out)) if out.status.success() => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             let text = if stdout.is_empty() {
@@ -1316,6 +1325,7 @@ struct Shared {
     effort: std::sync::atomic::AtomicBool,
     /// `--thinking-display` (Features::thinking_display).
     thinking_display: std::sync::atomic::AtomicBool,
+    name: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     capture: Mutex<Option<Arc<crate::capture::Capture>>>,
     /// The run this host's turn belongs to, for its timing marks (flight.rs); empty until the runner names it.
@@ -1337,6 +1347,8 @@ struct Features {
     effort: bool,
     /// `--thinking-display` (THINKING_DISPLAY_MIN_VERSION), read the same way.
     thinking_display: bool,
+    /// `--name` (NAME_MIN_VERSION), read the same way.
+    name: bool,
 }
 
 fn features() -> &'static Mutex<HashMap<Vec<String>, Features>> {
@@ -1353,6 +1365,7 @@ fn read_features(version: &str) -> Features {
         steer: own.is_some_and(|v| v >= STEER_MIN_VERSION),
         effort: own.is_some_and(|v| v >= EFFORT_MIN_VERSION),
         thinking_display: own.is_some_and(|v| v >= THINKING_DISPLAY_MIN_VERSION),
+        name: own.is_some_and(|v| v >= NAME_MIN_VERSION),
     }
 }
 
@@ -1396,6 +1409,7 @@ impl ClaudeHost {
             steer: false.into(),
             effort: false.into(),
             thinking_display: false.into(),
+            name: false.into(),
             inner: Mutex::new(Inner::default()),
             capture: Mutex::new(None),
             attempt: Mutex::new(String::new()),
@@ -1472,6 +1486,9 @@ impl ClaudeHost {
         self.0
             .thinking_display
             .store(known.thinking_display, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .name
+            .store(known.name, std::sync::atomic::Ordering::Relaxed);
         self.inner().up = true;
         Ok(())
     }
@@ -1801,7 +1818,8 @@ impl ClaudeHost {
         let mut servers = crate::mcp::claude_config(&t.settings.mcp_servers);
         // `--mcp-config` is on the command line, which any user on the computer can read: the hub's token and other
         // values go as `${VAR}`, which Claude expands from the turn's environment (`turn_env`).
-        if let Some(hub) = hub_mcp_server_by_name(&t.settings.env) {
+        if let Some(mut hub) = hub_mcp_server_by_name(&t.settings.env) {
+            hub["timeout"] = json!(TICO_MCP_TOOL_TIMEOUT_MS);
             servers.insert("tico".into(), hub);
         }
         // Only the hub, the bot's declared servers and the bot repo's own `.mcp.json`, for every bot:
@@ -1919,6 +1937,12 @@ impl ClaudeHost {
             argv.extend(["--settings".into(), path.display().to_string()]);
         } else if !flag.is_empty() {
             argv.extend(["--settings".into(), py_dumps(&Value::Object(flag))]);
+        }
+        // A new or forked session is named, so Claude Code makes no request of its own to title it (T3 Code passes
+        // `title` for this). The bot's name, never the task's title: any user on the computer can read a command line,
+        // and a task's title may be private. A resumed session keeps the name it has.
+        if !t.started && self.0.name.load(std::sync::atomic::Ordering::Relaxed) {
+            argv.extend(["--name".into(), format!("Tico {}", self.0.bot)]);
         }
         if let Some(from) = &t.fork_from {
             argv.extend([
@@ -7129,7 +7153,10 @@ cat >/dev/null"#;
             [named.clone(), None, named]
         );
         // Older than `--name`, or a version that is not Claude Code's own: left out, so the turn is not refused.
-        assert_eq!(session_names("2.1.75 (Claude Code)").await, [None, None, None]);
+        assert_eq!(
+            session_names("2.1.75 (Claude Code)").await,
+            [None, None, None]
+        );
         assert_eq!(session_names("2.1.999").await, [None, None, None]);
     }
 
@@ -7144,7 +7171,9 @@ cat >/dev/null"#;
         let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
         let mut settings = Settings {
             cwd: dir.display().to_string(),
-            mcp_servers: vec![json!({"name": "linear", "transport": "http", "url": "https://mcp.invalid/mcp"})],
+            mcp_servers: vec![
+                json!({"name": "linear", "transport": "http", "url": "https://mcp.invalid/mcp"}),
+            ],
             ..Default::default()
         };
         for (k, v) in [
@@ -7157,10 +7186,9 @@ cat >/dev/null"#;
         let argv = host
             .argv(&thread, &host.inner().threads[&thread].clone(), None)
             .unwrap();
-        let config: Value = serde_json::from_str(
-            &argv[argv.iter().position(|a| a == "--mcp-config").unwrap() + 1],
-        )
-        .unwrap();
+        let config: Value =
+            serde_json::from_str(&argv[argv.iter().position(|a| a == "--mcp-config").unwrap() + 1])
+                .unwrap();
         assert_eq!(config["mcpServers"]["tico"]["timeout"], json!(3_900_000));
         assert_eq!(config["mcpServers"]["linear"].get("timeout"), None);
         std::fs::remove_dir_all(dir).unwrap();
