@@ -601,11 +601,19 @@ impl CodexHost {
         self.0.holds_token.store(holds_token, Ordering::SeqCst);
         let mut kept = keeper.take::<Kept>(previous?, &key, "").await?;
         let host = kept.0.take()?;
-        // A goal pause an unattended turn set off ends first: landing after this attempt sets its goal active, it would
-        // pause it. Bounded by the pause's own deadline; the interrupt that follows is not waited for.
-        let mut pausing = host.0.pausing.subscribe();
-        let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
-        let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
+        // No longer parked, under the lock a turn start checks it and counts its pause under (`turn/started`,
+        // `Kept::park`): no pause is counted after this. One counted before ends first: landing after this attempt
+        // sets its goal active, it would pause it. Bounded by the pause's own deadline; the interrupt is not waited for.
+        let pending = {
+            let _turns = host.0.active_turn.lock().unwrap();
+            host.0.parked.store(false, Ordering::SeqCst);
+            *host.0.pausing.borrow()
+        };
+        if pending > 0 {
+            let mut pausing = host.0.pausing.subscribe();
+            let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
+            let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
+        }
         // What it says from now on goes to this attempt. Its stderr is the process's, not a turn's: scrubbed of every
         // attempt's secrets it was lent (run_diagnostics::Stderr::lend), so an earlier turn's line in this one's is
         // still clean, and of this thread and bot.
@@ -622,7 +630,6 @@ impl CodexHost {
             host.0.allocation.track(turn);
         }
         host.0.interrupted.store(false, Ordering::SeqCst);
-        host.0.parked.store(false, Ordering::SeqCst);
         host.0.turn_sent.store(false, Ordering::SeqCst);
         host.0.warm.store(true, Ordering::SeqCst);
         log("codex: the thread's next turn goes on in its kept app-server");
@@ -1225,13 +1232,13 @@ impl CodexHost {
                 if let (Some(tid), Some(s)) = (&tid, &started) {
                     // Noted and checked under the lock `Kept::park` parks under: a turn that starts as the process
                     // is parked is stopped by one of the two.
-                    let parked = {
+                    let pause = {
                         let mut active = self.0.active_turn.lock().unwrap();
                         active.insert(tid.clone(), s.clone());
-                        self.0.parked.load(Ordering::SeqCst)
+                        self.0.parked.load(Ordering::SeqCst) && self.pause_due(tid)
                     };
                     self.0.tools_sent.lock().unwrap().clear();
-                    if parked {
+                    if pause {
                         self.stop_unrun_goal_turn(tid, s);
                     }
                 }
@@ -1729,12 +1736,10 @@ impl CodexHost {
         }
     }
 
-    /// A turn Codex started on `thread` while the keeper holds the process: no run is there to receive it. When the
-    /// thread's goal is active (Codex going on with it by itself), the goal is paused (for at most
-    /// `GOAL_PAUSE_TIMEOUT`) and the turn interrupted, so it
-    /// spends no plan quota unattended; the thread's next goal turn sets it active again (`start_goal_turn`). Off the
-    /// reader. After T3 Code's orphan goal turns (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
-    fn stop_unrun_goal_turn(&self, thread: &str, turn: &str) {
+    /// Whether `thread`'s goal is active, so a turn started on it while parked is stopped (`stop_unrun_goal_turn`);
+    /// if so its pause is counted now (`pausing`). Called under the `active_turn` lock with `parked` read, so a
+    /// takeover (`take_kept`) that clears `parked` under that lock sees every pause counted before it.
+    fn pause_due(&self, thread: &str) -> bool {
         let active = self
             .0
             .goals
@@ -1742,14 +1747,22 @@ impl CodexHost {
             .unwrap()
             .get(thread)
             .is_some_and(|s| s == "active");
-        if !active {
-            return;
+        if active {
+            self.0.pausing.send_modify(|n| *n += 1);
         }
+        active
+    }
+
+    /// A turn Codex started on `thread` while the keeper holds the process: no run is there to receive it. When the
+    /// thread's goal is active (Codex going on with it by itself), the goal is paused (for at most
+    /// `GOAL_PAUSE_TIMEOUT`) and the turn interrupted, so it
+    /// spends no plan quota unattended; the thread's next goal turn sets it active again (`start_goal_turn`). Off the
+    /// reader. After T3 Code's orphan goal turns (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
+    fn stop_unrun_goal_turn(&self, thread: &str, turn: &str) {
         log(&format!(
             "codex: goal turn {turn} started on thread {thread} while its app-server is kept: pausing the goal and interrupting it"
         ));
         let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
-        self.0.pausing.send_modify(|n| *n += 1);
         tokio::spawn(async move {
             let pause = json!({"threadId": thread, "status": "paused"});
             let paused = host.set_goal(pause, GOAL_PAUSE_TIMEOUT).await;
@@ -2131,7 +2144,7 @@ impl CodexHost {
     }
 
     /// `thread/goal/set`, its answer's goal status noted as `thread/goal/updated`'s is, which Codex need not send for
-    /// a set the runner made (`stop_unrun_goal_turn` reads it).
+    /// a set the runner made (`pause_due` reads it).
     async fn set_goal(&self, params: Value, timeout: u64) -> Result<Value, HostError> {
         let thread = text_of(&params["threadId"]);
         let answer = self.request("thread/goal/set", params, timeout).await?;
@@ -2334,15 +2347,18 @@ impl Session for Kept {
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
         let ended = self.0.as_ref().map(|host| {
             // A goal turn Codex started after `release` checked that no turn runs is stopped here (`turn/started`).
-            let active: Vec<(String, String)> = {
+            let stop: Vec<(String, String)> = {
                 let active = host.0.active_turn.lock().unwrap();
                 host.0.parked.store(true, Ordering::SeqCst);
-                active.iter().map(|(t, u)| (t.clone(), u.clone())).collect()
+                let done = host.0.done_turns.lock().unwrap();
+                active
+                    .iter()
+                    .filter(|(t, u)| !done.contains(*u) && host.pause_due(t))
+                    .map(|(t, u)| (t.clone(), u.clone()))
+                    .collect()
             };
-            for (thread, turn) in active {
-                if !host.0.done_turns.lock().unwrap().contains(&turn) {
-                    host.stop_unrun_goal_turn(&thread, &turn);
-                }
+            for (thread, turn) in stop {
+                host.stop_unrun_goal_turn(&thread, &turn);
             }
             *host.0.tx.lock().unwrap() = None;
             *host.0.capture.lock().unwrap() = None;
