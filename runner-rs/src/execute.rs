@@ -4519,9 +4519,10 @@ impl Runner {
                     if crate::hosts::pi::is_gateway(s.config["model"].as_str()) {
                         gateway_reset.clone()
                     } else {
-                        crate::profiles::limit_reset(
+                        crate::hosts::codex_limits::turn_reset(
                             s.profile.as_deref().unwrap_or_default(),
                             &text_of(&s.config["runtime"]),
+                            goal.failure.as_deref(),
                             crate::util::epoch_s(),
                         )
                     }

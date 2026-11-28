@@ -10,6 +10,7 @@ pub mod acp_host;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub(crate) mod codex_limits;
 pub mod cursor;
 pub mod failure;
 pub mod gemini;

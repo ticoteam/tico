@@ -32,7 +32,7 @@ use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::redact::Redactor;
 use crate::turn_sweep::{self, MARK_ENV};
-use crate::util::{diagnostic, iso, log, py_dumps, text_of};
+use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
@@ -344,6 +344,8 @@ struct Shared {
     compacted: tokio::sync::Notify,
     /// The extra skill roots this app server was last given (`set_skill_roots`); empty is Codex's own default.
     skill_roots: Mutex<Vec<String>>,
+    /// The plan's rate-limit snapshot so far: `account/rateLimits/updated` is partial (codex_limits::merge).
+    rate_limits: Mutex<Option<Value>>,
 }
 
 #[derive(Clone)]
@@ -391,6 +393,7 @@ impl CodexHost {
             compacting: Mutex::new(HashMap::new()),
             compacted: tokio::sync::Notify::new(),
             skill_roots: Mutex::new(Vec::new()),
+            rate_limits: Mutex::new(None),
         }))
     }
 
@@ -1244,19 +1247,20 @@ impl CodexHost {
                 ));
             }
             "account/rateLimits/updated" => {
-                let rl = &p["rateLimits"];
-                for w in [&rl["primary"], &rl["secondary"]] {
-                    if !w.is_object() {
-                        continue;
-                    }
-                    self.emit(event(
-                        "rate_limits",
-                        t,
-                        u,
-                        json!({"used_percent": w.get("usedPercent").cloned().unwrap_or(Value::Null),
-                               "window_minutes": w.get("windowDurationMins").cloned().unwrap_or(Value::Null),
-                               "resets_at": iso(&w["resetsAt"]), "plan_type": rl.get("planType").cloned().unwrap_or(Value::Null)}),
-                    ));
+                // As T3 Code: merged field by field into the plan's snapshot, a model's own limit left out, and only
+                // the windows that changed reported.
+                let windows = {
+                    let mut kept = self.0.rate_limits.lock().unwrap();
+                    let merged = super::codex_limits::merge(kept.as_ref(), &p["rateLimits"]);
+                    let changed = merged
+                        .as_ref()
+                        .map(|m| super::codex_limits::changed(m, kept.as_ref()))
+                        .unwrap_or_default();
+                    *kept = merged;
+                    changed
+                };
+                for w in windows {
+                    self.emit(event("rate_limits", t, u, w));
                 }
             }
             "thread/status/changed" => {
@@ -2686,6 +2690,61 @@ pub(crate) mod tests {
                 json!({"kind": "thread_confirmed", "thread_id": "thr_n", "turn_id": "turn_1", "session_id": "thr_n"})
             ]
         );
+    }
+
+    /// What `account/rateLimits/updated` notifications leave in the login's kept windows, as a turn's drive keeps them.
+    async fn kept_after(profile: &str, updates: &[Value]) -> Map<String, Value> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        for update in updates {
+            host.on_message(
+                json!({"method": "account/rateLimits/updated", "params": {"rateLimits": update}}),
+            )
+            .await;
+        }
+        for e in std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e["kind"] == "rate_limits") {
+            let mut reading = e.clone();
+            reading["origin"] = json!("login");
+            crate::profiles::remember_weekly(profile, "codex", &reading);
+        }
+        crate::profiles::windows(profile, "codex")
+    }
+
+    #[tokio::test]
+    async fn a_per_model_codex_limit_does_not_hold_the_plan() {
+        // T3 Code codexUsageLimits.ts: a snapshot whose limitId is not "codex" is one model's own allowance.
+        let profile = "codex-limits-per-model";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let plan = json!({"limitId": "codex", "planType": "pro",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let model = json!({"limitId": "codex_bengalfox", "limitName": "GPT-5.3-Codex-Spark",
+                           "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+                           "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[plan, model]).await;
+        assert_eq!(kept["five_hour"]["used_percent"], json!(20));
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(
+            crate::profiles::limit_reset(profile, "codex", crate::util::epoch_s()),
+            None,
+            "one model's exhausted limit holds no other model of the plan"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_codex_update_keeps_the_other_windows_figure() {
+        // T3 Code mergeCodexRateLimits: rate-limit notifications are partial, and omitted fields keep earlier values.
+        let profile = "codex-limits-partial";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let full = json!({"limitId": "codex",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        // A window with no figure blanks nothing; a window with no length is the plan's 5-hour one by position.
+        let partial = json!({"primary": {"usedPercent": 45, "resetsAt": resets},
+                             "secondary": {"windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[full, partial]).await;
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(kept["five_hour"]["used_percent"], json!(45));
     }
 
     #[test]
