@@ -189,7 +189,7 @@ def _token(w, reader):
     return {"ops": w["attempt"]["token"], "finance": "finance-test"}.get(reader) or PEOPLE[reader]
 
 
-def _reads(api, w, reader):
+def _reads(api, w, reader, words=WORDS):
     """{door: the labels (threads and messages) it lets `reader` read}."""
     auth, store = api.app.state.auth, api.app.state.store
     who, token = _identity(api, w, reader), _token(w, reader)
@@ -218,7 +218,7 @@ def _reads(api, w, reader):
         r[0] for r in query(api, "SELECT id FROM messages", token)["rows"]
     }
     # Search finds messages, each with its thread.
-    hits = [h for word in WORDS for h in ok(call(api, "GET", "threads/search?q=" + word, token))["hits"]]
+    hits = [h for word in words for h in ok(call(api, "GET", "threads/search?q=" + word, token))["hits"]]
     ids["search"] = {h["message_id"] for h in hits}
     labels = {v: k for k, v in {**w["threads"], **w["messages"]}.items()}
     found = {door: {labels[i] for i in got if i in labels} for door, got in ids.items()}
@@ -514,3 +514,100 @@ def test_the_unread_count_counts_what_its_reader_opens_and_the_hidden_rows_it_is
     with api.app.state.store.transaction() as c:
         H.task_update(c, "human:ben", w["task"], private=True)
     assert _unread(api, w) == (UNREAD["private"], UNREAD_HIDDEN["private"])
+
+
+# ----------------------------------------------------------------------------- rules each door shares
+# Rooms that hold no message, made as test rows: {label: (owner, participants, stored audience or None, room key)}.
+# A stored audience reads by the threads rules; None is a root from before threads (its scope decides).
+ROOMS = {
+    # A chat keyed as the owner's Strategy chat stays with the owner seat (assistant.move_strategy_room): Cara's is
+    # refused to her, the owner's own is not, and Cara's chat under any other key is hers.
+    "cara_strategy": ("human:cara", ["human:cara"], "personal", "ceo"),
+    # From before threads, with no owner stored (one Strategy chat a person): its first person is its owner.
+    "cara_strategy_legacy": (None, ["human:cara"], None, "ceo"),
+    "ana_strategy": ("human:ana", ["human:ana"], "personal", "ceo"),
+    "cara_notes": ("human:cara", ["human:cara"], "personal", "notes"),
+    # A room read by its participants list (and by the owner seat): a bot in a turn reads a root from before threads
+    # only by its turn's grant, an external agent by being on the list.
+    "people": ("human:cara", ["human:cara", "bot:ops", "bot:finance"], "participants", None),
+    "people_legacy": ("human:cara", ["human:cara", "bot:ops", "bot:finance"], None, None),
+}
+# Each room holds one message whose first word, unique in the world, is what search looks it up by.
+ROOM_WORDS = {label: "zqroom" + str(i) for i, label in enumerate(ROOMS)}
+ROOMS_READ = {
+    "ana": {"ana_strategy", "people", "people_legacy"},
+    "ben": set(),
+    "cara": {"cara_notes", "people", "people_legacy"},
+    "ops": {"people"},
+    "finance": {"people", "people_legacy"},
+}
+
+
+def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api, world):
+    w = world
+    store = api.app.state.store
+    rooms = {}
+    with store.transaction() as c:
+        for label, (owner, people, audience, key) in ROOMS.items():
+            starter = people[0]
+            made = H.open_conversation(
+                c, starter, [starter], kind="chat", subject=label, scope="direct", announce=False
+            )
+            scope = "personal" if key else "direct"
+            c.execute(
+                "UPDATE conversations SET audience=?, scope=?, owner_id=?, participants=?, room_key=? WHERE id=?",
+                (audience, scope, owner, json.dumps(people), key, made["id"]),
+            )
+            rooms[label] = made["id"]
+        since = E.latest(c)
+        # Every room on the stream, as a rename sends it, and its one message, as a write sends it.
+        marks = ",".join("?" * len(rooms))
+        c.execute(f"UPDATE conversations SET subject='renamed' WHERE id IN ({marks})", list(rooms.values()))
+        said = {}
+        for label, (_, people, _, _) in ROOMS.items():
+            row = H.conversation(c, rooms[label])
+            written = H._write_message(c, people[0], None, ROOM_WORDS[label] + " a line", row, "say", {}, None, None)
+            said[label + "_said"] = written["id"]
+        w = {**w, "threads": rooms, "messages": said, "since": since}
+    with store.read() as c:
+        assert {
+            r[0] for r in c.execute(f"SELECT audience FROM conversations WHERE id IN ({marks})", list(rooms.values()))
+        } == {None, "personal", "participants"}
+    for reader in READERS:
+        found = _reads(api, w, reader, words=ROOM_WORDS.values())
+        expected = ROOMS_READ[reader] | {label + "_said" for label in ROOMS_READ[reader]}
+        for door, labels in found.items():
+            assert labels == expected, (reader, door, sorted(labels ^ expected))
+
+
+def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(api, world):
+    """Deleting the company message that names the task, once the task is private: its tombstone goes live to Ben and
+    ops, who read it, and to no one else who reads the company thread (the owner and Cara do not read the message). The
+    thread activity the deletion moves (events._activity_shown) names it to the same readers alone, so no other reader's
+    thread row moves."""
+    w = world
+    auth, store = api.app.state.auth, api.app.state.store
+    mid = w["messages"]["names_task"]
+    with store.transaction() as c:
+        H.task_update(c, "human:ben", w["task"], private=True)
+        since = E.latest(c)
+        threads.delete_message(c, "human:ana", mid)
+    tombstones, activity, python = set(), set(), set()
+    for reader in READERS:
+        who = _identity(api, w, reader)
+        with store.read() as c:
+            sent, _, reset, _ = E.read(
+                c, auth, who, since, topics=("messages", "threads"), task_views=lambda *_, **__: [], task_view=None
+            )
+            if threads.readable(c, threads.viewer(auth, who), w["threads"]["company"]) and (
+                threads.readable_before_deletion(c, threads.viewer(auth, who), H.message(c, mid, include_deleted=True))
+            ):
+                python.add(reader)
+        assert not reset, reader
+        if any(topic == "messages" and d.get("id") == mid and d.get("deleted") for _, topic, d in sent):
+            tombstones.add(reader)
+        if any(
+            topic == "threads" and d.get("kind") == "activity" and d.get("message_id") == mid for _, topic, d in sent
+        ):
+            activity.add(reader)
+    assert tombstones == activity == python == {"ben", "ops"}
