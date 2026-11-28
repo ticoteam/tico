@@ -1,0 +1,255 @@
+# pyright: strict
+"""Task wakes: telling a task's people it moved, and what holds a bot's work back.
+
+`_wake` writes the notice that starts a bot's run on its task (or files it quietly). Before that: whether a bot takes
+work only as tasks (`tasks_only`), whether it is still onboarding (`parked_bots`, `setup_hold`) and its setup
+reminder, and the Agent Ops review tasks filed about one bot (`bot_review_tasks`).
+
+Split out of hubdb.py, which re-exports every name here, so `H._wake` and `from .hubdb import ...` callers are
+unchanged. This module imports nothing from hubdb at load, so hubdb can import it; it reaches hubdb's helpers
+(`now`, `new_id`, `refuse`, `event`...) through `_H()` when it runs, so a test that patches `H.now` patches them too.
+"""
+
+import re
+from typing import Any
+
+from . import hubdb_core
+from .hubdb_core import TICO_ACTOR
+
+_core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
+actor_id = _core.actor_id
+bot_actor = _core.bot_actor
+human_actor = _core.human_actor
+is_bot = _core.is_bot
+is_human = _core.is_human
+
+
+# What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
+__all__ = [
+    "tasks_only",
+    "parked_bots",
+    "setup_hold",
+    "_session_lanes",
+    "_setup_person",
+    "_open_setup_reminder",
+    "setup_finished",
+    "HELD_REVIEW_TITLE",
+    "HELD_OPERATOR_REVIEW_TITLE",
+    "HELD_OPERATOR_REVIEW_BOT",
+    "BOT_REVIEW_ID",
+    "_BOT_REVIEW_ID",
+    "bot_review_tasks",
+    "_wake",
+]
+
+
+def _H() -> Any:
+    from . import hubdb
+
+    return hubdb
+
+
+def tasks_only(conn: Any, actor: Any):
+    """Whether this bot is set to `bot_contact: tasks`: work arrives as a task and nothing else.
+
+    Everything gated on this is opt-in per bot, so a fleet that has not asked for it keeps the
+    behaviour `policies/handoffs.md` describes.
+    """
+    H = _H()
+    if not is_bot(actor) or not H._has_table(conn, "bot_config"):
+        return False
+    row = H._one(conn, H.BS.ONE_SQL, (actor_id(actor),))
+    if not row or not row.get("config"):
+        return False
+    config: dict[str, Any] = H._json(row["config"], {}) or {}
+    return config.get("bot_contact") == "tasks"
+
+
+def parked_bots(conn: Any) -> set[str]:
+    """Bots still waiting for their first setup (backend/statuses.py). The runner gives such a bot only a
+    person's messages (execution.py claim), so work from bots and Tico stays queued until setup is done."""
+    H = _H()
+    if not H._has_table(conn, "bot_config"):
+        return set()
+    from .statuses import PARKED_SQL
+
+    return {r[0] for r in conn.execute(f"SELECT bot FROM bot_config WHERE onboarding_state IN {PARKED_SQL}")}
+
+
+def setup_hold(conn: Any, actor: Any, sender: Any = None):
+    """Why work sent to `actor` does not start, when it is a bot still onboarding; else None. The sender,
+    Sending work to it and Run now give these words. Its manager's message (`sender`) starts it: they talk."""
+    H = _H()
+    slug = actor_id(actor)
+    if not is_bot(actor) or slug not in parked_bots(conn):
+        return None
+    if sender and is_bot(sender):
+        row = H._one(conn, "SELECT reports_to FROM bot_config WHERE bot=?", (slug,))
+        if row and row["reports_to"] and sender == bot_actor(row["reports_to"]):
+            return None
+    found: dict[str, Any] = H.bot(conn, slug) or {}
+    name = found.get("display_name") or slug
+    return (
+        f"{name} is still onboarding, so it starts no work from bots or Tico yet, only chat with people and its "
+        "manager: this waits until someone above it on the org chart marks onboarding complete."
+    )
+
+
+def _session_lanes(conn: Any, row: Any):
+    """The lanes a bot's turns on `row` may have run in: its own, and its session root's (a runner that
+    keys subtasks on their root). Also the root itself."""
+    H = _H()
+    slug = actor_id(row["owner_id"])
+    config: dict[str, Any] = {}
+    if H._has_table(conn, "bot_config"):
+        found = H._one(conn, H.BS.ONE_SQL, (slug,))
+        config = H._json(found["config"], {}) if found else {}
+    from . import shared_bots  # the followed config is the one the runner keys sessions on
+
+    shared: Any = shared_bots  # untyped: read through Any, as strict modules read it
+    root = H.session_root(conn, slug, row["id"], shared.follow(conn, slug, config))
+    return ["task:" + row["id"], "task:" + root], root
+
+
+def _setup_person(conn: Any, slug: Any):
+    """The person who finishes a bot's setup: who made it, else its operator, else the default person."""
+    H = _H()
+    row: dict[str, Any] | None = (
+        H._one(conn, "SELECT created_by, owner_id FROM bot_config WHERE bot=?", (slug,))
+        if H._has_table(conn, "bot_config")
+        else None
+    )
+    made = str((row or {}).get("created_by") or "")
+    for who in (
+        made if is_human(made) else "",
+        human_actor((row or {}).get("owner_id") or ""),
+        human_actor(H.default_human(conn)),
+    ):
+        if actor_id(who) and H._actor_exists(conn, who):
+            return who
+    return None
+
+
+def _open_setup_reminder(conn: Any, slug: Any):
+    H = _H()
+    previous = H._one(
+        conn,
+        "SELECT detail FROM events WHERE action='bot.setup_reminder' AND target=? ORDER BY rowid DESC LIMIT 1",
+        (slug,),
+    )
+    found = H.task(conn, H._json(previous["detail"], {}).get("task")) if previous else None
+    return found if found and found["status"] in H.ACTIVE_STATUSES else None
+
+
+def setup_finished(conn: Any, slug: Any, archived: Any = False):
+    """A bot's setup is done (onboarding.onboarded), or the bot is archived: its reminder is done too."""
+    H = _H()
+    found = _open_setup_reminder(conn, slug)
+    if found:
+        found_bot: dict[str, Any] = H.bot(conn, slug) or {}
+        name = found_bot.get("display_name") or slug
+        H.attempt(
+            conn,
+            H.task_done,
+            TICO_ACTOR,
+            found["id"],
+            f"{name} was archived." if archived else f"{name} finished onboarding; its work starts now.",
+        )
+
+
+# Agent Ops's task to review a bot's stopped runs held for a check (execution._hand_to_maintainer).
+HELD_REVIEW_TITLE = "Review {bot}'s stopped runs held for a check"
+
+
+HELD_OPERATOR_REVIEW_TITLE = "Review {display_name}'s unresolved interrupted runs"
+
+
+# The operator review's title carries the bot's display name, which is neither unique nor fixed, so its body names the
+# bot's slug too and the stall guard reads that first.
+HELD_OPERATOR_REVIEW_BOT = "Bot: {slug}."
+
+
+# A Tico-filed task about one bot says which in its words (task_words) by the id, the one name a rename leaves as it is: its title is
+# for people and carries a slug or a display name (bot_review_tasks).
+BOT_REVIEW_ID = "Bot id: {id}."
+
+
+_BOT_REVIEW_ID = re.compile(r"^Bot id: (\S+)\.$", re.M)
+
+
+def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, title: Any):
+    """The tasks `owner` holds about this bot, the ones still open first and then newest first: those whose words
+    (`task_words`, given as `body`) name its id, and one filed before they did under the title the bot has now, unless
+    its words name another bot."""
+    H = _H()
+    rows = conn.execute(
+        "SELECT id,status FROM tasks WHERE owner_id=? AND "
+        f"(title=? OR (requester_id=? AND {H.TASK_SAYS_SQL})) "
+        "ORDER BY (status='open') DESC,created_at DESC",
+        (owner, title, TICO_ACTOR, BOT_REVIEW_ID.format(id=bot_id)),
+    ).fetchall()
+    found = [{**dict(row), "body": H.task_words(conn, row["id"])} for row in rows]
+    named = ((row, _BOT_REVIEW_ID.search(row["body"])) for row in found)
+    return [row for row, mark in named if not mark or mark.group(1) == bot_id]
+
+
+def _wake(
+    conn: Any,
+    task_row: Any,
+    target: Any,
+    body: Any,
+    refs: dict[str, Any] | None = None,
+    quiet_bots: Any = False,
+    quiet: Any = False,
+    trigger: Any = "status_or_relation",
+    source: Any = None,
+):
+    """Tell someone their task moved. Task traffic never counts against rule 4.
+
+    `trigger` is what this wake is, for the run it starts (backend/run_triggers.py): a task's status or
+    relation moved unless the caller says otherwise; `source` names the event behind it where there is one.
+
+    `quiet_bots` is for news rather than work: a task finished or closed. A bot that asked for
+    `tasks` gets it quietly — written into its room, no run — and reads it in the conversation
+    history the next time something real wakes it. Waking a bot to tell it that something it
+    asked for is done costs a whole run to learn a fact it can act on later or not at all.
+
+    Any other bot is told exactly as before: this is opt-in, and a fleet using the handoff flow
+    in `policies/handoffs.md` still gets the wake that flow waits on.
+
+    `quiet` is stronger: the caller knows this notice asks nothing of any bot, so no bot is
+    woken for it, whatever it opted into.
+    """
+    H = _H()
+    if quiet_bots and (quiet or tasks_only(conn, target)):
+        refs = {**(refs or {}), "quiet": True}
+    if (
+        is_bot(target)
+        and target == task_row.get("owner_id")
+        and not (refs or {}).get("run_now")
+        and (refs or {}).get("wake") != "snooze"
+        and conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_row["id"],)).fetchone()
+    ):
+        # Nobody plans to get to a snoozed task before its date: news about it waits for its bot's next run.
+        # Anyone else (a requester bot handed it for review) hears as usual.
+        refs = {**(refs or {}), "quiet": True}
+    if not target or not H._actor_exists(conn, target) or not H.task_private_readable(conn, target, task_row):
+        return None
+    if is_bot(target) and target == task_row.get("owner_id") and not (refs or {}).get("quiet"):
+        # A reconnect wake still owed on this task rides on this one (backend/reconnects.py): one wake, not two.
+        from . import reconnects
+
+        folds: Any = reconnects  # untyped: read through Any, as strict modules read it
+        body, refs = folds.fold_into(conn, task_row, body, refs)
+    message_refs = H.RT.stamp({"task": task_row["id"], **(refs or {})}, trigger, source)
+    return H._write_message(
+        conn,
+        TICO_ACTOR,
+        target,
+        body,
+        H.conversation(conn, task_row["conversation_id"]),
+        "notice",
+        message_refs,
+        None,
+        None,
+    )

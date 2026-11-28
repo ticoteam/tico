@@ -175,6 +175,57 @@ from .hubdb_quiet_notes import (
     notes_settle_catch_up as notes_settle_catch_up,
     notes_waiting_counts as notes_waiting_counts,
 )
+from .hubdb_message_refs import (
+    _task_ref as _task_ref,
+    refs_task_id as refs_task_id,
+    message_task_id as message_task_id,
+    _task_ref_sql as _task_ref_sql,
+    task_ref_sql as task_ref_sql,
+    unheld_sql as unheld_sql,
+    MESSAGE_TASK_SQL as MESSAGE_TASK_SQL,
+    in_person_name_sql as in_person_name_sql,
+    typed_by_person_sql as typed_by_person_sql,
+)
+from .hubdb_task_wakes import (
+    tasks_only as tasks_only,
+    parked_bots as parked_bots,
+    setup_hold as setup_hold,
+    _session_lanes as _session_lanes,
+    _setup_person as _setup_person,
+    _open_setup_reminder as _open_setup_reminder,
+    setup_finished as setup_finished,
+    HELD_REVIEW_TITLE as HELD_REVIEW_TITLE,
+    HELD_OPERATOR_REVIEW_TITLE as HELD_OPERATOR_REVIEW_TITLE,
+    HELD_OPERATOR_REVIEW_BOT as HELD_OPERATOR_REVIEW_BOT,
+    BOT_REVIEW_ID as BOT_REVIEW_ID,
+    _BOT_REVIEW_ID as _BOT_REVIEW_ID,
+    bot_review_tasks as bot_review_tasks,
+    _wake as _wake,
+)
+from .hubdb_status import (
+    status_set as status_set,
+    status_result as status_result,
+    status_counts as status_counts,
+    _recount as _recount,
+    recount as recount,
+)
+from .hubdb_schedules import (
+    schedule_sync as schedule_sync,
+    schedule_fired as schedule_fired,
+    schedules as schedules,
+    rate_limit_set as rate_limit_set,
+    rate_limits as rate_limits,
+    TURN_SELECT as TURN_SELECT,
+    LEASE as LEASE,
+    turn as turn,
+    turn_start as turn_start,
+    USAGE_REASONS as USAGE_REASONS,
+    NO_USAGE as NO_USAGE,
+    turn_finish as turn_finish,
+    delta_append as delta_append,
+    deltas as deltas,
+    prune_deltas as prune_deltas,
+)
 
 HUB_DIR = Path(__file__).resolve().parent.parent
 ROOT = HUB_DIR.parent  # employees are siblings of the hub
@@ -5898,76 +5949,7 @@ def stop_ended_work(conn, actor, task_id, status):
     return stopped, canceled
 
 
-# ----------------------------------------------------------------------------- message refs
-
-
-def _task_ref(value):
-    """One task id out of a ref a bot wrote: a string, or the first string of a list.
-
-    `refs` is a free-form dict, and bots have been sending `{"task": ["<id>"]}` for a while. Binding that list straight into SQL raised sqlite3.ProgrammingError inside
-    `jobs/claim` and stalled every claim on the runner whose queue it headed.
-    """
-    if isinstance(value, (list, tuple)):
-        value = next((v for v in value if isinstance(v, str) and v.strip()), None)
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def refs_task_id(refs):
-    """The task a message's refs name, as one id or None: `refs.task`, else `refs.task_id`, read by `_task_ref` (so a
-    list names its first task, and anything else is no task). Callers that bind it into SQL or a reach check use this."""
-    refs = refs if isinstance(refs, dict) else {}
-    return _task_ref(refs.get("task")) or _task_ref(refs.get("task_id"))
-
-
-def message_task_id(message, conversation=None):
-    """The task a message is about: refs on the message, else a dedicated task conversation."""
-    return refs_task_id((message or {}).get("refs") or {}) or _task_ref((conversation or {}).get("task_id"))
-
-
-def _task_ref_sql(path):
-    """The SQL twin of `_task_ref` for one `$.key` of `m.refs`: an array yields its first element. A query that reads
-    the message alone reads `message_refs.ref_task_id` (migration 0051), the same value for `$.task`; this stays for
-    MESSAGE_TASK_SQL, which callers splice under other aliases."""
-    return (
-        f"CASE WHEN json_type(m.refs,'{path}')='array' THEN json_extract(m.refs,'{path}[0]') "
-        f"ELSE json_extract(m.refs,'{path}') END"
-    )
-
-
-def task_ref_sql(column, key="$.task"):
-    """SQL predicate: the JSON in `column` names the task whose id is bound to the two `?` at `key`, either as that
-    string or as an element of an array. A list names every task in it, so this matches any element, where `_task_ref`
-    (Python) and `message_refs.ref_task_id` read the first. Both `?` take the same id. The string arm is the expression
-    an index on json_extract(column, key) is built on; the array arm is not indexable."""
-    return (
-        f"(json_extract({column},'{key}')=? OR (json_type({column},'{key}')='array' AND EXISTS "
-        f"(SELECT 1 FROM json_each({column},'{key}') WHERE value=?)))"
-    )
-
-
-# Job/status SQL: the queued message names the task; a dedicated task thread still has task_id.
-# A job a wake preset holds (backend/wake_presets.py) is queued but starts no run until its batch is let go: a check
-# for a run already waiting, before it writes an immediate wake, counts only the jobs that are not held.
-def unheld_sql(alias="j"):
-    return f"coalesce({alias}.held,0)=0"
-
-
-MESSAGE_TASK_SQL = f"coalesce({_task_ref_sql('$.task')}, {_task_ref_sql('$.task_id')}, cv.task_id)"
-
-
-def in_person_name_sql(alias="m"):
-    """SQL (in_person_name over a row): the message `alias` is in a person's name, typed by them or written for them,
-    or Tico's carrier of one."""
-    return (
-        f"({alias}.sender_id LIKE 'human:%' OR ({alias}.sender_id='keeper' "
-        f"AND json_extract({alias}.refs,'$.carries') IS NOT NULL AND json_extract({alias}.refs,'$.from') LIKE 'human:%'))"
-    )
-
-
-def typed_by_person_sql(alias="m"):
-    """SQL (typed_by_person over a row): in a person's name and not delegated (refs.via empty or one of OWN_HAND_VIA)."""
-    own = ",".join(f"'{v}'" for v in OWN_HAND_VIA)
-    return f"({in_person_name_sql(alias)} AND coalesce(json_extract({alias}.refs,'$.via'),'') IN ('',{own}))"
+# ----------------------------------------------------------------------------- task notes
 
 
 def _mirror_task_note(conn, actor, task_row, note):
@@ -5998,21 +5980,7 @@ def _mirror_task_note(conn, actor, task_row, note):
         return
 
 
-# ----------------------------------------------------------------------------- task contact, setup holds, Run now
-
-
-def tasks_only(conn, actor):
-    """Whether this bot is set to `bot_contact: tasks`: work arrives as a task and nothing else.
-
-    Everything gated on this is opt-in per bot, so a fleet that has not asked for it keeps the
-    behaviour `policies/handoffs.md` describes.
-    """
-    if not is_bot(actor) or not _has_table(conn, "bot_config"):
-        return False
-    row = _one(conn, BS.ONE_SQL, (actor_id(actor),))
-    if not row or not row.get("config"):
-        return False
-    return (_json(row["config"], {}) or {}).get("bot_contact") == "tasks"
+# ----------------------------------------------------------------------------- chunks, Run now
 
 
 def chunks[T](values: Iterable[T], size: int = 500) -> list[list[T]]:
@@ -6020,116 +5988,6 @@ def chunks[T](values: Iterable[T], size: int = 500) -> list[list[T]]:
     basedpyright runs on the same code (task_privacy.py:1593 on Nov 7)."""
     values = list(values)
     return [values[start : start + size] for start in range(0, len(values), size)]
-
-
-def parked_bots(conn):
-    """Bots still waiting for their first setup (backend/statuses.py). The runner gives such a bot only a
-    person's messages (execution.py claim), so work from bots and Tico stays queued until setup is done."""
-    if not _has_table(conn, "bot_config"):
-        return set()
-    from .statuses import PARKED_SQL
-
-    return {r[0] for r in conn.execute(f"SELECT bot FROM bot_config WHERE onboarding_state IN {PARKED_SQL}")}
-
-
-def setup_hold(conn, actor, sender=None):
-    """Why work sent to `actor` does not start, when it is a bot still onboarding; else None. The sender,
-    Sending work to it and Run now give these words. Its manager's message (`sender`) starts it: they talk."""
-    slug = actor_id(actor)
-    if not is_bot(actor) or slug not in parked_bots(conn):
-        return None
-    if sender and is_bot(sender):
-        row = _one(conn, "SELECT reports_to FROM bot_config WHERE bot=?", (slug,))
-        if row and row["reports_to"] and sender == bot_actor(row["reports_to"]):
-            return None
-    name = (bot(conn, slug) or {}).get("display_name") or slug
-    return (
-        f"{name} is still onboarding, so it starts no work from bots or Tico yet, only chat with people and its "
-        "manager: this waits until someone above it on the org chart marks onboarding complete."
-    )
-
-
-def _session_lanes(conn, row):
-    """The lanes a bot's turns on `row` may have run in: its own, and its session root's (a runner that
-    keys subtasks on their root). Also the root itself."""
-    slug = actor_id(row["owner_id"])
-    config = {}
-    if _has_table(conn, "bot_config"):
-        found = _one(conn, BS.ONE_SQL, (slug,))
-        config = _json(found["config"], {}) if found else {}
-    from .shared_bots import follow  # the followed config is the one the runner keys sessions on
-
-    root = session_root(conn, slug, row["id"], follow(conn, slug, config))
-    return ["task:" + row["id"], "task:" + root], root
-
-
-def _setup_person(conn, slug):
-    """The person who finishes a bot's setup: who made it, else its operator, else the default person."""
-    row = (
-        _one(conn, "SELECT created_by, owner_id FROM bot_config WHERE bot=?", (slug,))
-        if _has_table(conn, "bot_config")
-        else None
-    )
-    made = str((row or {}).get("created_by") or "")
-    for who in (
-        made if is_human(made) else "",
-        human_actor((row or {}).get("owner_id") or ""),
-        human_actor(default_human(conn)),
-    ):
-        if actor_id(who) and _actor_exists(conn, who):
-            return who
-    return None
-
-
-def _open_setup_reminder(conn, slug):
-    previous = _one(
-        conn,
-        "SELECT detail FROM events WHERE action='bot.setup_reminder' AND target=? ORDER BY rowid DESC LIMIT 1",
-        (slug,),
-    )
-    found = task(conn, _json(previous["detail"], {}).get("task")) if previous else None
-    return found if found and found["status"] in ACTIVE_STATUSES else None
-
-
-def setup_finished(conn, slug, archived=False):
-    """A bot's setup is done (onboarding.onboarded), or the bot is archived: its reminder is done too."""
-    found = _open_setup_reminder(conn, slug)
-    if found:
-        name = (bot(conn, slug) or {}).get("display_name") or slug
-        attempt(
-            conn,
-            task_done,
-            TICO_ACTOR,
-            found["id"],
-            f"{name} was archived." if archived else f"{name} finished onboarding; its work starts now.",
-        )
-
-
-# Agent Ops's task to review a bot's stopped runs held for a check (execution._hand_to_maintainer).
-HELD_REVIEW_TITLE = "Review {bot}'s stopped runs held for a check"
-HELD_OPERATOR_REVIEW_TITLE = "Review {display_name}'s unresolved interrupted runs"
-# The operator review's title carries the bot's display name, which is neither unique nor fixed, so its body names the
-# bot's slug too and the stall guard reads that first.
-HELD_OPERATOR_REVIEW_BOT = "Bot: {slug}."
-# A Tico-filed task about one bot says which in its words (task_words) by the id, the one name a rename leaves as it is: its title is
-# for people and carries a slug or a display name (bot_review_tasks).
-BOT_REVIEW_ID = "Bot id: {id}."
-_BOT_REVIEW_ID = re.compile(r"^Bot id: (\S+)\.$", re.M)
-
-
-def bot_review_tasks(conn, bot_id, owner, title):
-    """The tasks `owner` holds about this bot, the ones still open first and then newest first: those whose words
-    (`task_words`, given as `body`) name its id, and one filed before they did under the title the bot has now, unless
-    its words name another bot."""
-    rows = conn.execute(
-        "SELECT id,status FROM tasks WHERE owner_id=? AND "
-        f"(title=? OR (requester_id=? AND {TASK_SAYS_SQL})) "
-        "ORDER BY (status='open') DESC,created_at DESC",
-        (owner, title, TICO_ACTOR, BOT_REVIEW_ID.format(id=bot_id)),
-    ).fetchall()
-    found = [{**dict(row), "body": task_words(conn, row["id"])} for row in rows]
-    named = ((row, _BOT_REVIEW_ID.search(row["body"])) for row in found)
-    return [row for row, mark in named if not mark or mark.group(1) == bot_id]
 
 
 @private_task_write
@@ -6179,491 +6037,6 @@ def task_run_now(conn, actor, task_id):
         )
     event(conn, actor, "task.run-now", task_id, {"queued": not waiting})
     return after, not waiting
-
-
-# ----------------------------------------------------------------------------- task wakes
-
-
-def _wake(
-    conn,
-    task_row,
-    target,
-    body,
-    refs=None,
-    quiet_bots=False,
-    quiet=False,
-    trigger="status_or_relation",
-    source=None,
-):
-    """Tell someone their task moved. Task traffic never counts against rule 4.
-
-    `trigger` is what this wake is, for the run it starts (backend/run_triggers.py): a task's status or
-    relation moved unless the caller says otherwise; `source` names the event behind it where there is one.
-
-    `quiet_bots` is for news rather than work: a task finished or closed. A bot that asked for
-    `tasks` gets it quietly — written into its room, no run — and reads it in the conversation
-    history the next time something real wakes it. Waking a bot to tell it that something it
-    asked for is done costs a whole run to learn a fact it can act on later or not at all.
-
-    Any other bot is told exactly as before: this is opt-in, and a fleet using the handoff flow
-    in `policies/handoffs.md` still gets the wake that flow waits on.
-
-    `quiet` is stronger: the caller knows this notice asks nothing of any bot, so no bot is
-    woken for it, whatever it opted into.
-    """
-    if quiet_bots and (quiet or tasks_only(conn, target)):
-        refs = {**(refs or {}), "quiet": True}
-    if (
-        is_bot(target)
-        and target == task_row.get("owner_id")
-        and not (refs or {}).get("run_now")
-        and (refs or {}).get("wake") != "snooze"
-        and conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_row["id"],)).fetchone()
-    ):
-        # Nobody plans to get to a snoozed task before its date: news about it waits for its bot's next run.
-        # Anyone else (a requester bot handed it for review) hears as usual.
-        refs = {**(refs or {}), "quiet": True}
-    if not target or not _actor_exists(conn, target) or not task_private_readable(conn, target, task_row):
-        return None
-    if is_bot(target) and target == task_row.get("owner_id") and not (refs or {}).get("quiet"):
-        # A reconnect wake still owed on this task rides on this one (backend/reconnects.py): one wake, not two.
-        from .reconnects import fold_into as reconnects_fold
-
-        body, refs = reconnects_fold(conn, task_row, body, refs)
-    message_refs = RT.stamp({"task": task_row["id"], **(refs or {})}, trigger, source)
-    return _write_message(
-        conn,
-        TICO_ACTOR,
-        target,
-        body,
-        conversation(conn, task_row["conversation_id"]),
-        "notice",
-        message_refs,
-        None,
-        None,
-    )
-
-
-# ----------------------------------------------------------------------------- status
-def status_set(conn, actor, bot_slug, state=None, focus=None, task_id=None, reason=""):
-    """One active row per bot; the old one moves to `bot_status_history` with `until`.
-
-    `state="active"` is how a human clears a quarantine (deviation 4): it sets `bots.state`
-    and leaves the live status `idle`. On a quarantined bot it lifts the quarantine alone: a pause the bot
-    had before stays, and the bot is `paused` until someone resumes it. On any other bot it is a resume.
-    """
-    _writer(conn, actor, task_id=task_id)
-    slug = actor_id(bot_slug) if actor_kind(bot_slug) else str(bot_slug).strip()
-    if not bot(conn, slug):
-        refuse(conn, actor, "not-found", f"no bot {slug}")
-    lifting = actor == bot_actor(FLEET_MAINTAINER) and state == "active"  # Agent Ops ending a quarantine
-    if is_bot(actor) and actor_id(actor) != slug and not lifting:
-        refuse(conn, actor, "identity", f"{actor_name(conn, actor)} may only set its own status")
-    if state is not None and state not in STATUS_STATES and state != "active":
-        refuse(conn, actor, "kind", f"a state is {'|'.join(STATUS_STATES)}, not {state}")
-    quarantined = (bot(conn, slug) or {}).get("state") == "quarantined"
-    if quarantined and state == "active" and not is_human(actor):
-        # A quarantine for too many refusals lifts without a person (the cooldown,
-        # or Agent Ops); only an escape (secrets, another bot's repo, reaching outside) waits for one.
-        lifter = actor in (TICO_ACTOR, bot_actor(FLEET_MAINTAINER)) and actor != bot_actor(slug)
-        if not lifter or quarantine_is_escape(conn, slug):
-            refuse(conn, actor, "quarantined", f"only a person takes {slug} out of this quarantine")
-    if quarantined and state == "active":
-        from . import holds
-
-        event(conn, actor, "quarantine.lifted", bot_actor(slug), {"reason": reason})
-        quarantine_lifted_note(conn, slug)
-        holds.release(conn, holds.QUARANTINE, "bot", slug, actor=actor, how=released_how(actor))
-    if state == "active" and (quarantined or is_human(actor) or lifting and actor != bot_actor(slug)):
-        from . import task_quarantine
-
-        task_quarantine.release(conn, actor, bot=slug)
-    if state == "quarantined" and not quarantine_hold(conn, slug):
-        from . import holds
-
-        # Set by hand (the status API): a hold like any other quarantine, which waits for a person.
-        holds.put(conn, holds.QUARANTINE, "bot", slug, actor=actor, reason=reason or focus or "")
-    if quarantined and state not in ("active", "quarantined"):
-        # Lease expiry and completion are routine Tico updates. Neither can clear or mask
-        # the human review required by quarantine.
-        state = "quarantined"
-        focus = None
-    ts = now()
-    old = _one(conn, "SELECT * FROM bot_status WHERE bot=?", (slug,))
-    _writer(conn, actor, task_id=task_id if task_id is not None else (old or {}).get("task_id"))
-    if old:
-        conn.execute(
-            "INSERT INTO bot_status_history (id, bot, state, focus, task_id, started_at, ended_at, "
-            "reason, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id(), slug, old["state"], old["focus"], old["task_id"], old["changed_at"], ts, reason, actor),
-        )
-    live = state
-    if state in ("active", "paused"):
-        from . import company_pause  # a bot's own pause is a hold (backend/holds.py), kept with bots.state
-
-        if state == "paused":
-            company_pause.pause_bot(conn, actor, slug, reason or "")
-        elif quarantined:  # the quarantine lifts (its hold was released above), not the bot's own pause
-            from . import holds
-
-            paused = bool(holds.get(conn, holds.PAUSED, "bot", slug))
-            conn.execute(
-                "UPDATE bots SET state=? WHERE id=? AND state='quarantined'", ("paused" if paused else "active", slug)
-            )
-            live = "paused" if paused else "idle"
-        else:
-            company_pause.resume_bot(conn, actor, slug)
-            conn.execute("UPDATE bots SET state='active' WHERE id=?", (slug,))
-            live = "idle"
-    elif state == "quarantined":
-        conn.execute("UPDATE bots SET state=? WHERE id=?", (state, slug))
-    row = {
-        "bot": slug,
-        "state": live if live is not None else (old or {}).get("state") or "idle",
-        "focus": focus if focus is not None else (old or {}).get("focus") or "",
-        "task_id": task_id if task_id is not None else (old or {}).get("task_id"),
-        "changed_at": ts if (not old or live not in (None, old["state"])) else old["changed_at"],
-        "last_turn_at": (old or {}).get("last_turn_at"),
-        "last_result": (old or {}).get("last_result"),
-        "next_due_at": (old or {}).get("next_due_at"),
-        "updated_at": ts,
-    }
-    conn.execute(
-        "INSERT INTO bot_status (bot, state, focus, task_id, changed_at, last_turn_at, last_result, "
-        "next_due_at, open_tasks, needs_human, updated_at) VALUES (:bot, :state, :focus, :task_id, "
-        ":changed_at, :last_turn_at, :last_result, :next_due_at, 0, 0, :updated_at) "
-        "ON CONFLICT(bot) DO UPDATE SET state=:state, focus=:focus, task_id=:task_id, changed_at=:changed_at, "
-        "updated_at=:updated_at",
-        row,
-    )
-    event(conn, actor, "status.set", slug, {"state": live, "focus": focus, "reason": reason})
-    _recount(conn, bot_actor(slug))
-    return status(conn, slug)
-
-
-def status_result(conn, actor, bot_slug, last_result=None, last_turn_at=None, next_due=None):
-    """Tico's side of a status row: what came out of the last turn, and when the next is."""
-    _writer(conn, actor)
-    slug = actor_id(bot_slug) if actor_kind(bot_slug) else str(bot_slug).strip()
-    if not status(conn, slug):
-        status_set(conn, actor, slug, state="idle")
-    for field, value in (("last_result", last_result), ("last_turn_at", last_turn_at), ("next_due_at", next_due)):
-        if value is not None:
-            conn.execute(f"UPDATE bot_status SET {field}=?, updated_at=? WHERE bot=?", (value, now(), slug))
-    if last_turn_at:
-        conn.execute("UPDATE bots SET last_turn_at=? WHERE id=?", (last_turn_at, slug))
-    return status(conn, slug)
-
-
-def status_counts(conn, actor):
-    """`(open_tasks, needs_human)` for a bot, as they are now.
-
-    `needs_human` is one per thing of the bot's that waits on a person: an open task it asked a person for, and an
-    ask it put on a task (an OK or a question naming a person) that is still unanswered."""
-    live = ACTIVE_STATUSES
-    marks = ",".join("?" * len(live))
-    open_tasks = conn.execute(
-        f"SELECT COUNT(*) FROM tasks WHERE owner_id=? AND status IN ({marks})", (actor, *live)
-    ).fetchone()[0]
-    waits = conn.execute(
-        f"SELECT COUNT(*) FROM tasks t WHERE t.status IN ({marks}) AND t.requester_id=? AND t.owner_id LIKE 'human:%'",
-        (*live, actor),
-    ).fetchone()[0]
-    asks = conn.execute(
-        "SELECT COUNT(*) FROM requirements r JOIN visits v ON v.id = r.visit_id AND v.left_at IS NULL "
-        "JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
-        "WHERE r.added_by_id=? AND r.withdrawn_at IS NULL AND r.person_id LIKE 'human:%' AND NOT EXISTS "
-        "(SELECT 1 FROM answers a WHERE a.requirement_id = r.id AND a.visit_id = v.id AND a.undone_at IS NULL "
-        "AND a.answer NOT IN ('give', 'again'))",
-        (actor,),
-    ).fetchone()[0]
-    # And each open ❓ of the bot's (backend/question_marks.py): on an open task's chat, or in a direct chat.
-    marked = conn.execute(
-        "SELECT COUNT(*) FROM question_marks q LEFT JOIN tasks t ON t.id = q.task_id "
-        "WHERE q.bot_id=? AND q.cleared_at IS NULL AND (q.task_id = '' OR t.status = 'open')",
-        (actor,),
-    ).fetchone()[0]
-    return open_tasks, waits + asks + marked
-
-
-def _recount(conn, actor):
-    """`open_tasks` and `needs_human` on a bot's status row, after anything that moves a task."""
-    if not is_bot(actor):
-        return
-    slug = actor_id(actor)
-    if not _one(conn, "SELECT bot FROM bot_status WHERE bot=?", (slug,)):
-        return
-    open_tasks, waiting = status_counts(conn, actor)
-    conn.execute(
-        "UPDATE bot_status SET open_tasks=?, needs_human=?, updated_at=? WHERE bot=?",
-        (open_tasks, waiting, now(), slug),
-    )
-
-
-def recount(conn, actors):
-    """`_recount` for each bot among `actors` (task deletes and restores)."""
-    for actor in dict.fromkeys(a for a in actors if a):
-        _recount(conn, actor)
-
-
-# ----------------------------------------------------------------------------- schedules, turns, limits
-def schedule_sync(conn, actor, entries):
-    """The hosted bots' crons, from their `bot.yaml`. Replaces the rows for the bots named."""
-    _writer(conn, actor)
-    # A schedule names its bot by id; a computer may still send the slug.
-    entries = [
-        {**e, "bot": (resolve_bot(conn, str(e["bot"])) or {}).get("id", actor_id(str(e["bot"])))}
-        for e in (entries or [])
-        if (e or {}).get("bot")
-    ]
-    touched = sorted({str(e["bot"]) for e in entries})
-    for slug in touched:
-        conn.execute("DELETE FROM schedules WHERE bot=?", (slug,))
-    out = []
-    for e in entries:
-        row = {
-            "id": new_id(),
-            "bot": str(e["bot"]),
-            "cron": str(e.get("cron") or ""),
-            "title": str(e.get("title") or ""),
-            "playbook": str(e.get("playbook") or ""),
-            "last_fired_at": e.get("last_fired_at"),
-            "next_due_at": e.get("next_due_at"),
-        }
-        conn.execute(
-            "INSERT INTO schedules (id, bot, cron, title, playbook, last_fired_at, next_due_at) "
-            "VALUES (:id, :bot, :cron, :title, :playbook, :last_fired_at, :next_due_at)",
-            row,
-        )
-        out.append(row)
-    event(conn, actor, "schedule.sync", ",".join(touched), {"count": len(out)})
-    return out
-
-
-def schedule_fired(conn, actor, schedule_id, next_due=None):
-    _writer(conn, actor)
-    conn.execute(
-        "UPDATE schedules SET last_fired_at=?, next_due_at=COALESCE(?, next_due_at) WHERE id=?",
-        (now(), next_due, schedule_id),
-    )
-    event(conn, actor, "schedule.fired", schedule_id)
-    return _one(conn, "SELECT * FROM schedules WHERE id=?", (schedule_id,))
-
-
-def schedules(conn, bot_slug=None):
-    if bot_slug:
-        found = resolve_bot(conn, bot_slug)
-        return _rows(
-            conn.execute(
-                "SELECT * FROM schedules WHERE bot=? ORDER BY title", ((found or {}).get("id") or actor_id(bot_slug),)
-            )
-        )
-    return _rows(conn.execute("SELECT * FROM schedules ORDER BY bot, title"))
-
-
-def rate_limit_set(conn, actor, runtime, used_percent=None, window_minutes=None, resets_at=None):
-    """What a daemon reports about its account's window."""
-    _writer(conn, actor)
-    row = {
-        "runtime": str(runtime),
-        "used_percent": used_percent,
-        "window_minutes": window_minutes,
-        "resets_at": resets_at,
-        "updated_at": now(),
-    }
-    conn.execute(
-        "INSERT INTO rate_limits (runtime, used_percent, window_minutes, resets_at, updated_at) "
-        "VALUES (:runtime, :used_percent, :window_minutes, :resets_at, :updated_at) "
-        "ON CONFLICT(runtime) DO UPDATE SET "
-        "used_percent=COALESCE(:used_percent, used_percent), "
-        "window_minutes=COALESCE(:window_minutes, window_minutes), "
-        "resets_at=COALESCE(:resets_at, resets_at), updated_at=:updated_at",
-        row,
-    )
-    event(conn, actor, "rate_limit.set", runtime, {"used_percent": used_percent})
-    return _one(conn, "SELECT * FROM rate_limits WHERE runtime=?", (str(runtime),))
-
-
-def rate_limits(conn):
-    return _rows(conn.execute("SELECT * FROM rate_limits ORDER BY runtime"))
-
-
-# A run's record as it reads in answers (`/api/turns`, H.turns, turn_start/turn_finish): its attempts row under the
-# names a run record had before it moved onto `attempts` (migration 0072). `job_id IS NULL OR trigger IS NOT NULL`
-# marks a run that has a record: the claim writes `trigger` with the lease, and a run recorded with no lease has no job.
-# An attempt with a job and no trigger failed before its record was written (old history) and has none.
-TURN_SELECT = (
-    "id, bot_id AS bot, thread_id, created_at AS started_at, settled_at AS finished_at, trigger, "
-    "message_id, task_id, exit, summary, input_tokens, cached_tokens, cache_write_tokens, output_tokens, "
-    "usage_model AS model, "
-    "provider, est_cost_usd, billing, trigger_kind, trigger_source, writes, outcome, did_nothing, purpose, "
-    "rotated, session_kind, session_why, prompt_tokens, usage_reason, rule_id, "
-    # The run's notes lists (backend/run_triggers.py notes): a table of its own, keyed by the run.
-    "(SELECT offered FROM attempt_notes WHERE attempt_id=attempts.id) AS notes_offered, "
-    "(SELECT sent FROM attempt_notes WHERE attempt_id=attempts.id) AS notes_sent"
-)
-LEASE = ("job_id", "runner_id", "generation", "token_hash", "state", "lease_until", "lane")
-
-
-def turn(conn, turn_id):
-    """One run's record (TURN_SELECT), or None."""
-    return _one(
-        conn, f"SELECT {TURN_SELECT} FROM attempts WHERE id=? AND (job_id IS NULL OR trigger IS NOT NULL)", (turn_id,)
-    )
-
-
-def turn_start(
-    conn,
-    actor,
-    bot_slug,
-    thread_id=None,
-    trigger="message",
-    message_id=None,
-    task_id=None,
-    trigger_kind=None,
-    trigger_source=None,
-    purpose=None,
-    rule_id=None,
-    lease=None,
-):
-    """A run on a bot's thread: its attempts row, with what woke it. Replaces the legacy dispatcher's `runs.jsonl`
-    record. `trigger_kind` is what woke it (backend/run_triggers.py TRIGGERS) and `trigger_source` the event that did.
-    `purpose` is what the run is for; the caller names it, or the bot and trigger map in run_triggers does.
-    `rule_id` is the wake rule that started it (backend/rules.py). `lease` is the claim's lease (LEASE: job_id,
-    runner_id, generation, token_hash, state, lease_until, lane), written in the same row; without it (the demo seed)
-    the run has no lease."""
-    _writer(conn, actor)
-    slug = actor_id(bot_slug) if actor_kind(bot_slug) else str(bot_slug).strip()
-    if is_bot(actor) and actor_id(actor) != slug:
-        refuse(conn, actor, "identity", f"{actor_id(actor)} may only record its own turns")
-    row = {
-        "id": new_id(),
-        "bot_id": slug,
-        "thread_id": thread_id,
-        "created_at": now(),
-        # A run record is told from a bare lease by its trigger, so it always has one.
-        "trigger": trigger or "message",
-        "message_id": message_id,
-        "task_id": task_id,
-        "trigger_kind": trigger_kind or "other",
-        "trigger_source": trigger_source,
-        "purpose": RT.clean_purpose(purpose) or RT.purpose_for(slug, trigger_kind or "other"),
-        "rule_id": (str(rule_id)[:80] if rule_id else None),
-        "writes": 0,
-        **{k: v for k, v in (lease or {}).items() if k in LEASE},
-    }
-    conn.execute(f"INSERT INTO attempts ({', '.join(row)}) VALUES ({', '.join(':' + k for k in row)})", row)
-    event(
-        conn,
-        actor,
-        "turn.start",
-        row["id"],
-        {"bot": slug, "trigger": trigger, "trigger_kind": row["trigger_kind"], "purpose": row["purpose"]},
-    )
-    return turn(conn, row["id"])
-
-
-# Why a finished run's usage says 0 tokens or no cost (`attempts.usage_reason`). Usage is written on every finish, so a
-# sum over input_tokens, cached_tokens, cache_write_tokens, output_tokens and est_cost_usd counts every run, failed and
-# stopped ones too. cache_write_tokens is NULL on a run whose runner did not count cache writes apart (an older runner):
-# its input_tokens include them.
-USAGE_REASONS = {
-    "usage_unreported": "its runner sent a result with no token counts (the harness reported none)",
-    "usage_limited": "the runtime refused the turn on a usage limit and reported no tokens",
-    "no_result": "its runner never sent a result (the lease ran out, or a restore ended it)",
-    "cost_unpriced": "tokens were counted, but its model has no list price, so est_cost_usd is null",
-}
-NO_USAGE = {"input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "est_cost_usd": 0.0}
-
-
-def turn_finish(conn, actor, turn_id, exit_code="ok", summary=None, usage=None, usage_reason="usage_unreported"):
-    """Close a turn. `exit_code` is the `exit` column (`exit` is a builtin, not a keyword here).
-    `usage` is what the run cost in tokens: input_tokens (uncached, without cache writes), cached_tokens,
-    cache_write_tokens (None when its runner did not count them apart), output_tokens, model, provider,
-    est_cost_usd and billing (see USAGE_SCHEMA), and prompt_tokens, its newest request's prompt when known.
-    Without `usage` the run is recorded at 0 tokens and $0 with `usage_reason` (USAGE_REASONS) saying why; never
-    left blank."""
-    _writer(conn, actor)
-    ts = now()
-    conn.execute("UPDATE attempts SET settled_at=?, exit=?, summary=? WHERE id=?", (ts, exit_code, summary, turn_id))
-    # Whether it acted, from what it wrote and its task's state as it ends (backend/run_triggers.py).
-    conn.execute(f"UPDATE attempts SET {RT.SETTLE_SQL} WHERE id=?", (turn_id,))
-    measured = usage or None
-    if usage:
-        reason = "cost_unpriced" if usage.get("est_cost_usd") is None else None
-    else:
-        reason, usage = usage_reason, NO_USAGE
-    # Once a run's usage is kept as facts the first report stands for its own row too: a late result (or a lease
-    # that ran out after the result) leaves the columns the facts were taken from as they are.
-    recorded = conn.execute(
-        "SELECT 1 FROM usage_facts WHERE run_id=? AND source='estimate' LIMIT 1", (turn_id,)
-    ).fetchone()
-    if not recorded:
-        conn.execute(
-            "UPDATE attempts SET input_tokens=:input_tokens, cached_tokens=:cached_tokens, "
-            "cache_write_tokens=:cache_write_tokens, output_tokens=:output_tokens, usage_model=:model, provider=:provider, est_cost_usd=:est_cost_usd, "
-            "billing=:billing, prompt_tokens=:prompt_tokens, usage_reason=:usage_reason WHERE id=:id",
-            {
-                "input_tokens": None,
-                "cached_tokens": None,
-                "cache_write_tokens": None,
-                "output_tokens": None,
-                "model": None,
-                "provider": None,
-                "est_cost_usd": None,
-                "billing": None,
-                "prompt_tokens": None,
-                **usage,
-                "usage_reason": reason,
-                "id": turn_id,
-            },
-        )
-    row = turn(conn, turn_id)
-    if measured and not recorded:
-        # One append-only fact per segment it measured (backend/usage_facts.py); every usage reader sums those.
-        from . import usage_facts
-
-        usage_facts.record_run(conn, row, measured, ts)
-    if row:
-        conn.execute("UPDATE bots SET last_turn_at=? WHERE id=?", (ts, row["bot"]))
-        conn.execute("UPDATE bot_status SET last_turn_at=?, updated_at=? WHERE bot=?", (ts, ts, row["bot"]))
-    from . import run_diagnostics
-
-    run_diagnostics.finish(conn, turn_id, exit_code, summary)
-    event(conn, actor, "turn.finish", turn_id, {"exit": exit_code, "est_cost_usd": usage.get("est_cost_usd")})
-    return row
-
-
-def delta_append(conn, actor, turn_id, text, kind="text"):
-    """Streamed text or thought while a run goes. Pruned after an hour by `prune_deltas`."""
-    seq = (
-        conn.execute("SELECT COALESCE(MAX(seq), 0) FROM deltas WHERE attempt_id=?", (turn_id,)).fetchone()[0] or 0
-    ) + 1
-    row = {
-        "id": new_id(),
-        "attempt_id": turn_id,
-        "seq": seq,
-        "kind": kind,
-        "text": str(text or ""),
-        "created_at": now(),
-    }
-    conn.execute(
-        "INSERT INTO deltas (id, attempt_id, seq, kind, text, created_at) "
-        "VALUES (:id, :attempt_id, :seq, :kind, :text, :created_at)",
-        row,
-    )
-    return row
-
-
-def deltas(conn, turn_id, since_seq=0):
-    return _rows(conn.execute("SELECT * FROM deltas WHERE attempt_id=? AND seq>? ORDER BY seq", (turn_id, since_seq)))
-
-
-def prune_deltas(conn, before=None):
-    """Deltas are the only rows that go: they are a stream, not a record (rule 9)."""
-    cutoff = before or shift(now(), hours=-1)
-    n = conn.execute("DELETE FROM deltas WHERE created_at < ?", (cutoff,)).rowcount
-    return n
 
 
 # ----------------------------------------------------------------------------- reads

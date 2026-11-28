@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 
 from backend import hubdb as H
-from backend import hubdb_history, hubdb_quiet_notes, hubdb_task_rooms
+from backend import (
+    hubdb_history,
+    hubdb_message_refs,
+    hubdb_quiet_notes,
+    hubdb_schedules,
+    hubdb_status,
+    hubdb_task_rooms,
+    hubdb_task_wakes,
+)
 from backend.tests.helpers.hubdb import EMPLOYEES, PEOPLE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +52,57 @@ MOVED = {
         "notes_settle",
         "notes_settle_catch_up",
         "notes_waiting_counts",
+    ),
+    hubdb_message_refs: (
+        "_task_ref",
+        "refs_task_id",
+        "message_task_id",
+        "_task_ref_sql",
+        "task_ref_sql",
+        "unheld_sql",
+        "MESSAGE_TASK_SQL",
+        "in_person_name_sql",
+        "typed_by_person_sql",
+    ),
+    hubdb_task_wakes: (
+        "tasks_only",
+        "parked_bots",
+        "setup_hold",
+        "_session_lanes",
+        "_setup_person",
+        "_open_setup_reminder",
+        "setup_finished",
+        "HELD_REVIEW_TITLE",
+        "HELD_OPERATOR_REVIEW_TITLE",
+        "HELD_OPERATOR_REVIEW_BOT",
+        "BOT_REVIEW_ID",
+        "_BOT_REVIEW_ID",
+        "bot_review_tasks",
+        "_wake",
+    ),
+    hubdb_status: (
+        "status_set",
+        "status_result",
+        "status_counts",
+        "_recount",
+        "recount",
+    ),
+    hubdb_schedules: (
+        "schedule_sync",
+        "schedule_fired",
+        "schedules",
+        "rate_limit_set",
+        "rate_limits",
+        "TURN_SELECT",
+        "LEASE",
+        "turn",
+        "turn_start",
+        "USAGE_REASONS",
+        "NO_USAGE",
+        "turn_finish",
+        "delta_append",
+        "deltas",
+        "prune_deltas",
     ),
 }
 
@@ -89,3 +148,32 @@ def test_a_moved_writer_still_refuses_through_hubdb(conn):
     with pytest.raises(H.Refused) as got:
         H.note_create(conn, H.human_actor("ana"), "cmo", "")
     assert (got.value.rule, got.value.detail) == ("note", "the note is empty")
+
+
+def test_each_domain_lists_what_hubdb_re_exports():
+    for module, names in MOVED.items():
+        assert sorted(getattr(module, "__all__")) == sorted(names), module.__name__
+
+
+def test_moved_schedule_and_turn_writers_read_hubdb_now_and_new_id(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-28T06:00:00.000000Z")
+    ids = iter(f"fixed-{n}" for n in range(10))
+    monkeypatch.setattr(H, "new_id", lambda: next(ids))
+    [row] = H.schedule_sync(conn, H.TICO_ACTOR, [{"bot": "cmo", "cron": "0 6 * * *", "title": "Daily"}])
+    started = H.turn_start(conn, H.TICO_ACTOR, "cmo", trigger="schedule")
+    done = H.turn_finish(conn, H.TICO_ACTOR, started["id"])
+    assert (row["id"], started["id"]) == ("fixed-0", "fixed-2")
+    assert (started["started_at"], done["finished_at"]) == ("2026-11-28T06:00:00.000000Z",) * 2
+
+
+def test_moved_status_writer_still_refuses_through_hubdb(conn):
+    with pytest.raises(H.Refused) as got:
+        H.status_set(conn, H.TICO_ACTOR, "nobody-here", state="idle")
+    assert (got.value.rule, got.value.detail) == ("not-found", "no bot nobody-here")
+
+
+def test_moved_sql_helpers_build_the_same_sql():
+    assert H.unheld_sql("q") == "coalesce(q.held,0)=0"
+    assert H.refs_task_id({"task": ["", "t-1"]}) == "t-1"
+    assert "json_each(m.refs,'$.task')" in H.task_ref_sql("m.refs")
+    assert all(f"'{via}'" in H.typed_by_person_sql() for via in H.OWN_HAND_VIA)
