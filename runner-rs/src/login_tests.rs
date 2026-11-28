@@ -174,6 +174,8 @@ if ".tico-switch-" not in home: sys.exit(5)
 token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
 said = lambda name: os.path.exists(os.path.join(env["HOME"], name))
 if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
+    # Without it agy on macOS keeps the sign-in in the keychain, not the side home's file.
+    if env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1": sys.exit(8)
     print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
     print("Then paste the authorization code, or the full URL:", flush=True)
     code = sys.stdin.readline().strip()
@@ -216,6 +218,7 @@ for line in sys.stdin:
             .env("AGY_ADC_AUTH", "1") // the computer's Google Cloud credentials, which no plan may use
             .env_remove("GEMINI_HOME")
             .env_remove("SSH_CONNECTION")
+            .env_remove("AGY_ACP_FORCE_FILE_STORAGE")
             .env_remove(crate::isolation::UID_ENV)
             .env_remove(crate::isolation::GID_ENV)
             .output()
