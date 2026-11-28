@@ -240,12 +240,15 @@ def non_core_module(parts):
     return parts[1]
 
 
-def core_imports_app(path, text):
-    """Growth's wiring (GROWTH_WIRING) may import backend/modules/growth/; every other Core file counts it here."""
+def app_target(path):
+    """What core-imports-app counts in `path`: Growth's wiring (GROWTH_WIRING) may import backend/modules/growth/;
+    every other Core file counts it."""
     wiring = path in GROWTH_WIRING
-    return imports_matching(
-        path, text, lambda parts: None if wiring and non_core_package(parts) else non_core_module(parts)
-    )
+    return lambda parts: None if wiring and non_core_package(parts) else non_core_module(parts)
+
+
+def core_imports_app(path, text):
+    return imports_matching(path, text, app_target(path))
 
 
 def module_package(parts):
@@ -1113,9 +1116,6 @@ def moved_imports(root, ref, renames, paths):
     def named(parts, names):
         return next((name for k in range(2, len(parts) + 1) if (name := ".".join(parts[:k])) in names), None)
 
-    def kept_out(parts):
-        return None if named(parts, moved) else non_core_module(parts)
-
     before = {new: old for old, new in renames.items()}
     found = {}
     for path in paths if moved else ():
@@ -1130,7 +1130,11 @@ def moved_imports(root, ref, renames, paths):
                 statements.add(index)
         if not had:
             continue
-        change = {APP_RULE: len(imports_matching(old, text, kept_out)) - len(core_imports_app(old, text))}
+        counted = app_target(old)  # the same filter as core-imports-app, Growth's wiring included
+        kept = imports_matching(
+            old, text, lambda parts, counted=counted: None if named(parts, moved) else counted(parts)
+        )
+        change = {APP_RULE: len(kept) - len(core_imports_app(old, text))}
         current = root / path
         here = current.read_text(encoding="utf-8") if current.is_file() else ""
         carried, added = set(), set()
@@ -1162,7 +1166,8 @@ def growth(baseline, base_baseline, base_rules, renames=None, moved_in=None):
             if rule_id not in base_rules:
                 continue
             before = carried.get(path, {}).get(rule_id, 0)
-            before += (moved_in or {}).get(path, {}).get(rule_id, 0)
+            # A move never leaves a rule below zero (an import the base's rules did not count is not taken twice).
+            before = max(0, before + (moved_in or {}).get(path, {}).get(rule_id, 0))
             if count > before:
                 problems.append(
                     f"{rule_id}: the baseline for {path} grew from {before} to {count}. A baseline only goes down. "

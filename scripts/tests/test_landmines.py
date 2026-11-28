@@ -807,6 +807,9 @@ def test_a_core_import_of_a_module_moved_into_backend_modules_carries_over_and_n
     # A new Finance import in the slot the moved channel import left behind is new.
     problems = landmines.growth({CORE: {"core-imports-app": 1, "core-imports-module": 3}}, base, rules, moved_in=shift)
     assert len(problems) == 1 and "core-imports-app" in problems[0] and "grew from 0 to 1" in problems[0]
+    deeper = {CORE: {"core-imports-app": -3, "core-imports-module": 2}}  # more taken away than the base counted
+    problems = landmines.growth({CORE: {"core-imports-app": 1, "core-imports-module": 3}}, base, rules, moved_in=deeper)
+    assert len(problems) == 1 and "grew from 0 to 1" in problems[0]
 
 
 def test_moved_imports_counts_the_base_imports_of_modules_that_moved_into_backend_modules(tmp_path):
@@ -902,6 +905,31 @@ def test_a_moved_module_added_to_a_carried_import_statement_is_new(tmp_path):
     head = {"backend/tasks.py": {"core-imports-module": 1}}
     problems = landmines.growth(head, base, {"core-imports-app", "core-imports-module"}, renames, shift)
     assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
+
+
+def test_a_growth_wiring_file_loses_exactly_its_moved_imports_from_core_imports_app(tmp_path):
+    """backend/app.py may import Growth (GROWTH_WIRING), so core-imports-app skips those imports there. The allowance a
+    move takes away is counted the same way: one Growth import and one moved Mail import take away one slot, not
+    zero, so no spare slot is left for a new Non-Core import."""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend/modules/growth").mkdir(parents=True)
+    (tmp_path / "backend/modules/growth/growth_sync.py").write_text("x = 1\n")
+    (tmp_path / "backend/mail.py").write_text("".join(f"def f{i}():\n    return {i}\n" for i in range(40)))
+    (tmp_path / "backend/app.py").write_text("from .modules.growth import growth_sync\nfrom . import mail\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/channels/mail").mkdir(parents=True)
+    git(tmp_path, "mv", "backend/mail.py", "backend/modules/channels/mail/mail.py")
+    (tmp_path / "backend/app.py").write_text(
+        "from .modules.growth import growth_sync\nfrom .modules.channels.mail import mail\n"
+    )
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    shift = landmines.moved_imports(tmp_path, "base", renames, ["backend/app.py"])
+    assert shift["backend/app.py"]["core-imports-app"] == -1
 
 
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():
