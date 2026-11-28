@@ -383,15 +383,19 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
     }
 }
 
+/// An Antigravity sign-in that could not have a scratch folder of the runner's own to unpack its runtime in.
+pub const AGY_NO_SCRATCH: &str =
+    "Antigravity could not start: the runner's temporary folder for it is not usable. Check the runner's log.";
+
 /// An Antigravity sign-in in `home` counts once a session starts on it there, as T3 Code checks one: `agy acp` says
 /// `initialize`, `authenticate` and `session/new`, and the session offers a model. Headless `agy models` would read
 /// `$HOME/.gemini` whatever the home. Err is what agy said, for `agy_failure` only.
 fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> Result<(), String> {
     use crate::hosts::antigravity as agy;
     use std::io::{BufRead, Write};
-    let scratch =
-        std::env::temp_dir().join(format!("tico-agy-check-{}", uuid::Uuid::new_v4().simple()));
-    let (cwd, tmp) = (scratch.join("work"), scratch.join("tmp"));
+    // In the runner's scratch root: what a check killed with the runner left goes at its next start.
+    let scratch = agy::scratch("check")?;
+    let (cwd, tmp) = (scratch.path().join("work"), scratch.path().join("tmp"));
     let checked = (|| -> Result<(), String> {
         for dir in [&cwd, &tmp] {
             crate::isolation::mkdir(dir, 0o700).map_err(|e| e.to_string())?;
@@ -482,7 +486,7 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(scratch);
     checked
 }
 
@@ -1500,6 +1504,28 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         login.connect_token.clone()
     } else {
         String::new()
+    };
+    // agy unpacks its runtime on every start, a sign-in's too: in a scratch folder of the runner's own, which goes
+    // when this returns, or at the next runner start if the runner is killed first.
+    let _agy_tmp = if s.runtime == "antigravity" {
+        match crate::hosts::antigravity::scratch("login") {
+            Ok(tmp) => {
+                env.insert("TMPDIR".into(), tmp.path().display().to_string());
+                Some(tmp)
+            }
+            Err(e) => {
+                // Never started where its runtime could stay behind.
+                log(&format!(
+                    "Tico runner: Antigravity sign-in has no scratch folder ({e})"
+                ));
+                if let Some((_, side)) = &switch {
+                    discard(side);
+                }
+                return fail("failed", AGY_NO_SCRATCH);
+            }
+        }
+    } else {
+        None
     };
     let (mut child, read_fd, writer) = match spawn(&exe, command, &env, login.terminal) {
         Ok(x) => x,

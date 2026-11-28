@@ -9,14 +9,19 @@ publishes it only through its own updater, so `runner-rs/harnesses/antigravity-i
 repository at the checksum `antigravity.toml` pins) reads the updater's manifest for the platform (Linux x64 and arm64,
 musl included, and Mac arm64 and x64), checks the download's address and sha512, and installs its one executable as
 `agy`. An `agy` already on PATH is used as it is. Tico does not change its global settings, and runs it with
-`AGY_CLI_DISABLE_AUTO_UPDATE=1`. Readiness finds `agy` and checks the
+`AGY_CLI_DISABLE_AUTO_UPDATE=true` (with `1` the interactive CLI keeps updating itself). Each copy the runner installs is
+made read-only once checked, as T3 Code keeps its installed release, so `agy` cannot replace itself with a release Tico
+never checked: only the runner's own next install changes what runs. Readiness finds `agy` and checks the
 computer's own sign-in with `agy models` before the runner claims work.
 
 Tico runs `agy` the way T3 Code does: `agy acp --gemini-dir <home> --app-data-dir antigravity-cli`, speaking ACP
 (JSON-RPC over its input and output). `<home>` is the bot's own `~/.gemini` on the computer's own sign-in, and a plan
 turn's own home on a plan; only `agy acp` takes its home from that flag (headless `agy -p` and `agy models` read
 `$HOME/.gemini` whatever `GEMINI_HOME` says). It runs with `GEMINI_HOME` set to that home, no `BROWSER`, unbuffered
-output, a `TMPDIR` of its own (removed once it has exited) and, on Linux, a CA bundle when none is set. A new process says
+output, a `TMPDIR` of its own (where it unpacks its runtime, about 1 GB, on every start) in the runner's own
+`tico-agy-<uid>` folder of the system's temp folder (a sign-in's `agy` too), removed once it has exited. Each folder's
+lock beside it is held while it is in use, so the next runner start clears only what a killed run left there, never a
+folder another live runner of the same user holds, and, on Linux, a CA bundle when none is set. A new process says
 `initialize`, `authenticate` (a plan turn with the Google account's method; any other with the computer's own: a
 `GEMINI_API_KEY` signs in with the Gemini API key, a `GOOGLE_API_KEY` or Application Default Credentials (`AGY_ADC_AUTH`,
 `GOOGLE_APPLICATION_CREDENTIALS`) with Google Cloud, else the Google account), resumes the thread's conversation (`session/resume`)

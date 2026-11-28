@@ -105,6 +105,166 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
+/// The runner's own folder in the system's temp folder, where every `agy` it starts unpacks its runtime (about 1 GB a
+/// start): one folder per start, removed once that agy has gone, and whatever a killed run left is cleared at the next
+/// runner start (`clear_scratch`), as T3 Code clears its leftover runtime folders. One per runner user, made by it.
+pub fn scratch_root() -> PathBuf {
+    scratch_root_in(&std::env::temp_dir())
+}
+
+fn scratch_root_in(base: &Path) -> PathBuf {
+    // SAFETY: geteuid cannot fail.
+    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+}
+
+/// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
+/// to the folder of their own a start makes there, never list or write.
+fn own_scratch(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let root = scratch_root_in(base);
+    match std::fs::DirBuilder::new().mode(0o711).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("could not make {}: {e}", root.display())),
+    }
+    let md = std::fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+    // SAFETY: geteuid cannot fail.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err(format!(
+            "{} is not this runner's own folder",
+            root.display()
+        ));
+    }
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711))
+        .map_err(|e| e.to_string())?;
+    Ok(root)
+}
+
+/// One `agy` start's folder in the scratch root, held while it is in use: a lock file beside it (`<name>.lock`) is
+/// locked for as long as this lives, so a sweep (`clear_scratch`, by this runner or another of the same user) never
+/// takes a folder a live process still holds. Dropped, the folder and its lock go; a killed process's lock is free, so
+/// the next sweep takes what it left.
+pub struct Scratch {
+    dir: PathBuf,
+    lock: PathBuf,
+    _held: std::fs::File,
+}
+
+impl Scratch {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Lock `file` for this open file only, without waiting: false when another holds it.
+fn lock_now(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `login` or `check`) in the scratch root, 0700
+/// and, where turns are isolated, the bot user's.
+pub fn scratch(what: &str) -> Result<Scratch, String> {
+    scratch_in(&std::env::temp_dir(), what)
+}
+
+fn scratch_in(base: &Path, what: &str) -> Result<Scratch, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = own_scratch(base)?;
+    // A sweep can take a lock in the moment between its making and its locking here (a free lock is a leftover to
+    // it): then the lock locked here is not the one at its name any more, and a new name is tried.
+    for _ in 0..3 {
+        let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
+        // The lock first: a folder with no lock beside it is a leftover to any sweep.
+        let lock = root.join(format!("{name}.lock"));
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+            .map_err(|e| e.to_string())?;
+        if !lock_now(&held) || !still_at(&held, &lock) {
+            if still_at(&held, &lock) {
+                let _ = std::fs::remove_file(&lock);
+            }
+            continue;
+        }
+        let scratch = Scratch {
+            dir: root.join(&name),
+            lock,
+            _held: held,
+        };
+        crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
+        return Ok(scratch);
+    }
+    Err(format!("could not lock a folder in {}", root.display()))
+}
+
+/// Whether `file` is still the file at `path`, not one a sweep removed from there.
+fn still_at(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
+/// A folder another live process holds stays.
+pub fn clear_scratch() {
+    let cleared = clear_scratch_in(&std::env::temp_dir());
+    if cleared > 0 {
+        log(&format!(
+            "antigravity: cleared {cleared} folder(s) a stopped agy left in {}",
+            scratch_root().display()
+        ));
+    }
+}
+
+fn clear_scratch_in(base: &Path) -> usize {
+    let Ok(root) = own_scratch(base) else {
+        return 0;
+    };
+    let mut cleared = 0;
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lock = match name.strip_suffix(".lock") {
+            // A lock whose folder is gone, or not yet made: taken only when free.
+            Some(dir) if root.join(dir).exists() => continue,
+            Some(_) => path.clone(),
+            None => root.join(format!("{name}.lock")),
+        };
+        // Held while the folder and its lock go, so no one takes the name meanwhile.
+        let held = match std::fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(f) if lock_now(&f) => Some(f),
+            Ok(_) => continue, // a live process holds it
+            Err(_) => None,    // no lock: a leftover
+        };
+        let gone = if path == lock {
+            std::fs::remove_file(&path)
+        } else {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            }
+        };
+        if held.is_some() && path != lock {
+            let _ = std::fs::remove_file(&lock);
+        }
+        cleared += usize::from(gone.is_ok());
+    }
+    cleared
+}
+
 /// `agy acp` on `home` (its `--gemini-dir`), everything of its own in APP_DATA_DIR there.
 pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
     let mut argv = cmd.to_vec();
@@ -134,7 +294,7 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     out.extend(crate::harness_tools::env_for("antigravity"));
     for (k, v) in [
         ("GEMINI_HOME", home),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         ("PYTHONUNBUFFERED", "1"),
     ] {
         out.insert(k.into(), v.into());
@@ -1120,7 +1280,8 @@ impl AntigravityHost {
     }
 
     /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own (it unpacks its runtime there on every start), removed once it and its group have gone.
+    /// its own in the scratch root (it unpacks its runtime there on every start), removed once it and its group have
+    /// gone, else at the next runner start.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1136,11 +1297,15 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-        let made = crate::isolation::mkdir(&tmp, 0o700)
-            .map_err(|e| failed(format!("could not make Antigravity's TMPDIR: {e}")));
-        let started = made
-            .and_then(|_| self.command(settings, home, &tmp, Some(&file)))
+        let tmp = match scratch("run") {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tokens);
+                return Err(failed(format!("could not make Antigravity's TMPDIR: {e}")));
+            }
+        };
+        let started = self
+            .command(settings, home, tmp.path(), Some(&file))
             .and_then(|mut c| {
                 c.spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
@@ -1148,7 +1313,7 @@ impl AntigravityHost {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&tmp);
+                drop(tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -1191,7 +1356,7 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&tmp)).await;
+            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
@@ -2269,6 +2434,7 @@ env = os.environ.get
 log = env("ARGS_LOG")
 open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
 open(log + ".pid", "w").write(str(os.getpid()))
+open(log + ".tmpdir", "w").write(env("TMPDIR") or "")
 if env("STUCK"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(log + ".ready", "w").close()
@@ -2513,7 +2679,7 @@ for line in sys.stdin:
             assert_eq!(plan["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
-            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("1"));
+            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
             assert_eq!(
                 plan["TMPDIR"].as_deref(),
                 Some(rig.dir.join("tmp").to_str().unwrap())
@@ -2652,6 +2818,116 @@ for line in sys.stdin:
             "{}",
             rig.read(".replies")
         );
+    }
+
+    #[tokio::test]
+    async fn agy_unpacks_its_runtime_in_the_runners_own_scratch_folder() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let tmp = PathBuf::from(rig.read(".tmpdir"));
+        assert_eq!(tmp.parent(), Some(scratch_root().as_path()), "{tmp:?}");
+        host.stop().await;
+    }
+
+    /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
+    fn base() -> PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("agy-scratch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    /// What a runner killed mid-run leaves: the folder, its runtime unpacked, and a lock no one holds any more.
+    fn left_by_a_killed_runner(base: &Path, what: &str) -> PathBuf {
+        let root = own_scratch(base).unwrap();
+        let dir = root.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
+        std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
+        std::fs::write(
+            root.join(format!(
+                "{}.lock",
+                dir.file_name().unwrap().to_string_lossy()
+            )),
+            b"",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_killed_runs_unpacked_runtime_goes_at_the_next_runner_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = base();
+        let run = left_by_a_killed_runner(&base, "run");
+        let check = left_by_a_killed_runner(&base, "check");
+        let login = left_by_a_killed_runner(&base, "login");
+        // One from before folders had locks, and a lock whose folder is already gone.
+        let root = scratch_root_in(&base);
+        std::fs::create_dir_all(root.join("run-old/runtime")).unwrap();
+        std::fs::write(root.join("run-gone.lock"), b"").unwrap();
+        clear_scratch_in(&base);
+        assert!(!run.exists() && !check.exists() && !login.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_runner_starting_beside_a_live_one_leaves_its_running_agy_alone() {
+        let base = base();
+        // Another runner of the same user, with its own state folder, has agy running and a sign-in starting.
+        let live = scratch_in(&base, "run").unwrap();
+        std::fs::create_dir_all(live.path().join("runtime")).unwrap();
+        std::fs::write(live.path().join("runtime/blob"), b"in use").unwrap();
+        let starting = scratch_in(&base, "login").unwrap();
+        let left = left_by_a_killed_runner(&base, "run");
+        // This runner starts: only what the killed one left goes.
+        clear_scratch_in(&base);
+        assert!(!left.exists());
+        assert!(live.path().join("runtime/blob").exists() && starting.path().exists());
+        // Once the live agy has gone, so has its folder, and the next start finds nothing.
+        let (dir, lock) = (live.path().to_path_buf(), live.lock.clone());
+        drop(live);
+        drop(starting);
+        assert!(!dir.exists() && !lock.exists());
+        assert_eq!(
+            std::fs::read_dir(scratch_root_in(&base)).unwrap().count(),
+            0
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_lock_a_sweep_took_before_it_was_locked_is_never_held_as_ours() {
+        let base = base();
+        let root = own_scratch(&base).unwrap();
+        let lock = root.join("run-raced.lock");
+        let file = std::fs::File::create(&lock).unwrap();
+        assert!(still_at(&file, &lock));
+        // The sweep found it free and removed it, and another start made a new one at the name.
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::write(&lock, b"").unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_scratch_root_someone_else_put_there_is_never_used_or_cleared() {
+        let base = base();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep"), b"theirs").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, scratch_root_in(&base)).unwrap();
+        assert!(scratch_in(&base, "run").is_err());
+        clear_scratch_in(&base);
+        assert!(elsewhere.join("keep").exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]

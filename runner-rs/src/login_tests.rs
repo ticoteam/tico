@@ -162,6 +162,7 @@ fn an_antigravity_connect_signs_in_on_the_side_and_counts_only_what_agy_accepts(
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
         crate::util::write_script(
             &root.join("bin/agy"),
             r#"#!/usr/bin/env python3
@@ -174,6 +175,9 @@ if ".tico-switch-" not in home: sys.exit(5)
 token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
 said = lambda name: os.path.exists(os.path.join(env["HOME"], name))
 if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
+    # agy unpacks its runtime wherever TMPDIR says.
+    open(os.path.join(env["HOME"], "login.tmpdir"), "a").write(env.get("TMPDIR", "") + "\n")
+    open(os.path.join(env.get("TMPDIR", "/nonexistent"), "runtime"), "w").write("unpacked")
     # Without it agy on macOS keeps the sign-in in the keychain, not the side home's file.
     if env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1": sys.exit(8)
     print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
@@ -213,6 +217,7 @@ for line in sys.stdin:
             .env(CHILD, &root)
             .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
             .env("HOME", &root)
+            .env("TMPDIR", root.join("tmp"))
             .env("DISPLAY", ":0")
             .env("GEMINI_API_KEY", "AIza-computer-key")
             .env("AGY_ADC_AUTH", "1") // the computer's Google Cloud credentials, which no plan may use
@@ -314,6 +319,47 @@ for line in sys.stdin:
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left, vec![std::ffi::OsString::from("antigravity-cli")]);
+    assert_eq!(
+        std::fs::read_dir(&sides).map_or(0, |d| d.count()),
+        0,
+        "no side home stays"
+    );
+    // Each sign-in unpacked its runtime in the runner's scratch root, and none of it stays.
+    let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
+    assert_eq!(used.lines().count(), 4, "{used}");
+    for tmp in used.lines().map(std::path::Path::new) {
+        assert_eq!(
+            tmp.parent(),
+            Some(crate::hosts::antigravity::scratch_root().as_path()),
+            "{used}"
+        );
+        assert!(!tmp.exists(), "{tmp:?} stayed");
+    }
+    assert_eq!(
+        std::fs::read_dir(crate::hosts::antigravity::scratch_root()).map_or(0, |d| d.count()),
+        0
+    );
+    // A scratch root that is not the runner's own (a link put in its place): the sign-in fails before agy starts.
+    let scratch = crate::hosts::antigravity::scratch_root();
+    std::fs::remove_dir(&scratch).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &scratch).unwrap();
+    let login = Session::new(&json!({"id": "g5", "runtime": "antigravity", "kind": "connect"}));
+    run_session(
+        login.clone(),
+        runner.clone(),
+        config.clone(),
+        Duration::from_secs(20),
+    );
+    {
+        let i = login.inner.lock().unwrap();
+        assert_eq!(
+            (i.state.as_str(), i.message.as_str()),
+            ("failed", AGY_NO_SCRATCH)
+        );
+    }
+    let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
+    assert_eq!(used.lines().count(), 4, "agy never started: {used}");
     assert_eq!(
         std::fs::read_dir(&sides).map_or(0, |d| d.count()),
         0,

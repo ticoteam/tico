@@ -263,6 +263,15 @@ impl Manifest {
             .to_string()
     }
 
+    /// Whether the runner makes each copy it installs read-only (`install.read_only`): a CLI that would replace itself
+    /// with a release the runner never checked cannot, and only the runner's own next install changes what runs.
+    pub fn read_only(&self) -> bool {
+        self.install
+            .get("read_only")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false)
+    }
+
     /// Where the executable sits inside one install directory.
     pub fn bin_relative(&self) -> String {
         match self.method() {
@@ -441,6 +450,9 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             "{at}: install.method must be one of {}",
             METHODS.join(", ")
         ));
+    }
+    if install.get("read_only").is_some_and(|v| !v.is_bool()) {
+        return Err(format!("{at}: install.read_only is true or false"));
     }
     let https = |k: &str| s(k).is_some_and(|u| u.starts_with("https://"));
     match method {
@@ -1363,16 +1375,7 @@ impl Harnesses {
         if let Some(v) = self.versions.get(&key) {
             return v.clone();
         }
-        let version = run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
-            .ok()
-            .filter(|(code, _)| *code == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let version = version_of(m, path, timeout_s);
         if !version.is_empty() {
             self.versions.insert(key, version.clone());
         }
@@ -1538,7 +1541,7 @@ impl Harnesses {
             if daily(&self.staged[&id]) && self.policy(&m).0 != "latest" {
                 let job = self.staged.remove(&id).unwrap();
                 if let Some((dir, version)) = &job.staged {
-                    let _ = std::fs::remove_dir_all(dir);
+                    remove_install(dir);
                     log(&format!(
                         "Tico runner: dropped the {} {version} update; it is pinned on this computer",
                         m.name
@@ -1559,7 +1562,7 @@ impl Harnesses {
             let job = self.staged.remove(&id).unwrap();
             if self.turned_off(&id) {
                 if let Some((dir, _)) = &job.staged {
-                    let _ = std::fs::remove_dir_all(dir);
+                    remove_install(dir);
                 }
                 if !job.request.is_empty() {
                     self.results.push((
@@ -1776,7 +1779,7 @@ impl Harnesses {
         if link {
             let _ = std::fs::remove_file(&entry);
         }
-        let _ = std::fs::remove_dir_all(&root);
+        remove_install(&root);
         self.versions.clear();
         for key in ["checked", "latest", "failed", "cold_wait"] {
             self.section(key).remove(&m.id);
@@ -1795,6 +1798,9 @@ impl Harnesses {
         let (dest, version) = job.staged.clone().unwrap();
         let bin = self.bin_dir();
         let switched = (|| -> std::io::Result<()> {
+            if m.read_only() {
+                seal(&dest)?;
+            }
             let link = root.join(".current.new");
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(dest.file_name().unwrap(), &link)?;
@@ -1817,7 +1823,7 @@ impl Harnesses {
                     .map(|md| md.file_type().is_symlink())
                     .unwrap_or(true);
                 if p.is_dir() && !link && p != dest {
-                    let _ = std::fs::remove_dir_all(&p);
+                    remove_install(&p);
                 }
             }
             Ok(())
@@ -1828,7 +1834,7 @@ impl Harnesses {
                 &job,
                 &format!("could not switch to the new version ({:?})", e.kind()),
             );
-            let _ = std::fs::remove_dir_all(&dest);
+            remove_install(&dest);
             return;
         }
         self.versions.clear();
@@ -2142,16 +2148,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         if !path.exists() {
             return Err(format!("the install did not produce {}", m.bin_relative()));
         }
-        let found = run(path.as_os_str(), &m.version_args, &[], VERSION_TIMEOUT_S)
-            .ok()
-            .filter(|(c, _)| *c == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let found = version_of(m, &path, VERSION_TIMEOUT_S);
         if found.is_empty() {
             return Err(format!(
                 "{} does not answer {}",
@@ -2162,9 +2159,85 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         Ok(json!({"dir": dest.display().to_string(), "version": found}))
     })();
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dest);
+        remove_install(&dest);
     }
     result
+}
+
+/// The version the copy at `path` answers, asked with the harness's own `[env]` (agy's no-self-update setting among
+/// them): a new copy's first start comes before it is made read-only, and must not update it. Every check of an
+/// installed copy asks the same way. Empty when it does not answer.
+fn version_of(m: &Manifest, path: &Path, timeout_s: u64) -> String {
+    let mut env = m.env.clone();
+    // agy unpacks its runtime on this start too: in a scratch folder of the runner's own, which goes when the check
+    // ends, however it ends, or at the next runner start.
+    let _scratch = if m.host == "antigravity" {
+        match crate::hosts::antigravity::scratch("check") {
+            Ok(tmp) => {
+                env.push(("TMPDIR".into(), tmp.path().display().to_string()));
+                Some(tmp)
+            }
+            Err(e) => {
+                log(&format!(
+                    "Tico runner: {} has no scratch folder for its version check ({e})",
+                    m.name
+                ));
+                return String::new();
+            }
+        }
+    } else {
+        None
+    };
+    run(path.as_os_str(), &m.version_args, &env, timeout_s)
+        .ok()
+        .filter(|(c, _)| *c == 0)
+        .and_then(|(_, out)| {
+            Regex::new(&m.version_pattern)
+                .ok()?
+                .captures(&out)
+                .map(|c| c[1].to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// Make the copy at `dir` read-only (`install.read_only`): no write bit on any of its folders or files. Symbolic links
+/// are left as they are, never followed.
+fn seal(dir: &Path) -> std::io::Result<()> {
+    let md = std::fs::symlink_metadata(dir)?;
+    if md.file_type().is_symlink() {
+        return Ok(());
+    }
+    if md.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            seal(&entry?.path())?;
+        }
+    }
+    std::fs::set_permissions(
+        dir,
+        std::fs::Permissions::from_mode(md.permissions().mode() & !0o222),
+    )
+}
+
+/// Remove an installed copy, read-only or not: its folders are made the runner's to change again first, as
+/// `remove_dir_all` cannot empty a folder without its write bit.
+fn remove_install(dir: &Path) {
+    fn open(dir: &Path) {
+        let Ok(md) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !md.is_dir() {
+            return;
+        }
+        let _ = std::fs::set_permissions(
+            dir,
+            std::fs::Permissions::from_mode(md.permissions().mode() | 0o700),
+        );
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            open(&entry.path());
+        }
+    }
+    open(dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn install(m: &Manifest, version: &str, dest: &Path) -> Result<(), String> {
@@ -2767,7 +2840,10 @@ default_model = "acme-1"
         assert_eq!(login.connect_file, crate::model_subscriptions::AGY_TOKEN);
         assert_eq!(
             env_for("antigravity"),
-            [("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "1".to_string())]
+            [(
+                "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
+                "true".to_string()
+            )]
         );
         let variants = BUILT_IN[0].1.to_string() + "\n[variants.other]\nhost = \"claude\"\n";
         assert!(
@@ -3041,6 +3117,121 @@ default_model = "acme-1"
         // No bot here runs on it: it is left as it is.
         m.h.want(&Vec::<String>::new(), &Vec::<String>::new());
         assert!(m.h.next().is_none());
+    }
+
+    /// The modes of a copy's folders and executable: none may be written once it is read-only.
+    fn writable_parts(copy: &Path, exe: &Path) -> Vec<String> {
+        let mut parts: Vec<&Path> = exe
+            .ancestors()
+            .take_while(|p| p.starts_with(copy))
+            .collect();
+        parts.push(copy);
+        parts
+            .into_iter()
+            .filter(|p| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o222 != 0)
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_read_only_harness_cannot_replace_itself_and_its_old_copy_still_goes() {
+        let mut m = Machine::new(true);
+        m.h.check_every = f64::INFINITY; // no `step` here starts a real check
+        let id = "claude-code".to_string();
+        let mut manifest = m.h.manifests[&id].clone();
+        manifest
+            .install
+            .insert("read_only".into(), toml::Value::Boolean(true));
+        m.h.manifests.insert(id.clone(), manifest);
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        assert_eq!(m.turn_runs(), m.managed());
+        let first = m.h.tools.join("claude-code").join("2.1.300");
+        let exe = first.join("node_modules/.bin/claude");
+        assert!(
+            writable_parts(&first, &exe).is_empty(),
+            "{:?}",
+            writable_parts(&first, &exe)
+        );
+        // What a self-updating CLI does to itself: write over its executable, or put a new one beside it to move in.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err());
+            assert!(std::fs::write(exe.with_extension("new"), b"#!/bin/sh\n").is_err());
+        }
+        // It still runs as installed.
+        let (code, out) = run(
+            exe.as_os_str(),
+            &["--version".into()],
+            &[],
+            VERSION_TIMEOUT_S,
+        )
+        .unwrap();
+        assert_eq!((code, out.trim()), (0, "2.1.300"));
+        // Tico's own next version goes in, and the read-only copy it replaces is removed.
+        m.stage("2.1.316");
+        m.h.step(HashSet::new);
+        let second = m.h.tools.join("claude-code").join("2.1.316");
+        assert!(!first.exists());
+        assert!(writable_parts(&second, &second.join("node_modules/.bin/claude")).is_empty());
+        // Turned off: the read-only copy goes too.
+        m.h.remove(&m.h.manifests[&id].clone());
+        assert!(!m.h.tools.join("claude-code").exists());
+    }
+
+    #[test]
+    fn a_new_copys_version_check_runs_with_the_harness_env() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-version-env-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let exe = dir.join("bin/agy");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        // An agy that would update itself on this start unless told not to.
+        let seen = dir.join("tmpdir");
+        // ...and unpacks its runtime in TMPDIR, as agy does on every start.
+        let script = format!(
+            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ -d \"$TMPDIR\" ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+            seen.display()
+        );
+        place_download(&exe, script.as_bytes()).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agy = built_in()["antigravity"].clone();
+        let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
+        // A new copy's check before it is sealed, and the check of the installed copy the report and updates make.
+        for found in [
+            version_of(&agy, &exe, VERSION_TIMEOUT_S),
+            h.detect(&agy, &exe, VERSION_TIMEOUT_S),
+        ] {
+            assert_eq!(found, "1.5.16");
+            let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+            assert_eq!(
+                tmp.parent(),
+                Some(crate::hosts::antigravity::scratch_root().as_path())
+            );
+            assert!(!tmp.exists(), "{tmp:?} stayed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_antigravity_is_installed_read_only() {
+        let all = built_in();
+        let sealed: Vec<&str> = all
+            .values()
+            .filter(|m| m.read_only())
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(sealed, ["antigravity"]);
+        let typo = BUILT_IN
+            .iter()
+            .find(|(n, _)| *n == "antigravity.toml")
+            .unwrap()
+            .1
+            .replace("read_only = true", "read_only = \"yes\"");
+        let data: toml::Table = toml::from_str(&typo).unwrap();
+        assert!(parse(&data, "antigravity.toml")
+            .unwrap_err()
+            .contains("install.read_only"));
     }
 
     #[test]
