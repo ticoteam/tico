@@ -158,7 +158,7 @@ function Breaks({ id }: { id: string }) {
   const keep = (b: RuleBreak) =>
     queryClient.setQueryData<RuleBreaks>(ruleBreaksQuery(id).queryKey, (d) => d && { ...d, breaks: d.breaks.map((x) => (x.id === b.id ? b : x)) });
   return (
-    <section className="rail-sec" aria-label="Breaks">
+    <section className="rail-sec rr-breaks-sec" aria-label="Breaks">
       <h3>Breaks</h3>
       <p className="row-sub">
         {`Last 30 days: ${count(tally.breaks, 'break', 'breaks')} \u00b7 ${tally.block} Yes, block \u00b7 ${tally.pass} Don't block \u00b7 ${tally.open} not answered`}

@@ -99,7 +99,7 @@
 .rr-diff{margin:var(--s-1) 0 0;font-family:var(--font-code);font-size:var(--t-sm);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
 .rr-diff ins{text-decoration:none;color:var(--ink)}
 .rr-diff del{color:var(--muted)}
-.rr-field{display:flex;align-items:center;gap:var(--s-2h)}
+.rr-field{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2h)}
 /* a kept call's headers and body, as sent (Payload) */
 .rr-pre{margin:var(--s-1) 0 0;font-family:var(--font-code);font-size:var(--t-sm);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 
@@ -195,7 +195,10 @@
 .pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3)}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
 /* an Ask rule's breaks (RulePanel.tsx Breaks) */
-.rr .rr-breaks{display:grid;gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
-.rr .rr-break{display:grid;gap:var(--s-1)}
-.rr .rr-break-head{display:grid;gap:var(--s-0)}
+/* The rail is narrow: each row's column may shrink below its text, and its lines wrap rather than run past the edge. */
+.rr .rr-breaks{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
+.rr .rr-break{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-1)}
+.rr .rr-break-head{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-0)}
+.rr .rr-breaks-sec .row-sub{display:block;white-space:normal;overflow-wrap:anywhere}
+.rr .rr-break-head .verb{display:block;padding:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rr .rr-break p{margin:0}
