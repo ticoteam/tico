@@ -1478,6 +1478,16 @@ impl Host {
         }
     }
 
+    /// Gives `thread_id`'s turns the prompt's standing lines as instructions of their own, where the harness keeps
+    /// them through a compaction (Codex's additionalContext), and whether it took them: the turn's text then leaves them
+    /// out (crate::prompt::Built::turn_text). False on every other host.
+    pub fn instructions(&self, thread_id: &str, lines: &[String]) -> bool {
+        match self {
+            Host::Codex(h) => h.instructions(thread_id, lines),
+            _ => false,
+        }
+    }
+
     /// What a turn whose prompt left parts out (crate::prompt::Built::restore) is given at once if the harness compacts
     /// the session during it.
     pub fn compaction_refresh(&self, thread_id: &str, text: Option<String>) {
