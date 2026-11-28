@@ -12,15 +12,15 @@ newest with numbers):
   no role.
 - `markers`: when a marketing idea's test started (it moved into a Growth Experiments Running stage, or, never having
   been in Growth Experiments, took a `growth:running` or `idea:live` label) or the idea finished (done: `kept`, with its
-  `result` tag when it has one; closed: `dropped`), newest first, at most 200 (backend/marketing_tasks.py). Each is one marker, so an
+  `result` tag when it has one; closed: `dropped`), newest first, at most 200 (backend/modules/growth/marketing_tasks.py). Each is one marker, so an
   idea started twice gives two. The window is the first month's start to now (the last twelve months when there are no
   cohorts).
 
 The tasks, KPIs and channels are read as their own routes read them: a marker shows only a task the reader may see
 (auth.task_sql, as task lists do). `may_edit` is who may record cohorts: an admin or a bot (growth.py's cohort rule).
 `you_may` (what the caller may do per action) and `setup` (what is left to set up) as every Growth read
-(backend/growth_setup.py). `line`: the picked month joined source to KPI, as the page draws it above its cards
-(backend/growth_line.py); null with no channel.
+(backend/modules/growth/growth_setup.py). `line`: the picked month joined source to KPI, as the page draws it above its cards
+(backend/modules/growth/growth_line.py); null with no channel.
 """
 
 import re
@@ -31,13 +31,13 @@ from fastapi import Request
 from . import growth as G
 from . import growth_line as GL
 from . import growth_setup as GS
-from . import hubdb as H
-from . import kpis as K
+from ... import hubdb as H
+from ... import kpis as K
 from . import marketing_tasks as MT
-from . import models as M
-from .brand import admin
-from .store import Problem
-from .api_contract import api_v2
+from ... import models as M
+from ...brand import admin
+from ...store import Problem
+from ...api_contract import api_v2
 
 MONTHS_DEFAULT, MONTHS_MIN, MONTHS_MAX = 12, 1, 24
 MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -71,7 +71,7 @@ SERIES_KEYS = (
     "quality",
     "revenue_month",
     "margin_pct",
-    "origins",  # each number's origin (backend/growth_sync.py origins_view); {} for every channel together
+    "origins",  # each number's origin (backend/modules/growth/growth_sync.py origins_view); {} for every channel together
 )
 
 
@@ -312,7 +312,7 @@ def numbers(c, auth, who, months, hidden, until=None, with_line=False):
 
 
 def install(app, store, auth, mutate):
-    from .goal_routes import _hidden_owners
+    from ...goal_routes import _hidden_owners
 
     @app.get(
         "/api/v2/growth/numbers",
@@ -329,7 +329,7 @@ def install(app, store, auth, mutate):
     def growth_numbers(request: Request, months: int = MONTHS_DEFAULT, month: str | None = None):
         """The Growth page's numbers: the months, every channel's and the total's CAC, LTV, retention, revenue and
         margin, the KPI tree with its last readings, the marketing ideas whose test started or that finished, and the
-        Growth line for the last month (backend/growth_line.py). `months`: the newest 1 to 24 months; `month`
+        Growth line for the last month (backend/modules/growth/growth_line.py). `months`: the newest 1 to 24 months; `month`
         (YYYY-MM): the last month read, default the newest with numbers."""
         who = request.state.identity
         auth.domain(who)

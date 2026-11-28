@@ -215,7 +215,15 @@ def imports_matching(path, text, wanted):
     return lines
 
 
+def non_core_package(parts):
+    """Whether an absolute target is in a package under backend/modules/ that NON_CORE names (backend.modules.growth):
+    an area that was Non-Core before it moved keeps its Core imports on core-imports-app, one hit per module."""
+    return len(parts) > 2 and parts[:2] == ["backend", MODULES] and bool(NON_CORE.fullmatch(parts[2]))
+
+
 def non_core_module(parts):
+    if non_core_package(parts):
+        return ".".join(parts[1:4])
     if len(parts) < 2 or parts[0] != "backend" or not NON_CORE.fullmatch(parts[1]):
         return None
     if tuple(parts[1:3]) == CORE_BRIDGE:
@@ -224,14 +232,18 @@ def non_core_module(parts):
 
 
 def core_imports_app(path, text):
-    return imports_matching(path, text, non_core_module)
+    """A registrar (MODULE_REGISTRARS) may import a package under backend/modules/, as core-imports-module allows."""
+    registrar = path in MODULE_REGISTRARS
+    return imports_matching(
+        path, text, lambda parts: None if registrar and non_core_package(parts) else non_core_module(parts)
+    )
 
 
 def module_package(parts):
     """The package under backend/modules/ an absolute import target names ("support" for backend.modules.support.x),
     or "modules" for backend.modules itself."""
-    if len(parts) < 2 or parts[:2] != ["backend", MODULES]:
-        return None
+    if len(parts) < 2 or parts[:2] != ["backend", MODULES] or non_core_package(parts):
+        return None  # a package NON_CORE names is counted once, by core-imports-app
     return parts[2] if len(parts) > 2 else MODULES
 
 

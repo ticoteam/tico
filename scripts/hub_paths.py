@@ -161,7 +161,7 @@ PAID = (
     "feedback rule-draft",
 )
 # Spec'd reads that also mark something: their first call records a team date (`growth setup` records the first open and
-# the step dates, backend/growth_setup.py), so the runner asks before running them.
+# the step dates, backend/modules/growth/growth_setup.py), so the runner asks before running them.
 MARKS = ("growth setup",)
 # Spec'd reads the runner did not run without asking before they became specs, so the hand list left them out. They stay
 # out so the runner list does not widen; each one needs its own decision. `call token` mints a token, a POST that its

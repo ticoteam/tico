@@ -143,9 +143,9 @@ flight file, not the database.
   `clients/`. Prefer `runner-rs`.
 - Core never imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack,
   Granola, lenses); `finance.actions` is the one bridge.
-- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback and Demo so far). Core imports
-  none of them: a module registers in `backend/app.py` or `backend/api_routing.py`. Core imports from before the move
-  are frozen at their landmines count and only go down.
+- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo and Growth so far). Core
+  imports none of them: a module registers in `backend/app.py` or `backend/api_routing.py`. Core imports from before
+  the move are frozen at their landmines count and only go down.
 - Never add `flight_*` tables to `hub.db`.
 
 `scripts/landmines.py` enforces the `runner_support/`, Core, `flight_*` and desktop rules (`skills/honest-code/LESSONS.md`

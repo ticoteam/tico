@@ -3,9 +3,9 @@
 
 A segment has a slug and a name; its customer rule in plain words (when someone becomes a customer, and when they
 churn); `churn_days`, the inactivity window churn waits on (0 when churn is a cancel date), which delays every retention
-window of its customers (backend/growth_computed.py); and its own revenue per customer month, margin and minimum cohort,
+window of its customers (backend/modules/growth/growth_computed.py); and its own revenue per customer month, margin and minimum cohort,
 each falling back to the settings when blank; and its `value_kind`, what a customer is worth to it: `revenue` (the default)
-or `retention`, whose read shows kept and cost per retained customer instead of LTV (backend/growth_core.py).
+or `retention`, whose read shows kept and cost per retained customer instead of LTV (backend/modules/growth/growth_core.py).
 
 A customer belongs to the segment its `segment` label names, by slug or name, any case; a label that names none, or a
 blank one, is No segment. A channel's spend is for one segment (`growth_channels.segment_id`) or company-wide (NULL).
@@ -13,7 +13,7 @@ The customer's own segment decides counts, retention and LTV; the channel's segm
 segments reads its labels as before.
 
 Who may: everyone signed in reads. The owner, admins and the Growth Manager add and change segments, as channels
-(backend/growth_setup.py editor); retiring one stays a person's.
+(backend/modules/growth/growth_setup.py editor); retiring one stays a person's.
 """
 
 import sqlite3
@@ -22,11 +22,11 @@ from typing import Any, cast
 
 from fastapi import Request
 
-from . import brand as _brand_untyped
+from ... import brand as _brand_untyped
 from . import growth_setup as _setup_untyped
-from . import hubdb as _hubdb_untyped
-from . import models as M
-from .store import Problem
+from ... import hubdb as _hubdb_untyped
+from ... import models as M
+from ...store import Problem
 
 H: Any = _hubdb_untyped
 admin = cast("Callable[[Any, Any], bool]", _brand_untyped.admin)

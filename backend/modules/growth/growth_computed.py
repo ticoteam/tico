@@ -1,5 +1,5 @@
 # pyright: strict
-"""Figures computed from customer facts (backend/growth_customers.py): new customers, retention, LTV, CAC and payback for
+"""Figures computed from customer facts (backend/modules/growth/growth_customers.py): new customers, retention, LTV, CAC and payback for
 each cohort, cut by channel, segment, plan or all together, at weekly (Monday to Sunday) or monthly grain.
 
 A cohort is the customer spells whose "became customer" date falls in the same period. For each one:
@@ -30,12 +30,12 @@ A cohort is the customer spells whose "became customer" date falls in the same p
   the segment has no new customers (it has no cohort to carry it). Payback is on the direct CAC.
   Cut to a channel or plan, a segment's CAC and loaded CAC are `not_split`: its spend is not split to them.
   A weekly cohort's spend is its Monday-to-Sunday days of Finance's
-  daily ad spend (backend/growth_finance.py weeks) while a live Finance ad spend source fills spend, with no bot cost,
+  daily ad spend (backend/modules/growth/growth_finance.py weeks) while a live Finance ad spend source fills spend, with no bot cost,
   which is monthly. Otherwise, or where a channel's month spend is typed or another source's (who wins,
-  backend/growth_sync.py: a sync never overwrites a typed actual), spend is monthly and the week says `spend_monthly`.
+  backend/modules/growth/growth_sync.py: a sync never overwrites a typed actual), spend is monthly and the week says `spend_monthly`.
 - `attribution` (when the customers carry it): how many customers each rung named the channel by (utm, code, ...).
 
-With segments, a customer's segment is the one its label names by slug or name, any case (backend/growth_segments.py);
+With segments, a customer's segment is the one its label names by slug or name, any case (backend/modules/growth/growth_segments.py);
 the segment cut shows the rest as `none` (No segment). Every answer then carries `health`: `no_segment`, the customers
 whose label names no segment, and `mismatch`, the ones in a segment other than the one their channel's spend is for,
 over every customer in the period whatever the filter.
@@ -59,13 +59,13 @@ from typing import Any, cast
 
 from fastapi import Request
 
-from . import brand as _brand_untyped
+from ... import brand as _brand_untyped
 from . import growth as _growth_untyped
 from . import growth_customers as GC
 from . import growth_finance as GF
 from . import growth_sync as GS
-from . import hubdb as _hubdb_untyped
-from .store import Problem
+from ... import hubdb as _hubdb_untyped
+from ...store import Problem
 
 G: Any = _growth_untyped
 H: Any = _hubdb_untyped
@@ -106,7 +106,7 @@ class Fact:
 
 @dataclass(slots=True)
 class Segments:
-    """The team's segments for the cuts (backend/growth_segments.py); empty for a team with none, whose segment labels
+    """The team's segments for the cuts (backend/modules/growth/growth_segments.py); empty for a team with none, whose segment labels
     read as they are."""
 
     rows: dict[str, Row]  # slug -> growth_segments row, retired ones too: their customers still count under them

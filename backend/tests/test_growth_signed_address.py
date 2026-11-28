@@ -4,7 +4,7 @@ company, has a script that posts its weekly sign-ups sheet, and a bot that works
 import hashlib
 import hmac
 
-from backend import growth_sync as GS
+from backend.modules.growth import growth_sync as GS
 from backend import hubdb as H
 from backend import usage_facts
 from backend.tests.helpers.api import get, headers, post  # noqa: F401

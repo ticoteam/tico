@@ -38,7 +38,7 @@ from .hubdb import now, shift
 
 # Emptied, never pruned: one surviving row is one thing the copy could do.
 EMPTY = (
-    # Customer facts a team loaded into Growth (backend/growth_customers.py): its customers' keys never leave the install.
+    # Customer facts a team loaded into Growth (backend/modules/growth/growth_customers.py): its customers' keys never leave the install.
     "growth_customers",
     "growth_customer_loads",
     # A file from before the Pipelines v3 cut-over still has the old OKs; the copy's first start drops the table.
@@ -663,12 +663,12 @@ KEEP = (
             "locations",
             "projects",
             "record_aliases",
-            # Growth and brand (backend/growth.py, backend/brand.py)
+            # Growth and brand (backend/modules/growth/growth.py, backend/brand.py)
             "brand_drafts",
             "brand_versions",
             "gtm_sources",
             "growth_channels",
-            "growth_cohort_rows",  # counts per cohort cell (backend/growth_core.py): no customer keys
+            "growth_cohort_rows",  # counts per cohort cell (backend/modules/growth/growth_core.py): no customer keys
             "growth_cohorts",
             "growth_costs",  # costs by month, channel, kind and purpose: no customer keys
             "growth_computed_choices",  # which of a typed and a computed number a channel's owner kept: no customer keys
@@ -678,7 +678,7 @@ KEEP = (
             "growth_settings",
             "growth_sync_runs",
             "growth_setup",  # the first-run dates the activation rate is read from: the team's history, not work
-            "growth_alert_state",  # which line each channel was last on (backend/growth_brief.py): history, no customer keys
+            "growth_alert_state",  # which line each channel was last on (backend/modules/growth/growth_brief.py): history, no customer keys
             "growth_crossings",  # each crossing and how its owner was told: history, no customer keys
             "growth_view_reads",  # how many times agents read a scoped view each day: counts only
             # Native threads (backend/threads.py) and teammate permissions (backend/teammate_access.py). A delivery to an

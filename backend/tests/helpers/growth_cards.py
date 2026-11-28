@@ -1,4 +1,4 @@
-"""The Growth page's cards as they were the default before the Growth line (backend/growth_line.py) took the month
+"""The Growth page's cards as they were the default before the Growth line (backend/modules/growth/growth_line.py) took the month
 numbers and channels: the Funnel, six Number cards, Channels, Retention and the Growth board. A team that pinned them
 keeps them, so the tests of those cards read them from this layout."""
 

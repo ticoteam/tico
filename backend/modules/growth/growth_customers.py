@@ -1,5 +1,5 @@
 # pyright: strict
-"""Customer facts in: the rows Growth computes new customers, retention, LTV and payback from (backend/growth_computed.py).
+"""Customer facts in: the rows Growth computes new customers, retention, LTV and payback from (backend/modules/growth/growth_computed.py).
 
 A team gives Growth one row per customer, today as a CSV loaded in Growth (`POST /api/v2/growth/customers`, source
 `upload`); a synced source's "customers" shape loads the same rows under its own source id. Each load replaces every row
@@ -44,10 +44,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Request
 
-from . import brand as _brand_untyped
-from . import hubdb as _hubdb_untyped
-from . import models as M
-from .store import Problem
+from ... import brand as _brand_untyped
+from ... import hubdb as _hubdb_untyped
+from ... import models as M
+from ...store import Problem
 
 H: Any = _hubdb_untyped
 admin = cast("Callable[[Any, Any], bool]", _brand_untyped.admin)

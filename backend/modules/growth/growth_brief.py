@@ -17,15 +17,15 @@ works. `channel` answers it in one read, in this order:
 5. `sources`: each source behind the channel's figures, its health and last good update; `stale` when the source is
    failing or stale, or the newest month is more than 45 days old.
 
-`segment` gives a segment's last 6 months from customer facts (backend/growth_computed.py, cut by segment): new
+`segment` gives a segment's last 6 months from customer facts (backend/modules/growth/growth_computed.py, cut by segment): new
 customers, kept at 30 and 90 days, LTV and the change against the month before. A cohort under the minimum shows counts
-only. With segments (backend/growth_segments.py) it reads one by slug or name (`none` is No segment) and adds its rules,
+only. With segments (backend/modules/growth/growth_segments.py) it reads one by slug or name (`none` is No segment) and adds its rules,
 its channels, its direct and loaded CAC each month, observed LTV where customers carry net revenue, and `health`;
 without, the label reads as customers give it and "spend is not split by segment".
 
 Alerts. The lines are ones the team already set: the channel's KPI turning red against its goal (`kpi`), its guardrail
 KPI going over its max (`guardrail`), and its source failing (`source`). A KPI reading (backend/kpis.py add_reading)
-and a source run (backend/growth_sync.py run) call `check`. Entering the bad state files one task for the channel's
+and a source run (backend/modules/growth/growth_sync.py run) call `check`. Entering the bad state files one task for the channel's
 owner, filed by the owner itself so it may close it, labelled `channel:<slug>` and `growth:alert`, in no pipeline;
 staying bad comments on that task at most once a day while it is open; once it is closed or done the next crossing
 files a new task. Leaving the bad state comments once and asks the owner to close the task: Tico never closes it. A
@@ -41,11 +41,11 @@ from typing import Any
 
 from . import growth as _growth
 from . import growth_sync as GS
-from . import hubdb as _hubdb
-from . import kpis as _kpis
+from ... import hubdb as _hubdb
+from ... import kpis as _kpis
 from . import marketing_tasks as MT
-from .hubdb_core import TICO_ACTOR
-from .store import Problem
+from ...hubdb_core import TICO_ACTOR
+from ...store import Problem
 
 G: Any = _growth
 H: Any = _hubdb
@@ -792,7 +792,7 @@ def check_source(c: Conn, source_id: str, actor: str) -> None:
 def safely(fn: Callable[[Conn, str, str], None], c: Conn, subject: str, actor: str) -> None:
     """A check never undoes or refuses the write that caused it: a failure rolls back the check only, is logged and
     shows on Health (batch_work.isolated); the write stands."""
-    from . import batch_work
+    from ... import batch_work
 
     bw: Any = batch_work
     with bw.isolated(c, "growth_alert", subject):

@@ -267,7 +267,6 @@ def registry() -> list[Raw | Column | Json | Drop]:
         github_app,
         google_tokens,
         google_workspace,
-        growth_sync,
         mcp_connect,
         model_subscriptions,
         tico_storage,
@@ -276,6 +275,9 @@ def registry() -> list[Raw | Column | Json | Drop]:
         webhook_delivery,
     )
     from .modules.support import support
+    from .modules.growth import (
+        growth_sync,
+    )
 
     # The owner modules are not all typed: each context function is used with the type it has.
     webhook_sealed_as = cast("Callable[..., str]", webhook_delivery.sealed_as)

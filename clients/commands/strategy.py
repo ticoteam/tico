@@ -353,7 +353,7 @@ def _channel_body(api, args, keys):
     return body
 
 
-# Every Growth read's answer carries these two (backend/growth_setup.py).
+# Every Growth read's answer carries these two (backend/modules/growth/growth_setup.py).
 SETUP_NOTE = (
     " you_may: what you may do per action (settings, any channel, sources, months; a bot that owns a channel changes its "
     "own why, stage and budget). setup: while Growth is unset, each step and the next one with its command, tool and who "
@@ -721,7 +721,7 @@ def growth_source_sync(api, args):
     return api.post(f"growth/sources/{args['id']}/sync", {}, key=_key(args))
 
 
-DB_RUN_MAX_ROWS = 5000  # backend/growth_sync.py ROWS_MAX: a run takes no more
+DB_RUN_MAX_ROWS = 5000  # backend/modules/growth/growth_sync.py ROWS_MAX: a run takes no more
 
 
 def _db_value(value):
@@ -796,7 +796,7 @@ COHORT_FIELDS = (
 )
 
 
-# Cuts and grains computed from customer facts (backend/growth_computed.py). The Assistant's tool listing is at its
+# Cuts and grains computed from customer facts (backend/modules/growth/growth_computed.py). The Assistant's tool listing is at its
 # size cliff, so these carry no descriptions; docs/growth.md and the CLI help say what each does.
 COMPUTED_PROPS = {
     "by": {"type": "string", "enum": ["channel", "segment", "plan", "all"]},

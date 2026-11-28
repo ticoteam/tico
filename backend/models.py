@@ -930,7 +930,7 @@ class KpiUpdate(Contract):
     cadence: Literal["daily", "weekly", "monthly"] | None = None
     source_note: str | None = Field(default=None, max_length=2000)
     owner: str | None = Field(default=None, max_length=200)
-    # The KPI tree (backend/growth.py): sent as null, a field is cleared. At most one KPI is the North Star.
+    # The KPI tree (backend/modules/growth/growth.py): sent as null, a field is cleared. At most one KPI is the North Star.
     parent_kpi_id: str | None = Field(default=None, max_length=200)
     growth_role: (
         Literal["north_star", "input", "guardrail", "check_signups", "check_new_customers", "check_cost"] | None
@@ -3873,7 +3873,7 @@ class PageCheck(Contract):
     text: str = Field(max_length=200_000)
 
 
-# Growth (backend/growth.py)
+# Growth (backend/modules/growth/growth.py)
 class GrowthChannelCreate(Contract):
     slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
     name: Annotated[str, Field(min_length=1, max_length=80)]
@@ -3905,7 +3905,7 @@ class GrowthChannelUpdate(Contract):
     segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; "" or null is company-wide
 
 
-# A segment (backend/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
+# A segment (backend/modules/growth/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
 class GrowthSegmentCreate(Contract):
     slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
     name: Annotated[str, Field(min_length=1, max_length=80)]
@@ -3935,13 +3935,13 @@ class GrowthLineUse(Contract):
     use: Literal["trace", "source"]
 
 
-# A synced source's kind (backend/growth_sync.py): file import, database query, Finance ad spend
-# (backend/growth_finance.py) and bot cost.
+# A synced source's kind (backend/modules/growth/growth_sync.py): file import, database query, Finance ad spend
+# (backend/modules/growth/growth_finance.py) and bot cost.
 GrowthSyncKind = Literal["file", "db_query", "finance_ad_spend", "bot_cost"]
 
 
 class GrowthSyncMap(Contract):
-    # "customers": each run posts customer rows (backend/growth_customers.py) and maps no numbers.
+    # "customers": each run posts customer rows (backend/modules/growth/growth_customers.py) and maps no numbers.
     shape: Literal["numbers", "customers"] | None = None
     month: str | None = Field(default=None, min_length=1, max_length=80)
     channel: str | None = Field(default=None, min_length=1, max_length=80)
@@ -3970,7 +3970,7 @@ class GrowthSourceCreate(Contract):
 
 
 class GrowthProposal(Contract):
-    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/growth_proposals.py)."""
+    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/modules/growth/growth_proposals.py)."""
 
     channel: GrowthChannelCreate | None = None
     source: GrowthSourceCreate | None = None
@@ -4035,7 +4035,7 @@ class GrowthSettingsUpdate(Contract):
     key_readers: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
 
 
-# Customer facts (backend/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
+# Customer facts (backend/modules/growth/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
 # whose refusals never echo a value; nothing here constrains a cell, so the contract's 422 has none to echo either.
 class GrowthCustomersLoad(Contract):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
@@ -4049,7 +4049,7 @@ class GrowthCustomersLoad(Contract):
         return self
 
 
-# Growth core pushes (backend/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
+# Growth core pushes (backend/modules/growth/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
 # cells are checked by the push itself, so a refusal names the column and row, never a value.
 class GrowthCorePush(Contract):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)

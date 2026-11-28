@@ -4,7 +4,7 @@
 from ..api_contract import ref
 from ._base import NUM_N, SCHEMAS, items, merge, obj
 
-# The Growth page's numbers (backend/growth_numbers.py): the one read it draws from.
+# The Growth page's numbers (backend/modules/growth/growth_numbers.py): the one read it draws from.
 NUM_N_INT = {"type": ["integer", "null"]}
 
 
@@ -225,7 +225,7 @@ SCHEMAS.update(
                 "line": {"oneOf": [ref("GrowthLine"), {"type": "null"}]},
             }
         ),
-        # One number on the Growth line (backend/growth_line.py): its value, how the page writes it, where it came
+        # One number on the Growth line (backend/modules/growth/growth_line.py): its value, how the page writes it, where it came
         # from, and a `status` (not_yet, too_few) when it has no value for a reason.
         "GrowthLineCell": obj(
             {

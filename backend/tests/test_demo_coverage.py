@@ -44,8 +44,8 @@ PAGES = {
     "strategy": page("strategy", "bets"),
     # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
-    # The Growth page is one read (backend/growth_core.py): its channels, and its retention grid from the demo's
-    # customers (backend/modules/demo/demo_sections/growth.py).
+    # The Growth page is one read (backend/modules/growth/growth_core.py): its channels, and its retention grid from
+    # the demo's customers (backend/modules/demo/demo_sections/growth.py).
     "growth": page("growth/read", "channels"),
     "growth-retention": page("growth/read", "retention", detail="retention"),
     "finance": page("finance/transactions", "rows"),

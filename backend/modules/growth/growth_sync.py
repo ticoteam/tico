@@ -25,7 +25,7 @@ Rules, from the spec:
   query runs there through `tico db` and its rows, or the error it ended with (wrong column, timeout, login refused),
   are posted to the same `run`. The server never holds the connection string.
 - Customers: a source whose mapping has `shape: customers` posts customer rows, not numbers. Each run is a load of
-  backend/growth_customers.py under the source's own id (`growth_customers.source_key`), so it replaces only that
+  backend/modules/growth/growth_customers.py under the source's own id (`growth_customers.source_key`), so it replaces only that
   source's customers; a load the privacy rules refuse fails the run, naming the rule and column. It fills no typed
   number, so any number of customers sources may be live. Retiring it, stopping its sync or remapping it to numbers
   deletes its customers and its stored file at once (`forget_customers`).
@@ -45,8 +45,8 @@ from typing import Any, cast
 
 from . import growth_finance as GF
 from . import growth_customers as GC
-from .store import H as _H
-from .store import Problem
+from ...store import H as _H
+from ...store import Problem
 
 H: Any = _H
 
@@ -601,7 +601,7 @@ def run(
         source["id"],
         {k: result[k] for k in ("run", "ok", "error", "written", "held", "not_written_count")},
     )
-    # A channel whose source this is may have started or stopped failing (backend/growth_brief.py).
+    # A channel whose source this is may have started or stopped failing (backend/modules/growth/growth_brief.py).
     from . import growth_brief
 
     growth_brief.safely(growth_brief.check_source, c, source["id"], actor)
@@ -613,7 +613,7 @@ def bot_cost_rows(c: Any, first: bool = False, at: datetime | None = None) -> tu
     """The rows a bot cost run posts: each month's run cost (USD, two places) of the bot that owns a channel, on that
     channel. A bot owning several channels cannot be split between them, so its cost goes to Unknown, and a note says
     so. A bot that owns no channel is not a Growth cost."""
-    from .usage_records import RUNS
+    from ...usage_records import RUNS
 
     oldest, newest = window(first, at)
     start = f"{oldest}-01"

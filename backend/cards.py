@@ -124,7 +124,7 @@ DEFAULTS = {
         ("latest_pages", "medium"),
     ],
     # A default pin's third item is its card's settings beyond the template's own defaults. The Growth page draws
-    # the one read (backend/growth_core.py, ui/app/growth-page.ts), not this place; it stays for the cards API until
+    # the one read (backend/modules/growth/growth_core.py, ui/app/growth-page.ts), not this place; it stays for the cards API until
     # the growth templates go.
     "growth": [("growth_board", "medium")],
 }
@@ -209,10 +209,10 @@ class Ctx:
         return self._memo[key]
 
     def growth_sources(self):
-        """Every Growth source by id, as its list row shows it (backend/growth_sync.py view): name, health, owner."""
+        """Every Growth source by id, as its list row shows it (backend/modules/growth/growth_sync.py view): name, health, owner."""
 
         def make():
-            from . import growth_sync as GS
+            from .modules.growth import growth_sync as GS
 
             rows = H._rows(self.c.execute(f"SELECT {GS.listed(self.c)} FROM gtm_sources"))  # never the stored files
             return {
@@ -291,7 +291,7 @@ class Ctx:
         def make():
             if self.asked_month:
                 return self.asked_month
-            from . import growth_numbers as GN
+            from .modules.growth import growth_numbers as GN
 
             newest = GN._window(self.c, 1)
             return newest[0] if newest else datetime.now(timezone.utc).strftime("%Y-%m")
@@ -302,7 +302,8 @@ class Ctx:
         """growth_numbers' numbers for the newest `months` months up to the picked month, read once per size."""
 
         def make():
-            from . import goal_routes, growth_numbers as GN
+            from . import goal_routes
+            from .modules.growth import growth_numbers as GN
 
             hidden = goal_routes._hidden_owners(self.c, self.auth, self.who)
             return GN.numbers(self.c, self.auth, self.who, months, hidden, until=self.month)
@@ -365,7 +366,7 @@ def clean_settings(ctx, template, given, kept=frozenset()):
             if value not in METRICS:
                 raise bad("Pick a metric: " + ", ".join(METRICS))
         elif kind == "channel":
-            from . import growth as G
+            from .modules.growth import growth as G
 
             value = str(value or "").strip()
             if value and value not in {ch["slug"] for ch in G.channels(ctx.c)}:
@@ -850,7 +851,7 @@ def kpi_reading(view):
 
 
 # A figure's origin line names where its numbers came from. A number a person types or a source syncs is its own; a
-# worked-out figure (backend/growth.py economics_row) names the numbers it is worked out from.
+# worked-out figure (backend/modules/growth/growth.py economics_row) names the numbers it is worked out from.
 METRIC_INPUTS = {
     "cac": ("spend", "bot_cost", "new_customers"),
     "ltv": ("revenue_month", "margin_pct", "kept_d30", "kept_d90", "kept_d180"),
@@ -1068,7 +1069,7 @@ def growth_funnel(ctx, s):
 
 
 def channel_names(ctx):
-    from . import growth as G
+    from .modules.growth import growth as G
 
     return {ch["slug"]: ch["name"] for ch in G.channels(ctx.c, include_retired=True)}
 
@@ -1077,8 +1078,8 @@ def marketing_tasks(ctx):
     """The open marketing tasks the reader may read, each with its stage (idea, building, testing, scaling, measuring
     or paused), owner and channel slugs, most recently updated first. A task in a work stage of the Growth Experiments
     or Growth Monitoring pipeline stands where that stage says; any other stands at the furthest of its idea labels
-    (backend/marketing_tasks.py). A task with both is listed once, at its pipeline stage."""
-    from . import marketing_tasks as MT
+    (backend/modules/growth/marketing_tasks.py). A task with both is listed once, at its pipeline stage."""
+    from .modules.growth import marketing_tasks as MT
 
     def make():
         order = [stage for stage, _labels in MT.STAGES]
@@ -1147,7 +1148,7 @@ def growth_channels(ctx, s):
     """Each live channel's new customers and CAC for the picked month, its LTV:CAC carried back, its last six months of
     new customers, and up to three of its open marketing tasks (Working, then Live, In development and On deck). Unknown
     comes last, when it has a row that month."""
-    from . import growth as G
+    from .modules.growth import growth as G
 
     nums = ctx.growth(GROWTH_MONTHS)
     live = [ch for ch in nums["channels"] if ch["slug"] != G.UNKNOWN]
@@ -1198,7 +1199,7 @@ def growth_retention(ctx, s):
     """Each of the newest cohort months' share kept at 30, 90 and 180 days, the newest last. With customer facts, also
     `computed`: the picked month's cohorts by channel, monthly (growth_computed.computed, no keys), which the web's Cut
     by and Weekly / Monthly switches read again from GET /api/v2/growth/computed."""
-    from . import growth_computed as GX
+    from .modules.growth import growth_computed as GX
 
     nums = ctx.growth(s["months"])
     kept = ("kept_d30", "kept_d90", "kept_d180")
@@ -1220,7 +1221,7 @@ def growth_retention(ctx, s):
 def typed_retention(ctx, kept):
     """The picked month's channels with typed retention and no customer facts, which the web lists beside the computed
     cohorts, each marked typed."""
-    from . import growth as G
+    from .modules.growth import growth as G
 
     out = []
     for r in G.cohorts(ctx.c, month=ctx.month, limit=G.COHORTS_MAX):
@@ -1666,7 +1667,7 @@ def place_view(ctx, place, timings=None):
         out["can_link"] = may_link(ctx, kind, ident)
     if kind == "growth":
         # The month picker: the month the cards read, and the newest months with cohort rows, oldest first.
-        from . import growth_numbers as GN
+        from .modules.growth import growth_numbers as GN
 
         out.update(month=ctx.month, months=GN._window(ctx.c, GN.MONTHS_MAX))
     if kind == "team":
@@ -2092,7 +2093,7 @@ def widened(c, auth, who, fid, cache):
 def choices(ctx, team="", place=""):
     """What the card and pin forms offer the reader: templates for this place, teams, the KPIs and pages they may read,
     and the Growth page's metrics and live channels."""
-    from . import growth as G
+    from .modules.growth import growth as G
     from . import kpis as K  # noqa: F401
     from . import goal_routes, teammate_access
 
@@ -2159,7 +2160,7 @@ def install(app, store, auth, mutate, settings, task_view):
             out = place_view(context(c, request, month_of(month)), place, timings)
         request.state.server_timing = place_timing(timings)
         if place == "growth":  # opening the Growth page: its first open, and its numbers seen once set up
-            from .growth_setup import attach
+            from .modules.growth.growth_setup import attach
 
             return attach(store, auth, request.state.identity, out, seen=True)
         return out

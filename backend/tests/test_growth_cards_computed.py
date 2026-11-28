@@ -1,4 +1,4 @@
-"""The Growth page's cards on computed retention (backend/cards.py, backend/growth_computed.py, spec page
+"""The Growth page's cards on computed retention (backend/cards.py, backend/modules/growth/growth_computed.py, spec page
 growth-computed-cohorts v2, section 3 "Where it shows"): the Retention card carries the picked month's computed cohorts
 for the web's Cut by and Weekly / Monthly switches; the Number cards and
 the Channels table say whether each figure is computed or typed. Synthetic customers only, read on 2026-11-13."""
@@ -9,7 +9,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from backend import growth_computed as GX
+from backend.modules.growth import growth_computed as GX
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.growth_cards import classic_cards  # noqa: F401 (the fixture)
 

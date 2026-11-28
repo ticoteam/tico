@@ -1,4 +1,4 @@
-"""Growth computes retention and LTV from customers (backend/growth_customers.py, backend/growth_computed.py).
+"""Growth computes retention and LTV from customers (backend/modules/growth/growth_customers.py, backend/modules/growth/growth_computed.py).
 
 Synthetic customers only. The examples follow the spec's (page growth-computed-cohorts, v2): a search-ads September 2026
 cohort of 40, read on 2026-11-13."""
@@ -11,8 +11,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from backend import growth_computed as GX
-from backend import growth_customers as GC
+from backend.modules.growth import growth_computed as GX
+from backend.modules.growth import growth_customers as GC
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.growth_computed import HEADER, TODAY, as_csv, customer, september

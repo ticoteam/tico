@@ -1,6 +1,6 @@
 {
     "files": {
-        "./backend/growth.py": [
+        "./backend/modules/growth/growth.py": [
             {
                 "code": "reportOperatorIssue",
                 "range": {

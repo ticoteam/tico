@@ -596,7 +596,7 @@ export const journalChartQuery = queryOptions({
 
 // ---------------------------------------------------------------- Growth (dollars; rates are 0 to 1)
 
-/* GET /api/v2/growth/read, typed from backend/growth_core.py `read` and its helpers (the schema leaves it untyped). A
+/* GET /api/v2/growth/read, typed from backend/modules/growth/growth_core.py `read` and its helpers (the schema leaves it untyped). A
    figure the read cannot give carries a status and a null value, never 0. */
 
 /** Why a figure has no value, or (`estimate`) how far to trust it. */
@@ -786,7 +786,7 @@ export { pageOwnersQuery };
 const botId = (ref: string) => (ref.includes(':') ? ref : `bot:${ref}`);
 
 /** The Growth Manager: the agent that owns the Growth page, never the General Manager standing in for none
-    (backend/growth_setup.py manager). `same` says whether two agent refs (id or slug) are one agent. */
+    (backend/modules/growth/growth_setup.py manager). `same` says whether two agent refs (id or slug) are one agent. */
 export function growthManagerOf(row: PageOwnerRow | undefined, same: (a: string, b: string) => boolean): string | null {
   if (!row?.bot || row.choice === 'none') return null;
   const bot = botId(row.bot);

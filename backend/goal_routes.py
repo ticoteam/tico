@@ -1868,7 +1868,7 @@ def install(app, store, auth, mutate, settings):
             if not may_edit_kpi(c, who, record):
                 raise Problem("forbidden", "The KPI's owner or someone above them changes it", 403)
             owner = goal_owner(c, who, body.owner) if body.owner else None
-            from . import growth
+            from .modules.growth import growth
 
             if body.growth_role == "north_star" and "growth_role" in body.model_fields_set:
                 # Naming a North Star moves the role off the old one, so the caller must be able to change that too.

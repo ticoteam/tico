@@ -94,7 +94,7 @@ SLOT_LABEL = {
     "access_token": "Access token",
 }
 # Called as hook(store, at) after each good run, outside its transaction: Growth's Finance ad spend source refreshes
-# there (backend/growth_finance.py). Finance never imports Growth; a hook that raises is logged and never fails the run.
+# there (backend/modules/growth/growth_finance.py). Finance never imports Growth; a hook that raises is logged and never fails the run.
 AFTER_RUN: list[Callable[[Any, str], None]] = []
 # Contacts the platforms' spend books under: a line or hold filed under either is the platform's (budgeting.py).
 VENDOR = SA.VENDOR

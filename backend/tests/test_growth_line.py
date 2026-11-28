@@ -1,12 +1,12 @@
-"""The Growth line (backend/growth_line.py, task #414): one month joined source to KPI, as the page draws it and
+"""The Growth line (backend/modules/growth/growth_line.py, task #414): one month joined source to KPI, as the page draws it and
 `GET /api/v2/growth/numbers` returns it. Acme, a home-cleaning company, has four channels and Unknown, three sources
 (an ad spend sheet, a customers query that went stale, and Stripe, which syncs nothing), a CAC guardrail on Search Ads
 and an input KPI that Search Ads moves."""
 
 import pytest
 
-from backend import growth_computed as GX
-from backend import growth_sync as GS
+from backend.modules.growth import growth_computed as GX
+from backend.modules.growth import growth_sync as GS
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
@@ -229,7 +229,7 @@ def test_a_month_too_young_for_day_30_reads_not_yet_never_zero(api):
 
 def test_a_kpi_the_reader_may_not_see_is_not_linked_on_their_line(api):
     """A channel's KPIs owned by a bot the reader may not read are no link and no column for that reader."""
-    from backend import growth_line as GL
+    from backend.modules.growth import growth_line as GL
 
     ids = acme(api)
     with api.app.state.store.transaction() as c:

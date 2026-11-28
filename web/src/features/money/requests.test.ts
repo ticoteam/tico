@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Q from './queries';
 
 /* Every read the Money pages make, checked against what its server route takes (backend/finance_routes.py and
-   backend/growth_core.py): known parameters only, allowed words, limits in range. A request outside these 422s. */
+   backend/modules/growth/growth_core.py): known parameters only, allowed words, limits in range. A request outside these 422s. */
 type Rule = { params: Record<string, (v: string) => boolean> };
 const upTo = (max: number) => (v: string) => /^\d+$/.test(v) && +v >= 1 && +v <= max;
 const oneOf =
