@@ -30,18 +30,28 @@ terminal = false
 logout = ["logout"]
 files = [".grok/auth.json"]
 
-# `grok agent -m <model> --reasoning-effort <effort> --always-approve --no-leader stdio`, one process per bot.
+# `grok agent --always-approve --no-leader stdio`, one process per bot, launched as T3 Code launches it: the model and
+# effort are set on each session (`session/set_model`, effort as `_meta.reasoningEffort`), so a change of either needs
+# no restart.
 [acp]
-args = ["agent", "-m", "{model}", "--reasoning-effort", "{effort}", "--always-approve", "--no-leader", "stdio"]
+args = ["agent", "--always-approve", "--no-leader", "stdio"]
 label = "grok agent"
 default_model = "grok-4.6"
 # Grok 4.6's four reasoning levels; any other is high.
 efforts = ["low", "medium", "high", "xhigh"]
 default_effort = "high"
+session_model = true
 mcp_servers = "acp"
 resume = "load"
+# Grok's session/load can stay unanswered after its replay ends: loaded once the replay is 2 s quiet.
+load_idle_s = 2
 # --always-approve: a tool's permission the agent still asks for is given.
 permission = "allow"
+# When Grok says a session needs authentication: its cached login, or xAI's API key when XAI_API_KEY is set.
+auth_method = "cached_token"
+api_key_auth_method = "xai.api_key"
+# A message mid-turn: the running tool finishes and Grok reads it at its next step.
+steer_method = "_x.ai/interject"
 request_timeout_s = 120
 stop_wait_s = 5
 # xAI's own JSON-RPC code for a rate limit (T3 Code, packages/provider-grok xaiAcpExtension.ts): a limit whatever the
@@ -56,9 +66,15 @@ GROK_CLAUDE_MCPS_ENABLED = "false"
 GROK_CURSOR_MCPS_ENABLED = "false"
 GROK_MANAGED_MCPS_ENABLED = "false"
 
+# What Grok is told the client is, as T3 Code tells it.
+[acp.initialize_meta]
+clientType = "extension"
+
 # What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
 [capabilities]
 api_key_in_turn = true
+# A message sent while a turn runs goes in with _x.ai/interject (acp.steer_method).
+steer = true
 terminal_login = ["login"]
 subscription_profiles = true
 profile_home = "HOME"

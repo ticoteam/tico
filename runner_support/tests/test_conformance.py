@@ -260,6 +260,18 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
         assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
         assert calls[0]["permission"] == {"outcome": "selected", "optionId": "always"}
+        # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
+        assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
+        models = [
+            (c["session"], c["model"], c["effort"]) for c in computer.calls() if c.get("method") == "session/set_model"
+        ]
+        assert (calls[0]["session"], "grok-4.6", "high") in models and (
+            calls[2]["session"],
+            "grok-4.6",
+            "high",
+        ) in models
+        inits = [c for c in computer.calls() if c.get("method") == "initialize"]
+        assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
     elif computer.harness == "musecode":
         # Each thread's turns name the one Muse session Tico made for it; the launcher never updates itself.
         named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]

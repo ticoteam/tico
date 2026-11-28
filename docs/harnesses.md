@@ -550,9 +550,17 @@ Loading fails loudly on a bad manifest, naming the file and the field.
 `runner-rs/src/hosts/acp_host.rs` runs any CLI that speaks ACP from its manifest. It starts one process per bot with the
 first thread, says `initialize`, opens each thread with `session/new` (or resumes one), sends each turn as
 `session/prompt`, streams `session/update` as the turn's text, thoughts and tool calls, answers a tool's
-`session/request_permission`, and stops a turn with `session/cancel`. A thread with another model, effort or
+`session/request_permission`, and stops a turn with `session/cancel`. A thread with another command line or
 environment restarts the process (never during a turn), and a process that exits fails its running turn; the next
-thread starts it again.
+thread starts it again. With `session_model` the model and effort are set on each session instead
+(`session/set_model`, effort as `_meta.reasoningEffort`), so changing them restarts nothing.
+
+A prompt fails as a usage limit (the runner holds the bot as limited) when its answer is an error code the manifest
+lists in `limit_codes` (Grok lists xAI's -32003; another harness lists its own, or none count), stop reason
+`rate_limit`, or an error that reads like one. Each `session/prompt` carries the turn id as `_meta.promptId`; xAI's
+`turn_completed` (on `x.ai/session_notification`) or `session/prompt_complete` for that prompt ends the turn too, as
+T3 Code does, since Grok's answer can be late or missing. A limit or an error there ends it at once; any other end
+waits 2 s for the answer, which decides when it comes.
 
 ```toml
 host = "acme"                  # any name; the runtime must be the same (runtime defaults to host)
@@ -571,6 +579,16 @@ request_timeout_s = 120        # one request's answer, and one write to the agen
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
 limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
+session_model = false          # true: model and effort set by session/set_model, never in args (needs default_model)
+load_idle_s = 2                # session/load is open once its replay is this quiet, answered or not (default: wait)
+auth_method = "cached_token"   # asked with `authenticate` (at most 15 s) when opening a session says -32000, listed
+                               # in initialize's authMethods or not (default: never)
+api_key_auth_method = "key"    # asked instead when one of auth.api_key_env is set for the turn or in [acp.env]
+steer_method = "_x.ai/interject"  # a message mid-turn ({sessionId, text}, answered result.status "queued"); also set
+                               # capabilities.steer. Default: none, so the message waits for the next turn
+
+[acp.initialize_meta]          # initialize's _meta (Grok: clientType = "extension")
+clientType = "extension"
 
 [acp.env]                      # set on the agent's process only; [env] also covers logins and version probes
 ACME_TELEMETRY = "off"
@@ -582,8 +600,9 @@ is a few lines in `runner-rs/src/hosts/<host>.rs` reached from `prepare_login_ho
 
 A new built-in ACP harness needs no Rust host module of its own: add its manifest, its entry in `BUILT_IN`
 (`runner-rs/src/harness_tools.rs`) and its provider in the backend catalog (`backend/providers.py`). The generic host
-assumes sign-in happens outside ACP, through an API key in the environment or the CLI's own login store; it never
-sends ACP's `authenticate`. Its agent runs as the bot user, so an ACP manifest cannot set `capabilities.isolated_user`
+assumes sign-in happens outside ACP, through an API key in the environment or the CLI's own login store; it sends
+ACP's `authenticate` only when opening a session says authentication is required and the manifest names a method
+(whether or not the agent lists it), then tries once more. Its agent runs as the bot user, so an ACP manifest cannot set `capabilities.isolated_user`
 yet.
 
 The host keeps a process only once it has answered `initialize`; one that refuses is stopped and reaped, never reused.
@@ -630,7 +649,7 @@ another bot's home; all turns use the original login in its own home.
 | `resume_after_interrupt` | An interrupted thread can be continued | `true`. No longer read: an interrupted session is always kept and resumed ([sessions](sessions.md#checkpoints-and-resume)) |
 | `voice_session` | The harness can answer live call questions in one resident session | `false` |
 | `voice_session_runner` | Additional heartbeat capability required to place a resident call session on the runner | `voice_sessions_v1` suffices |
-| `steer` | A message sent while a turn runs is written into that turn (Claude Code, Codex and pi; Claude Code also needs a CLI that echoes its input) | The message waits for the next turn; DM says so and offers Stop and redirect |
+| `steer` | A message sent while a turn runs is written into that turn (Claude Code, Codex, Grok Build and pi; Claude Code also needs a CLI that echoes its input; an ACP harness also needs `acp.steer_method`) | The message waits for the next turn; DM says so and offers Stop and redirect |
 | `persistent_session` | One process per conversation is kept between turns: pi's own pool (15 minutes), Antigravity, Codex and Claude Code in the runner's session keeper (`keeper.rs`, T3 Code's: 2 minutes unused, checked every 15 seconds, up to 4 hours while background work runs, which a Claude turn never leaves) | One process per turn |
 | `goal_runs_across_turns` | A native goal keeps the thread going after a turn completes, and a clear is reconciled | A goal ends with its turn |
 | `serial_cold_start` | An expired stored token is refreshed by the first turn; the others wait for it | Turns start together |

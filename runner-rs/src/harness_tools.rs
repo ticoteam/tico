@@ -705,12 +705,21 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         ));
     }
     let acp = match data.get("acp") {
-        Some(raw) if acp => Some(crate::hosts::acp_host::AcpSpec::parse(
-            raw, executable, &at,
-        )?),
+        Some(raw) if acp => {
+            let mut spec = crate::hosts::acp_host::AcpSpec::parse(raw, executable, &at)?;
+            // Which `authenticate` method a session asks for depends on whether an API key signs the turn in.
+            spec.api_key_env = keys.clone();
+            Some(spec)
+        }
         _ => None,
     };
     let capabilities = parse_capabilities(data.get("capabilities"), &at)?;
+    // An ACP agent takes a message mid-turn only through a method of its own: steering without one cannot work.
+    if capabilities.steer && acp.as_ref().is_some_and(|a| a.steer_method.is_empty()) {
+        return Err(format!(
+            "{at}: capabilities.steer on an ACP harness needs acp.steer_method"
+        ));
+    }
     // The generic ACP host starts its agent as the bot user, not a leased per-turn user: it cannot keep that promise.
     if acp.is_some() && capabilities.isolated_user {
         return Err(format!(
@@ -2802,13 +2811,14 @@ default_model = "acme-1"
                 && all["codex"].capabilities.goal_runs_across_turns
                 && all["codex"].capabilities.persistent_session
         );
-        // Steering is declared, never inferred from a name: only Claude Code, Codex and pi take input mid-turn.
+        // Steering is declared, never inferred from a name: only Claude Code, Codex, Grok Build and pi take input
+        // mid-turn.
         let steers: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.capabilities.steer)
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(steers, vec!["claude-code", "codex", "pi"]);
+        assert_eq!(steers, vec!["claude-code", "codex", "grok", "pi"]);
         assert!(all["pi"].capabilities.persistent_session && all["pi"].capabilities.compaction);
         // Antigravity is a runtime of its own, kept between turns, installed by its script from Google's updater.
         let agy = &all["antigravity"];

@@ -1,8 +1,8 @@
 """A stand-in for Grok Build's `grok agent stdio`, for the runner conformance suite (runner_support/tests/test_conformance.py).
 
 `--version` answers as grok 1.0.25. `agent ... stdio` speaks ACP (JSON-RPC 2.0, one message per line) the way
-runner-rs/src/hosts/grok.rs drives it: `initialize`, `session/new` and `session/load` (of a session this home made),
-and `session/prompt`, which first asks the client's permission for a tool (as Grok does for a few calls even with
+runner-rs/src/hosts/acp_host.rs drives it from grok.toml: `initialize`, `session/new` and `session/load` (of a session
+this home made), `session/set_model` (the model, and the effort as `_meta.reasoningEffort`), and `session/prompt`, which first asks the client's permission for a tool (as Grok does for a few calls even with
 --always-approve), then streams two message chunks and answers with its stopReason. Every session call and turn is
 appended to $FAKE_LOG as one JSON line (argv, the prompt, the granted variables, the permission chosen). A prompt
 containing HANG streams one chunk and then waits, once per $FAKE_LOG, until its parent goes away."""
@@ -63,6 +63,7 @@ def main():
         msg = json.loads(line)
         method, rid, p = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if method == "initialize":
+            record({"method": method, "meta": p.get("_meta")})
             send(
                 {
                     "jsonrpc": "2.0",
@@ -85,6 +86,16 @@ def main():
                 send({"jsonrpc": "2.0", "id": rid, "result": None})
             else:
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32002, "message": "Session not found"}})
+        elif method == "session/set_model":
+            record(
+                {
+                    "method": method,
+                    "session": p.get("sessionId"),
+                    "model": p.get("modelId"),
+                    "effort": (p.get("_meta") or {}).get("reasoningEffort"),
+                }
+            )
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "session/prompt":
             session = p["sessionId"]
             text = "".join(block.get("text", "") for block in p.get("prompt") or [])

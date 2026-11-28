@@ -1309,6 +1309,7 @@ impl Host {
         crate::harness_tools::caps(self.runtime()).steer
             && match self {
                 Host::Claude(h) => h.supports_steer(),
+                Host::Acp(h) => h.can_steer(),
                 _ => true,
             }
     }
@@ -1389,7 +1390,7 @@ impl Host {
             )),
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
             Host::Cursor(_) => Err(failed("Cursor runtime cannot steer a running turn")),
-            Host::Acp(h) => h.steer(),
+            Host::Acp(h) => h.steer(thread_id, turn_id, text).await,
         }
     }
 

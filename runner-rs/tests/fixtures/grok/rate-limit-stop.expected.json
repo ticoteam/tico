@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "turn_failed",
+  "class": "usage_limit",
+  "code": "agent_-32003",
+  "retryable": true,
+  "error": "grok agent reached its usage limit (stopReason rate_limit)",
+  "limit": true
+ }
+]
