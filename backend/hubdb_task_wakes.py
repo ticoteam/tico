@@ -11,6 +11,9 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 """
 
 import re
+import functools
+import sqlite3
+from collections.abc import Callable
 from typing import Any
 
 from . import hubdb_core
@@ -39,6 +42,7 @@ __all__ = [
     "BOT_REVIEW_ID",
     "_BOT_REVIEW_ID",
     "bot_review_tasks",
+    "task_run_now",
     "_wake",
 ]
 
@@ -191,6 +195,70 @@ def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, title: Any):
     found = [{**dict(row), "body": H.task_words(conn, row["id"])} for row in rows]
     named = ((row, _BOT_REVIEW_ID.search(row["body"])) for row in found)
     return [row for row, mark in named if not mark or mark.group(1) == bot_id]
+
+
+def _private_task_write[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """hubdb's `private_task_write` around `fn`, applied at its first call: hubdb defines the decorator after it
+    imports this module, so it can't wrap `fn` when this module loads. Each call runs inside the same guard as before."""
+    guarded: list[Callable[P, R]] = []
+
+    @functools.wraps(fn)
+    def call(*args: P.args, **kwargs: P.kwargs) -> R:
+        if not guarded:
+            guarded.append(_H().private_task_write(fn))
+        return guarded[0](*args, **kwargs)
+
+    return call
+
+
+@_private_task_write
+def task_run_now(conn: Any, actor: Any, task_id: Any):
+    """Start a bot's task now: it gets a run of its own, as the task it is ("Run now" used to send a chat message
+    in the person's name, so the run read as a chat and hid the task's own text). Returns (task, queued):
+    queued is False when a run for this task was already waiting, so none is added."""
+    H = _H()
+    H._writer(conn, actor, task_id=task_id)
+    row = H.task(conn, task_id)
+    if not row:
+        H.refuse(conn, actor, "not-found", f"no task {task_id}")
+    H._task_private_writer(conn, actor, row)
+    if not is_bot(row["owner_id"]):
+        H.refuse(conn, actor, "run-now", "only a bot's task runs; a person does it themselves")
+    if row["status"] not in H.ACTIVE_STATUSES:
+        H.refuse(conn, actor, "run-now", f"the task is {row['status']}; {H.task_reopen_hint(conn, actor, row)}")
+    if why := H.setup_hold(conn, row["owner_id"]):
+        raise H.Refused("run-now", why)  # not a refused write: nothing to count against the caller
+    if (
+        row.get("pipeline_id")
+        and conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone()
+    ):
+        # Run now asks for the work now: like the task's Wake button it ends the snooze, in the presser's name. Left
+        # snoozed, the engine holds the run it queues (task_wakes.may_start) and Run now did nothing.
+        from . import task_engine
+
+        task_engine.unsnooze(conn, task_id, actor, "Run now", consequence="run_now", manual=True)
+    waiting = None
+    try:
+        waiting = H._one(
+            conn,
+            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id JOIN conversations cv ON cv.id=m.conversation_id "
+            f"WHERE j.bot_id=? AND j.state='queued' AND {H.unheld_sql()} AND {H.MESSAGE_TASK_SQL}=? LIMIT 1",
+            (actor_id(row["owner_id"]), task_id),
+        )
+    except sqlite3.OperationalError:  # a local hub has no jobs table
+        waiting = None
+    after = H.task(conn, task_id)
+    if not waiting:
+        H._wake(
+            conn,
+            after,
+            after["owner_id"],
+            f"Run now: {after['title']}",
+            {"run_now": True},
+            trigger="person_message" if is_human(actor) else "other",
+        )
+    H.event(conn, actor, "task.run-now", task_id, {"queued": not waiting})
+    return after, not waiting
 
 
 def _wake(

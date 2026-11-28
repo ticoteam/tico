@@ -9,12 +9,14 @@ from pathlib import Path
 import pytest
 
 from backend import hubdb as H
+from backend import task_calls
 from backend import (
     hubdb_history,
     hubdb_message_refs,
     hubdb_quiet_notes,
     hubdb_schedules,
     hubdb_status,
+    hubdb_task_calls,
     hubdb_task_rooms,
     hubdb_task_wakes,
 )
@@ -78,6 +80,7 @@ MOVED = {
         "BOT_REVIEW_ID",
         "_BOT_REVIEW_ID",
         "bot_review_tasks",
+        "task_run_now",
         "_wake",
     ),
     hubdb_status: (
@@ -106,6 +109,49 @@ MOVED = {
     ),
 }
 
+# The task calls live in backend/task_calls.py; hubdb_task_calls is the one place hubdb takes them from, under the
+# names every caller uses (H.task_move, H.TASK_DONE...): each is task_calls' own object, not a copy.
+TASK_CALLS = {
+    "attempt": "attempt",
+    "task_answer": "task_answer",
+    "task_answer_undo": "task_answer_undo",
+    "task_ask": "task_ask",
+    "task_close": "task_close",
+    "task_done": "task_done",
+    "task_give": "task_give",
+    "task_let_see": "task_let_see",
+    "task_move": "task_move",
+    "task_move_to": "task_move_to",
+    "task_page_attach": "task_page_attach",
+    "task_reassign": "task_reassign",
+    "task_release": "task_release",
+    "task_requeue": "task_requeue",
+    "task_snooze": "task_snooze",
+    "task_try_again": "task_try_again",
+    "task_unsnooze": "task_unsnooze",
+    "task_view": "task_view",
+    "task_waits": "task_waits",
+    "task_withdraw_ask": "task_withdraw_ask",
+    "TASK_NEXT": "NEXT",
+    "TASK_DONE": "DONE",
+    "TASK_CLOSED": "CLOSED",
+    "TASK_REOPEN": "REOPEN",
+    "task_can_work": "can_work",
+    "_task_calls": None,
+}
+
+
+@pytest.mark.parametrize("name", sorted(TASK_CALLS))
+def test_each_task_call_reads_through_hubdb_as_task_calls_own_object(name):
+    own = TASK_CALLS[name]
+    expected = task_calls if own is None else getattr(task_calls, own)
+    assert getattr(hubdb_task_calls, name) is expected
+    assert getattr(H, name) is expected
+
+
+def test_the_task_calls_module_lists_what_hubdb_re_exports():
+    assert sorted(hubdb_task_calls.__all__) == sorted(TASK_CALLS)
+
 
 @pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in MOVED.items() for n in names])
 def test_each_moved_name_is_the_same_object_through_hubdb(module, name):
@@ -114,7 +160,7 @@ def test_each_moved_name_is_the_same_object_through_hubdb(module, name):
         assert getattr(module, name).__module__ == module.__name__
 
 
-@pytest.mark.parametrize("module", sorted(m.__name__ for m in MOVED))
+@pytest.mark.parametrize("module", sorted([m.__name__ for m in MOVED] + [hubdb_task_calls.__name__]))
 def test_a_domain_module_loads_without_hubdb(module):
     probe = f"import sys, {module}; print('backend.hubdb' in sys.modules)"
     done = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -195,3 +241,11 @@ def test_moved_sql_helpers_build_the_same_sql():
     assert H.refs_task_id({"task": ["", "t-1"]}) == "t-1"
     assert "json_each(m.refs,'$.task')" in H.task_ref_sql("m.refs")
     assert all(f"'{via}'" in H.typed_by_person_sql() for via in H.OWN_HAND_VIA)
+
+
+def test_run_now_keeps_its_private_task_guard(conn):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    with pytest.raises(H.Refused) as got:
+        H.task_run_now(conn, ana, row["id"])
+    assert (got.value.rule, got.value.private) == ("run-now", True)

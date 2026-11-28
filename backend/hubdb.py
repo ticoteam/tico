@@ -200,6 +200,7 @@ from .hubdb_task_wakes import (
     BOT_REVIEW_ID as BOT_REVIEW_ID,
     _BOT_REVIEW_ID as _BOT_REVIEW_ID,
     bot_review_tasks as bot_review_tasks,
+    task_run_now as task_run_now,
     _wake as _wake,
 )
 from .hubdb_status import (
@@ -5980,7 +5981,7 @@ def _mirror_task_note(conn, actor, task_row, note):
         return
 
 
-# ----------------------------------------------------------------------------- chunks, Run now
+# ----------------------------------------------------------------------------- chunks
 
 
 def chunks[T](values: Iterable[T], size: int = 500) -> list[list[T]]:
@@ -5988,55 +5989,6 @@ def chunks[T](values: Iterable[T], size: int = 500) -> list[list[T]]:
     basedpyright runs on the same code (task_privacy.py:1593 on Nov 7)."""
     values = list(values)
     return [values[start : start + size] for start in range(0, len(values), size)]
-
-
-@private_task_write
-def task_run_now(conn, actor, task_id):
-    """Start a bot's task now: it gets a run of its own, as the task it is ("Run now" used to send a chat message
-    in the person's name, so the run read as a chat and hid the task's own text). Returns (task, queued):
-    queued is False when a run for this task was already waiting, so none is added."""
-    _writer(conn, actor, task_id=task_id)
-    row = task(conn, task_id)
-    if not row:
-        refuse(conn, actor, "not-found", f"no task {task_id}")
-    _task_private_writer(conn, actor, row)
-    if not is_bot(row["owner_id"]):
-        refuse(conn, actor, "run-now", "only a bot's task runs; a person does it themselves")
-    if row["status"] not in ACTIVE_STATUSES:
-        refuse(conn, actor, "run-now", f"the task is {row['status']}; {task_reopen_hint(conn, actor, row)}")
-    if why := setup_hold(conn, row["owner_id"]):
-        raise Refused("run-now", why)  # not a refused write: nothing to count against the caller
-    if (
-        row.get("pipeline_id")
-        and conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone()
-    ):
-        # Run now asks for the work now: like the task's Wake button it ends the snooze, in the presser's name. Left
-        # snoozed, the engine holds the run it queues (task_wakes.may_start) and Run now did nothing.
-        from . import task_engine
-
-        task_engine.unsnooze(conn, task_id, actor, "Run now", consequence="run_now", manual=True)
-    waiting = None
-    try:
-        waiting = _one(
-            conn,
-            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id JOIN conversations cv ON cv.id=m.conversation_id "
-            f"WHERE j.bot_id=? AND j.state='queued' AND {unheld_sql()} AND {MESSAGE_TASK_SQL}=? LIMIT 1",
-            (actor_id(row["owner_id"]), task_id),
-        )
-    except sqlite3.OperationalError:  # a local hub has no jobs table
-        waiting = None
-    after = task(conn, task_id)
-    if not waiting:
-        _wake(
-            conn,
-            after,
-            after["owner_id"],
-            f"Run now: {after['title']}",
-            {"run_now": True},
-            trigger="person_message" if is_human(actor) else "other",
-        )
-    event(conn, actor, "task.run-now", task_id, {"queued": not waiting})
-    return after, not waiting
 
 
 # ----------------------------------------------------------------------------- reads
@@ -6910,10 +6862,10 @@ def task_origin(conn, row):
 
 
 # ----------------------------------------------------------------------------- the task calls
-# Done, move, close, reassign, asks, answers and snooze (backend/task_calls.py), under the names every caller uses:
-# H.task_move(...). Imported last: task_calls reads hubdb when a call runs, not when it loads.
-from . import task_calls as _task_calls
-from .task_calls import (
+# Done, move, close, reassign, asks, answers and snooze (backend/task_calls.py, through backend/hubdb_task_calls.py),
+# under the names every caller uses: H.task_move(...). Imported last, where they always were.
+from .hubdb_task_calls import (
+    _task_calls as _task_calls,
     attempt as attempt,
     task_answer as task_answer,
     task_answer_undo as task_answer_undo,
@@ -6934,12 +6886,9 @@ from .task_calls import (
     task_view as task_view,
     task_waits as task_waits,
     task_withdraw_ask as task_withdraw_ask,
+    TASK_NEXT as TASK_NEXT,
+    TASK_DONE as TASK_DONE,
+    TASK_CLOSED as TASK_CLOSED,
+    TASK_REOPEN as TASK_REOPEN,
+    task_can_work as task_can_work,
 )
-
-TASK_NEXT, TASK_DONE, TASK_CLOSED, TASK_REOPEN = (
-    _task_calls.NEXT,
-    _task_calls.DONE,
-    _task_calls.CLOSED,
-    _task_calls.REOPEN,
-)
-task_can_work = _task_calls.can_work
