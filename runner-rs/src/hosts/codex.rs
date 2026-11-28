@@ -8,7 +8,9 @@
 //! is kept. The turn's settings decide whether it will do (`take_kept`): a process started any other way (`fingerprint`)
 //! or signed in otherwise (`signed_in`) starts the turn cold, as does one that has exited (`Kept::alive`); one that
 //! dies after its turn took it is that turn's crash. What it says while kept goes nowhere; its tool calls and subagents
-//! still running hold it (crate::keeper::MAX_PIN), each until it ends itself. Its stderr is the process's, not a
+//! still running hold it (crate::keeper::MAX_PIN), each until it ends itself, except a command Codex never ended whose
+//! terminal is gone at its turn's end (`settle_commands`). A goal turn Codex starts by itself while it is kept is
+//! paused and interrupted (`stop_unrun_goal_turn`). Its stderr is the process's, not a
 //! turn's: a line an earlier turn caused may land in a later turn's diagnostics, the same thread and bot's, and is
 //! scrubbed of every secret lent to the process while it lives (run_diagnostics::Stderr::lend).
 
@@ -38,6 +40,8 @@ const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
 /// How long a compaction may take (it summarises the whole transcript with the model).
 const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(540);
+/// How long the turn-end read of a thread's background terminals may take (`settle_commands`, T3 Code's 10 seconds).
+const SETTLE_TIMEOUT: u64 = 10;
 const ENV_SKIP: &[&str] = &[
     "PWD",
     "OLDPWD",
@@ -298,6 +302,13 @@ struct Shared {
     /// Tool calls and subagents started and not yet ended, by item: background work that keeps a kept process past
     /// crate::keeper::IDLE (`Session::background`). Each goes only on its own end.
     running: Arc<Mutex<HashSet<String>>>,
+    /// Command items started and not yet ended, by item (`settle_commands`).
+    commands: Mutex<HashMap<String, Command>>,
+    /// Each thread's goal status as Codex last said it (`thread/goal/updated`), for a turn no run is behind.
+    goals: Mutex<HashMap<String, String>>,
+    /// The keeper holds the process between turns (`Kept::park`) until a turn takes it (`take_kept`): a turn that
+    /// starts meanwhile has no run to receive it.
+    parked: AtomicBool,
     /// The last `turn/interrupt` was answered, so the turn it stopped is ending in the app server.
     interrupted: AtomicBool,
     /// True once the process has exited (and been waited for).
@@ -346,6 +357,15 @@ struct Shared {
     skill_roots: Mutex<Vec<String>>,
 }
 
+/// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
+/// once Codex sends one, and its command line.
+struct Command {
+    thread: String,
+    turn: String,
+    process: Option<String>,
+    line: String,
+}
+
 #[derive(Clone)]
 pub struct CodexHost(Arc<Shared>);
 
@@ -364,6 +384,9 @@ impl CodexHost {
             warm: AtomicBool::new(false),
             unit: Mutex::new(None),
             running: Arc::default(),
+            commands: Mutex::new(HashMap::new()),
+            goals: Mutex::new(HashMap::new()),
+            parked: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
             ended: tokio::sync::watch::channel(false).0,
             home: Mutex::new(None),
@@ -589,6 +612,7 @@ impl CodexHost {
             host.0.allocation.track(turn);
         }
         host.0.interrupted.store(false, Ordering::SeqCst);
+        host.0.parked.store(false, Ordering::SeqCst);
         host.0.turn_sent.store(false, Ordering::SeqCst);
         host.0.warm.store(true, Ordering::SeqCst);
         log("codex: the thread's next turn goes on in its kept app-server");
@@ -1177,6 +1201,11 @@ impl CodexHost {
                 {
                     return; // a subagent's turn: the parent's turn is still the one running
                 }
+                if let (Some(tid), Some(s), true) =
+                    (&tid, &started, self.0.parked.load(Ordering::SeqCst))
+                {
+                    self.stop_unrun_goal_turn(tid, s);
+                }
                 if let (Some(tid), Some(s)) = (&tid, &started) {
                     self.0
                         .active_turn
@@ -1281,6 +1310,9 @@ impl CodexHost {
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
+                if let (Some(tid), Some(finished)) = (&tid, &finished) {
+                    self.settle_commands(tid, finished);
+                }
                 // The turn a compaction runs as ends it: well, or with the reason it did not.
                 match done["status"].as_str().unwrap_or("completed") {
                     "failed" => self.compaction_ended(
@@ -1367,6 +1399,13 @@ impl CodexHost {
             "thread/goal/updated" => {
                 let goal = &p["goal"];
                 let status = crate::goals::codex_status(goal);
+                if let Some(tid) = &tid {
+                    self.0
+                        .goals
+                        .lock()
+                        .unwrap()
+                        .insert(tid.clone(), status.clone());
+                }
                 if ["active", "paused", "met", "stopped"].contains(&status.as_str()) {
                     let note = goal["note"]
                         .as_str()
@@ -1382,12 +1421,17 @@ impl CodexHost {
                     self.emit(event("goal", t, None, json!({"status": status, "objective": goal.get("objective").cloned().unwrap_or(Value::Null), "note": note})));
                 }
             }
-            "thread/goal/cleared" => self.emit(event(
-                "goal",
-                t,
-                None,
-                json!({"status": "cleared", "note": ""}),
-            )),
+            "thread/goal/cleared" => {
+                if let Some(tid) = &tid {
+                    self.0.goals.lock().unwrap().remove(tid);
+                }
+                self.emit(event(
+                    "goal",
+                    t,
+                    None,
+                    json!({"status": "cleared", "note": ""}),
+                ))
+            }
             "thread/compacted" => self.compaction_ended(t, Ok(())),
             _ => {} // hook/*, mcpServer/*, turn/plan, warnings: nothing to do
         }
@@ -1482,6 +1526,22 @@ impl CodexHost {
             }
         };
         self.note_running(&id, !done);
+        if kind == "commandExecution" && !id.is_empty() {
+            let mut commands = self.0.commands.lock().unwrap();
+            if done {
+                commands.remove(&id);
+            } else if let Some(turn) = p["turnId"].as_str() {
+                let process = item["processId"].as_str().map(String::from);
+                let line = text_of(&item["command"]);
+                let command = commands.entry(id.clone()).or_insert(Command {
+                    thread: tid.clone(),
+                    turn: turn.to_string(),
+                    process: None,
+                    line,
+                });
+                command.process = process.or(command.process.take());
+            }
+        }
         if !self
             .0
             .tools_sent
@@ -1524,6 +1584,135 @@ impl CodexHost {
         } else {
             running.remove(item);
         }
+    }
+
+    /// Codex can end a turn without `item/completed` for a command whose shell has already exited (openai/codex#53488),
+    /// which would hold a kept process as background work until crate::keeper::MAX_PIN. At the end of `turn` on
+    /// `thread`, its commands still running are checked against the thread's live background terminals
+    /// (`thread/backgroundTerminals/list`): only a live one keeps a command running past its turn, and the rest end as
+    /// interrupted, their result unknown. A command whose process Codex never named may own any live terminal no other
+    /// command claims. Off the reader, which reads the answers. An app server without the method (an older Codex)
+    /// leaves its commands as they were. After T3 Code's settleExitedCommandItems (CodexAdapterV2.ts, MIT,
+    /// Copyright (c) 2026 T3 Tools Inc.).
+    fn settle_commands(&self, thread: &str, turn: &str) {
+        let any = self
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .values()
+            .any(|c| c.thread == thread && c.turn == turn);
+        if !any {
+            return;
+        }
+        let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
+        tokio::spawn(async move {
+            let live = tokio::time::timeout(
+                Duration::from_secs(SETTLE_TIMEOUT),
+                host.live_terminals(&thread),
+            )
+            .await
+            .unwrap_or_else(|_| Err(failed("timed out")));
+            let live = match live {
+                Ok(live) => live,
+                Err(e) => {
+                    log(&format!(
+                        "codex: could not list thread {thread}'s background terminals, so its commands stay running: {e}"
+                    ));
+                    return;
+                }
+            };
+            let exited: Vec<(String, String)> = {
+                let commands = host.0.commands.lock().unwrap();
+                let claimed: HashSet<&str> = commands
+                    .values()
+                    .filter_map(|c| c.process.as_deref())
+                    .collect();
+                let unclaimed_live = live.iter().any(|p| !claimed.contains(p.as_str()));
+                commands
+                    .iter()
+                    .filter(|(_, c)| c.thread == thread && c.turn == turn)
+                    .filter(|(_, c)| match &c.process {
+                        Some(process) => !live.contains(process),
+                        None => !unclaimed_live,
+                    })
+                    .map(|(id, c)| (id.clone(), c.line.clone()))
+                    .collect()
+            };
+            for (id, line) in exited {
+                log(&format!(
+                    "codex: command {id} ended with its turn {turn} and has no live terminal: ended as interrupted"
+                ));
+                host.on_item(
+                    true,
+                    &json!({"threadId": thread, "turnId": turn, "item": {"type": "commandExecution", "id": id,
+                            "command": line, "status": "interrupted"}}),
+                );
+            }
+        });
+    }
+
+    /// The processes of `thread`'s live background terminals, every page.
+    async fn live_terminals(&self, thread: &str) -> Result<HashSet<String>, HostError> {
+        let mut live = HashSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut params = json!({"threadId": thread});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let page = self
+                .request("thread/backgroundTerminals/list", params, SETTLE_TIMEOUT)
+                .await?;
+            let Some(data) = page["data"].as_array() else {
+                return Err(failed("thread/backgroundTerminals/list: no data"));
+            };
+            live.extend(
+                data.iter()
+                    .filter_map(|t| t["processId"].as_str())
+                    .map(String::from),
+            );
+            match page["nextCursor"].as_str() {
+                Some(next) if cursor.as_deref() != Some(next) => cursor = Some(next.to_string()),
+                _ => return Ok(live),
+            }
+        }
+    }
+
+    /// A turn Codex started on `thread` while the keeper holds the process: no run is there to receive it. When the
+    /// thread's goal is active (Codex going on with it by itself), the goal is paused and the turn interrupted, so it
+    /// spends no plan quota unattended; the thread's next goal turn sets it active again (`start_goal_turn`). Off the
+    /// reader. After T3 Code's orphan goal turns (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
+    fn stop_unrun_goal_turn(&self, thread: &str, turn: &str) {
+        let active = self
+            .0
+            .goals
+            .lock()
+            .unwrap()
+            .get(thread)
+            .is_some_and(|s| s == "active");
+        if !active {
+            return;
+        }
+        log(&format!(
+            "codex: goal turn {turn} started on thread {thread} while its app-server is kept: pausing the goal and interrupting it"
+        ));
+        let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
+        tokio::spawn(async move {
+            let pause = json!({"threadId": thread, "status": "paused"});
+            if let Err(e) = host
+                .request("thread/goal/set", pause, REQUEST_TIMEOUT)
+                .await
+            {
+                log(&format!(
+                    "codex: could not pause thread {thread}'s goal: {e}"
+                ));
+            }
+            let stop = json!({"threadId": thread, "turnId": turn});
+            if let Err(e) = host.request("turn/interrupt", stop, 30).await {
+                log(&format!("codex: could not interrupt goal turn {turn}: {e}"));
+            }
+        });
     }
 
     /// A `Skill` call, shaped as Claude's (hosts/claude.rs), for each skill the turn's input selects by name: a `skill`
@@ -2083,6 +2272,7 @@ impl Session for Kept {
 
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
         let ended = self.0.as_ref().map(|host| {
+            host.0.parked.store(true, Ordering::SeqCst);
             *host.0.tx.lock().unwrap() = None;
             *host.0.capture.lock().unwrap() = None;
             host.0.allocation.0.lock().unwrap().turn = None;
@@ -2901,6 +3091,7 @@ for line in sys.stdin:
 import json, os, sys
 def say(m): print(json.dumps(m), flush=True)
 n = busy = 0
+live = set()
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -2925,6 +3116,13 @@ for line in sys.stdin:
         say({"id": i, "result": {"turn": {"id": t}}})
         say({"method": "turn/started", "params": {"threadId": th, "turn": {"id": t}}})
         busy = int(text[4:]) if text.startswith("BUSY") else busy
+        # CMD: a command whose shell has exited, never ended with item/completed (openai/codex#53488); CMDS also one
+        # left running in a background terminal.
+        for c in ["gone", "bg"][: 2 if text == "CMDS" else 1 if text == "CMD" else 0]:
+            pid = "%s-%s" % (c, t)
+            say({"method": "item/started", "params": {"threadId": th, "turnId": t, "item": {"type": "commandExecution", "id": "cmd-" + pid, "command": "make test", "status": "inProgress", "processId": pid}}})
+            if c == "bg":
+                live.add(pid)
         if busy or text == "QUOTA":
             busy = max(busy - 1, 0)
             err = {"message": "Quota exceeded. Check your plan and billing details." if text == "QUOTA" else "Server busy", "codexErrorInfo": "serverOverloaded"}
@@ -2934,6 +3132,8 @@ for line in sys.stdin:
             if not p["input"]:
                 say({"method": "item/completed", "params": {"threadId": th, "turnId": t, "item": {"type": "agentMessage", "id": "m-" + t, "text": "Went on", "phase": "final_answer"}}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "completed"}}})
+    elif method == "thread/backgroundTerminals/list":
+        say({"id": i, "result": {"data": [{"processId": x} for x in sorted(live)], "nextCursor": None}})
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
         say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}})
@@ -3042,6 +3242,118 @@ for line in sys.stdin:
         assert!(!kept.alive());
         assert_eq!(keeper.count(), 0);
         drop((first, next, kept, other));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The `tool` events `rx` has, waiting up to 10 s for one that `until` matches.
+    async fn tools_until(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+        until: impl Fn(&Value) -> bool,
+    ) -> Vec<Value> {
+        let mut tools = vec![];
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !tools.iter().any(&until) {
+            let event = tokio::time::timeout_at(by, rx.recv()).await;
+            let event = event.expect("no such tool event").expect("events open");
+            if event["kind"] == "tool" {
+                tools.push(event);
+            }
+        }
+        tools
+    }
+
+    /// Codex can end a turn without `item/completed` for a command whose shell has already exited
+    /// (openai/codex#53488). At the turn's end the runner lists the thread's background terminals: a command with none
+    /// live ends as interrupted, so it no longer holds the kept app-server, which goes `IDLE` after its turn.
+    #[tokio::test]
+    async fn a_kept_app_server_whose_commands_ended_goes_idle_after_its_turn() {
+        let (dir, env) = kept_rig("codex-kept-cmd");
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let th = first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMD").await;
+        let tools = tools_until(&mut rx, |e| e["status"] == "interrupted").await;
+        assert_eq!(tools[1]["item_id"], "cmd-gone-turn-1", "{tools:?}");
+        assert_eq!(tools[1]["turn_id"], "turn-1");
+        assert!(host.release(Some(&th), None, &AtomicBool::new(false)).await);
+        let kept = Kept(Some(host.clone()));
+        assert!(!(kept.background().unwrap())(), "nothing still runs");
+        let at = std::time::Instant::now() + crate::keeper::IDLE + Duration::from_secs(1);
+        keeper.prune_at(at, true).await;
+        assert_eq!(keeper.count(), 0);
+        assert!(
+            !host.alive(),
+            "released {:?} after its turn",
+            crate::keeper::IDLE
+        );
+        drop((kept, host));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A command still running in a background terminal at its turn's end goes on holding the process.
+    #[tokio::test]
+    async fn a_command_in_a_live_background_terminal_still_holds_the_process() {
+        let (dir, env) = kept_rig("codex-kept-bg");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None);
+        first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMDS").await;
+        let tools = tools_until(&mut rx, |e| e["status"] == "interrupted").await;
+        let ended: Vec<&Value> = tools.iter().filter(|e| e["status"] != "started").collect();
+        assert_eq!(ended.len(), 1, "{tools:?}");
+        assert_eq!(ended[0]["item_id"], "cmd-gone-turn-1");
+        let running = host.0.running.lock().unwrap().clone();
+        assert_eq!(running, HashSet::from(["cmd-bg-turn-1".to_string()]));
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A turn Codex starts by itself on a kept app-server's thread (an active goal going on) has no run to receive
+    /// it: its goal is paused and the turn interrupted (T3 Code's orphan goal turns). One while a run holds the
+    /// process is that run's.
+    #[tokio::test]
+    async fn a_goal_turn_codex_starts_while_the_app_server_is_kept_is_paused_and_interrupted() {
+        let (dir, env) = kept_rig("codex-kept-goal");
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let host = CodexHost::on_home(env, events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let goal = |th: &str| {
+            json!({"method": "thread/goal/updated", "params": {"threadId": th,
+            "goal": {"objective": "Ship it", "status": "active"}}})
+        };
+        let started = |th: &str, id: &str| json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": id}}});
+        let th = first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "Go").await;
+        host.on_message(goal(&th)).await;
+        host.on_message(started(&th, "turn-1")).await;
+        assert!(host.release(Some(&th), None, &AtomicBool::new(false)).await);
+        host.on_message(goal(&th)).await;
+        host.on_message(started(&th, "turn-goal")).await;
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        let asked = loop {
+            let asked: Vec<Value> = calls(&dir)
+                .into_iter()
+                .filter(|c| c["method"] == "thread/goal/set" || c["method"] == "turn/interrupt")
+                .collect();
+            if asked.len() >= 2 {
+                break asked;
+            }
+            assert!(tokio::time::Instant::now() < by, "{asked:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(
+            asked[0]["params"],
+            json!({"threadId": th, "status": "paused"})
+        );
+        assert_eq!(
+            asked[1]["params"],
+            json!({"threadId": th, "turnId": "turn-goal"})
+        );
+        ended(&host, "turn-goal").await;
+        keeper.prune_at(std::time::Instant::now(), true).await;
+        drop(host);
         std::fs::remove_dir_all(dir).ok();
     }
 
