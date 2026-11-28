@@ -2495,14 +2495,16 @@ pub fn file_problem(runtime: &str, env: &Env) -> Option<String> {
     }
 }
 
-/// `model_list = "host"`: the models the host offers (for a profile's own login where that matters).
-pub fn models(runtime: &str, profile: Option<&crate::profiles::Profile>) -> Vec<String> {
+/// `model_list = "host"`: the models the host offers (for a profile's own login where that matters), at the version the
+/// readiness probe read (`version`, its `--version` line).
+pub fn models(
+    runtime: &str,
+    profile: Option<&crate::profiles::Profile>,
+    version: &str,
+) -> Vec<String> {
     match runtime {
         "codex" => crate::readiness::codex_models(profile.and_then(|p| p.home("codex"))),
-        "claude" => crate::readiness::CLAUDE_MODELS
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+        "claude" => claude::models(version),
         "gemini" => gemini::MODELS.iter().map(|s| s.to_string()).collect(),
         "musecode" => musecode::MODELS.iter().map(|s| s.to_string()).collect(),
         "pi" => pi::model_names(),
