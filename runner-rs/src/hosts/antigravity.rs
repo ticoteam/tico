@@ -151,26 +151,42 @@ pub fn scratch(what: &str) -> Result<Scratch, String> {
 fn scratch_in(base: &Path, what: &str) -> Result<Scratch, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let root = own_scratch(base)?;
-    let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
-    // The lock first: a folder with no lock beside it is a leftover to any sweep.
-    let lock = root.join(format!("{name}.lock"));
-    let held = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&lock)
-        .map_err(|e| e.to_string())?;
-    if !lock_now(&held) {
-        let _ = std::fs::remove_file(&lock);
-        return Err(format!("could not lock {}", lock.display()));
+    // A sweep can take a lock in the moment between its making and its locking here (a free lock is a leftover to
+    // it): then the lock locked here is not the one at its name any more, and a new name is tried.
+    for _ in 0..3 {
+        let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
+        // The lock first: a folder with no lock beside it is a leftover to any sweep.
+        let lock = root.join(format!("{name}.lock"));
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+            .map_err(|e| e.to_string())?;
+        if !lock_now(&held) || !still_at(&held, &lock) {
+            if still_at(&held, &lock) {
+                let _ = std::fs::remove_file(&lock);
+            }
+            continue;
+        }
+        let scratch = Scratch {
+            dir: root.join(&name),
+            lock,
+            _held: held,
+        };
+        crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
+        return Ok(scratch);
     }
-    let scratch = Scratch {
-        dir: root.join(&name),
-        lock,
-        _held: held,
-    };
-    crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
-    Ok(scratch)
+    Err(format!("could not lock a folder in {}", root.display()))
+}
+
+/// Whether `file` is still the file at `path`, not one a sweep removed from there.
+fn still_at(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
 }
 
 /// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
@@ -2681,6 +2697,21 @@ for line in sys.stdin:
             std::fs::read_dir(scratch_root_in(&base)).unwrap().count(),
             0
         );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_lock_a_sweep_took_before_it_was_locked_is_never_held_as_ours() {
+        let base = base();
+        let root = own_scratch(&base).unwrap();
+        let lock = root.join("run-raced.lock");
+        let file = std::fs::File::create(&lock).unwrap();
+        assert!(still_at(&file, &lock));
+        // The sweep found it free and removed it, and another start made a new one at the name.
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::write(&lock, b"").unwrap();
+        assert!(!still_at(&file, &lock));
         std::fs::remove_dir_all(&base).unwrap();
     }
 

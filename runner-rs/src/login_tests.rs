@@ -339,6 +339,32 @@ for line in sys.stdin:
         std::fs::read_dir(crate::hosts::antigravity::scratch_root()).map_or(0, |d| d.count()),
         0
     );
+    // A scratch root that is not the runner's own (a link put in its place): the sign-in fails before agy starts.
+    let scratch = crate::hosts::antigravity::scratch_root();
+    std::fs::remove_dir(&scratch).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &scratch).unwrap();
+    let login = Session::new(&json!({"id": "g5", "runtime": "antigravity", "kind": "connect"}));
+    run_session(
+        login.clone(),
+        runner.clone(),
+        config.clone(),
+        Duration::from_secs(20),
+    );
+    {
+        let i = login.inner.lock().unwrap();
+        assert_eq!(
+            (i.state.as_str(), i.message.as_str()),
+            ("failed", AGY_NO_SCRATCH)
+        );
+    }
+    let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
+    assert_eq!(used.lines().count(), 4, "agy never started: {used}");
+    assert_eq!(
+        std::fs::read_dir(&sides).map_or(0, |d| d.count()),
+        0,
+        "no side home stays"
+    );
 }
 
 /// A Connect relays the link, leaves the login it does not need alone, and holds its one result for the server.
