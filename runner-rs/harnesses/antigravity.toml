@@ -36,22 +36,30 @@ policy = "latest"
 methods = ["subscription"]
 
 [login]
-# Settings > Computers: the computer's own sign-in (on a Mac, in its keychain). It prints a Google link and reads the
-# code that page shows.
+# Settings > Computers: the computer's own sign-in. It prints a Google link and reads the code that page shows. Told by
+# [env] it runs over SSH with file storage, as every agy Tico starts is, it keeps the sign-in in this file of its home
+# (~/.gemini), never the keychain or keyring a runner started as a background service cannot reach (#4470).
 command = ["acp", "--login", "--app-data-dir", "antigravity-cli"]
 terminal = true
 paste_code = true
 files = ["antigravity-cli/antigravity-oauth-token"]
-# Connect (Settings > Providers): the same sign-in in a home of its own ({home}), told it runs over SSH so it writes
-# this file there and never the keychain (model_subscriptions.rs TURN_HOMES). It counts once `agy acp` starts a session
-# with a model there (login.rs `agy_session`): `agy models` reads only $HOME/.gemini.
+# Sign out: not run as a command. `agy acp` starts on the same home and is sent ACP's `logout` (login.rs `agy_logout`,
+# T3 Code's AntigravityAuth.logout).
+logout = ["acp", "--app-data-dir", "antigravity-cli"]
+# Connect (Settings > Providers): the same sign-in in a home of its own ({home}), so the computer's own stays as it is
+# (model_subscriptions.rs TURN_HOMES). It counts once `agy acp` starts a session with a model there (login.rs
+# `agy_session`): `agy models` reads only $HOME/.gemini.
 connect = ["acp", "--login", "--gemini-dir", "{home}", "--app-data-dir", "antigravity-cli"]
 connect_file = "antigravity-cli/antigravity-oauth-token"
 
 # The CLI updates itself on every run unless this is set, and only "true" turns that off for the interactive CLI too
-# (T3 Code: "the interactive CLI keeps self-updating with 1").
+# (T3 Code: "the interactive CLI keeps self-updating with 1"). The other two keep a Google sign-in in its home's
+# antigravity-cli/antigravity-oauth-token (T3 Code's antigravityEnvironment): the 1.5 CLI ignores file storage and keeps
+# it in one keychain or keyring entry unless it believes it runs over SSH.
 [env]
 AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+AGY_ACP_FORCE_FILE_STORAGE = "1"
+SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0"
 
 # What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
 [capabilities]

@@ -556,6 +556,10 @@ export interface SignIn {
 
 export const LIVE_SIGN_IN = ['requested', 'starting', 'waiting', 'finishing'];
 
+/** What the computer says while a sign-in is still going (Antigravity slow to start), or null: never a verdict. */
+export const liveNote = (s: Partial<SignIn>): string | null =>
+  LIVE_SIGN_IN.includes(s.state ?? 'requested') && s.message ? s.message : null;
+
 export const SIGN_IN_KINDS = ['claude_token', 'claude_login', 'codex_login', 'antigravity_login'] as const;
 export type SignInKind = (typeof SIGN_IN_KINDS)[number];
 

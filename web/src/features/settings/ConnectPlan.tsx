@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import { poll } from '@/lib';
 import { useVisible } from './parts';
 import './connect-plan.css';
-import { LIVE_SIGN_IN, readSignIn, subscriptionsQuery, type SignIn, type SignInKind } from './queries';
+import { LIVE_SIGN_IN, liveNote, readSignIn, subscriptionsQuery, type SignIn, type SignInKind } from './queries';
 
 const RETRY_MS = 3000;
 const WAKE_LIMIT_MS = 5 * 60_000;
@@ -204,7 +204,7 @@ function Connection({ kind, subscription, owner, onClose, onRetry, inline }: Con
     setConfirmed(true);
   };
   const title = restart ? 'Restart runs?' : `${subscription ? 'Reconnect' : 'Connect'} ${label}${owner ? ` for ${owner.name}` : ''}`;
-  const description = restart ?? (pasting ? error?.message : cancelError ?? ended ?? hostWarning ?? (waiting ?? signingIn));
+  const description = restart ?? (pasting ? error?.message : cancelError ?? ended ?? hostWarning ?? (waiting ?? liveNote(now) ?? signingIn));
   const actions = (
     <>
       <Button variant="quiet" onClick={onClose}>{ended && !pasting && !restart ? 'Close' : 'Cancel'}</Button>
@@ -240,15 +240,17 @@ function Connection({ kind, subscription, owner, onClose, onRetry, inline }: Con
       )}
     </>
   );
+  // Said as it changes (a slow start's hint included): an end or an error as an alert, the rest politely.
+  const role = ended || cancelError || (pasting && error) ? 'alert' : 'status';
   if (inline) {
     return (
       <section className="connect-plan" aria-label={title}>
         <strong>{title}</strong>
-        {description && <div role={ended || cancelError || (pasting && error) ? 'alert' : 'status'}>{description}</div>}
+        {description && <div role={role}>{description}</div>}
         {fields}
         <div className="connect-plan-actions">{actions}</div>
       </section>
     );
   }
-  return <Dialog open onOpenChange={(open) => !open && onClose()} alert={!!restart} title={title} description={description} actions={actions}>{fields}</Dialog>;
+  return <Dialog open onOpenChange={(open) => !open && onClose()} alert={!!restart} title={title} description={description && <span role={role}>{description}</span>} actions={actions}>{fields}</Dialog>;
 }

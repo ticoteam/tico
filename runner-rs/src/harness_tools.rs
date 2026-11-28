@@ -2840,10 +2840,12 @@ default_model = "acme-1"
         assert_eq!(login.connect_file, crate::model_subscriptions::AGY_TOKEN);
         assert_eq!(
             env_for("antigravity"),
-            [(
-                "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
-                "true".to_string()
-            )]
+            [
+                crate::model_subscriptions::FILE_STORAGE,
+                ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                crate::model_subscriptions::OVER_SSH,
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
         );
         let variants = BUILT_IN[0].1.to_string() + "\n[variants.other]\nhost = \"claude\"\n";
         assert!(
