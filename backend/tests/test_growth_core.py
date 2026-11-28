@@ -1,4 +1,4 @@
-"""Growth core (backend/growth_core.py): cohort rows and costs pushed, customer facts folded, and the one read, for the
+"""Growth core (backend/modules/growth/growth_core.py): cohort rows and costs pushed, customer facts folded, and the one read, for the
 three kinds of company it serves. Synthetic numbers, read on 2026-11-13.
 
 - HotMic-like: a retention segment of viewers, promotions in cash and credits, no revenue.
@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from backend import growth_computed as GX
+from backend.modules.growth import growth_computed as GX
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.growth_computed import TODAY
 from backend.tests.helpers.growth_segments import load, people, team
@@ -424,7 +424,7 @@ def test_health_says_when_each_source_last_pushed_by_name_and_which_are_stale(ap
 
 
 def test_the_read_records_growth_first_opened(api):
-    from backend import growth_setup as GS
+    from backend.modules.growth import growth_setup as GS
 
     read(api)
     with api.app.state.store.read() as c:

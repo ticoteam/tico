@@ -1,10 +1,10 @@
-"""The channel read, the segment read and the channel alert (backend/growth_brief.py, task #288). Acme, a home-cleaning
+"""The channel read, the segment read and the channel alert (backend/modules/growth/growth_brief.py, task #288). Acme, a home-cleaning
 company, runs SEO with its SEO bot (`ops` here) as owner. Each test names the spec criterion it checks."""
 
 import time
 from datetime import date, timedelta
 
-from backend import growth_brief as B
+from backend.modules.growth import growth_brief as B
 from backend import hubdb as H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
@@ -48,7 +48,7 @@ def push(api, src, text):
 
 
 def fail(api, src, error="403 from the export"):
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
 
     with api.app.state.store.transaction() as c:
         GS.run(c, "human:ana", H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (src["id"],)), error=error)
@@ -401,7 +401,7 @@ def test_a_failing_alert_check_never_undoes_the_reading(api, monkeypatch):
 
 # ----------------------------------------------------------------------------- the segment read
 def test_ac16_a_segment_shows_six_months_and_one_under_the_minimum_counts_only(api, monkeypatch):
-    from backend import growth_computed as GX
+    from backend.modules.growth import growth_computed as GX
     from backend.tests.helpers.growth_computed import TODAY, as_csv, customer
 
     monkeypatch.setattr(GX, "today", lambda conf: TODAY)

@@ -1,7 +1,7 @@
-"""Growth's first run (backend/growth_setup.py): the four steps from an empty Growth to Acme's first numbers, the next
+"""Growth's first run (backend/modules/growth/growth_setup.py): the four steps from an empty Growth to Acme's first numbers, the next
 step every Growth read names, what each caller may do, and the dates the activation rate is read from."""
 
-from backend import growth_setup as GS
+from backend.modules.growth import growth_setup as GS
 from backend.tests.helpers.api import as_member, get, headers, post, put
 from backend.tests.helpers.company import bot
 

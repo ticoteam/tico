@@ -2,7 +2,7 @@
 """The Growth line: one month of Growth read left to right, source to KPI, joined.
 
 `line(c, month, hidden)` is what `GET /api/v2/growth/numbers` returns as `line` (no page draws it: the Growth page is
-the one read, backend/growth_core.py):
+the one read, backend/modules/growth/growth_core.py):
 
 - `sources`: each live source (name, kind, health, the date of its last good sync, what it fills on this line), then
   "Typed by hand" when any number on the line was typed, and "Upload in Growth" when one was computed from customers
@@ -27,8 +27,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, cast
 
 from . import growth as G
-from . import hubdb as H
-from . import kpis as K
+from ... import hubdb as H
+from ... import kpis as K
 
 Row = dict[str, Any]
 # growth.py is not strictly typed yet: its reads are taken as the shapes this module names (Row, list[Row]).

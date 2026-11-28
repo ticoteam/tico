@@ -11,9 +11,9 @@ own definition), and `net_d90_sum`, `net_d180_sum`, `net_d365_sum` (summed net r
 that old. Counts are whole numbers, `x <= x_eligible <= entered`; blank is not supplied (NULL), never 0. A push replaces
 every row of its source for the periods it covers: cohorts restate as they age.
 
-Customer facts (backend/growth_customers.py) fold into the same shape on read (`fold`, never stored): customer-anchor
+Customer facts (backend/modules/growth/growth_customers.py) fold into the same shape on read (`fold`, never stored): customer-anchor
 rows under their own source, kept by the segment's `churn_days` and net revenue by age, eligible as
-backend/growth_computed.py has it (a window counts once the whole month is old enough).
+backend/modules/growth/growth_computed.py has it (a window counts once the whole month is old enough).
 
 Costs (`growth_costs`): source, period, channel ('' is company-wide), campaign, `kind` (`money`, `promo_cash`,
 `promo_credits` at real cost at redemption, `bot`, `hours` in money at the company's rate), `purpose` (`acquisition` or
@@ -25,11 +25,11 @@ The read (`read`): sums over cohort rows plus costs for a scope (`all`, `mine`: 
 `metrics` lists Growth's KPIs (a channel's input or guardrail KPI, or the Growth Manager's) with their latest reading.
 Headline CAC is money and promotions for acquisition over new customers; `with_effort` adds bot cost and hours; with no
 money cost CAC is null with status `no_spend`, never 0. A segment's CAC is its own channels' costs; `cac_loaded` adds
-company-wide costs by its share of the month's new customers who have a segment (as backend/growth_computed.py). Rates
+company-wide costs by its share of the month's new customers who have a segment (as backend/modules/growth/growth_computed.py). Rates
 come from the latest cohort whose eligible count reaches the minimum, and say which cohort. A `retention` segment reads
 a `value` block (kept at day 30 and cost per retained customer) in place of LTV, LTV:CAC and payback.
 
-Who may: everyone signed in reads; the owner, admins and the Growth Manager push (backend/growth_setup.py editor), and a
+Who may: everyone signed in reads; the owner, admins and the Growth Manager push (backend/modules/growth/growth_setup.py editor), and a
 channel's owner pushes rows and costs for its own channels only.
 """
 
@@ -49,10 +49,10 @@ from . import growth as _growth_untyped
 from . import growth_computed as GX
 from . import growth_customers as GC
 from . import growth_setup as _setup_untyped
-from . import hubdb as _hubdb_untyped
-from . import models as M
-from . import page_owners
-from .store import Problem
+from ... import hubdb as _hubdb_untyped
+from ... import models as M
+from ... import page_owners
+from ...store import Problem
 
 G: Any = _growth_untyped
 H: Any = _hubdb_untyped
@@ -68,7 +68,10 @@ AGES = (90, 180, 365)
 KINDS = ("money", "promo_cash", "promo_credits", "bot", "hours")
 MONEY = ("money", "promo_cash", "promo_credits")  # what headline CAC is
 EFFORT = ("bot", "hours")  # what `with_effort` adds
-LOADED = (*MONEY, "bot")  # what `cac_loaded` is: slice 1's spend and bot cost (backend/growth_computed.py)
+LOADED = (
+    *MONEY,
+    "bot",
+)  # what `cac_loaded` is: slice 1's spend and bot cost (backend/modules/growth/growth_computed.py)
 COMPANY = "company-wide"  # a cost with no channel, in the campaigns detail
 PURPOSES = ("acquisition", "retention")
 QUALITIES = ("actual", "estimate")
@@ -854,7 +857,7 @@ def _value(scope: Scope, month: str) -> Row:
 
 def channels(scope: Scope, month: str) -> list[Row]:
     """Each channel's new customers, cost and CAC in the month, with its name, owner and monthly budget (cost over
-    budget as backend/growth_line.py has it); Unknown last. Scoped to mine, every live channel the caller owns."""
+    budget as backend/modules/growth/growth_line.py has it); Unknown last. Scoped to mine, every live channel the caller owns."""
     data = scope.data
     new: dict[str, int] = {}
     for r in scope.at("customer", month):
@@ -1252,7 +1255,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Callable[..., Any]) -> None
         """The Growth read: a scope's month (all, mine: the channels the caller owns, segment:<slug>, channel:<slug>;
         default the last full month) summed from cohort rows and costs: headline, channels with owner and budget, and
         health, and Growth's KPIs (`metrics`); `detail` adds campaigns, retention, series."""
-        from . import goal_routes
+        from ... import goal_routes
 
         routes: Any = goal_routes
 
@@ -1260,7 +1263,9 @@ def install(app: Any, store: Any, auth: Any, mutate: Callable[..., Any]) -> None
         auth.domain(who)
         with store.read_transaction() as c:
             out = read(c, scope, period, detail, who.actor, cast("set[str]", routes._hidden_owners(c, auth, who)))
-        opened(store, who, seen=True)  # the first open and, once set up, numbers seen (backend/growth_setup.py)
+        opened(
+            store, who, seen=True
+        )  # the first open and, once set up, numbers seen (backend/modules/growth/growth_setup.py)
         return out
 
     @app.post("/api/v2/growth/rows")

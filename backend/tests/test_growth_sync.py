@@ -1,11 +1,11 @@
-"""Growth fills its own numbers (backend/growth_sync.py, task #304): a synced file source, each number's origin, who wins
+"""Growth fills its own numbers (backend/modules/growth/growth_sync.py, task #304): a synced file source, each number's origin, who wins
 between typed and synced numbers, the months a run writes, and health. Acme, a home-cleaning company, keeps its
 sign-ups per channel in a sheet it exports each week."""
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from backend import growth_sync as GS
+from backend.modules.growth import growth_sync as GS
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 from backend.tests.helpers.company import bot
 
@@ -285,6 +285,7 @@ def test_the_source_list_columns_leave_out_the_stored_file():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE gtm_sources (id TEXT, system TEXT, last_payload TEXT, retired_at TEXT)")
     c.execute("CREATE TABLE growth_source_secrets (source_id TEXT, signing_secret TEXT)")
+    c.execute("CREATE TABLE credentials (id TEXT, kind TEXT)")
     c.execute("INSERT INTO gtm_sources VALUES ('s1', 'Signups sheet', 'month,channel\n', NULL)")
     cols = GS.listed(c)
     assert "last_payload," not in cols + "," and "id" in cols and "retired_at" in cols

@@ -1,10 +1,10 @@
-"""A bot's Growth proposal (backend/growth_proposals.py): a channel, a source or both that the bot will own, asked as an
+"""A bot's Growth proposal (backend/modules/growth/growth_proposals.py): a channel, a source or both that the bot will own, asked as an
 OK of the owner (or an admin it names). Nothing is added before the OK; on it Tico adds it as that person, owned by the
 bot, and tells the bot. Acme: Ana owns the company, Ben is an admin, Cara a member; ops is the growth bot."""
 
 import json
 
-from backend import growth_proposals as GP
+from backend.modules.growth import growth_proposals as GP
 from backend.tests.helpers.api import get, give_ok, post, put, send_back
 from backend.tests.helpers.company import bot
 

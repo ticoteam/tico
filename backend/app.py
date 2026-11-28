@@ -103,11 +103,13 @@ GATEWAY_IMAGE_SLOTS = 4
 
 def _vault_start(store, cipher):
     """The KMS data key, outside any request; then any secret an earlier start could not move into the vault (KMS was
-    unreachable then: backend/migrations/20261117103033_one_encrypted_store.py)."""
+    unreachable then: backend/migrations/20261117103033_one_encrypted_store.py, and a Growth file source's signing
+    secret, backend/migrations/20261128182807_growth_source_secrets_to_vault.py)."""
     import importlib
 
     cipher.warm(store)
-    importlib.import_module("backend.migrations.20261117103033_one_encrypted_store").settle(store, cipher)
+    for move in ("20261117103033_one_encrypted_store", "20261128182807_growth_source_secrets_to_vault"):
+        importlib.import_module("backend.migrations." + move).settle(store, cipher)
 
 
 def create_app(settings=None):
@@ -1102,7 +1104,7 @@ def _install_request_guard(
             # A webhook trigger's address carries its own secret (backend/triggers.py).
             if request.url.path.startswith(TRIGGER_HOOK_PATH) and request.method == "POST":
                 return await call_next(request)
-            # A file source's signed address (backend/growth.py): its HMAC signature is the right to post.
+            # A file source's signed address (backend/modules/growth/growth.py): its HMAC signature is the right to post.
             if request.url.path.startswith("/api/v2/growth/in/") and request.method == "POST":
                 return await call_next(request)
             # A listening's push address carries its own token (backend/listening.py).
@@ -2279,13 +2281,13 @@ def _install_features(
     from .brand import install as install_brand
 
     install_brand(app, store, auth, mutate)
-    from .growth import install as install_growth
+    from .modules.growth.growth import install as install_growth
 
     install_growth(app, store, auth, mutate)  # channels, sources, cohorts, unit economics, KPIs
-    from .growth_numbers import install as install_growth_numbers
+    from .modules.growth.growth_numbers import install as install_growth_numbers
 
     install_growth_numbers(app, store, auth, mutate)  # the Growth page's numbers and the Growth line
-    from .growth_finance import install as install_growth_finance
+    from .modules.growth.growth_finance import install as install_growth_finance
 
     install_growth_finance(app, store, auth)  # Finance ad spend source: the campaign mapping step
     from .strategy_setup import install as install_strategy_setup

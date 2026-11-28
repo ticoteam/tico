@@ -475,7 +475,7 @@ class CampaignDay:
 
 def campaign_days(c: sqlite3.Connection, start: str, end: str) -> list[CampaignDay]:
     """Spend per counting account, campaign, day and currency over the days [start, end]: the daily read behind
-    Growth's weekly CAC (backend/growth_finance.py weeks)."""
+    Growth's weekly CAC (backend/modules/growth/growth_finance.py weeks)."""
     accounts = {a.id: a for a in counting_accounts(c)}
     if not accounts:
         return []

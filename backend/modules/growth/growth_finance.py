@@ -1,7 +1,7 @@
 # pyright: strict
 """Growth's Finance ad spend source (spec "Growth fills its own numbers", part 3): the spend Finance already imports
 from Google Ads and Meta (backend/finance/ad_import.py, fin_ad_spends), added up per channel and month for Growth's
-cohort rows. The sync engine (backend/growth_sync.py) owns the source, its runs, the months window, who wins and
+cohort rows. The sync engine (backend/modules/growth/growth_sync.py) owns the source, its runs, the months window, who wins and
 health; this module only answers what a run of kind `finance_ad_spend` writes.
 
 - Money. Growth reads the amount in the book's currency, as Finance does; nothing is converted. A counting ad account
@@ -26,11 +26,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, cast
 
-from .finance.context import load as finance_load
-from .finance.core import rights as finance_rights
-from .finance.core.errors import FinanceError
-from .finance.store import ads as SA
-from .store import Problem
+from ...finance.context import load as finance_load
+from ...finance.core import rights as finance_rights
+from ...finance.core.errors import FinanceError
+from ...finance.store import ads as SA
+from ...store import Problem
 
 KIND = "finance_ad_spend"
 FILLS = ("spend",)
@@ -294,7 +294,7 @@ def _empty_retired(c: sqlite3.Connection, actor: str, sid: str, run: str, oldest
     """After a good run: a retired channel's spend this source filled in the window goes to 0. The engine writes only
     live channels, and a retired channel's spend is now counted where its campaigns map (or listed as not written),
     so keeping it would count the month's spend twice. Its origin stays this source, at this run."""
-    from . import hubdb as H
+    from ... import hubdb as H
 
     ids = [str(r["id"]) for r in _filled(c, sid, oldest, newest, retired=True) if r["spend"]]
     for cid in ids:
@@ -327,11 +327,11 @@ def refresh(store: Any, at: str) -> None:
 def install(app: Any, store: Any, auth: Any) -> None:
     from fastapi import Request
 
-    from . import brand as _brand_mod
-    from . import hubdb as H
+    from ... import brand as _brand_mod
+    from ... import hubdb as H
 
     brand: Any = _brand_mod
-    from .finance import ad_import
+    from ...finance import ad_import
 
     if refresh not in ad_import.AFTER_RUN:
         ad_import.AFTER_RUN.append(refresh)

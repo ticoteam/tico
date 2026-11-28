@@ -1,4 +1,4 @@
-"""Growth segments (backend/growth_segments.py) and their figures (backend/growth_computed.py): direct and loaded CAC,
+"""Growth segments (backend/modules/growth/growth_segments.py) and their figures (backend/modules/growth/growth_computed.py): direct and loaded CAC,
 churn windows, observed LTV and the health counts. Synthetic customers, read on 2026-11-13.
 
 The team: Consumer (revenue 20 a month at 50% margin) and Rental (churn waits 30 days of inactivity; cohorts of 10 are
@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from backend import growth_computed as GX
+from backend.modules.growth import growth_computed as GX
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.growth_computed import TODAY
 from backend.tests.helpers.growth_segments import FULL, load, people, team

@@ -99,7 +99,7 @@ def _proposal_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") 
 
 
 def _growth_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from . import growth_proposals
+    from .modules.growth import growth_proposals
 
     return growth_proposals.ok_given(conn, grant, ctx)
 
@@ -126,7 +126,7 @@ def _rule_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> o
 
 
 def _growth_may_ok(conn: "sqlite3.Connection", person: str, grant: Row) -> str | None:
-    from . import growth_proposals
+    from .modules.growth import growth_proposals
 
     return growth_proposals.may_ok(conn, person, grant)
 
@@ -241,7 +241,7 @@ MAY_OK: dict[str, Callable[..., str | None]] = {
 }
 CHECKS_ITSELF = ("email_send", "letter")
 # Kinds whose OK anyone its MAY_OK rule lets OK it may give, not only the person it waits on: a bot's Growth proposal is
-# asked of the owner, and any admin may OK it (backend/growth_proposals.py). Shown, own click and used once still hold.
+# asked of the owner, and any admin may OK it (backend/modules/growth/growth_proposals.py). Shown, own click and used once still hold.
 ANY_ALLOWED = ("growth",)
 
 # The kinds a bot may ask for and use through the generic routes (POST /api/v2/tasks/{id}/oks, POST

@@ -321,7 +321,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # A Growth channel crossed a line the team set (backend/growth_brief.py): its KPI went red or came back, its
+    # A Growth channel crossed a line the team set (backend/modules/growth/growth_brief.py): its KPI went red or came back, its
     # guardrail went over or back under, or its source started or stopped failing. Ids only, as Finance's.
     add(
         "growth.channel.crossed",

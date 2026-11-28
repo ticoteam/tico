@@ -20,7 +20,8 @@ import json
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from backend import automations, goals, growth, hubdb, models, providers, routines
+from backend import automations, goals, hubdb, models, providers, routines
+from backend.modules.growth import growth
 from ..demo_seed import TOKENS, say_done, version
 from backend.scheduler import next_due, stamp
 

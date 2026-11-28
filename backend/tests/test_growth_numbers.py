@@ -1,8 +1,8 @@
-"""The Growth page's numbers (backend/growth_numbers.py): the months' totals and each channel's, the KPI tree with its
+"""The Growth page's numbers (backend/modules/growth/growth_numbers.py): the months' totals and each channel's, the KPI tree with its
 readings, and the marketing ideas whose test started or that finished. Examples use Acme, a home-cleaning company."""
 
-from backend import growth as G
-from backend import growth_numbers as GN
+from backend.modules.growth import growth as G
+from backend.modules.growth import growth_numbers as GN
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers import engine as X

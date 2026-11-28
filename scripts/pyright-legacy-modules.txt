@@ -172,8 +172,6 @@ backend/google_connect.py
 backend/google_workspace.py
 backend/granola_mcp.py
 backend/groups.py
-backend/growth.py
-backend/growth_numbers.py
 backend/harness_actions.py
 backend/harnesses.py
 backend/health.py
@@ -228,7 +226,6 @@ backend/market.py
 backend/market_briefing.py
 backend/market_spend.py
 backend/market_watch.py
-backend/marketing_tasks.py
 backend/mcp.py
 backend/mcp_oauth.py
 backend/media.py
@@ -269,6 +266,9 @@ backend/modules/demo/demo_sections/threads_rules.py
 backend/modules/demo/demo_sections/work_hours.py
 backend/modules/demo/demo_seed.py
 backend/modules/feedback/feedback.py
+backend/modules/growth/growth.py
+backend/modules/growth/growth_numbers.py
+backend/modules/growth/marketing_tasks.py
 backend/modules/support/support.py
 backend/modules/support/support_access.py
 backend/modules/support/support_asks.py

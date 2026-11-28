@@ -4,12 +4,12 @@ they add up to, and the sources each number's truth lives in.
 
 - Channels (`growth_channels`): a performance or brand track and a stage (idea, testing, scaling, paused), an owner, a
   monthly budget, the source its numbers come from, an optional guardrail (a KPI that must stay at or under a max) and
-  the optional input KPI it moves (backend/growth_line.py draws both), and the one segment its spend is for, or none
-  for company-wide spend (backend/growth_segments.py).
-  A channel's marketing work is the open tasks labelled `channel:<slug>` (backend/marketing_tasks.py).
+  the optional input KPI it moves (backend/modules/growth/growth_line.py draws both), and the one segment its spend is for, or none
+  for company-wide spend (backend/modules/growth/growth_segments.py).
+  A channel's marketing work is the open tasks labelled `channel:<slug>` (backend/modules/growth/marketing_tasks.py).
 - Sources (`gtm_sources`): which system is the truth for what, and how a bot reaches it. Two live sources for the
   same thing are a conflict the page shows. A source with a sync kind fills numbers itself, and each number records
-  where it came from (backend/growth_sync.py).
+  where it came from (backend/modules/growth/growth_sync.py).
 - Cohorts (`growth_cohorts`): one row per channel per month (no channel is Unknown). `economics` turns them into CAC,
   LTV and payback.
 - The KPI tree is four columns on `kpis` (parent, growth role, funnel stage, loop): at most one North Star.
@@ -29,10 +29,10 @@ from fastapi import Request
 from . import growth_finance as GF
 from . import growth_segments as SEG
 from . import growth_sync as GS
-from . import hubdb as H
-from . import models as M
-from .brand import admin
-from .store import Problem
+from ... import hubdb as H
+from ... import models as M
+from ...brand import admin
+from ...store import Problem
 
 UNKNOWN = "unknown"
 LIFETIME_CAP = 60  # months: a retention curve that never decays still counts at most five years
@@ -248,7 +248,7 @@ def channel_tasks(c, auth, who, slug, limit=CHANNEL_TASKS_MAX):
 
 
 def source_view(row):
-    """A source and, when it syncs, its kind, what it fills, its mapping and health (backend/growth_sync.py)."""
+    """A source and, when it syncs, its kind, what it fills, its mapping and health (backend/modules/growth/growth_sync.py)."""
     return {**{k: row.get(k) for k in SOURCE_FIELDS}, **GS.view(row)}
 
 
@@ -632,7 +632,7 @@ def _typed_cohorts(c, channel_slug=None, month=None, limit=COHORTS_PAGE):
 
 
 def _latest_value(c, kpi_id):
-    from . import kpis as K
+    from ... import kpis as K
 
     newest = K.latest(K.readings(c, kpi_id, effective=True)) if kpi_id else None
     return newest
@@ -728,7 +728,7 @@ def economics(c, month=None, hidden=()):
 def kpis(c, hidden=(), may_edit=lambda record: False):
     rows = H._rows(c.execute("SELECT * FROM kpis WHERE archived_at IS NULL ORDER BY created_at"))
     rows = [r for r in rows if r.get("owner_id") not in hidden]
-    from . import kpis as K
+    from ... import kpis as K
 
     readings = K.effective_many(c, [r["id"] for r in rows])
     out = []
@@ -852,7 +852,7 @@ def channel_retire(c, actor, slug):
 
 
 def _sync_fields(c, fields, sid, kind, catalog=None, before=None):
-    """A synced source's mapping, checked (backend/growth_sync.py check_map), as the JSON column holds it. A database
+    """A synced source's mapping, checked (backend/modules/growth/growth_sync.py check_map), as the JSON column holds it. A database
     query source's bot must be a live bot and its query a named query of that database that needs no parameter; it
     keeps the daily automation it had (`before`, the map it held)."""
     mapping = fields.get("sync_map")
@@ -916,7 +916,7 @@ def _start_db_run(c, who, row):
     turn posts the result, which `tico growth source list` then shows. Starting it is running the bot's automation, so
     it takes the rule POST /api/v2/automations/{id}/run takes (automations.may_change); the source's bot may always
     start its own run."""
-    from . import automations as AU
+    from ... import automations as AU
 
     mapping = json.loads(row.get("sync_map") or "{}")
     found = AU._row(c, mapping.get("automation") or "")
@@ -945,8 +945,8 @@ def _schedule(c, actor, sid, had=None, who=None):
     or stops being a database query source (`had`: the automation its map named before the change). Making or changing
     it follows the automation rule for its bot (`who`, automations.may_change), as POST /api/v2/automations does: an
     admin not above the bot may not schedule its turn through a source."""
-    from . import automation_flow as F
-    from . import automations as AU
+    from ... import automation_flow as F
+    from ... import automations as AU
 
     row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
     if not row:
@@ -1188,10 +1188,10 @@ def kpi_fields(c, actor, kpi_id, fields):
 def install(app, store, auth, mutate):
     from . import growth_brief as BRIEF
     from . import growth_setup as SETUP
-    from .goal_routes import _hidden_owners, kpi_editable
+    from ...goal_routes import _hidden_owners, kpi_editable
 
     def answer(who, out, seen=False):
-        """A read's answer with what the caller may do and Growth's setup (backend/growth_setup.py)."""
+        """A read's answer with what the caller may do and Growth's setup (backend/modules/growth/growth_setup.py)."""
         return SETUP.attach(store, auth, who, out, seen=seen)
 
     def wrote(c, who, result):
@@ -1220,7 +1220,7 @@ def install(app, store, auth, mutate):
             logging.getLogger(__name__).warning("growth view read was not counted", exc_info=True)
 
     def editor(c, who, what):
-        """The owner, an admin or the Growth Manager (backend/growth_setup.py editor): it writes what people tell it."""
+        """The owner, an admin or the Growth Manager (backend/modules/growth/growth_setup.py editor): it writes what people tell it."""
         auth.domain(who)
         if not SETUP.editor(auth, who, c):
             raise Problem("forbidden", f"Only the owner, an admin or the Growth Manager {what}", 403)
@@ -1233,7 +1233,7 @@ def install(app, store, auth, mutate):
     @app.get("/api/v2/growth/channels")
     def growth_channels(request: Request, include_retired: bool = False):
         """The channels, by sort then name. `may_edit`: the caller adds and changes any channel (owner or admin);
-        `you_may` says what the caller may do per action and `setup` what is left to set up (backend/growth_setup.py)."""
+        `you_may` says what the caller may do per action and `setup` what is left to set up (backend/modules/growth/growth_setup.py)."""
         who = request.state.identity
         reader(who)
         with store.read() as c:
@@ -1262,7 +1262,7 @@ def install(app, store, auth, mutate):
     def growth_segment(request: Request, label: str):
         """One segment's last 6 months from customer facts: new customers, kept at 30 and 90 days, LTV and the change
         from the month before; a cohort under the minimum shows counts only. With segments, by slug or name: its rules,
-        channels, direct and loaded CAC, observed LTV and health (backend/growth_brief.py segment)."""
+        channels, direct and loaded CAC, observed LTV and health (backend/modules/growth/growth_brief.py segment)."""
         who = request.state.identity
         reader(who)
         with store.read() as c:
@@ -1331,7 +1331,7 @@ def install(app, store, auth, mutate):
     def growth_propose(request: Request, body: M.GrowthProposal):
         """A bot: a channel, a source or both that it will own, asked as an OK of the owner (or the admin `ask` names).
         Nothing is added until that person OKs it from its preview; then Tico adds it as them and tells the bot
-        (backend/growth_proposals.py)."""
+        (backend/modules/growth/growth_proposals.py)."""
         who = request.state.identity
 
         def work(c):
@@ -1430,11 +1430,7 @@ def install(app, store, auth, mutate):
             if row["sync_kind"] != "file":
                 raise Problem("validation", "Only a file source has an address", 422)
             secret = secrets.token_urlsafe(32)
-            c.execute(
-                "INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES (?,?) "
-                "ON CONFLICT(source_id) DO UPDATE SET signing_secret=excluded.signing_secret",
-                (sid, request.app.state.vault.cipher.seal(c, GS.sealed_as(sid), secret)),
-            )
+            GS.keep_secret(c, request.app.state.vault.cipher, sid, secret, who.actor)
             H.event(c, who.actor, "growth.source.address", sid, {})
             return {
                 "source": sid,
@@ -1458,8 +1454,7 @@ def install(app, store, auth, mutate):
         def take():
             with store.transaction() as c:
                 row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
-                kept = H._one(c, "SELECT signing_secret FROM growth_source_secrets WHERE source_id=?", (sid,))
-                secret = vault.cipher.unseal(c, GS.sealed_as(sid), kept["signing_secret"]) if row and kept else None
+                secret = GS.open_secret(c, vault.cipher, sid) if row else None
                 if not row or not secret or row.get("sync_kind") != "file" or row.get("retired_at"):
                     raise Problem("not_found", "No such address", 404)
                 if not GS.signed(secret, raw, signature):

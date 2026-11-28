@@ -586,6 +586,35 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         assert "core-imports-module" not in hits(path, text), path
 
 
+def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app():
+    text = (
+        "from .modules.growth import growth_sync as GS\n"
+        "from .modules.growth.growth_setup import attach\n"
+        "from .modules.growth import growth, growth_core\n"
+        "from backend.modules.growth import growth_numbers\n"
+        "import backend.modules.growth.growth_line\n"
+        "from .modules import growth\n"
+    )
+    assert hits(CORE, text) == {"core-imports-app": 7}  # one rule, one hit per module, as before the move
+    assert hits(CORE, "from .modules.growth import growth\nfrom .modules.support import support\n") == {
+        "core-imports-app": 1,
+        "core-imports-module": 1,
+    }
+
+
+def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_else_non_core():
+    growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
+    for path in ("backend/app.py", "backend/scheduler.py", "backend/api_routing.py"):
+        assert hits(path, growth) == {}, path
+        assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
+    # The demo entry point registers other modules, not Growth; the scheduler wires Growth and nothing else.
+    for path in ("backend/demo/__main__.py", "backend/cards.py"):
+        assert hits(path, growth) == {"core-imports-app": 2}, path
+    assert hits("backend/scheduler.py", "from backend.modules.support import support\n") == {"core-imports-module": 1}
+    for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
+        assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
+
+
 def test_a_module_under_backend_modules_is_not_core():
     text = "from backend import mail\nfrom backend.finance import reads\nfrom backend import growth\n"
     for path in ("backend/modules/demo/demo.py", "backend/modules/demo/demo_sections/finance.py"):

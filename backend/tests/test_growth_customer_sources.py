@@ -1,13 +1,13 @@
 """Customer facts from a synced source (task #366, spec page growth-computed-cohorts v2, AC-3 and AC-16b for sources).
 
 A synced source with the "customers" shape posts customer rows instead of numbers: each run is a load of
-backend/growth_customers.py under the source's own id, so it replaces only that source's customers. Acme exports its
+backend/modules/growth/growth_customers.py under the source's own id, so it replaces only that source's customers. Acme exports its
 paying customers from its billing system each week; synthetic customers only."""
 
 import pytest
 
-from backend import growth_computed as GX
-from backend import growth_customers as GC
+from backend.modules.growth import growth_computed as GX
+from backend.modules.growth import growth_customers as GC
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.growth_computed import TODAY, as_csv, customer, september

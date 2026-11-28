@@ -23,12 +23,12 @@ the first time anyone reads the numbers (the Growth page, economics, numbers or 
 from datetime import datetime, timezone
 from typing import Any
 
-from . import access as _access_mod
-from . import auth as _auth_mod
-from . import brand as _brand_mod
-from . import hubdb as _hubdb_mod
-from . import page_owners as PageOwners
-from . import store as _store_mod
+from ... import access as _access_mod
+from ... import auth as _auth_mod
+from ... import brand as _brand_mod
+from ... import hubdb as _hubdb_mod
+from ... import page_owners as PageOwners
+from ... import store as _store_mod
 
 H: Any = _hubdb_mod
 Access: Any = _access_mod
@@ -40,7 +40,7 @@ STEPS = ("settings", "channel", "source", "month")
 # What doing a step is, as the actions every read names in `you_may`.
 ACTION = {"settings": "settings", "channel": "channels", "source": "sources", "month": "months"}
 # A bot may not add a channel or source, but it may propose one it will own: the owner or an admin OKs it in one click
-# (backend/growth_proposals.py). `oks` (added per read) names who may.
+# (backend/modules/growth/growth_proposals.py). `oks` (added per read) names who may.
 PROPOSE = {
     "channel": {
         "says": "Propose the channel, and its source, that you will run: the owner or an admin OKs it in one click.",
@@ -69,7 +69,7 @@ def manager(c: Any) -> str | None:
 def editor(auth: Any, who: Any, c: Any) -> bool:
     """The owner or an admin as a person, or the Growth Manager: who changes settings, channels and sources. The Growth
     Manager writes what people tell it; retiring, who reads customer keys and anything that discards customer facts or
-    a database run stay a person's (backend/growth.py)."""
+    a database run stay a person's (backend/modules/growth/growth.py)."""
     if Brand.admin(auth, who):
         return True
     return who.role == "bot" and who.actor == manager(c)
@@ -77,7 +77,7 @@ def editor(auth: Any, who: Any, c: Any) -> bool:
 
 def you_may(auth: Any, who: Any, c: Any) -> dict[str, bool]:
     """Per action, what this caller may do: the owner, admins and the Growth Manager change settings, channels and
-    sources; they and any bot record months (backend/growth.py)."""
+    sources; they and any bot record months (backend/modules/growth/growth.py)."""
     may = editor(auth, who, c)
     return {"settings": may, "channels": may, "sources": may, "months": may or who.role == "bot"}
 
