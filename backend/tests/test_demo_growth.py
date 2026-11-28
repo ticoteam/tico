@@ -9,9 +9,9 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo
+from backend.modules.demo import demo
 from backend.app import create_app
-from backend.demo_sections import growth as growth_demo
+from backend.modules.demo.demo_sections import growth as growth_demo
 
 NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)  # a Friday, so the Monday runs of the window are all past
 CHANNELS = ["creator-videos", "online-store", "marketplace", "retail-partners", "paid-ads", "unknown"]

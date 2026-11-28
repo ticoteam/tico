@@ -8,7 +8,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from backend import demo_seed, run_header
+from backend import run_header
+from backend.modules.demo import demo_seed
 
 APP_BUDGET = run_header.BUDGET_SECONDS
 

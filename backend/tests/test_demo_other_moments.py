@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo, hubdb, never_stuck
+from backend import hubdb, never_stuck
+from backend.modules.demo import demo
 from backend.app import create_app
 from backend.tests.helpers import demo_finance as finance
 

@@ -43,7 +43,7 @@ READS = ("GET", "HEAD", "OPTIONS")
 PAGE_APP_CALL = re.compile(r"/api/v2/pages/[A-Za-z0-9_-]+/app")
 
 # Reads refused even so: what makes or shows a token, key or credential (as for Tico support,
-# backend/support_access.py ALWAYS_REFUSED), a run's own lease and stream, a computer's logins, and the directory.
+# backend/modules/support/support_access.py ALWAYS_REFUSED), a run's own lease and stream, a computer's logins, and the directory.
 API_READS_REFUSED = re.compile(
     r"/api/v2/(?:"
     r"app-view|logout|local-signin|oauth/.*|mcp/oauth.*"

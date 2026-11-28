@@ -1103,7 +1103,7 @@ def report(c_factory, support, auth, settings, who, key):
     """File the finding `key` as a Tico bug: a ticket, a message on its ticket, or an OK asked of the owner. `c_factory` is the
     store; HQ is called outside any transaction."""
     from . import task_asks
-    from .support import SOURCE_COPY, from_source
+    from .modules.support.support import SOURCE_COPY, from_source
 
     store = c_factory
     if H.is_bot(who.actor) and from_source():
@@ -1171,7 +1171,7 @@ def report(c_factory, support, auth, settings, who, key):
         return {"signature": row["signature"], "approval": filed["approval_id"], "again": True}
     if not allowed:
         # The owner reads the report first: an OK bound to exactly this message (support.ask_report), on a task.
-        from .support import ask_report
+        from .modules.support.support import ask_report
 
         text = message.strip()
         payload = {
@@ -1191,7 +1191,7 @@ def report(c_factory, support, auth, settings, who, key):
         return {"signature": row["signature"], "approval": approval_id}
     if today >= REPORTS_PER_DAY:
         raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
-    from .support import SupportTicket
+    from .modules.support.support import SupportTicket
 
     bundle = diagnostics.build(store, settings, auth, owner, support.census)
     attachment = support.previews.keep(owner.actor, bundle)
@@ -1231,7 +1231,7 @@ def file_reports(store, auth, settings, support, signatures):
     approved since the last run are sent (`_send_approved`). With support off (TICO_SUPPORT, a demo or a rehearsal copy)
     nothing leaves for HQ and nothing is asked. A copy run from source (support.from_source) sends nothing either, and
     says so in a `health_monitor.not_reported` event. Returns {signature: answer}."""
-    from .support import SOURCE_COPY, from_source, require_on
+    from .modules.support.support import SOURCE_COPY, from_source, require_on
 
     if support is None:
         return {}
@@ -1270,7 +1270,8 @@ def _send_approved(store, support):
     authority before the first send), under the Idempotency-Key of its OK, so a failed or over-cap send goes again and
     HQ answers a retry with the first ticket. A Health Monitor report keeps its ticket and current occurrence baseline
     on its health report. Returns {signature or OK id: answer}."""
-    from . import support as support_module, task_asks
+    from . import task_asks
+    from .modules.support import support as support_module
 
     with store.read() as c:
         reports, unrecorded = {}, []
@@ -1383,7 +1384,7 @@ def install(app, store, auth, mutate, settings):
         support = getattr(app.state, "support", None)
         if support is None:
             raise Problem("support_off", "Contact support is not available here.", 409)
-        from .support import require_on
+        from .modules.support.support import require_on
 
         require_on(settings)
         return report(store, support, auth, settings, who, key)

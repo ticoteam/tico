@@ -657,7 +657,7 @@ KEEP = (
             "ci_run_extensions",  # a ticket's one extension of its CI minutes (backend/ci_runs.py)
             "reach_settings",
             "reach_lines",
-            "feedbacks",  # 👍/👎 on bot work (backend/feedback.py)
+            "feedbacks",  # 👍/👎 on bot work (backend/modules/feedback/feedback.py)
             # Shared records (backend/records): locations, items and projects
             "items",
             "locations",

@@ -4,7 +4,7 @@ through `tico demo`). It used to ask the Tico Gateway during an org rule check, 
 
 import socket
 
-from backend import demo
+from backend.modules.demo import demo
 from backend.tests.helpers.demo_company import NOW
 
 

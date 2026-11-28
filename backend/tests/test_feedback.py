@@ -1,4 +1,4 @@
-"""Feedback on work (backend/feedback.py): one row per person and subject, only for a subject a bot or another person
+"""Feedback on work (backend/modules/feedback/feedback.py): one row per person and subject, only for a subject a bot or another person
 made and the rater reads, a private Assistant chat's feedback seen by its person alone, and the two ways a 👎 on a bot's
 work goes on: a note that stays in its conversation's session, and an org rule added with the person's own rights. A
 person's work takes the rating and the reason only.
@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from backend import feedback
+from backend.modules.feedback import feedback
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)

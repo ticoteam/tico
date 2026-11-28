@@ -119,7 +119,7 @@ calling a change done, walk this list and say in the PR which entries applied:
 - **Reverse states**: a way in needs a way out and a way to see it. Snooze needs unsnooze, close needs reopen,
   grant needs revoke.
 - **Docs**: change the page the change makes wrong; do not add a page per feature.
-- **Demo mode**: a feature with a page adds or updates its `backend/demo_sections/` module, and `test_demo_coverage.py` maps the page.
+- **Demo mode**: a feature with a page adds or updates its `backend/modules/demo/demo_sections/` module, and `test_demo_coverage.py` maps the page.
 
 ## Ways to hurt yourself
 1. **Killing by pattern.** Never `pkill -f` or kill a PID found by matching a name or path: bot runs, runners and
@@ -143,6 +143,8 @@ flight file, not the database.
   `clients/`. Prefer `runner-rs`.
 - Core never imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack,
   Granola, lenses); `finance.actions` is the one bridge.
+- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback and Demo so far). Core imports
+  none of them; only `backend/app.py` and `backend/api_routing.py` import from `backend/modules/` to register them.
 - Never add `flight_*` tables to `hub.db`.
 
 `scripts/landmines.py` enforces the `runner_support/`, Core, `flight_*` and desktop rules (`skills/honest-code/LESSONS.md`

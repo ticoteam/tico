@@ -106,7 +106,7 @@ TAGS = {
     # carry thread_id, root_id-free fields as _message_out writes them.
     'Threads': "Threads: the sidebar, a thread and its timeline, read marks, search, members, follow, and the messages "
     "in a thread. A thread the viewer may not read answers 404, never 403.",
-    # Feedback on work (backend/feedback.py): 👍/👎 with a reason on a message, task or approval a bot or a person made.
+    # Feedback on work (backend/modules/feedback/feedback.py): 👍/👎 with a reason on a message, task or approval a bot or a person made.
     'Feedback': "A person's 👍 or 👎 on a message, task or approval a bot or another person made, with an optional reason: "
     "a 👎 on a bot's work can tell the bot (a note for its next run in that conversation) or become an org rule. "
     "Every answer leaves out feedback on what the caller cannot read.",

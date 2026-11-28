@@ -759,7 +759,7 @@ def private_task_write(fn):
 
 def event(conn, actor, action, target="", detail=None):
     """Append the audit row every write leaves behind."""
-    # The run that filed a task: what feedback on that work names as its run (backend/feedback.py), since a task does
+    # The run that filed a task: what feedback on that work names as its run (backend/modules/feedback/feedback.py), since a task does
     # not keep the run that made it.
     if action == "task.create" and RUN.get():
         detail = {**(detail or {}), "attempt_id": RUN.get()}

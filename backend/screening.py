@@ -6,7 +6,7 @@ Five doors, each with its own mode (off, warn or hold; Settings > Security > Scr
   webhook  a call whose automation opens a task or starts a bot's turn, and a `create_task` rule on `webhook.received`
   mail     an inbound message (backend/inbound.py) a bot reads
   watcher  a watcher's new task (backend/watchers.py), except the Support Agent's HQ tickets, which support triage
-           checks (backend/support_triage.py)
+           checks (backend/modules/support/support_triage.py)
   document a document's text as the Rules Owner reads it (backend/counsel.py)
   slack    an inbound Slack message (backend/slack_threads.py, backend/slack_gateway.py)
 
@@ -470,7 +470,7 @@ def person_for(c, bot, *prefer):
         actor = str(actor or "").replace("person:", "human:")
         if H.is_human(actor) and H.human(c, actor):
             return H.human_actor(H.actor_id(actor))
-    from .support_triage import person_for as operator_or_default
+    from .modules.support.support_triage import person_for as operator_or_default
 
     return operator_or_default(c, bot)
 

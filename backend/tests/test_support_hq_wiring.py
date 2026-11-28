@@ -22,11 +22,9 @@ from backend import (
     pipeline_settings,
     relationship_runs,
     routing,
-    support,
-    support_hq,
-    support_triage,
     watchers,
 )
+from backend.modules.support import support, support_hq, support_triage
 from backend.entities import rules as directory_rules
 from backend.entities import store as entities
 from backend.store import H

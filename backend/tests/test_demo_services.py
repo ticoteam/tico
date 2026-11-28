@@ -15,10 +15,11 @@ from fastapi.testclient import TestClient
 
 from clients import gateway as G
 
-from backend import demo, demo_billing, gateway_tiers, github_app
+from backend import gateway_tiers, github_app
+from backend.modules.demo import demo, demo_billing
 from backend.app import create_app
-from backend.demo_sections.finance import CONTENT as FINANCE
-from backend.demo_sections.services import CONTENT as SERVICES
+from backend.modules.demo.demo_sections.finance import CONTENT as FINANCE
+from backend.modules.demo.demo_sections.services import CONTENT as SERVICES
 
 NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)
 # The demo's inboxes and messages as its own definitions list them (a message is (inbox, hours ago, ...)).

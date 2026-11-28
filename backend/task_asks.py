@@ -78,7 +78,7 @@ def _finance_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -
 
 
 def _support_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from . import support
+    from .modules.support import support
 
     module: Any = support  # its functions are typed loosely
     return module.ok_given(conn, grant, ctx)

@@ -668,7 +668,7 @@ class Scheduler:
                 except Exception as exc:
                     LOG.exception("Computer retirement failed")
                     failures.append({"computer_retirement": type(exc).__name__})
-                from . import support_triage
+                from .modules.support import support_triage
 
                 support_triage.sweep(self.store, stamp(at))  # a support ticket waits here at most an hour
                 from . import org_rule_check

@@ -9,9 +9,9 @@ import time_machine
 import yaml
 from fastapi.testclient import TestClient
 
-from backend import demo, demo_content as D
+from backend.modules.demo import demo, demo_content as D
 from backend.app import create_app
-from backend.demo_sections.schedules import SETTLE
+from backend.modules.demo.demo_sections.schedules import SETTLE
 from backend.scheduler import next_due
 
 NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)

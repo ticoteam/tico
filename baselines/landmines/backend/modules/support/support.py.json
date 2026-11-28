@@ -1,0 +1,5 @@
+{
+  "backend/modules/support/support.py": {
+    "no-install-closure": 1
+  }
+}

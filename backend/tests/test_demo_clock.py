@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import demo_clock
+from backend.modules.demo import demo_clock
 
 ROOT = Path(__file__).resolve().parents[2]
 FROZEN = "2026-11-06T18:00:00+00:00"

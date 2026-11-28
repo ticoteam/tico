@@ -20,7 +20,8 @@ from fastapi import Request
 from pydantic import Field
 
 from clients.watchers import LIMITS, MAX_EVENTS
-from . import rooms, run_triggers, screening, support_hq, support_triage
+from . import rooms, run_triggers, screening
+from .modules.support import support_hq, support_triage
 from .models import Contract, Slug
 from .store import H, Problem
 
@@ -119,7 +120,7 @@ def _note(c, task, text):
 def deliver(c, auth, bot, event, triage=None, *, help_event=False):
     """Apply one event. Returns the id of the task it touched, or None when it changed nothing.
 
-    `triage(c, event)` is True when the event waits for support triage or screening instead (backend/support_triage.py,
+    `triage(c, event)` is True when the event waits for support triage or screening instead (backend/modules/support/support_triage.py,
     backend/screening.py); screening may instead give back the event to apply, with a warning line on its body."""
     item = c.execute("SELECT task_id FROM watcher_items WHERE bot=? AND key=?", (bot, event.key)).fetchone()
     task = H.task(c, item["task_id"]) if item else None
@@ -174,7 +175,7 @@ def deliver(c, auth, bot, event, triage=None, *, help_event=False):
 
 def report(c, auth, runner, body, triage=None):
     """A run of a watcher: its events, then the run itself. `triage(c, event)` holds a new HQ ticket for support
-    triage (backend/support_triage.py); every other new task is screened for prompt injection (backend/screening.py).
+    triage (backend/modules/support/support_triage.py); every other new task is screened for prompt injection (backend/screening.py).
     Without `triage` every event applies at once."""
     bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
     hosted = c.execute(
