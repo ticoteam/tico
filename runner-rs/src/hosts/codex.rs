@@ -346,6 +346,9 @@ struct Shared {
     skill_roots: Mutex<Vec<String>>,
     /// The plan's rate-limit snapshot so far: `account/rateLimits/updated` is partial (codex_limits::merge).
     rate_limits: Mutex<Option<Value>>,
+    /// The snapshot as last delivered to a turn: a parked host drops its events (`Kept::park`), so what changed is
+    /// measured from what a turn got, not from what came in.
+    rate_limits_sent: Mutex<Option<Value>>,
 }
 
 #[derive(Clone)]
@@ -394,6 +397,7 @@ impl CodexHost {
             compacted: tokio::sync::Notify::new(),
             skill_roots: Mutex::new(Vec::new()),
             rate_limits: Mutex::new(None),
+            rate_limits_sent: Mutex::new(None),
         }))
     }
 
@@ -719,9 +723,17 @@ impl CodexHost {
     }
 
     fn emit(&self, ev: Value) {
-        if let Some(tx) = self.0.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(ev);
-        }
+        self.sent(ev);
+    }
+
+    /// Emits `ev`; false when no turn takes it (parked, or its turn gone).
+    fn sent(&self, ev: Value) -> bool {
+        self.0
+            .tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|tx| tx.send(ev).is_ok())
     }
 
     pub fn set_capture(&self, capture: Arc<crate::capture::Capture>) {
@@ -1248,20 +1260,22 @@ impl CodexHost {
             }
             "account/rateLimits/updated" => {
                 // As T3 Code: merged field by field into the plan's snapshot, a model's own limit left out, and only
-                // the windows that changed reported.
-                let windows = {
-                    let mut kept = self.0.rate_limits.lock().unwrap();
-                    let merged = super::codex_limits::merge(kept.as_ref(), &p["rateLimits"]);
-                    let changed = merged
-                        .as_ref()
-                        .map(|m| super::codex_limits::changed(m, kept.as_ref()))
-                        .unwrap_or_default();
-                    *kept = merged;
-                    changed
-                };
+                // the windows that changed since a turn last got them reported.
+                let mut kept = self.0.rate_limits.lock().unwrap();
+                let merged = super::codex_limits::merge(kept.as_ref(), &p["rateLimits"]);
+                let mut sent = self.0.rate_limits_sent.lock().unwrap();
+                let windows = merged
+                    .as_ref()
+                    .map(|m| super::codex_limits::changed(m, sent.as_ref()))
+                    .unwrap_or_default();
+                let mut delivered = true;
                 for w in windows {
-                    self.emit(event("rate_limits", t, u, w));
+                    delivered &= self.sent(event("rate_limits", t, u, w));
                 }
+                if delivered {
+                    *sent = merged.clone();
+                }
+                *kept = merged;
             }
             "thread/status/changed" => {
                 let state = p["status"]["type"].clone();
@@ -2745,6 +2759,28 @@ pub(crate) mod tests {
         let kept = kept_after(profile, &[full, partial]).await;
         assert_eq!(kept["weekly"]["used_percent"], json!(30));
         assert_eq!(kept["five_hour"]["used_percent"], json!(45));
+    }
+
+    #[tokio::test]
+    async fn a_reading_that_came_while_parked_is_delivered_when_it_repeats() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx.clone(), None);
+        let update = |used: i64| {
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": used, "windowDurationMins": 10080}}}})
+        };
+        host.on_message(update(30)).await;
+        // Parked (Kept::park): no turn takes what it says.
+        *host.0.tx.lock().unwrap() = None;
+        host.on_message(update(100)).await;
+        // Reattached (take_kept), then Codex repeats the reading it gave while parked.
+        *host.0.tx.lock().unwrap() = Some(tx);
+        host.on_message(update(100)).await;
+        let used: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .map(|e| e["used_percent"].clone())
+            .collect();
+        assert_eq!(used, vec![json!(30), json!(100)]);
     }
 
     #[test]

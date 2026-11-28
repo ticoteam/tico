@@ -106,6 +106,8 @@ pub struct GoalRun {
     pub chat_goal: Option<Value>,
     pub controlled: bool,
     pub failure: Option<String>,
+    /// When the turn reported `failure` (epoch seconds): a reset its text names by time of day is on that day.
+    pub failed_at: Option<f64>,
     pub paused: Option<String>,
     pub tries_key: (String, String),
 }
@@ -683,6 +685,7 @@ impl Runner {
                     } else {
                         scrub(&error)
                     });
+                    goal.failed_at = Some(crate::util::epoch_s());
                     limited = truthy(event.get("limit"));
                     // A host that classified the failure (hosts::failure, `class`) has said whether it is a busy model:
                     // its fields decide, so a structured 429 that mentions capacity stays the login's quota with its
@@ -1198,6 +1201,7 @@ mod tests {
             chat_goal,
             controlled: false,
             failure: None,
+            failed_at: None,
             paused: None,
             tries_key: ("acme".into(), thread.into()),
         };
@@ -1526,6 +1530,7 @@ mod tests {
             chat_goal: None,
             controlled: false,
             failure: None,
+            failed_at: None,
             paused: None,
             tries_key: ("acme".into(), "th".into()),
         };
@@ -2593,6 +2598,7 @@ mod tests {
                 chat_goal: None,
                 controlled: false,
                 failure: None,
+                failed_at: None,
                 paused: None,
                 tries_key: ("acme".into(), "th-1".into()),
             };
@@ -2711,6 +2717,7 @@ mod tests {
             chat_goal: None,
             controlled: false,
             failure: None,
+            failed_at: None,
             paused: None,
             tries_key: ("acme".into(), "th-slow".into()),
         };

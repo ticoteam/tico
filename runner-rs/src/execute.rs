@@ -2493,6 +2493,7 @@ impl Runner {
                 .then(|| attempt["chat_goal"].clone()),
             controlled: false,
             failure: None,
+            failed_at: None,
             paused: None,
             tries_key: (bot.clone(), key.clone()),
         };
@@ -4523,6 +4524,7 @@ impl Runner {
                             s.profile.as_deref().unwrap_or_default(),
                             &text_of(&s.config["runtime"]),
                             goal.failure.as_deref(),
+                            goal.failed_at,
                             crate::util::epoch_s(),
                         )
                     }
@@ -10372,6 +10374,7 @@ for line in sys.stdin:
             chat_goal: None,
             controlled: false,
             failure: None,
+            failed_at: None,
             paused: None,
             tries_key: ("ops".into(), "c-cap".into()),
         };

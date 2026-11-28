@@ -205,17 +205,25 @@ pub(crate) fn message_reset_at(message: &str, failed_at: f64, zone: &impl Zone) 
     (reset > failed_at).then(|| crate::util::text_of(&crate::util::iso(&json!(reset))))
 }
 
+/// The reset a failure's text names, read on the day it failed (`failed_at`, else `now`), and only while it is still
+/// ahead at `now`: a turn settled after midnight must not move today's reset to tomorrow.
+fn text_reset(failure: &str, failed_at: Option<f64>, now: f64, zone: &impl Zone) -> Option<String> {
+    message_reset_at(failure, failed_at.unwrap_or(now), zone)
+        .filter(|at| crate::util::parse_iso(at) > now)
+}
+
 /// When a limited turn may run again: the latest reset of every exhausted window the login's readings keep
 /// (profiles::limit_reset), else, for Codex, the reset its failure text names.
 pub(crate) fn turn_reset(
     profile: &str,
     runtime: &str,
     failure: Option<&str>,
+    failed_at: Option<f64>,
     now: f64,
 ) -> Option<String> {
     crate::profiles::limit_reset(profile, runtime, now).or_else(|| {
         (runtime == "codex")
-            .then(|| message_reset_at(failure?, now, &Local))
+            .then(|| text_reset(failure?, failed_at, now, &Local))
             .flatten()
     })
 }
@@ -365,6 +373,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_is_read_on_the_day_the_turn_failed_not_the_day_it_settled() {
+        let east = Offset(2 * 3600);
+        let text = "You've hit your usage limit. Try again at 11:59 PM.";
+        // Failed at 23:58 local, settled at 00:01 the next day: the reset (00:00) has passed, never tomorrow's 23:59.
+        let failed = at("2026-11-28T21:58:00Z");
+        let settled = at("2026-11-28T22:01:00Z");
+        assert_eq!(text_reset(text, Some(failed), settled, &east), None);
+        // Settled before it: the day it failed.
+        assert_eq!(
+            text_reset(text, Some(failed), failed + 10.0, &east).as_deref(),
+            Some("2026-11-28T22:00:00+00:00")
+        );
+    }
+
+    #[test]
     fn a_repeated_hour_takes_its_later_instant() {
         let failed = at("2026-11-01T04:00:00Z"); // 00:00 at UTC-4
         assert_eq!(
@@ -398,12 +421,13 @@ mod tests {
             tm.tm_min,
             if pm { "PM" } else { "AM" }
         );
-        let reset = turn_reset(profile, "codex", Some(&text), now).expect("the text names a reset");
+        let reset =
+            turn_reset(profile, "codex", Some(&text), None, now).expect("the text names a reset");
         // To the minute after the one named.
         let named = at(&stamp) - (at(&stamp) % 60.0);
         assert_eq!(at(&reset), named + 60.0, "{text} -> {reset}");
         // Another runtime's text is read by the server's own rules, not Codex's.
-        assert_eq!(turn_reset(profile, "claude", Some(&text), now), None);
-        assert_eq!(turn_reset(profile, "codex", None, now), None);
+        assert_eq!(turn_reset(profile, "claude", Some(&text), None, now), None);
+        assert_eq!(turn_reset(profile, "codex", None, None, now), None);
     }
 }
