@@ -456,6 +456,45 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     )
 }
 
+/// Whether a tool call launches a child agent (T3 Code's classifyAntigravitySubagentToolCall): `invoke_subagent` or
+/// `start_subagent`, or `swarm` with the action `add`; never an MCP server's tool of that name.
+fn launches_child(u: &Value) -> bool {
+    if u["kind"].as_str().is_some_and(|k| k != "other") || u["_meta"]["is_mcp_tool_call"] == true {
+        return false;
+    }
+    let title = u["title"].as_str().unwrap_or_default().trim();
+    let swarm = &u["_meta"]["antigravity"]["swarm"];
+    let named = swarm["tool"]
+        .as_str()
+        .filter(|t| ["swarm", "post_message", "read_board", "swarm_wait"].contains(t));
+    let legacy = ["swarm", "post_message", "read_board", "swarm_wait"]
+        .into_iter()
+        .find(|t| {
+            [
+                format!("Running {t}"),
+                format!("Run {t}?"),
+                format!("Run {t}"),
+            ]
+            .contains(&title.to_string())
+        });
+    if let Some(tool) = named.or(legacy) {
+        let action = swarm["action"]
+            .as_str()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .or_else(|| u["rawInput"]["action"].as_str().map(str::trim));
+        return tool == "swarm" && action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
+    }
+    [
+        "Running start_subagent",
+        "Run start_subagent?",
+        "Running invoke_subagent",
+        "Run invoke_subagent?",
+        "Run invoke_subagent",
+    ]
+    .contains(&title)
+}
+
 /// What a prompt agy said nothing on for `quiet` fails with.
 fn silent(quiet: Duration) -> String {
     let minutes = (quiet.as_secs() / 60).max(1);
@@ -729,6 +768,8 @@ struct Stream {
     tools: Vec<Value>,
     /// The tool calls still running (by `toolCallId`): while any is, a silent prompt is waited for.
     running: Vec<Value>,
+    /// A child agent was launched: agy reports no end for one (it outlives its launch), so the prompt is waited for.
+    child: bool,
 }
 
 /// How a turn's stream ended.
@@ -984,6 +1025,18 @@ impl AntigravityHost {
         inner.needs_history = true;
         inner.flagged = true;
         Ok(())
+    }
+
+    /// The model will no longer take the conversation (`failure` is BROKEN): the thread lets it go, so its next turn
+    /// begins a new one told everything rather than fail the same way for good.
+    fn let_broken_go(&self, inner: &mut Inner, failure: Option<&str>) {
+        if failure == Some(BROKEN) {
+            if let Err(e) = self.forget(inner) {
+                log(&format!(
+                    "Antigravity: could not let the broken conversation go: {e}"
+                ));
+            }
+        }
     }
 
     /// Write the thread's record (supervisor-only) in one step.
@@ -1568,11 +1621,19 @@ impl AntigravityHost {
             Ok(a) => a,
             Err(why) => return End::Closed(why),
         };
-        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer.
+        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
+        // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring it).
         let failure = match (&answer, native, before) {
             (Answer::Ok(result), Some(log), Some(before))
                 if stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
             {
+                tokio::task::spawn_blocking(move || step_error(&log, before))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|text| step_failure(&text, c.scrub))
+            }
+            (Answer::Late, Some(log), Some(before)) => {
                 tokio::task::spawn_blocking(move || step_error(&log, before))
                     .await
                     .ok()
@@ -1593,15 +1654,7 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                // The model will no longer take the conversation: the thread lets it go, so its next turn begins a new
-                // one told everything rather than fail the same way for good.
-                if failure.as_deref() == Some(BROKEN) {
-                    if let Err(e) = self.forget(&mut inner) {
-                        log(&format!(
-                            "Antigravity: could not let the broken conversation go: {e}"
-                        ));
-                    }
-                }
+                self.let_broken_go(&mut inner, failure.as_deref());
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -1634,7 +1687,8 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                End::Failed(silent(PROMPT_SILENCE))
+                self.let_broken_go(&mut inner, failure.as_deref());
+                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE)))
             }
         }
     }
@@ -1709,7 +1763,8 @@ impl AntigravityHost {
         let watched = method == "session/prompt";
         let mut heard = tokio::time::Instant::now();
         loop {
-            let quiet = (watched && c.stream.running.is_empty()).then(|| heard + PROMPT_SILENCE);
+            let quiet = (watched && c.stream.running.is_empty() && !c.stream.child)
+                .then(|| heard + PROMPT_SILENCE);
             let next = match by.into_iter().chain(quiet).min() {
                 Some(by) => match tokio::time::timeout_at(by, c.agent.io.stdout.next()).await {
                     Ok(next) => next,
@@ -1846,6 +1901,8 @@ impl AntigravityHost {
                     stream.new_message = true;
                 }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
+                // A child agent works on after its launch completes, and agy says nothing of its end.
+                stream.child |= launches_child(u);
                 // Running until it says it completed or failed; a call that names no status is pending (ACP's).
                 match u["status"].as_str() {
                     Some("completed" | "failed") => stream.running.retain(|t| *t != id),
@@ -2191,7 +2248,8 @@ mod tests {
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
     /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
     /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
-    /// `$TOOL_SECONDS` before it answers. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
+    /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
+    /// which works on in its own session for `$TOOL_SECONDS`. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2323,6 +2381,17 @@ for line in sys.stdin:
             time.sleep(float(env("TOOL_SECONDS") or "0"))
             tool["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}
             send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+        elif text == "child":
+            # agy 1.5: invoke_subagent completes at once, its child works on in a session of its own.
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": {"conversation_id": "child-1"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            child = {"sessionId": "child-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}}
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": child})
             chunk("done")
             answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
         elif text == "wait":
@@ -2893,6 +2962,84 @@ for line in sys.stdin:
             "{events:?}"
         );
         host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_agent_working_on_after_its_launch_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "child", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[test]
+    fn child_agents_are_agys_own_subagent_and_swarm_launches_only() {
+        let child = |u: Value| launches_child(&u);
+        assert!(child(
+            json!({"title": "Run invoke_subagent", "kind": "other"})
+        ));
+        assert!(child(json!({"title": "Running start_subagent"})));
+        assert!(child(
+            json!({"_meta": {"antigravity": {"swarm": {"tool": "swarm", "action": "add"}}}})
+        ));
+        assert!(child(
+            json!({"title": "Run swarm", "rawInput": {"action": "Add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run swarm", "rawInput": {"action": "list"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run post_message", "rawInput": {"action": "add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "_meta": {"is_mcp_tool_call": true}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "kind": "execute"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_broken_signature_agy_logs_before_going_silent_still_lets_the_conversation_go() {
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.1.content.0.thinking.signature: Field required, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // The next message begins a new conversation, told everything.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        let (cold, mut rx) = rig.host();
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        cold.stop().await;
     }
 
     #[tokio::test]
