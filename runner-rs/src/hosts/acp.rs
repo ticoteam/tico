@@ -426,6 +426,12 @@ impl<W: AsyncWrite + Unpin, T> Client<W, T> {
         }
     }
 
+    /// Stop waiting for request `id`: an answer that comes for it later is dropped. For a request whose result came
+    /// another way (xAI's own end of a prompt).
+    pub fn forget(&self, id: i64) {
+        self.pending().slots.remove(&id);
+    }
+
     /// The agent's output ended: every waiter gets `RequestError::Ended`, what the rest held is handed back, and any
     /// request from now on is refused at once.
     pub fn close(&self) -> Vec<T> {

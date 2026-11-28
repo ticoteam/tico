@@ -1,11 +1,12 @@
 //! The generic ACP host: any CLI that speaks ACP (Agent Client Protocol, hosts/acp.rs) over its stdin and stdout runs
 //! here, described by its harness manifest (`protocol = "acp"` and an `[acp]` table, docs/harnesses.md) rather than by
-//! a Rust host of its own. Grok Build is the first; its manifest says
+//! a Rust host of its own. Grok Build is the first, driven as T3 Code drives it; its manifest says
 //!
-//!     grok agent -m grok-4.6 --reasoning-effort high --always-approve --no-leader stdio
+//!     grok agent --always-approve --no-leader stdio
 //!
-//! One process per bot, started with the first thread once the bot's model, effort and environment are known; a
-//! thread with another command line or environment restarts it, as an ACP session cannot set its tools' environment.
+//! with the model and effort set on each session (`session/set_model`). One process per bot, started with the first
+//! thread once the bot's environment is known; a thread with another command line or environment restarts it, as an
+//! ACP session cannot set its tools' environment.
 //! `session/prompt` is a long-running request whose answer ends the turn, so it is sent without waiting and its
 //! `stopReason` becomes `turn_completed` (or `turn_failed`). Turn ids are the runner's own.
 //!
@@ -84,6 +85,23 @@ pub struct AcpSpec {
     /// is a limit whatever its message says. Codes from -32000 to -32099 are each server's own, so only its manifest
     /// can name them.
     pub limit_codes: Vec<i64>,
+    /// The model and effort are set on each session with `session/set_model` (effort as `_meta.reasoningEffort`),
+    /// not on the command line, so a change needs no restart.
+    pub session_model: bool,
+    /// A `session/load` counts as loaded once its replay has been quiet this long, as some agents (Grok) can leave
+    /// the request unanswered after the replay ends. None: wait for the answer.
+    pub load_idle: Option<Duration>,
+    /// The `authenticate` method asked for when opening a session says authentication is required (code -32000);
+    /// empty: never authenticate.
+    pub auth_method: String,
+    /// The method asked for instead when one of `api_key_env` is set for the turn.
+    pub api_key_auth_method: String,
+    /// The manifest's `auth.api_key_env` (set by harness_tools, not by `[acp]`).
+    pub api_key_env: Vec<String>,
+    /// `initialize`'s `_meta`: what the client says it is (Grok: `clientType = "extension"`). Empty: none.
+    pub initialize_meta: Vec<(String, String)>,
+    /// The request that puts a message into a running prompt (Grok: `_x.ai/interject`); empty: no steering.
+    pub steer_method: String,
 }
 
 const KEYS: &[&str] = &[
@@ -100,6 +118,12 @@ const KEYS: &[&str] = &[
     "stop_wait_s",
     "cancel_wait_s",
     "limit_codes",
+    "session_model",
+    "load_idle_s",
+    "auth_method",
+    "api_key_auth_method",
+    "initialize_meta",
+    "steer_method",
 ];
 
 impl AcpSpec {
@@ -171,6 +195,20 @@ impl AcpSpec {
                 "{at}: acp.args uses {{model}}, so acp.default_model is needed"
             ));
         }
+        let session_model = match t.get("session_model") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("{at}: acp.session_model must be true or false"))?,
+        };
+        if session_model && (uses("{model}") || uses("{effort}")) {
+            return Err(format!(
+                "{at}: acp.session_model sets the model in the session, so acp.args cannot hold {{model}} or {{effort}}"
+            ));
+        }
+        if session_model && default_model.is_empty() {
+            return Err(format!("{at}: acp.session_model needs acp.default_model"));
+        }
         let efforts: Vec<String> = list("efforts")?
             .into_iter()
             .map(|e| e.to_lowercase())
@@ -213,6 +251,33 @@ impl AcpSpec {
                 .ok_or_else(|| format!("{at}: acp.limit_codes is a list of error codes"))?,
             Some(_) => return Err(format!("{at}: acp.limit_codes is a list of error codes")),
         };
+        let mut initialize_meta = vec![];
+        match t.get("initialize_meta") {
+            None => {}
+            Some(toml::Value::Table(fields)) => {
+                for (k, v) in fields {
+                    match v.as_str() {
+                        Some(v) if !k.is_empty() => {
+                            initialize_meta.push((k.clone(), v.to_string()))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{at}: [acp.initialize_meta] maps names to strings"
+                            ))
+                        }
+                    }
+                }
+            }
+            Some(_) => return Err(format!("{at}: [acp.initialize_meta] maps names to strings")),
+        }
+        initialize_meta.sort();
+        let auth_method = text("auth_method")?;
+        let api_key_auth_method = text("api_key_auth_method")?;
+        if !api_key_auth_method.is_empty() && auth_method.is_empty() {
+            return Err(format!(
+                "{at}: acp.api_key_auth_method needs acp.auth_method"
+            ));
+        }
         let label = text("label")?;
         Ok(AcpSpec {
             limit_codes,
@@ -242,6 +307,13 @@ impl AcpSpec {
             request_timeout: seconds("request_timeout_s")?.unwrap_or(Duration::from_secs(120)),
             stop_wait: seconds("stop_wait_s")?.unwrap_or(Duration::from_secs(5)),
             cancel_wait: seconds("cancel_wait_s")?,
+            session_model,
+            load_idle: seconds("load_idle_s")?,
+            auth_method,
+            api_key_auth_method,
+            api_key_env: vec![],
+            initialize_meta,
+            steer_method: text("steer_method")?,
             args,
         })
     }
@@ -276,6 +348,20 @@ impl AcpSpec {
 
     fn cancel_wait(&self) -> Duration {
         self.cancel_wait.unwrap_or(crate::keeper::INTERRUPT_WAIT)
+    }
+
+    /// The `authenticate` method for a turn in `env`: the API-key one when a key is set, else the default; None when
+    /// the manifest names none.
+    pub fn auth_method_for(&self, env: &Env) -> Option<&str> {
+        let keyed = self
+            .api_key_env
+            .iter()
+            .any(|k| env.get(k).is_some_and(|v| !v.trim().is_empty()));
+        if keyed && !self.api_key_auth_method.is_empty() {
+            Some(&self.api_key_auth_method)
+        } else {
+            Some(self.auth_method.as_str()).filter(|m| !m.is_empty())
+        }
     }
 }
 
@@ -339,7 +425,33 @@ struct Shared {
     /// The `messageId` of each turn's last text chunk.
     message: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Each session a `session/load` is opening with `load_idle`: woken by every update its replay sends.
+    loading: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// Each running turn's `session/prompt`: the client it went to and its id, retired when the turn ends another way.
+    prompts: Mutex<HashMap<String, (Arc<Client>, i64)>>,
 }
+
+/// The error code xAI's agent fails a prompt with at its usage limit (T3 Code's `xAiRateLimitedErrorCode`).
+pub const USAGE_LIMIT_CODE: i64 = -32003;
+/// ACP's "authentication required" error, answered with `authenticate` and one more try.
+const AUTH_REQUIRED_CODE: i64 = -32000;
+/// The notifications on which xAI's agent says a prompt ended, besides the prompt's own answer.
+const XAI_SESSION_NOTIFICATIONS: &[&str] = &[
+    "x.ai/session_notification",
+    "_x.ai/session_notification",
+    "_x.ai/session/update",
+];
+const XAI_PROMPT_COMPLETE: &[&str] = &[
+    "x.ai/session/prompt_complete",
+    "_x.ai/session/prompt_complete",
+];
+/// How long `authenticate` may take: a cached login that is not there can leave it unanswered (Grok 1.0.92).
+const AUTH_WAIT: Duration = Duration::from_secs(15);
+/// How long a prompt's own answer is waited for once xAI says the prompt ended well: the answer decides (it can be a
+/// -32003 limit), and the notice ends the turn only when no answer comes.
+const XAI_ANSWER_GRACE: Duration = Duration::from_secs(2);
+/// The prompt ids of xAI's background-task wakes, which are no turn of ours.
+const XAI_TASK_WAKE_PREFIX: &str = "task-completed-";
 
 #[derive(Clone)]
 pub struct AcpHost(Arc<Shared>);
@@ -363,6 +475,8 @@ impl AcpHost {
             boundary: Mutex::new(HashSet::new()),
             message: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            loading: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -459,7 +573,17 @@ impl AcpHost {
                 );
             }
         });
-        let params = json!({"protocolVersion": acp::PROTOCOL_VERSION, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}}});
+        let mut params = json!({"protocolVersion": acp::PROTOCOL_VERSION, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}}});
+        if !self.0.spec.initialize_meta.is_empty() {
+            params["_meta"] = self
+                .0
+                .spec
+                .initialize_meta
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
         match self.ask(&client, "initialize", params).await {
             Ok(init) => {
                 *self.0.init.lock().unwrap() = init;
@@ -580,18 +704,162 @@ impl AcpHost {
     /// `method` asked of the process whose client is `client`.
     async fn ask(&self, client: &Client, method: &str, params: Value) -> Result<Value, HostError> {
         let wait = self.0.spec.request_timeout;
-        match client.request(method, params, wait).await {
-            Ok(result) => Ok(result),
-            Err(RequestError::Write(e)) => Err(self.closed(e)),
-            Err(RequestError::Late) => Err(failed(format!(
+        client
+            .request(method, params, wait)
+            .await
+            .map_err(|e| self.refusal(method, e))
+    }
+
+    /// Why `method` has no result, in words.
+    fn refusal(&self, method: &str, e: RequestError) -> HostError {
+        match e {
+            RequestError::Write(e) => self.closed(e),
+            RequestError::Late => failed(format!(
                 "{method} timed out after {}s",
-                wait.as_secs()
-            ))),
-            Err(RequestError::Ended) => Err(failed(format!("{method}: {} exited", self.label()))),
-            Err(RequestError::Refused(err)) => {
-                Err(failed(format!("{method}: {}", acp::error_text(&err))))
-            }
+                self.0.spec.request_timeout.as_secs()
+            )),
+            RequestError::Ended => failed(format!("{method}: {} exited", self.label())),
+            RequestError::Refused(err) => failed(format!("{method}: {}", acp::error_text(&err))),
         }
+    }
+
+    /// Open a session with `method` (`session/new`, `session/load` or `session/resume`). When the agent says
+    /// authentication is required, `authenticate` with the manifest's method and try once more, as T3 Code does.
+    async fn open(&self, method: &str, params: Value) -> Result<Value, HostError> {
+        self.running()?;
+        let first = self.open_once(method, params.clone()).await;
+        let auth_required =
+            matches!(&first, Err(RequestError::Refused(e)) if e["code"] == AUTH_REQUIRED_CODE);
+        let auth = self.auth_method().filter(|_| auth_required);
+        let Some(auth) = auth else {
+            return first.map_err(|e| self.refusal(method, e));
+        };
+        log(&format!(
+            "{}[{}]: {method} needs authentication; authenticate with {auth}",
+            self.0.runtime, self.0.bot
+        ));
+        // Bounded apart, the write included: a cached login that is missing can leave `authenticate` unanswered.
+        let wait = self.0.spec.request_timeout.min(AUTH_WAIT);
+        let client = self.client();
+        let asked = client.request("authenticate", json!({"methodId": auth}), wait);
+        let answer = tokio::time::timeout(wait, asked)
+            .await
+            .unwrap_or(Err(RequestError::Late));
+        answer.map_err(|e| match e {
+            RequestError::Late => failed(format!(
+                "authenticate with {auth}: no answer in {}s (sign {} in again)",
+                wait.as_secs(),
+                self.label()
+            )),
+            e => {
+                // A refused sign-in is no evidence the saved session is gone (continuity::missing reads the words).
+                let words = self.refusal("authenticate", e).to_string();
+                if crate::continuity::missing(&words) {
+                    log(&format!("{}[{}]: {words}", self.0.runtime, self.0.bot));
+                    failed(format!(
+                        "authenticate with {auth} was refused (sign {} in again)",
+                        self.label()
+                    ))
+                } else {
+                    failed(words)
+                }
+            }
+        })?;
+        self.open_once(method, params)
+            .await
+            .map_err(|e| self.refusal(method, e))
+    }
+
+    /// The `authenticate` method for the environment the running process got (`[acp.env]` over the turn's). Asked
+    /// for whether or not the agent lists it: Grok 1.0.92 lists only `grok.com` and takes `xai.api_key`.
+    fn auth_method(&self) -> Option<String> {
+        let mut env = self.0.child.lock().unwrap().as_ref()?.env.clone();
+        env.extend(self.0.spec.env.iter().cloned());
+        self.0.spec.auth_method_for(&env).map(String::from)
+    }
+
+    /// One try at opening a session. A `session/load` with `load_idle` is opened once its replay has been quiet for
+    /// that long, though the agent has not answered yet (T3 Code's replay-idle readiness: Grok's `session/load` can
+    /// stay unanswered after its replay ends); its answer, should it come, is dropped. Without a replay it waits for
+    /// the answer, up to the request timeout either way.
+    async fn open_once(&self, method: &str, params: Value) -> Result<Value, RequestError> {
+        let client = self.client();
+        let wait = self.0.spec.request_timeout;
+        let idle = self.0.spec.load_idle.filter(|_| method == "session/load");
+        let Some(idle) = idle else {
+            return client.request(method, params, wait).await;
+        };
+        let sid = text_of(&params["sessionId"]);
+        let activity = Arc::new(tokio::sync::Notify::new());
+        self.0
+            .loading
+            .lock()
+            .unwrap()
+            .insert(sid.clone(), activity.clone());
+        let quiet = async {
+            activity.notified().await;
+            while tokio::time::timeout(idle, activity.notified())
+                .await
+                .is_ok()
+            {}
+        };
+        let got = tokio::select! {
+            got = client.request(method, params, wait) => got,
+            () = quiet => {
+                log(&format!(
+                    "{}[{}]: session/load replay quiet for {}s; the session is open",
+                    self.0.runtime,
+                    self.0.bot,
+                    idle.as_secs()
+                ));
+                Ok(json!({}))
+            }
+        };
+        let mut loading = self.0.loading.lock().unwrap();
+        if loading.get(&sid).is_some_and(|a| Arc::ptr_eq(a, &activity)) {
+            loading.remove(&sid);
+        }
+        got
+    }
+
+    /// With `session_model`, the bot's model and effort on session `sid`, unless `opened` (what opening it answered)
+    /// says the session has them already.
+    async fn choose_model(
+        &self,
+        sid: &str,
+        opened: &Value,
+        settings: &Settings,
+    ) -> Result<(), HostError> {
+        if !self.0.spec.session_model {
+            return Ok(());
+        }
+        let model = settings
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&self.0.spec.default_model)
+            .to_string();
+        let effort = self.0.spec.effort(settings.effort.as_deref());
+        let models = &opened["models"];
+        let current = models["currentModelId"].as_str().map(str::trim);
+        let current_effort = models["availableModels"]
+            .as_array()
+            .and_then(|all| {
+                all.iter()
+                    .find(|m| m["modelId"].as_str().map(str::trim) == current)
+            })
+            .and_then(|m| m["_meta"]["reasoningEffort"].as_str());
+        if current == Some(model.as_str())
+            && (effort.is_empty() || current_effort == Some(effort.as_str()))
+        {
+            return Ok(());
+        }
+        let mut params = json!({"sessionId": sid, "modelId": model});
+        if !effort.is_empty() {
+            params["_meta"] = json!({"reasoningEffort": effort});
+        }
+        self.request("session/set_model", params).await.map(|_| ())
     }
 
     /// The agent's input closed, or a write to it failed or timed out.
@@ -653,10 +921,45 @@ impl AcpHost {
     }
 
     fn on_notification(&self, method: &str, p: &Value) {
+        if XAI_SESSION_NOTIFICATIONS.contains(&method) {
+            // xAI's own end of a turn, a backup for the prompt's answer (T3 Code's xaiAcpExtension). Only one that
+            // names its prompt: one without could be a background task's, and those wakes have ids of their own.
+            let u = &p["update"];
+            let prompt = first_text(&[&u["prompt_id"], &u["promptId"]]);
+            if u["sessionUpdate"] == "turn_completed"
+                && !prompt.is_empty()
+                && !prompt.starts_with(XAI_TASK_WAKE_PREFIX)
+            {
+                self.xai_turn_completed(
+                    &text_of(&p["sessionId"]),
+                    Some(&prompt),
+                    &first_text(&[&u["stop_reason"], &u["stopReason"]]),
+                    &u["agent_result"],
+                );
+            }
+            return;
+        }
+        if XAI_PROMPT_COMPLETE.contains(&method) {
+            let prompt = first_text(&[&p["promptId"]]);
+            self.xai_turn_completed(
+                &text_of(&p["sessionId"]),
+                Some(prompt.as_str()).filter(|p| !p.is_empty()),
+                &first_text(&[&p["stopReason"]]),
+                &p["agentResult"],
+            );
+            return;
+        }
         if method != "session/update" {
-            return; // vendor announcements (`_x.ai/*`) are informational
+            return; // other vendor announcements (`_x.ai/*`) are informational
         }
         let sid = text_of(&p["sessionId"]);
+        if let Some(replay) = self.0.loading.lock().unwrap().get(&sid) {
+            replay.notify_one();
+        }
+        // A replayed update (Grok marks them) is history, even one that comes late, after a turn has started.
+        if p["_meta"]["isReplay"] == true {
+            return;
+        }
         let Some(turn) = self.0.turns.lock().unwrap().get(&sid).cloned() else {
             return;
         };
@@ -720,10 +1023,56 @@ impl AcpHost {
         }
     }
 
+    /// xAI says the prompt `prompt` (our turn id; None: the session's one, as T3 Code matches it) on session `sid` ended
+    /// with `stop`. A limit or an error ends the turn at once; any other end waits `XAI_ANSWER_GRACE` for the prompt's
+    /// own answer, which decides when it comes (it can still be a -32003 limit), and ends the turn when none does.
+    fn xai_turn_completed(
+        &self,
+        sid: &str,
+        prompt: Option<&str>,
+        stop: &str,
+        agent_result: &Value,
+    ) {
+        let Some(turn) = self.0.turns.lock().unwrap().get(sid).cloned() else {
+            return;
+        };
+        if prompt.is_some_and(|p| p != turn) {
+            return;
+        }
+        let why = agent_result.as_str().map(str::trim).unwrap_or_default();
+        let reply = match stop {
+            "error" if !why.is_empty() => Err(json!({"code": -32603, "message": why})),
+            "rate_limit" | "error" | "cancelled" | "end_turn" | "max_tokens"
+            | "max_turn_requests" | "refusal" => Ok(json!({"stopReason": stop})),
+            _ => Ok(json!({"stopReason": "end_turn"})),
+        };
+        if matches!(stop, "rate_limit" | "error") {
+            self.finish(sid, &turn, reply);
+            return;
+        }
+        let (host, sid) = (self.clone(), sid.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(XAI_ANSWER_GRACE).await;
+            host.finish(&sid, &turn, reply);
+        });
+    }
+
     fn finish(&self, sid: &str, turn: &str, reply: Reply) {
         if !self.0.done_turns.lock().unwrap().insert(turn.into()) {
             return;
         }
+        // Ended another way than by its answer: nothing waits for that answer any more.
+        if let Some((client, id)) = self.0.prompts.lock().unwrap().remove(turn) {
+            client.forget(id);
+        }
+        // A prompt stopped at its usage limit fails as a limit, like xAI's own -32003 answer.
+        let reply = match reply {
+            Ok(r) if r["stopReason"] == "rate_limit" => Err(json!({
+                "code": USAGE_LIMIT_CODE,
+                "message": format!("{} reached its usage limit (stopReason rate_limit)", self.label()),
+            })),
+            r => r,
+        };
         self.end_turn(sid, turn);
         let text = self
             .0
@@ -809,13 +1158,14 @@ impl AcpHost {
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
         self.configure(settings).await?;
         let params = acp::new_session(&settings.cwd, self.servers(settings));
-        let res = self.request("session/new", params).await?;
-        match res["sessionId"].as_str().filter(|s| !s.is_empty()) {
-            Some(sid) => Ok(sid.into()),
-            None => Err(failed(format!(
+        let res = self.open("session/new", params).await?;
+        let Some(sid) = res["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+            return Err(failed(format!(
                 "session/new for {bot} returned no session id"
-            ))),
-        }
+            )));
+        };
+        self.choose_model(sid, &res, settings).await?;
+        Ok(sid.into())
     }
 
     /// The method that opens a saved conversation on the running agent.
@@ -840,7 +1190,20 @@ impl AcpHost {
         self.configure(settings).await?;
         let method = self.resume_method()?;
         let params = acp::open_session(thread_id, &settings.cwd, self.servers(settings));
-        self.request(method, params).await?;
+        let res = self.open(method, params).await?;
+        // The saved session opened: a refused model is not a missing session (continuity::missing reads the words).
+        if let Err(e) = self.choose_model(thread_id, &res, settings).await {
+            let words = e.to_string();
+            log(&format!("{}[{}]: {words}", self.0.runtime, self.0.bot));
+            return Err(failed(if crate::continuity::missing(&words) {
+                format!(
+                    "the saved session opened, but {} refused its model (session/set_model)",
+                    self.label()
+                )
+            } else {
+                format!("the saved session opened, but {words}")
+            }));
+        }
         Ok(thread_id.into())
     }
 
@@ -866,10 +1229,13 @@ impl AcpHost {
             session: thread_id.into(),
             turn: turn.clone(),
         });
+        // The turn's id names the prompt, so xAI's own end of it (`turn_completed`) is matched to this turn.
+        let mut prompt = acp::prompt(thread_id, text);
+        prompt["_meta"] = json!({"promptId": turn, "requestId": turn});
+        let client = self.client();
         let sent = match self.running() {
-            Ok(()) => self
-                .client()
-                .send("session/prompt", acp::prompt(thread_id, text), slot)
+            Ok(()) => client
+                .send("session/prompt", prompt, slot)
                 .await
                 .map_err(|e| match e {
                     RequestError::Write(e) => self.closed(e),
@@ -877,21 +1243,73 @@ impl AcpHost {
                 }),
             Err(e) => Err(e),
         };
-        if let Err(e) = sent {
-            // No turn runs: the thread is free for the next one, or for a new environment.
-            self.end_turn(thread_id, &turn);
-            self.0.reply.lock().unwrap().remove(&turn);
-            return Err(e);
+        let id = match sent {
+            Ok(id) => id,
+            Err(e) => {
+                // No turn runs: the thread is free for the next one, or for a new environment.
+                self.end_turn(thread_id, &turn);
+                self.0.reply.lock().unwrap().remove(&turn);
+                return Err(e);
+            }
+        };
+        // The turn may have ended already, by its answer or by xAI's notice: then nothing waits for the answer.
+        let mut prompts = self.0.prompts.lock().unwrap();
+        if self.0.done_turns.lock().unwrap().contains(&turn) {
+            client.forget(id);
+        } else {
+            prompts.insert(turn.clone(), (client, id));
         }
+        drop(prompts);
         Ok(turn)
     }
 
-    /// ACP has no way into a running prompt.
-    pub fn steer(&self) -> Result<(), HostError> {
-        Err(failed(format!(
-            "{} cannot steer a running turn",
-            self.label()
-        )))
+    /// Whether a message can go into a running turn: the manifest names the agent's method for it.
+    pub fn can_steer(&self) -> bool {
+        !self.0.spec.steer_method.is_empty()
+    }
+
+    /// `text` into turn `turn_id` running on `thread_id`, with the manifest's `steer_method` (Grok's `_x.ai/interject`,
+    /// as T3 Code steers it: the running tool finishes and the model reads the message at its next step). Queued is
+    /// delivered. Refused, so the runner gives it the next turn, when that turn is not running or the agent did not
+    /// queue it.
+    pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
+        let method = self.0.spec.steer_method.clone();
+        if method.is_empty() {
+            return Err(failed(format!(
+                "{} cannot steer a running turn",
+                self.label()
+            )));
+        }
+        let running = self
+            .0
+            .turns
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .is_some_and(|t| t == turn_id)
+            && !self.0.cancelled.lock().unwrap().contains(turn_id);
+        if !running {
+            return Err(HostError::SteerRefused(format!(
+                "the {} turn has ended",
+                self.label()
+            )));
+        }
+        self.running()?;
+        let wait = self.0.spec.request_timeout;
+        let params = json!({"sessionId": thread_id, "text": text});
+        match self.client().request(&method, params, wait).await {
+            // Grok 1.0.92 answers {"result": {"status": "queued"}} inside the JSON-RPC result (T3 Code's schema).
+            Ok(r) if r["result"]["status"] == "queued" => Ok(()),
+            Ok(r) => Err(HostError::SteerRefused(format!(
+                "{} did not queue the message ({method}: {r})",
+                self.label()
+            ))),
+            Err(RequestError::Refused(err)) => Err(HostError::SteerRefused(format!(
+                "{method}: {}",
+                acp::error_text(&err)
+            ))),
+            Err(e) => Err(self.refusal(&method, e)),
+        }
     }
 
     /// `session/cancel`, given up after the cancel wait when the agent is not reading its input. The turn counts as
@@ -913,6 +1331,16 @@ impl AcpHost {
     }
 }
 
+/// The first of `values` that is a non-empty string, trimmed; empty when none is.
+fn first_text(values: &[&Value]) -> String {
+    values
+        .iter()
+        .filter_map(|v| v.as_str().map(str::trim))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,23 +1357,45 @@ mod tests {
     }
 
     #[test]
-    fn grok_keeps_its_command_line_on_the_generic_host() {
+    fn grok_launches_as_t3_code_launches_it() {
         let g = grok();
+        // One command line for every model and effort: those are set on the session, so neither restarts Grok.
+        for (model, effort) in [
+            (None, Some("XHigh")),
+            (Some("grok-5"), Some("max")),
+            (Some("  "), None),
+        ] {
+            assert_eq!(
+                g.argv("grok", model, effort).join(" "),
+                "grok agent --always-approve --no-leader stdio"
+            );
+        }
+        assert!(g.session_model);
         assert_eq!(
-            g.argv("grok", None, Some("XHigh")).join(" "),
-            "grok agent -m grok-4.6 --reasoning-effort xhigh --always-approve --no-leader stdio"
-        );
-        assert_eq!(
-            g.argv("grok", Some("grok-5"), Some("max"))[3..6],
-            ["grok-5", "--reasoning-effort", "high"]
-        );
-        assert_eq!(
-            g.argv("/opt/grok", Some("  "), None).join(" "),
-            "/opt/grok agent -m grok-4.6 --reasoning-effort high --always-approve --no-leader stdio"
+            (g.default_model.as_str(), g.default_effort.as_str()),
+            ("grok-4.6", "high")
         );
         for effort in ["low", "medium", "high", "xhigh"] {
             assert_eq!(g.effort(Some(effort)), effort);
         }
+        assert_eq!(g.effort(Some("max")), "high");
+        assert_eq!(
+            g.initialize_meta,
+            [("clientType".to_string(), "extension".to_string())]
+        );
+        // Authenticate as T3 Code does: the cached login, or xAI's API key once XAI_API_KEY is set.
+        assert_eq!(
+            g.api_key_env,
+            ["XAI_API_KEY"],
+            "the manifest's auth.api_key_env"
+        );
+        assert_eq!(g.auth_method_for(&Env::new()), Some("cached_token"));
+        let keyed = Env::from([("XAI_API_KEY".to_string(), "synthetic".to_string())]);
+        assert_eq!(g.auth_method_for(&keyed), Some("xai.api_key"));
+        let blank = Env::from([("XAI_API_KEY".to_string(), " ".to_string())]);
+        assert_eq!(g.auth_method_for(&blank), Some("cached_token"));
+        assert_eq!(g.load_idle, Some(Duration::from_secs(2)));
+        assert_eq!(g.steer_method, "_x.ai/interject");
         assert_eq!(g.label, "grok agent");
         assert_eq!(
             g.resume,
@@ -1021,6 +1471,10 @@ ACME_NO_TELEMETRY = "1""#,
             )
         );
         assert_eq!(s.env, [("ACME_NO_TELEMETRY".to_string(), "1".to_string())]);
+        // Nothing beyond ACP itself unless the manifest asks for it.
+        assert!(!s.session_model && s.load_idle.is_none() && s.initialize_meta.is_empty());
+        assert_eq!(s.auth_method_for(&Env::new()), None, "never authenticates");
+        assert_eq!(s.steer_method, "");
         for (text, error) in [
             ("label = \"x\"", "acp.args is the command line"),
             ("args = []", "acp.args is the command line"),
@@ -1065,6 +1519,30 @@ ACME_NO_TELEMETRY = "1""#,
                 "[acp.env] maps variable names",
             ),
             ("args = [\"a\"]\nmodel = \"m\"", "unknown acp field model"),
+            (
+                "args = [\"-m\", \"{model}\"]\ndefault_model = \"m\"\nsession_model = true",
+                "acp.args cannot hold {model} or {effort}",
+            ),
+            (
+                "args = [\"a\"]\nsession_model = true",
+                "acp.session_model needs acp.default_model",
+            ),
+            (
+                "args = [\"a\"]\nsession_model = \"yes\"",
+                "acp.session_model must be true or false",
+            ),
+            (
+                "args = [\"a\"]\nload_idle_s = 0",
+                "positive number of seconds",
+            ),
+            (
+                "args = [\"a\"]\napi_key_auth_method = \"key\"",
+                "acp.api_key_auth_method needs acp.auth_method",
+            ),
+            (
+                "args = [\"a\"]\n[initialize_meta]\nclientType = 1",
+                "[acp.initialize_meta] maps names to strings",
+            ),
         ] {
             let got = spec(text).unwrap_err();
             assert!(got.contains(error), "{text:?}: {got}");
@@ -1074,7 +1552,8 @@ ACME_NO_TELEMETRY = "1""#,
         assert_eq!(not_a_table.unwrap_err(), "at: [acp] must be a table");
     }
 
-    #[tokio::test]
+    // Paused time: a turn xAI ended well settles once `XAI_ANSWER_GRACE` passes with no answer.
+    #[tokio::test(start_paused = true)]
     async fn every_grok_fixture_gives_the_python_hosts_events() {
         // The agent's side of one turn on session `sess-1`, whose `session/prompt` was request 3.
         for (path, expected) in crate::hosts::fixtures::cases("grok") {
@@ -1101,6 +1580,7 @@ ACME_NO_TELEMETRY = "1""#,
                 host.on_message(&client, serde_json::from_str(line).unwrap())
                     .await;
             }
+            tokio::time::sleep(XAI_ANSWER_GRACE * 2).await;
             let mut got = vec![];
             while let Ok(mut ev) = rx.try_recv() {
                 ev.as_object_mut()
@@ -1110,6 +1590,45 @@ ACME_NO_TELEMETRY = "1""#,
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    #[tokio::test]
+    async fn a_turn_xai_ended_stops_waiting_for_its_prompt_answer() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "grok", "grok", grok(), tx);
+        host.0
+            .turns
+            .lock()
+            .unwrap()
+            .insert("sess-1".into(), "turn-1".into());
+        let client = Arc::new(Client::new(None, Duration::from_secs(5)));
+        client.expect(
+            3,
+            acp::Slot::Hold(Prompt {
+                session: "sess-1".into(),
+                turn: "turn-1".into(),
+            }),
+        );
+        host.0
+            .prompts
+            .lock()
+            .unwrap()
+            .insert("turn-1".into(), (client.clone(), 3));
+        host.on_message(
+            &client,
+            json!({"jsonrpc": "2.0", "method": "x.ai/session_notification", "params": {"sessionId": "sess-1",
+                "update": {"sessionUpdate": "turn_completed", "prompt_id": "turn-1", "stop_reason": "rate_limit"}}}),
+        )
+        .await;
+        assert_eq!(
+            until(&mut rx, &["turn_failed"]).await.last().unwrap()["limit"],
+            true
+        );
+        assert!(
+            client.resolve(&json!(3), Ok(json!({}))).is_none(),
+            "the prompt's answer has no slot left waiting for it"
+        );
+        assert!(host.0.prompts.lock().unwrap().is_empty());
     }
 
     /// A tool's permission, asked on `session`: the outcome the host wrote back to the agent.
@@ -1164,8 +1683,10 @@ ACME_NO_TELEMETRY = "1""#,
         }
     }
 
-    /// A fake ACP agent. It records every line it reads in FAKE_CALLS, says FAKE_CAPS in its `initialize` answer, and
-    /// names each new session after its own pid. A prompt's text picks the turn: `hi` streams "Hello", asks a tool's
+    /// A fake ACP agent. It records every line it reads in FAKE_CALLS, says FAKE_CAPS (and FAKE_AUTH_METHODS) in its
+    /// `initialize` answer, and names each new session after its own pid, with FAKE_MODELS as its models. With
+    /// FAKE_NEEDS_AUTH it refuses to open a session (-32000) until `authenticate`. A `session/load` of a `quiet-`
+    /// session replays history and is never answered; `_x.ai/interject` is queued into a `wait` turn. A prompt's text picks the turn: `hi` streams "Hello", asks a tool's
     /// permission and ends with " there" once answered; `wait` ends only on `session/cancel`; `exit` exits mid-turn;
     /// `ask after cancel` asks a permission once cancelled; `close` closes its output and exits a second later, deaf to
     /// SIGTERM; anything else answers with an error. FAKE_LIFE records when it starts and exits; while the file
@@ -1182,7 +1703,7 @@ def say(m):
     print(json.dumps(m), flush=True)
 def chunk(sid, text, mid):
     say({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}}})
-sessions, waiting = 0, {}
+sessions, waiting, authed = 0, {}, False
 say({"method": "_acme/banner", "params": {}})
 print("Welcome to acme", flush=True)
 for line in sys.stdin:
@@ -1210,10 +1731,40 @@ for line in sys.stdin:
         os.remove(os.environ["FAKE_INIT_FAIL_ONCE"])
         say({"id": msg["id"], "error": {"code": -32000, "message": "refused by pid %d" % os.getpid()}})
     elif method == "initialize":
-        say({"id": msg["id"], "result": {"protocolVersion": 1, "agentCapabilities": json.loads(os.environ.get("FAKE_CAPS") or "{}"), "agentInfo": {"env": os.environ.get("ACME_ONLY_IN_THE_AGENT")}}})
+        init = {"protocolVersion": 1, "agentCapabilities": json.loads(os.environ.get("FAKE_CAPS") or "{}"), "agentInfo": {"env": os.environ.get("ACME_ONLY_IN_THE_AGENT")}}
+        if os.environ.get("FAKE_AUTH_METHODS"):
+            init["authMethods"] = json.loads(os.environ["FAKE_AUTH_METHODS"])
+        say({"id": msg["id"], "result": init})
+    elif method == "authenticate" and os.environ.get("FAKE_AUTH_REFUSED"):
+        say({"id": msg["id"], "error": {"code": -32000, "message": "cached login does not exist"}})
+    elif method == "authenticate" and os.environ.get("FAKE_AUTH_HANGS"):
+        pass  # A cached login that is not there: Grok 1.0.92 never answers.
+    elif method == "authenticate":
+        authed = True
+        say({"id": msg["id"], "result": {}})
+    elif method in ("session/new", "session/load", "session/resume") and os.environ.get("FAKE_NEEDS_AUTH") and not authed:
+        say({"id": msg["id"], "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new":
         sessions += 1
-        say({"id": msg["id"], "result": {"sessionId": "s-%d-%d" % (os.getpid(), sessions)}})
+        result = {"sessionId": "s-%d-%d" % (os.getpid(), sessions)}
+        if os.environ.get("FAKE_MODELS"):
+            result["models"] = json.loads(os.environ["FAKE_MODELS"])
+        say({"id": msg["id"], "result": result})
+    elif method == "session/set_model" and os.environ.get("FAKE_SET_MODEL_FAILS"):
+        say({"id": msg["id"], "error": {"code": -32602, "message": "model %s does not exist" % p["modelId"]}})
+    elif method == "session/set_model":
+        say({"id": msg["id"], "result": {}})
+    elif method == "_x.ai/interject":
+        # Queued into a running `wait` turn, which says it read the message; refused otherwise.
+        if "cancel" in waiting and p.get("text") != "not now":
+            chunk(p["sessionId"], "read: " + p["text"], "m2")
+            say({"id": msg["id"], "result": {"result": {"status": "queued"}}})
+        else:
+            say({"id": msg["id"], "result": {"result": {"status": "idle"}}})
+    elif method == "session/load" and p["sessionId"].startswith("quiet-"):
+        # Grok's hang: the replay ends and the load is never answered.
+        chunk(p["sessionId"], "old history", "h1")
+        chunk(p["sessionId"], " and more", "h1")
     elif method in ("session/load", "session/resume"):
         # History replayed before the answer belongs to no turn.
         chunk(p["sessionId"], "old history", "h1")
@@ -1302,14 +1853,21 @@ for line in sys.stdin:
     }
 
     fn acme(resume: &str, permission: &str) -> AcpSpec {
+        acme_with(
+            r#"args = ["--model", "{model}", "acp"]"#,
+            &format!("resume = \"{resume}\"\npermission = \"{permission}\""),
+        )
+    }
+
+    /// The acme agent's manifest with `args` and the `[acp]` fields in `extra`.
+    fn acme_with(args: &str, extra: &str) -> AcpSpec {
         spec(&format!(
-            r#"args = ["--model", "{{model}}", "acp"]
+            r#"{args}
 default_model = "acme-1"
 label = "acme agent"
-resume = "{resume}"
-permission = "{permission}"
 request_timeout_s = 10
 cancel_wait_s = 5
+{extra}
 [env]
 ACME_ONLY_IN_THE_AGENT = "yes""#
         ))
@@ -1449,8 +2007,10 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             )
         );
         assert!(
-            matches!(host.steer(), Err(HostError::Failed(m)) if m == "acme agent cannot steer a running turn")
+            matches!(host.steer(&thread, "any", "more").await, Err(HostError::Failed(m)) if m == "acme agent cannot steer a running turn"),
+            "no steer_method: no steering"
         );
+        assert!(!host.can_steer());
         host.stop().await;
         assert!(!host.alive());
     }
@@ -1827,6 +2387,323 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         assert!(
             host.0.cancelled.lock().unwrap().is_empty(),
             "the ended turn is forgotten"
+        );
+        host.stop().await;
+    }
+
+    /// The acme agent launched as Grok is: model and effort set in the session, `initialize` told the client is an
+    /// extension, and `authenticate` when a session needs it.
+    fn acme_like_grok() -> AcpSpec {
+        let mut s = acme_with(
+            r#"args = ["acp"]"#,
+            r#"efforts = ["low", "high"]
+default_effort = "high"
+session_model = true
+resume = "load"
+auth_method = "cached"
+api_key_auth_method = "key"
+[initialize_meta]
+clientType = "extension""#,
+        );
+        s.api_key_env = vec!["ACME_API_KEY".into()];
+        s
+    }
+
+    const MODELS: &str = r#"{"currentModelId": "acme-1", "availableModels": [{"modelId": "acme-1", "_meta": {"reasoningEffort": "high"}}]}"#;
+
+    #[tokio::test]
+    async fn a_grok_style_launch_sets_the_model_in_the_session_and_authenticates() {
+        let fake = Fake::new();
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            acme_like_grok(),
+            mpsc::unbounded_channel().0,
+        );
+        let s = settings(
+            &fake,
+            fake.env("{}", &[("FAKE_MODELS", MODELS), ("FAKE_NEEDS_AUTH", "1")]),
+        );
+        let first = host.start_thread("acme", &s).await.unwrap();
+        assert_eq!(
+            fake.methods(),
+            ["initialize", "session/new", "authenticate", "session/new"],
+            "authenticated once the agent said so, then opened again; the session had the model and effort already"
+        );
+        let calls = fake.calls();
+        assert_eq!(
+            calls[0]["params"]["_meta"],
+            json!({"clientType": "extension"})
+        );
+        assert_eq!(
+            calls[2]["params"],
+            json!({"methodId": "cached"}),
+            "no API key: the cached login"
+        );
+
+        // Another model and effort: set on the new session, by the same process.
+        let mut other = s.clone();
+        other.model = Some("acme-2".into());
+        other.effort = Some("Low".into());
+        let second = host.start_thread("acme", &other).await.unwrap();
+        assert_eq!(
+            pid_of(&second),
+            pid_of(&first),
+            "a model change does not restart the agent"
+        );
+        let set = fake.calls().pop().unwrap();
+        assert_eq!(
+            (&set["method"], &set["params"]),
+            (
+                &json!("session/set_model"),
+                &json!({"sessionId": second, "modelId": "acme-2", "_meta": {"reasoningEffort": "low"}})
+            )
+        );
+        // A loaded session says no model: the bot's is set on it.
+        host.resume_thread("saved-1", &s).await.unwrap();
+        let set = fake.calls().pop().unwrap();
+        assert_eq!(
+            (&set["method"], &set["params"]),
+            (
+                &json!("session/set_model"),
+                &json!({"sessionId": "saved-1", "modelId": "acme-1", "_meta": {"reasoningEffort": "high"}})
+            )
+        );
+        host.stop().await;
+
+        // With an API key in the turn, the API-key method.
+        let fake = Fake::new();
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            acme_like_grok(),
+            mpsc::unbounded_channel().0,
+        );
+        let keyed = settings(
+            &fake,
+            fake.env(
+                "{}",
+                &[("FAKE_NEEDS_AUTH", "1"), ("ACME_API_KEY", "synthetic")],
+            ),
+        );
+        host.start_thread("acme", &keyed).await.unwrap();
+        let auth = fake
+            .calls()
+            .into_iter()
+            .find(|c| c["method"] == "authenticate")
+            .unwrap();
+        assert_eq!(auth["params"], json!({"methodId": "key"}));
+        host.stop().await;
+
+        // Grok lists only its own sign-in method, and still takes the methods it does not list. The key set in `[acp.env]`
+        // reaches the process, so it picks the API-key method too.
+        let fake = Fake::new();
+        let mut keyed_in_manifest = acme_like_grok();
+        keyed_in_manifest
+            .env
+            .push(("ACME_API_KEY".into(), "synthetic".into()));
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            keyed_in_manifest,
+            mpsc::unbounded_channel().0,
+        );
+        let unlisted = settings(
+            &fake,
+            fake.env(
+                "{}",
+                &[
+                    ("FAKE_NEEDS_AUTH", "1"),
+                    ("FAKE_AUTH_METHODS", r#"[{"id": "acme.example"}]"#),
+                ],
+            ),
+        );
+        host.start_thread("acme", &unlisted).await.unwrap();
+        assert_eq!(
+            fake.methods(),
+            [
+                "initialize",
+                "session/new",
+                "authenticate",
+                "session/new",
+                "session/set_model"
+            ]
+        );
+        assert_eq!(fake.calls()[2]["params"], json!({"methodId": "key"}));
+        host.stop().await;
+
+        // A refused sign-in while loading a saved session is no sign the session is gone.
+        let fake = Fake::new();
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            acme_like_grok(),
+            mpsc::unbounded_channel().0,
+        );
+        let refused_login = settings(
+            &fake,
+            fake.env(
+                "{}",
+                &[("FAKE_NEEDS_AUTH", "1"), ("FAKE_AUTH_REFUSED", "1")],
+            ),
+        );
+        let refused = host.resume_thread("saved-1", &refused_login).await;
+        let Err(HostError::Failed(words)) = &refused else {
+            panic!("{refused:?}")
+        };
+        assert!(!crate::continuity::missing(words), "{words}");
+        assert!(
+            words.starts_with("authenticate with cached was refused"),
+            "{words}"
+        );
+        host.stop().await;
+
+        // A cached login that never answers fails the start, well before the request timeout.
+        let fake = Fake::new();
+        let mut patient = acme_like_grok();
+        patient.request_timeout = Duration::from_secs(60);
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            patient,
+            mpsc::unbounded_channel().0,
+        );
+        let hangs = settings(
+            &fake,
+            fake.env("{}", &[("FAKE_NEEDS_AUTH", "1"), ("FAKE_AUTH_HANGS", "1")]),
+        );
+        let refused = tokio::time::timeout(
+            AUTH_WAIT + Duration::from_secs(5),
+            host.start_thread("acme", &hangs),
+        )
+        .await
+        .expect("bounded by the authenticate wait, not the request timeout");
+        assert!(
+            matches!(&refused, Err(HostError::Failed(m)) if m.starts_with("authenticate with cached: no answer in 15s")),
+            "{refused:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_model_refused_on_a_loaded_session_is_not_a_missing_session() {
+        let fake = Fake::new();
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            acme_like_grok(),
+            mpsc::unbounded_channel().0,
+        );
+        let s = settings(&fake, fake.env("{}", &[("FAKE_SET_MODEL_FAILS", "1")]));
+        let refused = host.resume_thread("saved-1", &s).await;
+        let Err(HostError::Failed(words)) = &refused else {
+            panic!("{refused:?}")
+        };
+        // "does not exist" would read as a lost session, and the runner would start the thread over.
+        assert!(!crate::continuity::missing(words), "{words}");
+        assert!(words.contains("session/set_model"), "{words}");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_load_left_unanswered_after_its_replay_is_open_once_the_replay_is_quiet() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let quiet = acme_with(
+            r#"args = ["acp"]"#,
+            "resume = \"load\"\npermission = \"turn\"\nload_idle_s = 1",
+        );
+        let host = AcpHost::new("acme", "acme", &fake.program, quiet, tx);
+        let s = settings(&fake, fake.env("{}", &[]));
+        // The request timeout is 10 s: well before it, the replay's quiet second opens the session.
+        let opened =
+            tokio::time::timeout(Duration::from_secs(6), host.resume_thread("quiet-1", &s))
+                .await
+                .expect("loaded on the quiet replay, not the request timeout");
+        assert_eq!(opened.unwrap(), "quiet-1");
+        assert!(rx.try_recv().is_err(), "the replay is no turn's");
+        assert!(
+            host.0.loading.lock().unwrap().is_empty(),
+            "nothing is left watching the session"
+        );
+        // The session takes turns; an answered load is open on its answer as before.
+        host.start_turn("quiet-1", "hi").await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(texts(&events, "message"), ["Hello there"]);
+        assert_eq!(host.resume_thread("saved-1", &s).await.unwrap(), "saved-1");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_mid_turn_reaches_the_running_turn() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let steering = acme_with(
+            r#"args = ["acp"]"#,
+            "resume = \"load\"\npermission = \"turn\"\nsteer_method = \"_x.ai/interject\"",
+        );
+        let host = AcpHost::new("acme", "acme", &fake.program, steering, tx);
+        assert!(host.can_steer());
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        let turn = host.start_turn(&thread, "wait").await.unwrap();
+        host.steer(&thread, &turn, "also this").await.unwrap();
+        let events = until(&mut rx, &["delta"]).await;
+        assert_eq!(
+            texts(&events, "delta"),
+            ["read: also this"],
+            "the running turn read it"
+        );
+        // Read once the agent answered the steer: it logged the prompt before it.
+        let prompt = fake
+            .calls()
+            .into_iter()
+            .find(|c| c["method"] == "session/prompt")
+            .unwrap();
+        assert_eq!(
+            prompt["params"]["_meta"],
+            json!({"promptId": turn, "requestId": turn}),
+            "the prompt is named by its turn, which xAI's turn_completed names back"
+        );
+        let interject = fake
+            .calls()
+            .into_iter()
+            .find(|c| c["method"] == "_x.ai/interject")
+            .unwrap();
+        assert_eq!(
+            interject["params"],
+            json!({"sessionId": thread, "text": "also this"})
+        );
+        // Not queued, or for a turn that is not the one running: the runner gives it the next turn.
+        assert!(matches!(
+            host.steer(&thread, &turn, "not now").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        assert!(matches!(
+            host.steer(&thread, "another-turn", "late").await,
+            Err(HostError::SteerRefused(m)) if m == "the acme agent turn has ended"
+        ));
+        host.interrupt(&thread).await.unwrap();
+        until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert!(matches!(
+            host.steer(&thread, &turn, "after").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        assert_eq!(
+            fake.methods()
+                .iter()
+                .filter(|m| *m == "_x.ai/interject")
+                .count(),
+            2,
+            "nothing was sent for a turn that was not running"
         );
         host.stop().await;
     }
