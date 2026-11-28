@@ -53,30 +53,52 @@ def clean(value):
     return str(value or "").strip().lstrip("v")
 
 
-def desired(row=None):
-    """What a runner should be on: this server's release, or "" for a build that has none (dev). `row` is the runner's
-    runner_versions row (None before it reported): a checkout below the transitional release is told that one."""
+def desired():
+    """What a runner should be on: this server's release, or "" for a build that has none (dev). What a new install is
+    offered (GET config runner_compat); a computer that asks is told `target` (desired_for)."""
     server = releases.version()
-    held = through(row, server)
-    return {"version": held or (server if releases.parse(server) else ""), "min_runner": MIN_RUNNER_RELEASE}
+    return {"version": server if releases.parse(server) else "", "min_runner": MIN_RUNNER_RELEASE}
 
 
-def through(row, server=None):
+def target(row, kind=""):
+    """desired() for one computer: its runner_versions row (None before it reported) and the kind it says it is now
+    (`?kind=` on runners/desired and its event stream, "" from a runner before that): a checkout below the transitional
+    release is told that one."""
+    found = desired()
+    held = through(row, kind=kind)
+    return {**found, "version": held} if held else found
+
+
+def through(row, server=None, kind=""):
     """TRANSITIONAL_RUNNER_RELEASE when this computer must update to it before the server's release, else "": a runner
-    that is not Docker, on a release below it or none reported, while the server is past it."""
+    that is not Docker, on a release below it or none reported, while the server is past it. `kind`, the kind the runner
+    says it is now, wins over the stored one: a runner asks for its release before its first report."""
     server = releases.version() if server is None else server
     row = row or {}
+    kind = kind if kind in KINDS else row.get("kind")
     want, via = releases.parse(server), releases.parse(TRANSITIONAL_RUNNER_RELEASE)
-    if not want or not via or want <= via or row.get("kind") == "docker":
+    if not want or not via or want <= via or kind == "docker":
         return ""
     have = releases.parse(row.get("release") or "")
     return TRANSITIONAL_RUNNER_RELEASE if not have or have < via else ""
 
 
-def desired_for(c, runner_id):
-    """desired() for one runner, from its stored report."""
+def desired_for(c, runner_id, kind=""):
+    """target() for one runner, from its stored report."""
     row = _version(c, runner_id)
-    return desired(dict(row) if row else None)
+    return target(dict(row) if row else None, kind)
+
+
+def remember_kind(c, runner_id, kind):
+    """A heartbeat without a release still says what kind of computer it is: keep it, so a Docker runner is never held
+    on the transitional release (through). Its stored release, if any, stays as it was."""
+    if kind not in KINDS:
+        return
+    c.execute(
+        "INSERT INTO runner_versions(runner_id,kind,reported_at) VALUES(?,?,?) "
+        "ON CONFLICT(runner_id) DO UPDATE SET kind=excluded.kind",
+        (runner_id, kind, H.now()),
+    )
 
 
 def incompatible(release):
@@ -362,13 +384,20 @@ def view(row, server=None):
     release = row.get("release") or ""
     found = state(release, row.get("update_state") or "", server) if row else "unknown"
     server = releases.version() if server is None else server
-    via = through(row, server) if found in ("needs_update", "updating") else ""
+    # Whenever runners/desired gives it the transitional release (a stored report, never a computer that has not sent one).
+    via = through(row, server) if row and found != "current" else ""
     return {
         "release": release,
         "commit": row.get("commit_sha") or "",
         "kind": row.get("kind") or "",
         "state": found,
-        "label": THROUGH_LABEL.format(via) if via else LABELS[found],
+        "label": (
+            f"{LABELS[found]}; {THROUGH_LABEL.format(via).lower()}"
+            if via and found == "incompatible"
+            else THROUGH_LABEL.format(via)
+            if via
+            else LABELS[found]
+        ),
         # The transitional release it is updating to first (TRANSITIONAL_RUNNER_RELEASE), or "".
         "through": via,
         "outdated": outdated(release, server),

@@ -4170,7 +4170,7 @@ def install_runner(app, store, execution):
     doorbell = runner_bell(store)
 
     @app.get(RUNNER_EVENTS)
-    async def runner_events(request: Request, after: int | None = None):
+    async def runner_events(request: Request, after: int | None = None, kind: str = ""):
         """Server-sent events for a computer: what changed for it, as hints to re-read one of its
         endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
         server's release; `reset` means re-read everything. Ends with `expired` once the computer is
@@ -4200,7 +4200,7 @@ def install_runner(app, store, execution):
             with store.read() as c:
                 due = execution.contact(c, who, check=True)
                 # The release this runner should follow, as runners/desired names it (TRANSITIONAL_RUNNER_RELEASE).
-                release = runner_versions.desired_for(c, who.runner_id).get("version", "")
+                release = runner_versions.desired_for(c, who.runner_id, kind).get("version", "")
                 return latest(c), runner_latest(c), due, release
 
         def poll(cursor):

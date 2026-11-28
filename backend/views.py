@@ -235,7 +235,7 @@ def computer_details(c, row, who, auth):
     if not may_see_accounts(auth, who, value):
         without_accounts(readiness.get("runtimes") or {}, windows=True)
     update = runner_versions.view(runner_versions.load(c).get(row["id"]))
-    update["wanted_release"] = runner_versions.desired(runner_versions.load(c).get(row["id"]))["version"]
+    update["wanted_release"] = runner_versions.target(runner_versions.load(c).get(row["id"]))["version"]
     from .repositories import computer_repositories
 
     return {

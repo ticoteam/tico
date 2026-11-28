@@ -1018,7 +1018,7 @@ def register_placement(
                     # and how it starts do: without them a closed computer reads as one that never reported (#4374).
                     update = runner_versions.bot_view(versions.get(r["id"]))
                     update.update(runner_versions.starts(entries.get(r["id"]), r["id"] in online))
-                    update["wanted_release"] = runner_versions.desired(versions.get(r["id"]))["version"]
+                    update["wanted_release"] = runner_versions.target(versions.get(r["id"]))["version"]
                     rows.append(
                         {
                             "id": r["id"],

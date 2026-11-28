@@ -615,3 +615,51 @@ def test_computers_say_a_computer_is_updating_through_the_transitional_release_f
     assert web["Old Mac"]["label"] == "Updating through 0.6.351 first"
     line = runner_versions.health_check([{"online": True, "label": "Old Mac", "update": rows["Old Mac"]}])
     assert "Old Mac (updating through 0.6.351 first)" in line["summary"]
+
+
+def test_fresh_installs_are_offered_the_servers_release_not_the_transitional_one(api, monkeypatch):
+    """Add computer builds its installer and plain Docker image tag from GET config's runner_compat: a fresh install
+    must get the server's release, never be pinned to the transitional one."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    assert get(api, "config")["runner_compat"]["version"] == "0.6.400"
+
+
+def test_a_docker_runner_is_not_held_before_it_reports_a_release(api, live, monkeypatch):
+    """A runner asks for its release before its first report: a Docker runner says its kind on that first ask (and its
+    event stream), and a heartbeat that names Docker without a release keeps that kind, so Docker is never held."""
+    from backend.tests.helpers.events import topic
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    first, later, checkout = runner(api, label="First"), runner(api, label="Later"), runner(api, label="Checkout")
+    assert get(api, "runners/desired?kind=docker", token=first["token"])["version"] == "0.6.400"
+    stream = live(first["token"], path="/api/v2/runners/me/events?kind=docker")
+    assert stream.until(topic("ready"))["data"]["release"] == "0.6.400"
+    assert get(api, "runners/desired?kind=linux", token=checkout["token"])["version"] == "0.6.351"
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": {"ops": True}, "kind": "docker"},
+        token=later["token"],
+    )
+    assert get(api, "runners/desired", token=later["token"])["version"] == "0.6.400"
+
+
+def test_computers_explain_the_transitional_step_whenever_a_computer_is_given_it(api, monkeypatch):
+    """A checkout given the transitional release says so on Computers even when it reported no release, and one below
+    the oldest accepted release keeps its paused state while saying it too."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    monkeypatch.setattr(runner_versions, "MIN_RUNNER_RELEASE", "0.6.200")
+    silent, ancient = runner(api, label="Silent"), runner(api, label="Ancient")
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": {"ops": True}, "kind": "linux"},
+        token=silent["token"],
+    )
+    report(api, ancient, "0.6.100", kind="linux")
+    assert get(api, "runners/desired", token=silent["token"])["version"] == "0.6.351"
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Silent"]["through"] == "0.6.351"
+    assert rows["Silent"]["label"] == "Updating through 0.6.351 first"
+    assert rows["Ancient"]["through"] == "0.6.351" and rows["Ancient"]["state"] == "incompatible"
+    assert rows["Ancient"]["label"] == "Incompatible (bots paused); updating through 0.6.351 first"
