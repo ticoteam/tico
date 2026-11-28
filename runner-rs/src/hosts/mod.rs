@@ -1,7 +1,8 @@
 //! The runtime hosts: one runtime behind start/thread/turn/steer/interrupt calls and
 //! one event channel. Events are the Python host's dicts, as JSON, so the outbox rows match it field for field:
 //!
-//! delta {text}, message {text, final}, turn_completed {status}, turn_failed {error, limit, auth_retry},
+//! delta {text}, message {text, final}, turn_completed {status},
+//! turn_failed {error, limit, auth_retry, and from hosts::failure: class, code, retryable, resets_at, capacity, auth_rejected},
 //! status {state}, tokens {input, output, total, usage{input, cached, output}}, rate_limits, error, diagnostic.
 
 mod acp;
@@ -10,6 +11,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod failure;
 pub mod gemini;
 pub mod grok;
 mod hub_paths;
@@ -128,7 +130,7 @@ fn auth_rejected_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)incorrect api key|invalid[ _-]?(?:x-)?api[ _-]?key|api key (?:is )?(?:invalid|revoked|expired)|not logged in|please run /login|invalid authentication credentials|authentication_error|oauth session expired and could not be refreshed|missing meta credentials|missing bearer or basic authentication",
+            r"(?i)incorrect api key|invalid[ _-]?(?:x-)?api[ _-]?key|api key (?:is )?(?:invalid|revoked|expired)|not logged in|please run /login|invalid authentication credentials|authentication_error|oauth session expired and could not be refreshed|missing meta credentials|missing bearer or basic authentication|log out and sign in again|has no refresh token; sign in again",
         )
         .unwrap()
     })
@@ -148,8 +150,10 @@ fn secretish_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"\b(?:sk|pk|xai|gsk|key|ghp|github_pat)[-_][A-Za-z0-9_-]{6,}|Bearer\s+\S+|[A-Za-z0-9_-]{32,}").unwrap())
 }
 
+/// A request too large to send (HTTP 413, hosts::failure::too_large) is never a limit, whatever its body says: the
+/// same request fails the same way after any wait.
 pub fn is_limit(text: &str) -> bool {
-    limit_re().is_match(text) && !is_edge_outage(text)
+    limit_re().is_match(text) && !is_edge_outage(text) && !failure::too_large(text)
 }
 
 /// Whether a limit notice is the provider's temporary model capacity: quota or billing words in it win.
@@ -226,6 +230,13 @@ pub fn is_auth_rejected(text: &str) -> bool {
 /// `is_auth_rejected`, with the words only `runtime`'s CLI says (Antigravity's).
 pub fn is_auth_rejected_on(runtime: &str, text: &str) -> bool {
     is_auth_rejected(text) || (runtime == "antigravity" && agy_auth_rejected_re().is_match(text))
+}
+
+/// Codex's refresh it skipped because its login changed while it ran (codex-cli 0.172 `login/src/auth/manager.rs`):
+/// another process signed in or out, so this is not a sign-in to renew.
+pub fn is_login_changed(text: &str) -> bool {
+    text.to_lowercase()
+        .contains("since logged out or signed in to another account")
 }
 
 pub fn is_auth_retryable(text: &str) -> bool {
@@ -2151,6 +2162,27 @@ pub(crate) mod tests {
 
     /// The Tico AI Gateway's Cloudflare edge answering for it (Tico Team, Nov 18), as pi printed it.
     pub(crate) const CLOUDFLARE_502: &str = r#"502 {"type":"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502/","title":"Error 502: Bad gateway","status":502,"detail":"The origin web server returned an invalid or incomplete response to Cloudflare. This typically indicates the origin is overloaded or misconfigured.","error_name":"origin_bad_gateway","ray_id":"a5c90c403eed9ea1","zone":"updates.tico.team","cloudflare_error":true,"retryable":true,"retry_after":60}"#;
+
+    /// Codex's own words when a ChatGPT login's refresh token is dead (codex-cli 0.172 `login/src/auth/manager.rs`):
+    /// no retry can help until it signs in again, so the plan pauses for Reconnect. A refresh skipped because another
+    /// process signed in meanwhile is not one: the next turn reads the new login.
+    #[test]
+    fn a_codex_refresh_token_that_died_is_a_sign_in_to_renew() {
+        for dead in [
+            "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "Your authentication session could not be refreshed automatically. Please log out and sign in again.",
+            "Codex account has no refresh token; sign in again",
+        ] {
+            assert!(is_auth_rejected_on("codex", dead), "{dead}");
+            assert!(!is_auth_retryable(dead), "{dead}");
+        }
+        assert!(!is_auth_rejected(
+            "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again."
+        ));
+    }
 
     #[test]
     fn the_python_classifiers_agree() {

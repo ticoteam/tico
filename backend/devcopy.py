@@ -533,6 +533,7 @@ KEEP = (
             "entity_watches",
             "market_briefings",
             "market_pages",
+            "market_docs",
             "market_turn_sources",
             "media_assets",
             "media_control",

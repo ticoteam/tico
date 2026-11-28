@@ -15,3 +15,7 @@ It includes third-party software, kept under its own license:
       Bundles npm packages under their own licenses (web/package-lock.json), among them noVNC (@novnc/novnc, Mozilla
       Public License 2.0, license text: licenses/MPL-2.0.txt) and the LiveKit JavaScript SDK (livekit-client, Apache
       License 2.0). Its fonts keep their licenses beside them in web/public/fonts.
+
+  runner-rs/src/hosts/failure.rs
+      Failure rules ported from T3 Code (github.com/pingdotgg/t3code, commit b3b67b31860d), MIT License.
+      Copyright (c) 2026 T3 Tools Inc. License text: licenses/MIT-T3-Code.txt

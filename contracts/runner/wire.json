@@ -16,6 +16,7 @@
   },
   "error": "ErrorEnvelope",
   "gated": {
+    "complete.request.failure": "runner-rs/src/execute.rs: sent only once runners/desired says run_failure; the failed run's typed failure (runner-rs/src/hosts/failure.rs, task #4501)",
     "heartbeat.request.worktrees[].backed_up": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 (drop_held); the worktree report still goes, without its wip/ copy's state (task #3448)",
     "heartbeat.request.worktrees[].backup_error": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 (drop_held); the worktree report still goes, without its wip/ copy's state (task #3448)",
     "browser_commands": "runner-rs/src/browser/host.rs backs off on an older server without this endpoint; expires_in is optional to old readers, and new runners accept its absence from old servers",

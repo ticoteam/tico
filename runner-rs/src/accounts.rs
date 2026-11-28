@@ -333,29 +333,34 @@ fn app_server(exe: &std::path::Path, env: &Env) -> tokio::process::Command {
     cmd
 }
 
-/// One `account/read` on a fresh `<executable> app-server` in `env`, and for a ChatGPT login its plan usage
-/// (`account/rateLimits/read`, which reads and spends nothing; an API-key login has none and is not asked).
-pub async fn read_app_server(runtime: &str, env: &Env) -> Option<(Value, Option<Value>)> {
-    let exe = crate::env::which(
-        &crate::harness_tools::executable_for(runtime),
-        &std::env::var("PATH").unwrap_or_default(),
-    )?;
-    let mut child = app_server(&exe, env).spawn().ok()?;
+/// A fresh `<exe> app-server` in `env`, past `initialize`: the process, its input and its output's lines.
+async fn opened(
+    exe: &std::path::Path,
+    env: &Env,
+) -> Option<(
+    tokio::process::Child,
+    tokio::process::ChildStdin,
+    tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+)> {
+    let mut child = app_server(exe, env).spawn().ok()?;
     let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
     let mut lines = BufReader::new(stdout).lines();
-    let reply = async {
-        crate::subscription_refresh::rpc(&mut stdin, &mut lines, 1, "initialize", json!({"clientInfo": {"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"}})).await?;
-        let note = json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}).to_string() + "\n";
-        stdin.write_all(note.as_bytes()).await.map_err(|_| ())?;
-        let account = from_app_server(&crate::subscription_refresh::rpc(&mut stdin, &mut lines, 2, "account/read", json!({"refreshToken": false})).await?).ok_or(())?;
-        let limits = if account["kind"] == "subscription" {
-            crate::subscription_refresh::rpc(&mut stdin, &mut lines, 3, "account/rateLimits/read", json!({})).await.ok()
-        } else {
-            None
-        };
-        Ok::<_, ()>((account, limits))
-    }
-    .await;
+    crate::subscription_refresh::rpc(
+        &mut stdin,
+        &mut lines,
+        1,
+        "initialize",
+        json!({"clientInfo": {"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"}}),
+    )
+    .await
+    .ok()?;
+    let note = json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}).to_string() + "\n";
+    stdin.write_all(note.as_bytes()).await.ok()?;
+    Some((child, stdin, lines))
+}
+
+/// Close an app server's input and give it five seconds to go before it is killed.
+async fn close(mut child: tokio::process::Child, stdin: tokio::process::ChildStdin) {
     drop(stdin);
     if tokio::time::timeout(Duration::from_secs(5), child.wait())
         .await
@@ -363,12 +368,113 @@ pub async fn read_app_server(runtime: &str, env: &Env) -> Option<(Value, Option<
     {
         let _ = child.kill().await;
     }
+}
+
+/// One `account/read` on a fresh `<executable> app-server` in `env`, and for a ChatGPT login its plan usage
+/// (`account/rateLimits/read`, which reads and spends nothing; an API-key login has none and is not asked).
+pub async fn read_app_server(runtime: &str, env: &Env) -> Option<(Value, Option<Value>)> {
+    let exe = crate::env::which(
+        &crate::harness_tools::executable_for(runtime),
+        &std::env::var("PATH").unwrap_or_default(),
+    )?;
+    let (child, mut stdin, mut lines) = opened(&exe, env).await?;
+    let reply = async {
+        let account = from_app_server(
+            &crate::subscription_refresh::rpc(
+                &mut stdin,
+                &mut lines,
+                2,
+                "account/read",
+                json!({"refreshToken": false}),
+            )
+            .await?,
+        )
+        .ok_or(())?;
+        let limits = if account["kind"] == "subscription" {
+            crate::subscription_refresh::rpc(
+                &mut stdin,
+                &mut lines,
+                3,
+                "account/rateLimits/read",
+                json!({}),
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
+        Ok::<_, ()>((account, limits))
+    }
+    .await;
+    close(child, stdin).await;
     reply.ok()
+}
+
+/// Whether Codex's app server at `exe`, in `env`, says its stored login is gone: `account/read` has no account and
+/// OpenAI needs a sign-in (T3 Code's test). A ChatGPT login whose refresh token died answers so, while `codex login
+/// status`, which reads only its file, still says signed in. None when it gave no answer (an older Codex, a timeout).
+pub async fn app_server_signed_out(
+    exe: &std::path::Path,
+    env: &Env,
+    timeout: Duration,
+) -> Option<bool> {
+    // The deadline bounds the start and the read; closing is bounded on its own, so an answer that came in time
+    // stands however slowly the app server then exits.
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (child, mut stdin, mut lines) = tokio::time::timeout_at(deadline, opened(exe, env))
+        .await
+        .ok()??;
+    let reply = tokio::time::timeout_at(
+        deadline,
+        crate::subscription_refresh::rpc(
+            &mut stdin,
+            &mut lines,
+            2,
+            "account/read",
+            json!({"refreshToken": false}),
+        ),
+    )
+    .await;
+    close(child, stdin).await;
+    let reply = reply.ok()?.ok()?;
+    Some(reply["account"].is_null() && reply["requiresOpenaiAuth"] == true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer that came in time stands even when the app server is slow to exit after it: only the start and the
+    /// read are bounded, and closing it has its own bound (#5512 review).
+    #[tokio::test]
+    async fn a_signed_out_answer_stands_when_the_app_server_is_slow_to_exit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("codex-slow-exit-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("codex");
+        std::fs::write(
+            &exe,
+            concat!(
+                "#!/bin/sh\n",
+                "read -r init; echo '{\"id\":1,\"result\":{}}'\n",
+                "read -r initialized; read -r account\n",
+                "echo '{\"id\":2,\"result\":{\"account\":null,\"requiresOpenaiAuth\":true}}'\n",
+                "read -r rest; sleep 2\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env: Env = [(
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_default(),
+        )]
+        .into_iter()
+        .collect();
+        let got = app_server_signed_out(&exe, &env, Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(got, Some(true));
+    }
 
     /// A read that found the login signed out clears it only if nothing signed in or out since the read began.
     #[test]

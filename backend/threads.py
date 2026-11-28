@@ -530,11 +530,34 @@ def _gone_run(c, v):
     return v._gone
 
 
+def _participates(actor, root):
+    """The actor is named on the root's participants list."""
+    return actor in (root.get("participants") or [])
+
+
+def _room_bot_is(root, actor):
+    """The root is this bot's own room (rooms.room_bot: its personal or shared room, or a meeting it is in)."""
+    from . import rooms
+
+    return rooms.room_bot(root) == H.actor_id(actor)
+
+
+def _strategy_refused(v, root):
+    """The owner's Strategy chat belongs to the owner seat (backend/assistant.py move_strategy_room)."""
+    return root.get("room_key") == STRATEGY_ROOM and v.role != "owner"
+
+
+def _legacy_reader(c, v, thread_id):
+    """The viewer is one of a migrated Home's shared room's old readers, who read that history alone (spec section 4)."""
+    found = _legacy_home(c, v, thread_id)
+    return bool(found) and bool(v.shared_slugs(c, sorted(found["slugs"])))
+
+
 def denial(c, v, row):
     """None when the viewer reads this thread, else (status, code, message) for why not: always a 404, since an
     unreadable thread is never confirmed to exist. The one Python rendering of C1; `readable`, `require` and
     Auth.conversation all ask it."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = thread_row(c, row)
     if row is None or row.get("deleted_at"):
         return _MISSING
@@ -546,7 +569,7 @@ def denial(c, v, row):
     from .task_privacy import actor as principals
 
     index = sources(c)
-    root = root_of(c, row)
+    root = root_of(c, row) or row  # a thread's root is never None
     from . import relationship_runs
 
     if v.actor == relationship_runs.ACTOR:
@@ -561,12 +584,12 @@ def denial(c, v, row):
             return denial(c, Viewer(v.auth, sponsor), row) if sponsor else _MISSING
     if not index.conversation_readable(principals(v.who), row["id"]):
         return _MISSING
-    if root.get("audience") not in AUDIENCES:
-        return _legacy_denial(c, v, row, root, index)
-    audience = audience_of(root)
     task_id = row.get("task_id") or root.get("task_id")
     if task_id and not _task_readable(c, v, task_id):
         return _MISSING
+    if root.get("audience") not in AUDIENCES:
+        return _legacy_denial(c, v, row, root, index, task_id)
+    audience = audience_of(root)
     if audience == "task":
         return None
     if audience == "entity":
@@ -576,9 +599,7 @@ def denial(c, v, row):
     if not v.is_person:
         return _MISSING
     # A meeting's chat is read by whoever reads the meeting (live_privacy, checked above).
-    if audience == "meeting":
-        return None
-    if audience == "company":
+    if audience in ("meeting", "company"):
         return None
     if audience == "team":
         return None if v.role == "owner" or root.get("audience_group_id") in v.chain(c) else _MISSING
@@ -588,42 +609,35 @@ def denial(c, v, row):
         if v.can_read_home(c, home_owner(root)):
             return None
         # A migrated Home also opens (its root only) to its shared room's old readers, for that history alone.
-        found = _legacy_home(c, v, root["id"]) if row["id"] == root["id"] else None
-        return None if found and v.shared_slugs(c, sorted(found["slugs"])) else _MISSING
+        return None if row["id"] == root["id"] and _legacy_reader(c, v, root["id"]) else _MISSING
     if audience == "personal":
         # A DM reads by its membership, so whoever leaves it stops reading, its starter too. A special room (room_key: a
         # bot's personal chat, Strategy) has no member rows and stays its owner's.
         owns = bool(root.get("room_key")) and v.actor == personal_owner(root)
         if not owns and not _is_member(c, v, root["id"]):
             return _MISSING
-        # The owner's Strategy chat belongs to the owner seat (backend/assistant.py move_strategy_room).
-        if root.get("room_key") == STRATEGY_ROOM and v.role != "owner":
-            return _MISSING
-        return None
+        return _MISSING if _strategy_refused(v, root) else None
     # participants
-    return None if v.role == "owner" or v.actor in (root.get("participants") or []) else _MISSING
+    return None if v.role == "owner" or _participates(v.actor, root) else _MISSING
 
 
-def _legacy_denial(c, v, row, root, index):
+def _legacy_denial(c, v, row, root, index, task_id):
     """C1 for a thread whose root predates threads (or was written by a legacy writer): its audience is not stored, so
     the rules it was read by before threads still decide, exactly (spec section 4: every existing conversation keeps
     its reader set). Shared rooms read their members live (rooms.shared_member_ids). A sub-thread of such a root
-    reads as its root, except that a run's grant on any thread of the tree counts."""
+    reads as its root, except that a run's grant on any thread of the tree counts. `denial` has already refused a
+    task the viewer may not read."""
     from . import rooms
 
-    task_id = row.get("task_id") or root.get("task_id")
-    if task_id:
-        if not _task_readable(c, v, task_id):
-            return _MISSING
-        if root.get("kind") == "task":
-            return None
+    if task_id and root.get("kind") == "task":
+        return None
     if v.is_bot:
         from .auth import _own_ask_to_a_person
 
         if v.runner_turn:
             grant = _bot_grant(c, v, row)
         else:
-            grant = v.actor in (root.get("participants") or []) or rooms.room_bot(root) == H.actor_id(v.actor)
+            grant = _participates(v.actor, root) or _room_bot_is(root, v.actor)
         return None if grant or _own_ask_to_a_person(v.who, row) else _MISSING
     if not v.is_person:
         return _MISSING
@@ -631,15 +645,11 @@ def _legacy_denial(c, v, row, root, index):
         return None
     scope = root.get("scope") or "direct"
     if scope == rooms.PERSONAL:
-        if v.actor != personal_owner(root):
-            return _MISSING
-        if root.get("room_key") == STRATEGY_ROOM and v.role != "owner":
-            return _MISSING
-        return None
+        return None if v.actor == personal_owner(root) and not _strategy_refused(v, root) else _MISSING
     if scope == rooms.SHARED:
         bot = rooms.room_bot(root)
         return None if bot and v.shared_slugs(c, [bot]) else _MISSING
-    return None if v.role == "owner" or v.actor in (root.get("participants") or []) else _MISSING
+    return None if v.role == "owner" or _participates(v.actor, root) else _MISSING
 
 
 def _bot_denial(c, v, row, root, audience):
@@ -658,11 +668,9 @@ def _bot_denial(c, v, row, root, audience):
 
 def _bot_standing(c, v, root, audience):
     if audience == "company":
-        return v.runner_turn or v.actor in (root.get("participants") or [])
+        return v.runner_turn or _participates(v.actor, root)
     if audience == "team":
-        if v.runner_turn and root.get("audience_group_id") in v.chain(c):
-            return True
-        return v.actor in (root.get("participants") or [])
+        return (v.runner_turn and root.get("audience_group_id") in v.chain(c)) or _participates(v.actor, root)
     return audience_has(c, root, v.actor, viewer_=v)
 
 
@@ -683,19 +691,15 @@ def audience_has(c, thread, actor, *, viewer_=None):
         return False
     if audience == "task":
         return _task_readable(c, v, root.get("task_id"))
-    if actor in (root.get("participants") or []):
+    if _participates(actor, root):
         return True
+    # A meeting's chat reaches the bots in it (live_privacy decides who reads the meeting).
     if audience == "meeting":
-        # A meeting's chat reaches the bots in it (live_privacy decides who reads the meeting).
-        from . import rooms
-
-        return rooms.room_bot(root) == H.actor_id(actor)
+        return _room_bot_is(root, actor)
     if audience in ("members", "personal") and _is_member(c, v, root["id"]):
         return True
     if audience == "personal":
-        from . import rooms
-
-        return rooms.room_bot(root) == H.actor_id(actor)
+        return _room_bot_is(root, actor)
     if audience == "home":
         owner = home_owner(root)
         return owner == actor or v.can_read_home(c, owner)
@@ -710,7 +714,7 @@ def audience_has(c, thread, actor, *, viewer_=None):
 
 def readable(c, v, thread_or_message):
     """Whether the viewer reads this thread (a row, dict or id) or message (a dict with `conversation_id`)."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     value = thread_or_message
     if isinstance(value, str):
         thread = thread_row(c, value)
@@ -785,7 +789,7 @@ def legacy_reader_only(c, v, thread):
     if not v.is_person:
         return False
     found = _legacy_home(c, v, thread["id"])
-    return bool(found) and not v.can_read_home(c, found["owner_id"]) and bool(v.shared_slugs(c, sorted(found["slugs"])))
+    return bool(found) and not v.can_read_home(c, found["owner_id"]) and _legacy_reader(c, v, thread["id"])
 
 
 def legacy_hidden(c, v, message):
@@ -802,8 +806,7 @@ def legacy_hidden(c, v, message):
                 return True
             if v.runner_turn and _bot_grant(c, v, thread):
                 return False
-            root = root_of(c, thread) or {}
-            return not (v.actor in (root.get("participants") or []) or v.actor == "bot:" + slug)
+            return not (_participates(v.actor, root_of(c, thread) or {}) or v.actor == "bot:" + slug)
         return slug not in v.shared_slugs(c, [slug])
     if not v.is_person or not message.get("conversation_id"):
         return False
@@ -834,12 +837,11 @@ def legacy_gate(c, principals, message):
 def readable_before_deletion(c, v, message):
     """Whether the viewer read a deleted message before it went (its thread already checked): only then is its
     tombstone shown, else the quiet hidden row. The per-message check, run on the row as it stands."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
     message = dict(message)
-    v = _message_viewer(c, v, message)
-    if v is None or legacy_hidden(c, v, message):
+    v = _message_reader(c, viewer(None, v), message)
+    if v is None:
         return False
-    if message.get("restricted") == 0 and "restricted" in message:
+    if _unrestricted(message):
         return True
     from . import task_privacy
 
@@ -850,6 +852,18 @@ def readable_before_deletion(c, v, message):
         )
     except Problem:
         return False
+
+
+def _message_reader(c, v, message):
+    """Who a message is checked as (a relationship run as its sponsor), or None when the message's own gates refuse
+    it before its restricted check: the run's sponsor or scope, or a migrated Home's history."""
+    v = _message_viewer(c, v, message)
+    return None if v is None or legacy_hidden(c, v, message) else v
+
+
+def _unrestricted(message):
+    """The row says it names nothing private (restricted=0), so its thread alone decides."""
+    return message.get("restricted") == 0 and "restricted" in message
 
 
 def _message_viewer(c, v, message):
@@ -888,16 +902,16 @@ def _message_viewer(c, v, message):
 
 
 def message_readable(c, v, message, *, thread_checked=False):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     message = dict(message)
     if message.get("deleted_at"):
         return False
     if not thread_checked and not thread_readable(c, v, message["conversation_id"]):
         return False
-    v = _message_viewer(c, v, message)
-    if v is None or legacy_hidden(c, v, message):
+    v = _message_reader(c, v, message)
+    if v is None:
         return False
-    if message.get("restricted") == 0 and "restricted" in message:
+    if _unrestricted(message):
         return True
     from . import task_privacy
 
@@ -906,7 +920,7 @@ def message_readable(c, v, message, *, thread_checked=False):
 
 def require(c, v, thread_id, *, write=False):
     """The thread row, or 404: an unreadable thread is never confirmed to exist."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = thread_row(c, thread_id)
     if row is None or denial(c, v, row) is not None:
         raise Problem("not_found", "Thread not found", 404)
@@ -916,7 +930,7 @@ def require(c, v, thread_id, *, write=False):
 
 
 def can_post(c, v, thread):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = thread_row(c, thread)
     if row is None or denial(c, v, row) is not None:
         return False
@@ -939,7 +953,7 @@ def can_post(c, v, thread):
 
 
 def can_manage(c, v, thread):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = thread_row(c, thread)
     if row is None or denial(c, v, row) is not None:
         return False
@@ -988,6 +1002,21 @@ def _grant_sql(v, id_sql, root_sql, t):
         f"ac JOIN {t('conversations')} g ON g.id=ac.conversation_id WHERE ac.attempt_id="
         f"{_q(getattr(v.who, 'attempt_id', '') or '')})"
     )
+
+
+def _participant_sql(r, me):
+    """SQL: the viewer is on root `r`'s participants list (_participates)."""
+    return f"EXISTS (SELECT 1 FROM {_PARTICIPANTS.format(r=r)} WHERE value={me})"
+
+
+def _member_sql_term(t, r, names):
+    """SQL: the viewer, or a group it is in, is a member of root `r` (_is_member)."""
+    return f"EXISTS (SELECT 1 FROM {t('thread_members')} tm WHERE tm.thread_id={r}.id AND tm.actor IN {names})"
+
+
+def _strategy_sql(r, owner):
+    """SQL: root `r` is not the Strategy chat, or the viewer holds the owner seat (_strategy_refused)."""
+    return f"(COALESCE({r}.room_key,'')<>'{STRATEGY_ROOM}' OR {1 if owner else 0})"
 
 
 def entity_readers(c, who, auth=None):
@@ -1066,7 +1095,7 @@ def readable_sql(
     `per_row` (a person's check, with none of the options above, over alias r or s): the same answer, tested row by row (the row's root
     and task looked up by id) rather than against every readable root and task, built whole for each statement. For a
     statement that tests few rows: building those lists reads every conversation and task."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     if _gone_run(c, v):
         return "0"
     plain = inner is None and meeting is None and conversation is None and tasks == "SELECT id FROM tasks"
@@ -1074,24 +1103,29 @@ def readable_sql(
     t = inner or (lambda name: name)
     x = (alias + ".") if alias else ""
     me = _q(v.actor)
+    root_id = f"COALESCE({x}root_id,{x}id)"
+    names = _qlist(v.member_names(c))
     fence = f"({x}task_id IS NULL OR {x}task_id IN ({tasks}))"
     entity = only is None or "entity" in only
     non_entity = "1"
+
+    def scoped(out):
+        # `conversation(id_sql)`: the meeting-provenance check every thread also passes
+        return f"({out}) AND {conversation(x + 'id')}" if conversation else out
+
     if entity and (v.is_bot or meeting):
-        root_id = f"COALESCE({x}root_id,{x}id)"
         non_entity = f"{root_id} NOT IN (SELECT er.id FROM {t('conversations')} er WHERE er.audience='entity')"
         fence += f" AND {non_entity}" if v.is_bot else f" AND ({non_entity} OR {x}deleted_at IS NULL)"
     if v.is_bot:
         internal = v.runner_turn
         grant = _grant_sql(v, x + "id", x + "root_id", t) if internal else "0"
         terms = f"({grant} OR ({x}kind='task' AND {x}task_id IS NOT NULL))"
-        names = _qlist(v.member_names(c))
         slug = _q(H.actor_id(v.actor))
         hidden = v.hidden_read(c)
         home_bot = (
             f"(r.owner_id IS NOT NULL AND r.owner_id NOT IN {_qlist(sorted(hidden))})" if hidden is not None else "0"
         )
-        participant = f"EXISTS (SELECT 1 FROM {_PARTICIPANTS.format(r='r')} WHERE value={me})"
+        participant = _participant_sql("r", me)
         if internal:
             # An internal bot reads a legacy root (no stored audience) only by its turn's grant (_legacy_denial);
             # beyond that it reads company threads and its own group's team threads, as a person in its seat.
@@ -1103,14 +1137,11 @@ def readable_sql(
             # A legacy root reads as _legacy_denial: a participant, or the room's bot.
             standing = f"{participant} OR (r.audience IS NULL AND {_LEGACY_ROOM_BOT.format(r='r')}={slug})"
         terms = (
-            f"({terms} OR COALESCE({x}root_id,{x}id) IN (SELECT r.id FROM {t('conversations')} r WHERE "
+            f"({terms} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
             f"{standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
-            f"OR (r.audience IN ('members','personal') AND EXISTS (SELECT 1 FROM {t('thread_members')} tm "
-            f"WHERE tm.thread_id=r.id AND tm.actor IN {names}))))"
+            f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)})))"
         )
-        out = f"({terms}) AND {fence}"
-        return f"({out}) AND {conversation(x + 'id')}" if conversation else out
-    names = _qlist(v.member_names(c))
+        return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"
     person = v.is_person
     homes = only is None or "home" in only
@@ -1120,10 +1151,11 @@ def readable_sql(
     r = "rd" if per_row else "r"  # the root's alias: one a caller's own row (often `r`) never has, when correlated
     owner_sql = f"COALESCE({r}.owner_id,{_derived_owner(r)})"
     home = f"{owner_sql} IS NOT NULL AND {owner_sql} NOT IN {_qlist(sorted(hidden))}" if hidden is not None else "0"
-    member = f"EXISTS (SELECT 1 FROM {t('thread_members')} tm WHERE tm.thread_id={r}.id AND tm.actor IN {names})"
+    member = _member_sql_term(t, r, names)
     meeting_term = meeting(f"{r}.id") if meeting else "0"
     entity_term = entity_scope(c, v, r, t) if entity else "0"
-    participant = "1" if owner else f"EXISTS (SELECT 1 FROM {_PARTICIPANTS.format(r=r)} WHERE value={me})"
+    participant = "1" if owner else _participant_sql(r, me)
+    strategy = _strategy_sql(r, owner)
     # A legacy root (no stored audience) reads as _legacy_denial: by scope, with shared rooms' members read live. A task
     # room is read before its scope: in a CASE, so its participants (a JSON array per room) are never parsed for it.
     shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bots(c)])) if person and legacies else []
@@ -1131,7 +1163,7 @@ def readable_sql(
     legacy = (
         f"(CASE WHEN {r}.kind='task' AND {r}.task_id IS NOT NULL THEN 1 ELSE "
         f"CASE COALESCE({r}.scope,'direct') WHEN 'personal' THEN COALESCE({r}.owner_id,{first_human})={me} "
-        f"AND (COALESCE({r}.room_key,'')<>'{STRATEGY_ROOM}' OR {1 if owner else 0}) "
+        f"AND {strategy} "
         f"WHEN 'shared' THEN {_LEGACY_ROOM_BOT.format(r=r)} IN {_qlist(shared)} ELSE {participant} END END)"
     )
     root = (
@@ -1143,7 +1175,7 @@ def readable_sql(
         f"WHEN 'home' THEN {home} "
         f"WHEN 'personal' THEN ((COALESCE({r}.room_key,'')<>'' AND COALESCE({r}.owner_id,{first_human})={me}) "
         f"OR {member}) "
-        f"AND (COALESCE({r}.room_key,'')<>'{STRATEGY_ROOM}' OR {1 if owner else 0}) "
+        f"AND {strategy} "
         f"WHEN 'participants' THEN {participant} "
         f"WHEN 'meeting' THEN {meeting_term} "
         f"WHEN 'entity' THEN ({entity_term}) ELSE 0 END END"
@@ -1160,17 +1192,16 @@ def readable_sql(
         )
     if per_row:
         return (
-            f"(EXISTS (SELECT 1 FROM conversations rd WHERE rd.id=COALESCE({x}root_id,{x}id) AND ({root})){bound}) "
+            f"(EXISTS (SELECT 1 FROM conversations rd WHERE rd.id={root_id} AND ({root})){bound}) "
             f"AND ({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
         )
-    out = f"(COALESCE({x}root_id,{x}id) IN (SELECT r.id FROM {t('conversations')} r WHERE {root}){bound}) AND {fence}"
-    return f"({out}) AND {conversation(x + 'id')}" if conversation else out
+    return scoped(f"({root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE {root}){bound}) AND {fence}")
 
 
 def message_sql(c, v, alias="messages", *, legacy_slugs=None, inner=None):
     """A SQL boolean over a messages row: its legacy audience admits the viewer. (The thread term and the
     restricted check stay the caller's.) `legacy_slugs` is the viewer's readable shared bots when known."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     t = inner or (lambda name: name)
     x = (alias + ".") if alias else ""
     if v.is_bot:
@@ -1206,11 +1237,13 @@ def message_sql(c, v, alias="messages", *, legacy_slugs=None, inner=None):
 def readable_ids(c, v, ids):
     """The SSE rendering: of these thread ids, those the viewer reads. One query over the ids, then the per-thread
     meeting and task checks Python owns, for the few that need them."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     ids = [i for i in dict.fromkeys(ids) if i]
     if not ids:
         return set()
     from . import relationship_runs
+    from .live_privacy import sources
+    from .task_privacy import actor as principals
 
     if v.actor == relationship_runs.ACTOR:
         return {cid for cid in ids if thread_readable(c, v, cid)}
@@ -1242,9 +1275,6 @@ def readable_ids(c, v, ids):
                 continue
             needs_python = row["audience"] in ("entity", "meeting", "task") or row["task_id"] or v.is_bot
             if cid in candidates and not needs_python:
-                from .live_privacy import sources
-                from .task_privacy import actor as principals
-
                 if sources(c).conversation_readable(principals(v.who), cid):
                     out.add(cid)
                 v._threads[cid] = cid in out
@@ -2709,7 +2739,7 @@ def _capped_notice(c, root):
 
 def capped(c, v):
     """The roots the viewer reads that hold capped wakes: [{root_id, title, count, oldest}]."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     rows = c.execute(
         "SELECT root_id, COUNT(*) AS n, MIN(created_at) AS oldest FROM message_deliveries "
         "WHERE state='capped' GROUP BY root_id ORDER BY oldest LIMIT 200"
@@ -3615,7 +3645,7 @@ def search(c, v, query, *, limit=20, before=None):
     says. The SQL only narrows; a hit is shown when `message_readable` says so (a private task, a restricted message)."""
     from . import thread_search
 
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     # A person finds what a timeline shows: Tico's notices to a bot have no seq (H.run_notice).
     shown = "" if v.is_bot else " AND m.seq IS NOT NULL"
     found = thread_search.search(
@@ -4047,7 +4077,7 @@ def remove_member(c, principal, thread_id, actor):
 
 
 def members(c, v, thread_id, *, cursor=None, limit=100):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = require(c, v, thread_id)
     root = root_of(c, row)
     limit = max(1, min(int(limit or 100), MAX_PAGE))
@@ -4077,7 +4107,7 @@ def members(c, v, thread_id, *, cursor=None, limit=100):
 
 
 def follow(c, v, thread_id, *, notify="live"):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     _, _, row = _require_thread(c, v, thread_id)
     if notify not in NOTIFY:
         raise Problem("notify", "notify is live, mentions, digest or muted", 422)
@@ -4094,7 +4124,7 @@ def follow(c, v, thread_id, *, notify="live"):
 
 
 def unfollow(c, v, thread_id):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     _, _, row = _require_thread(c, v, thread_id)
     c.execute(
         "UPDATE thread_followers SET following=0, updated_at=? WHERE thread_id=? AND actor=?",
@@ -4285,7 +4315,7 @@ def _clear_tree_words(c, row, actor):
 # ----------------------------------------------------------------------------- C4: read state
 def mark_read(c, v, thread_id, seq):
     """Advance the viewer's read mark in this thread (max wins: another device may be ahead)."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     _, _, row = _require_thread(c, v, thread_id)
     seq = min(max(int(seq or 0), 0), int(row.get("last_seq") or 0))
     return {"thread_id": row["id"], "last_read_seq": _read_to(c, row, v.actor, seq)}
@@ -4329,7 +4359,7 @@ def task_opened(c, conversation, actor, requester, notice):
 
 def mark_all_read(c, v, thread_id, ago_ms=None):
     """Read up to now in the thread and every sub-thread under it; with `ago_ms`, only what was written by then."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = require(c, v, thread_id)
     path = row.get("path") or f"/{row['id']}/"
     by = None
@@ -4370,7 +4400,7 @@ def unread_message_sql(m="m", *, me="?", delivery=None):
 def unread(c, v, thread_id, *, follower=None):
     """{unread, activity}: messages after the viewer's mark written by a person or delivered to the viewer (not their
     own) count; other bot posts only make it active."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = thread_row(c, thread_id)
     if row is None:
         return {"unread": 0, "activity": False}
@@ -4421,7 +4451,7 @@ def revived_roots(c, v, roots=None, *, per_row=False):
     other message is (message_readable: its thread, task privacy, meetings, legacy readers), so a reader who may not
     read it is not shown that the thread has moved again. The posts are read whole and their checks primed together
     (`prime_checks`), and the answer for every root is kept for the snapshot: the rail and its Catch up walk both ask."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     if roots is None:
         from . import task_privacy
 
@@ -4447,7 +4477,7 @@ def revived_within(c, v, within, args=None, *, source="conversations r"):
 def revival_scope(c, v, within, args=None, *, source="conversations r"):
     """(the finished-task roots that match `within`, those of them a post brings back): revived_within, with the roots
     it checked, so a caller can test every other finished-task root out without reading its posts."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     roots = [
         row[0]
         for row in c.execute(
@@ -4540,7 +4570,7 @@ def task_open_sql(c, v, r="r", revived=frozenset(), *, per_row=False):
     (what the task's own changes write into its thread) is not a post. The finish is the task's latest move to Done or Closed, so
     a later edit to the task neither hides a thread someone posted in nor brings a finished one back. `per_row`: the
     post's readable check is readable_sql's per_row form, for a query that reaches this check for few rows."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     plain = (
         f"EXISTS (SELECT 1 FROM conversations s JOIN messages m ON m.conversation_id=s.id WHERE s.root_id={r}.id "
         f"AND m.kind<>'notice' AND m.deleted_at IS NULL AND m.restricted=0 AND m.legacy_audience IS NULL "
@@ -4557,7 +4587,7 @@ def task_hidden(c, v, root_id):
     """Whether the rail leaves this root out for its task: finished, and no post the viewer reads since. One root, so its
     readable checks are per row: building the list of every readable thread and task cost more than the rest of a
     thread's view (13 ms each at 19k conversations)."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     revived = revived_roots(c, v, [root_id], per_row=True)
     row = c.execute(
         f"SELECT {task_open_sql(c, v, 'r', revived, per_row=True)} FROM conversations r WHERE r.id=?",
@@ -4627,7 +4657,7 @@ def subtree_summaries(c, v, root_ids):
     "activity", "activity_seq", "last_message_at"}}, and `new_at` when what is new starts in a sub-thread: the oldest
     unread message, else the sub-thread with the newest activity. A reply under an old parent may be pages up the root's
     timeline, so a row opens the place itself. Asked of the rows a page lists, so its cost follows the page."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     out, newest, oldest = {}, {}, {}
     subtree, mark = _SUBTREE.format(me=":me"), _subtree_mark(c, v)
     for part in H.chunks(list(dict.fromkeys(root_ids))):
@@ -4678,7 +4708,7 @@ def _backfill_floor(c, v):
 
 def unread_dms(c, v, *, limit=50):
     """The viewer's DMs with unread messages, newest first (Needs attention)."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     out = []
     for r in c.execute(
         "SELECT c.* FROM conversations c JOIN thread_followers f ON f.thread_id=c.id AND f.actor=? "
@@ -5261,7 +5291,7 @@ def breadcrumb(c, v, row):
 
 
 def get(c, v, thread_id):
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = require(c, v, thread_id)
     deletable = can_manage(c, v, row) and delete_problem(c, v.actor, row) is None
     return {**view(c, v, row), "breadcrumb": breadcrumb(c, v, row), "deletable": deletable}
@@ -5300,7 +5330,7 @@ def reply_target(c, v, thread_id, message_id):
     """The message a post's `in_reply_to` names, or 422 reply_target_invalid: it must be a message of the same root's
     open subtree (the root or an open sub-thread under it) that the poster reads. The reply itself goes in the thread
     posted to, never into the target's sub-thread."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     thread = require(c, v, thread_id)
     row = c.execute(
         "SELECT m.*, COALESCE(t.root_id, t.id) AS root, t.archived_at AS thread_archived, "
@@ -5342,7 +5372,7 @@ def reply_quotes(c, v, items):
     when the viewer reads it, `{"id", "hidden": true}` when not, None for no quote. A run's reply in a DM or Home quotes
     nothing: it answers the message right above it; nor does a reply to Tico's notice to a bot (H.run_notice). Two
     queries for the targets, one for the threads and one readable check of the targets' threads, whatever the page."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     items = [i for i in items if i.get("id") and not i.get("hidden") and not i.get("deleted")]
     if not items:
         return {}
@@ -5689,7 +5719,7 @@ def timeline(c, v, thread_id, *, cursor=None, limit=50, max_bytes=None, flat=Fal
     (`session_sql`)."""
     from . import task_privacy
 
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     row = require(c, v, thread_id)
     limit = max(1, min(int(limit or 50), MAX_PAGE))
     max_bytes = min(int(max_bytes or MAX_PAGE_BYTES), MAX_PAGE_BYTES)
@@ -5868,7 +5898,7 @@ def person_dm_unread(c, v):
 def one_dm_unread(c, v, *, pairs=None, summaries=None):
     """{actor: unread count} over the viewer's open, followed, unmuted DMs with exactly one other teammate (a person or a
     bot), each summed over its subtree. A person's only: a bot has no DM list."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     if not v.is_person:
         return {}
     pairs = _one_dm_pairs(c, v) if pairs is None else pairs
@@ -6056,7 +6086,7 @@ def sidebar(c, v, *, cursor=None, limit=50, sort=None):
     unread in each one-bot DM (bot_dm_unread), which is not Needs attention."""
     if sort is not None and sort not in SIDEBAR_SORTS:
         raise Problem("sort", "sort is important or recent", 422)
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     v._members = {}
     try:
         return _sidebar_page(c, v, cursor, limit, sort)
@@ -6101,7 +6131,7 @@ def maybe_unread_roots(c, v):
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0."""
-    v = viewer(None, v) if not isinstance(v, Viewer) else v
+    v = viewer(None, v)
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone.
     unread = c.execute(
         f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "

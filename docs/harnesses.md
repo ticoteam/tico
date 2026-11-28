@@ -505,6 +505,7 @@ turned on.
    package = "@acme/agent"      # npm and pip
    # script: url (https), prefix_env (variable that tells the script where to install), bin (path inside it)
    # binary: url with {os} and {arch}, and [install.sha256] "linux-arm64" = "<hex>" per platform (required)
+   # read_only = true          # optional: each checked copy is made read-only, so a self-updating CLI cannot replace it
 
    [version]
    args = ["--version"]
@@ -569,6 +570,7 @@ permission = "turn"            # turn: given while a turn runs on that session |
 request_timeout_s = 120        # one request's answer, and one write to the agent
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
+limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
 
 [acp.env]                      # set on the agent's process only; [env] also covers logins and version probes
 ACME_TELEMETRY = "off"
@@ -621,7 +623,7 @@ another bot's home; all turns use the original login in its own home.
 | `profile_home_overrides` | Variables the CLI reads ahead of `profile_home`; a profile's sign-in, sign-in check and runs never inherit them | Nothing dropped |
 | `own_config_home` | Bot runs use a config folder of Tico's own, never the operator's | The operator's (or the profile's) home |
 | `weekly_usage` | `refresh` (turns report it, and it can be refreshed on demand), `turns`, or `manual` (only a person's reading) | No weekly usage |
-| `account` | Where the signed-in account (email, plan, organization) is read: `status-json` (the `sign_in_status` JSON's `email`, `subscriptionType`, `orgName`) or `app-server` (Codex app-server `account/read`, never with a token refresh). Credential files are never read | Account shown as unavailable |
+| `account` | Where the signed-in account (email, plan, organization) is read: `status-json` (the `sign_in_status` JSON's `email`, `subscriptionType`, `orgName`) or `app-server` (Codex app-server `account/read`, never with a token refresh; a sign-in the status check reads as its `ready_detail` is then signed out when `account/read` has no account and needs OpenAI's sign-in, as a ChatGPT login whose refresh token died does). Credential files are never read | Account shown as unavailable |
 | `tool_events` | The host emits one `tool` event per tool call, so a run with none provably did nothing | No evidence either way |
 | `skill_events` | Every skill the model uses is reported as a `Skill` call with its name, so a bot's install with no use in 30 days can read **Unused** (docs/skills.md) | Its installs read **Unknown**, never Unused |
 | `mcp_transports` / `mcp_unsupported` | The MCP transports a run takes; the reason shown when it takes none | No MCP servers, "it has no MCP support in Tico" |

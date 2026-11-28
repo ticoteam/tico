@@ -443,6 +443,39 @@ def test_a_turn_that_failed_before_doing_anything_goes_back_in_the_queue(api):
     assert get(api, 'bots/ops/execution-review')['jobs'] == []
 
 
+def test_a_request_too_large_is_neither_a_usage_limit_nor_retried_for_its_silence(api):
+    """An HTTP 413 fails the same way every time. Its body can say `rate_limit_error`, and it fails at once with nothing
+    streamed: the runner's typed failure (runner-rs/src/hosts/failure.rs) says it is not retryable, so neither the
+    limit words nor the quick silence send it back to the queue."""
+    from backend import login_holds
+    from backend.store import H
+
+    machine, message, attempt = setup_attempt(api)
+    post(api, f"attempts/{attempt['id']}/started", {'thread_id': 'too-large'}, machine['token'])
+    error = 'API Error: 413 Request Entity Too Large (rate_limit_error)'
+    events = [{'seq': 1, 'kind': 'error', 'payload': {'error': error, 'limit': False}}]
+    post(api, f"attempts/{attempt['id']}/events", {'events': events}, machine['token'])
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {
+            'outcome': 'failed',
+            'last_seq': 1,
+            'text': '',
+            'failure': {'kind': 'validation_error', 'code': 'request_too_large', 'retryable': False},
+        },
+        machine['token'],
+    )
+    with api.app.state.store.read() as c:
+        assert job_state(api, attempt['job_id']) == 'uncertain'
+        assert c.execute("SELECT count(*) FROM events WHERE action='attempt.no_effect_retry'").fetchone()[0] == 0
+        assert not json.loads(c.execute('SELECT result FROM attempts WHERE id=?', (attempt['id'],)).fetchone()[0]).get(
+            'limited'
+        )
+        assert not login_holds.get(c, machine['runner_id'], '', 'fake')
+        assert H.status(c, 'ops')['state'] != 'limited'
+
+
 def test_a_sparse_failure_with_recorded_writes_is_held_not_retried(api):
     """A host that streams almost nothing can still have written to the hub, reported usage and left text.
     Treating that as no-effect would retry work that may already have pushed, sent or paid."""

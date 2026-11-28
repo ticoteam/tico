@@ -488,6 +488,17 @@
      "title": "Continues",
      "type": "boolean"
     },
+    "failure": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/RunFailure"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
     "fallback": {
      "anyOf": [
       {
@@ -1597,6 +1608,58 @@
     "state"
    ],
    "title": "RepositoryStatus",
+   "type": "object"
+  },
+  "RunFailure": {
+   "additionalProperties": false,
+   "description": "What kind of failure ended the turn, as the harness's own fields showed it (runner-rs/src/hosts/failure.rs,\nfeature `run_failure`): it decides over the words of its error. `retryable` false is a request that fails the same\nway again (an HTTP 413, an unsupported CLI version, a lost sign-in); `capacity` a busy model rather than the login's\nquota.",
+   "properties": {
+    "capacity": {
+     "default": false,
+     "title": "Capacity",
+     "type": "boolean"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Code"
+    },
+    "kind": {
+     "enum": [
+      "usage_limit",
+      "provider_error",
+      "transport_error",
+      "permission_error",
+      "validation_error"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "retryable": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Retryable"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "title": "RunFailure",
    "type": "object"
   },
   "RunNotes": {

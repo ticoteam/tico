@@ -81,8 +81,16 @@ def _filled(body: object) -> bool:
     return any(values)
 
 
+# A Market page someone wrote, as Market reads its pages (backend/market.py, narrative pages): a live Core doc, or a row
+# an older release left in market_pages with no Core doc.
+MARKET_PAGE_WRITTEN = (
+    "SELECT 1 FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE d.archived=0 AND m.seeded=0 "
+    "UNION ALL SELECT 1 FROM market_pages WHERE seeded=0 AND id NOT IN (SELECT page_id FROM market_docs)"
+)
+
+
 def _market(c: sqlite3.Connection) -> bool:
-    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, "SELECT 1 FROM market_pages WHERE seeded=0"):
+    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, MARKET_PAGE_WRITTEN):
         return False
     return not _one(
         c,

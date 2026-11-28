@@ -205,7 +205,7 @@ def install_context_search(app, store, auth):
         index = getattr(app.state, "thread_index", None)  # the thread search index, made on first use
         if index and source in ("all", "threads"):
             index()
-        with store.read() as c:
+        with store.read_transaction() as c:  # one snapshot: market pages are listed once
             if source in ("all", "threads"):
                 # Thread messages the viewer may read: C1 for each hit, so a thread they may not read is never one.
                 v = threads.viewer(auth, who)
@@ -222,8 +222,10 @@ def install_context_search(app, store, auth):
                         }
                     )
             if source in ("all", "docs"):
-                # The company's own docs: internal ones (written or imported in Tico) and linked ones.
-                for hit in app.state.docs.find(c, q, limit):
+                # The company's own docs: internal ones (written or imported in Tico) and linked ones. A market page is
+                # a Core doc too; with every source it is listed once, as the market page below.
+                pages = market.page_doc_ids(c) if source == "all" else frozenset()
+                for hit in app.state.docs.find(c, q, limit, skip=pages):
                     if not privacy.content_readable(c, privacy.actor(who), hit):
                         continue
                     if hit["type"] == "internal":

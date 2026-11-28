@@ -17,6 +17,7 @@
  },
  {
   "kind": "turn_failed",
+  "class": "usage_limit",
   "error": "Claude AI usage limit reached",
   "limit": true,
   "auth_retry": false

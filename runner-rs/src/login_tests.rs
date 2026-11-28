@@ -162,6 +162,7 @@ fn an_antigravity_connect_signs_in_on_the_side_and_counts_only_what_agy_accepts(
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
         crate::util::write_script(
             &root.join("bin/agy"),
             r#"#!/usr/bin/env python3
@@ -174,8 +175,16 @@ if ".tico-switch-" not in home: sys.exit(5)
 token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
 said = lambda name: os.path.exists(os.path.join(env["HOME"], name))
 if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
+    # agy unpacks its runtime wherever TMPDIR says.
+    open(os.path.join(env["HOME"], "login.tmpdir"), "a").write(env.get("TMPDIR", "") + "\n")
+    open(os.path.join(env.get("TMPDIR", "/nonexistent"), "runtime"), "w").write("unpacked")
     # Without it agy on macOS keeps the sign-in in the keychain, not the side home's file.
     if env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1": sys.exit(8)
+    import time
+    # agy unpacking its runtime on a slow computer: past the first hint's time, well within the deadline. A silent
+    # one never gets further.
+    if said("slow"): time.sleep(2.5)
+    if said("silent"): time.sleep(30)
     print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
     print("Then paste the authorization code, or the full URL:", flush=True)
     code = sys.stdin.readline().strip()
@@ -187,12 +196,14 @@ if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "a
 if sys.argv[1:] != ["acp", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"] or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1":
     sys.exit(2)
 # A tool of agy's that ignores SIGTERM and holds its output: it goes with agy's group.
-import subprocess
+import subprocess, time
 helper = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sleep 30"])
 open(os.path.join(env["HOME"], "helper.pid"), "w").write(str(helper.pid))
 for line in sys.stdin:
     m = json.loads(line)
     i, method = m["id"], m["method"]
+    if method == "initialize" and said("slow"): time.sleep(2.5)
+    if method == "initialize" and said("hangs"): time.sleep(30)
     if method == "session/new" and (said("refuses") or not os.path.getsize(token)):
         reply = {"error": {"code": -32000, "message": "Authentication required"}}
     elif method == "session/new" and said("subscription"):
@@ -213,6 +224,7 @@ for line in sys.stdin:
             .env(CHILD, &root)
             .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
             .env("HOME", &root)
+            .env("TMPDIR", root.join("tmp"))
             .env("DISPLAY", ":0")
             .env("GEMINI_API_KEY", "AIza-computer-key")
             .env("AGY_ADC_AUTH", "1") // the computer's Google Cloud credentials, which no plan may use
@@ -261,13 +273,34 @@ for line in sys.stdin:
         ("g2", "refuses"),
         ("g3", "subscription"),
         ("g4", "exits"),
+        ("g5", "slow"),
+        ("g6", "silent"),
+        ("g7", "hangs"),
     ] {
         if !said.is_empty() {
             std::fs::write(root.join(said), "").unwrap();
         }
         let login = Session::new(&json!({"id": id, "runtime": "antigravity", "kind": "connect"}));
         let (s2, r2, c2) = (login.clone(), runner.clone(), config.clone());
-        let running = std::thread::spawn(move || run_session(s2, r2, c2, Duration::from_secs(20)));
+        // The sign-in's deadline: a silent agy fails only there, and in T3 Code's words.
+        let lifetime = Duration::from_secs(if said == "silent" { 4 } else { 20 });
+        let running = std::thread::spawn(move || run_session(s2, r2, c2, lifetime));
+        if said == "silent" {
+            running.join().unwrap();
+            let i = login.inner.lock().unwrap();
+            assert_eq!(
+                (i.state.as_str(), i.message.as_str()),
+                ("failed", AGY_NOT_RESPONDING)
+            );
+            drop(i);
+            std::fs::remove_file(root.join(said)).unwrap();
+            continue;
+        }
+        // A slow start is said while it lasts, and goes once the link is there: it is not a failure.
+        if said == "slow" {
+            wait_for(|| login.inner.lock().unwrap().message == AGY_NOT_STARTED);
+            assert_eq!(login.inner.lock().unwrap().state, "starting");
+        }
         wait_for(|| {
             login
                 .inner
@@ -276,7 +309,16 @@ for line in sys.stdin:
                 .url
                 .starts_with("https://accounts.acme.example/o/oauth2/auth")
         });
+        assert_eq!(login.inner.lock().unwrap().message, "");
         login.submit("4/pasted-code");
+        // The session check that follows is slow to start too: said, and still counted.
+        if said == "slow" || said == "hangs" {
+            wait_for(|| login.inner.lock().unwrap().message == AGY_NOT_STARTED);
+        }
+        // A person's Cancel while the check waits on agy ends the Connect then, not at its deadline.
+        if said == "hangs" {
+            login.canceled.store(true, Ordering::SeqCst);
+        }
         running.join().unwrap();
         if let Ok(pid) = std::fs::read_to_string(root.join("helper.pid")) {
             let pid: i32 = pid.trim().parse().unwrap();
@@ -288,16 +330,26 @@ for line in sys.stdin:
             std::fs::remove_file(root.join("helper.pid")).unwrap();
         }
         let i = login.inner.lock().unwrap();
-        if said.is_empty() {
+        if said.is_empty() || said == "slow" {
             assert_eq!(
                 i.captured.as_deref().map(str::trim),
                 Some("{\"token\":{\"access_token\":\"ya29.synthetic-new-access-token\"}}")
             );
+            if !said.is_empty() {
+                std::fs::remove_file(root.join(said)).unwrap();
+            }
         } else {
+            if said == "hangs" {
+                assert_eq!(i.state, "cancelled", "{}", i.message);
+                assert!(i.captured.is_none());
+                drop(i);
+                std::fs::remove_file(root.join(said)).unwrap();
+                continue;
+            }
             let why = match said {
                 "refuses" => AGY_NO_SESSION.to_string(),
                 "subscription" => AGY_SUBSCRIPTION.to_string(),
-                _ => "Antigravity exited with code 7. Start sign-in again.".to_string(),
+                _ => AGY_NOT_FINISHED.to_string(),
             };
             assert!(i.captured.is_none() && i.state == "failed", "{:?}", i.state);
             assert_eq!(i.message, why);
@@ -319,6 +371,182 @@ for line in sys.stdin:
         0,
         "no side home stays"
     );
+    // Each sign-in unpacked its runtime in the runner's scratch root, and none of it stays.
+    let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
+    assert_eq!(used.lines().count(), 7, "one per sign-in above: {used}");
+    for tmp in used.lines().map(std::path::Path::new) {
+        assert_eq!(
+            tmp.parent(),
+            Some(crate::hosts::antigravity::scratch_root().as_path()),
+            "{used}"
+        );
+        assert!(!tmp.exists(), "{tmp:?} stayed");
+    }
+    assert_eq!(
+        std::fs::read_dir(crate::hosts::antigravity::scratch_root()).map_or(0, |d| d.count()),
+        0
+    );
+    // A scratch root that is not the runner's own (a link put in its place): the sign-in fails before agy starts.
+    let scratch = crate::hosts::antigravity::scratch_root();
+    std::fs::remove_dir(&scratch).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &scratch).unwrap();
+    let login = Session::new(&json!({"id": "g8", "runtime": "antigravity", "kind": "connect"}));
+    run_session(
+        login.clone(),
+        runner.clone(),
+        config.clone(),
+        Duration::from_secs(20),
+    );
+    {
+        let i = login.inner.lock().unwrap();
+        assert_eq!(
+            (i.state.as_str(), i.message.as_str()),
+            ("failed", AGY_NO_SCRATCH)
+        );
+    }
+    let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
+    assert_eq!(used.lines().count(), 7, "agy never started: {used}");
+    assert_eq!(
+        std::fs::read_dir(&sides).map_or(0, |d| d.count()),
+        0,
+        "no side home stays"
+    );
+}
+
+/// The computer's own Antigravity sign-in works with the runner started as a background service, with no keychain or
+/// keyring to reach (#4470): every agy Tico starts for it is told it runs over SSH with file storage (T3 Code's), so
+/// the sign-in, its check and its turns use the file in ~/.gemini. Sign out sends that home ACP's `logout`.
+#[test]
+fn the_computers_antigravity_sign_in_is_a_file_it_signs_in_and_out_of_without_a_keychain() {
+    const CHILD: &str = "TICO_TEST_AGY_COMPUTER";
+    let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+        let root = std::env::temp_dir().join(format!(
+            "tico-agy-computer-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        crate::util::write_script(
+            &root.join("bin/agy"),
+            r#"#!/usr/bin/env python3
+import json, os, sys
+env = os.environ
+args = sys.argv[1:]
+gemini = os.path.join(env["HOME"], ".gemini")
+token = os.path.join(env.get("GEMINI_HOME") or gemini, "antigravity-cli", "antigravity-oauth-token")
+if args == ["--version"]:
+    print("1.5.20"); sys.exit(0)
+# Run as a background service: the keychain cannot be reached, so only a sign-in kept in a file works.
+if not env.get("SSH_CONNECTION") or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1":
+    print("Authentication required: No browser is available here", file=sys.stderr); sys.exit(9)
+if args == ["acp", "--login", "--app-data-dir", "antigravity-cli"]:
+    print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
+    print("Then paste the authorization code, or the full URL:", flush=True)
+    if sys.stdin.readline().strip() != "4/pasted-code": sys.exit(6)
+    os.makedirs(os.path.dirname(token), exist_ok=True)
+    open(token, "w").write('{"token":{"access_token":"ya29.synthetic-computer-token"}}')
+    sys.exit(0)
+if args == ["models"]:
+    if os.path.exists(token): print("gemini-4-neon"); sys.exit(0)
+    print("Please sign in"); sys.exit(1)
+if args == ["acp", "--gemini-dir", gemini, "--app-data-dir", "antigravity-cli"]:
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m["method"] == "initialize":
+            reply = {"result": {"protocolVersion": 1, "agentCapabilities": {"auth": {"logout": {}}}}}
+        elif m["method"] == "logout":
+            os.remove(token)
+            reply = {"result": {}}
+        else:
+            reply = {"error": {"code": -32601, "message": "Method not found"}}
+        print(json.dumps(dict(reply, jsonrpc="2.0", id=m["id"])), flush=True)
+    sys.exit(0)
+sys.exit(2)
+"#,
+        );
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "login::tests::the_computers_antigravity_sign_in_is_a_file_it_signs_in_and_out_of_without_a_keychain",
+                "--nocapture",
+            ])
+            .env(CHILD, &root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
+            .env("HOME", &root)
+            .env_remove("GEMINI_HOME")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("AGY_ACP_FORCE_FILE_STORAGE")
+            .env_remove(crate::isolation::UID_ENV)
+            .env_remove(crate::isolation::GID_ENV)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&root).ok();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    let path = root.join("runner.json");
+    std::fs::write(&path, json!({"url": "http://127.0.0.1:9", "token": "synthetic", "runner_id": "r1", "projects_dir": root.join("projects")}).to_string()).unwrap();
+    let config = Config::load(&path).unwrap();
+    let client = crate::client::Client::new(&config.url(), &config.token(), 1, 0).unwrap();
+    let runner = Arc::new(Runner::new(
+        config.clone(),
+        client,
+        crate::state::State::open(&root.join("state")).unwrap(),
+    ));
+    let token = root.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let login = Session::new(&json!({"id": "c1", "runtime": "antigravity", "kind": "sign_in"}));
+    let (s2, r2, c2) = (login.clone(), runner.clone(), config.clone());
+    let running = std::thread::spawn(move || run_session(s2, r2, c2, Duration::from_secs(20)));
+    wait_for(|| {
+        login
+            .inner
+            .lock()
+            .unwrap()
+            .url
+            .starts_with("https://accounts.acme.example/o/oauth2/auth")
+    });
+    login.submit("4/pasted-code");
+    running.join().unwrap();
+    {
+        let i = login.inner.lock().unwrap();
+        assert_eq!(i.state, "signed_in", "{}", i.message);
+    }
+    assert!(std::fs::read_to_string(&token)
+        .unwrap()
+        .contains("ya29.synthetic-computer-token"));
+    let out = Session::new(&json!({"id": "c2", "runtime": "antigravity", "kind": "sign_out"}));
+    run_sign_out(out.clone(), runner.clone(), config.clone());
+    let i = out.inner.lock().unwrap();
+    assert_eq!(
+        (i.state.as_str(), i.message.as_str()),
+        ("signed_out", AGY_SIGNED_OUT)
+    );
+    assert!(!token.exists());
+    drop(i);
+    // Antigravity has no subscription profiles: removing one is refused before any agy starts, so no home is ever
+    // signed out with a logout it was never sent.
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, "computer").unwrap();
+    let gone = Session::new(
+        &json!({"id": "c3", "runtime": "antigravity", "kind": "remove", "profile": "acme"}),
+    );
+    run_remove(gone.clone(), runner.clone(), config.clone());
+    let i = gone.inner.lock().unwrap();
+    assert_eq!(
+        (i.state.as_str(), i.message.as_str()),
+        (
+            "failed",
+            "Removing a subscription from the app is not available for antigravity"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&token).unwrap(), "computer");
 }
 
 /// A Connect relays the link, leaves the login it does not need alone, and holds its one result for the server.

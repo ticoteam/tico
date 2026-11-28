@@ -1070,6 +1070,12 @@ pub(crate) struct Drove {
     /// continue it in a later turn (backend/execution.py capacity_continuation).
     pub(crate) continues: bool,
     pub(crate) retryable: bool,
+    /// When the limit that failed the turn lifts, from the harness's own failure (a gateway's "reset after"); None
+    /// leaves it to the login's remembered windows (profiles::limit_reset).
+    pub(crate) resets_at: Option<String>,
+    /// The typed failure that ended the turn (hosts::failure): `kind`, `code`, `retryable`, `capacity` for the server's
+    /// holds and retries; None when the harness classified nothing.
+    pub(crate) failure: Option<Value>,
     /// The turn running when the drive ended (a goal's continuation, a carried input's turn).
     pub(crate) turn: String,
     /// The turn gave its place up and its job goes back in the queue to continue.
@@ -1088,6 +1094,8 @@ impl Drove {
             capacity: false,
             continues: false,
             retryable: false,
+            resets_at: None,
+            failure: None,
             turn: String::new(),
             yielded: false,
         }
@@ -4506,16 +4514,18 @@ impl Runner {
         if drove.limited {
             completion.insert("limited".into(), json!(true));
             // The provider's own reset, so the bot resumes then; only a server that takes the field is sent it.
-            let reset = segments.last().and_then(|s| {
-                if crate::hosts::pi::is_gateway(s.config["model"].as_str()) {
-                    gateway_reset.clone()
-                } else {
-                    crate::profiles::limit_reset(
-                        s.profile.as_deref().unwrap_or_default(),
-                        &text_of(&s.config["runtime"]),
-                        crate::util::epoch_s(),
-                    )
-                }
+            let reset = drove.resets_at.clone().or_else(|| {
+                segments.last().and_then(|s| {
+                    if crate::hosts::pi::is_gateway(s.config["model"].as_str()) {
+                        gateway_reset.clone()
+                    } else {
+                        crate::profiles::limit_reset(
+                            s.profile.as_deref().unwrap_or_default(),
+                            &text_of(&s.config["runtime"]),
+                            crate::util::epoch_s(),
+                        )
+                    }
+                })
             });
             if let Some(at) = reset.filter(|_| crate::follow::feature("limit_resets_at")) {
                 completion.insert("limit_resets_at".into(), json!(at));
@@ -4523,6 +4533,14 @@ impl Runner {
         }
         if drove.retryable && !drove.limited {
             completion.insert("retryable".into(), json!(true));
+        }
+        if let Some(f) = drove
+            .failure
+            .as_ref()
+            .filter(|_| drove.outcome == "failed" && crate::follow::feature("run_failure"))
+        {
+            // The server holds and retries on this over its error's words (backend/models.py RunFailure).
+            completion.insert("failure".into(), f.clone());
         }
         if continues {
             completion.insert("continues".into(), json!(true));
@@ -4914,6 +4932,8 @@ impl Runner {
             capacity: false,
             continues: false,
             retryable: true,
+            resets_at: None,
+            failure: None,
             turn: drove.turn.clone(),
             yielded: false,
         };

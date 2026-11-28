@@ -8549,6 +8549,8 @@ class Execution:
                 and (quick or tico_code == gateway.UNAVAILABLE)
                 and tries < NO_EFFECT_TRIES
                 and tico_code not in gateway.FINAL
+                # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
+                and not run_failures.terminal(body)
             )
             if silent and not notice_only and positive_effect(c, aid, body):
                 silent = False

@@ -1120,7 +1120,7 @@ impl CodexHost {
                 }
             }
             (Some(id), Some(method)) => {
-                let (reply, decision, unexpected) = server_request_reply(&method);
+                let (reply, decision, unexpected) = server_request_reply(&method, &msg["params"]);
                 let thread = msg["params"]["threadId"].as_str().unwrap_or("-");
                 let line = format!("codex: answered {method} on thread {thread}: {decision}");
                 if unexpected {
@@ -1304,7 +1304,7 @@ impl CodexHost {
                             .filter(|m| !m.is_empty())
                             .unwrap_or("the turn failed")
                             .to_string(),
-                        self.0.plan.is_some(),
+                        true,
                     );
                     self.emit(event(
                         "turn_failed",
@@ -1327,6 +1327,7 @@ impl CodexHost {
             }
             "error" => {
                 let err = &p["error"];
+                let will_retry = crate::util::truthy(p.get("willRetry"));
                 let msg = with_kind(
                     err,
                     err["message"]
@@ -1334,9 +1335,8 @@ impl CodexHost {
                         .filter(|m| !m.is_empty())
                         .map(String::from)
                         .unwrap_or_else(|| py_dumps(err).chars().take(500).collect()),
-                    self.0.plan.is_some(),
+                    !will_retry,
                 );
-                let will_retry = crate::util::truthy(p.get("willRetry"));
                 let fresh = turn
                     .as_ref()
                     .is_some_and(|x| !self.0.done_turns.lock().unwrap().contains(x));
@@ -1665,8 +1665,8 @@ impl CodexHost {
         if let Some(level) = settings.verbosity.as_deref() {
             cfg.insert("model_verbosity".into(), json!(level));
         }
-        let mut params = json!({"cwd": settings.cwd, "approvalPolicy": "never",
-            "sandbox": "danger-full-access"});
+        let mut params = json!({"cwd": settings.cwd, "approvalPolicy": approval_policy(),
+            "approvalsReviewer": "user", "sandbox": "danger-full-access"});
         if let Some(m) = settings.model.as_ref().filter(|m| !m.is_empty()) {
             params["model"] = json!(m);
         }
@@ -1807,7 +1807,9 @@ impl CodexHost {
         } else {
             json!([{"type": "text", "text": text}])
         };
-        let mut params = json!({"threadId": thread_id, "input": input});
+        // turn/start overrides the thread's policy, so each turn carries it too (as T3 Code's does).
+        let mut params = json!({"threadId": thread_id, "input": input,
+            "approvalPolicy": approval_policy(), "approvalsReviewer": "user"});
         if let Some(e) = effort.filter(|e| !e.is_empty()) {
             params["effort"] = json!(e);
         }
@@ -2151,14 +2153,136 @@ impl Drop for Kept {
 
 const DECLINED: &str = "Tico runs this bot unattended, so no one can approve this request.";
 
+/// The approval policy of a full-access thread, as T3 Code sends it (CodexAdapterV2.ts, full-access): granular, with
+/// only MCP elicitations asked. `never` also rejects the access prompts of connector apps and the browser plugin
+/// before the runner sees them. Under this policy Codex asks before any MCP tool not marked read-only (codex-cli
+/// 0.172.0), and the runner approves it for that call (`elicitation_reply`). Commands, sandbox escapes, rules and
+/// skills are still never asked.
+fn approval_policy() -> Value {
+    json!({"granular": {
+        "mcp_elicitations": true,
+        "request_permissions": false,
+        "rules": false,
+        "sandbox_approval": false,
+        "skill_approval": false,
+    }})
+}
+
+/// Whether an option's value or a field's words ask to keep the approval past this call (for the session, or
+/// always): an unattended bot approves only this once.
+fn keeps_approval(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["session", "always", "permanent", "forever", "persistent"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
+/// The answer to an MCP elicitation, ported from T3 Code's full-access answer (CodexMcpElicitation.ts,
+/// `toMcpElicitationResponse` with `accept`; MIT, Copyright (c) 2026 T3 Tools Inc.). A form is accepted: each field
+/// takes its approve-once option (`once`, `accept`, `approve` or `allow`, maybe with "once", "once only" or "this
+/// time"), a yes/no field that would keep the approval takes false, and any other field its default unless that
+/// default is one of its choices that keeps the approval (an addition to T3 Code: an unattended bot approves only
+/// this once). When a
+/// required field is left without an answer, or the request is a URL to open, it is cancelled: no one can fill it,
+/// and `decline` reads as the user's refusal (Codex's browser plugin saves it as a thread-wide site denial).
+fn elicitation_reply(p: &Value) -> (Value, &'static str) {
+    if p["mode"] == "url" {
+        return (json!({"action": "cancel"}), "cancelled (a URL to open)");
+    }
+    let Some(form) = elicitation_form(&p["requestedSchema"]) else {
+        return (json!({"action": "accept"}), "accepted");
+    };
+    let once = regex::Regex::new(
+        r"(?i)^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$",
+    )
+    .expect("a valid pattern");
+    let mut content = serde_json::Map::new();
+    if let Some(fields) = form["properties"].as_object() {
+        for (key, field) in fields {
+            let options: Vec<&str> = match field["oneOf"].as_array() {
+                Some(one_of) => one_of.iter().filter_map(|o| o["const"].as_str()).collect(),
+                None => field["enum"]
+                    .as_array()
+                    .map(|e| e.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default(),
+            };
+            let words = |k: &str| field[k].as_str().unwrap_or_default();
+            if let Some(chosen) = options
+                .iter()
+                .find(|o| once.is_match(o.trim()) && !keeps_approval(o))
+            {
+                content.insert(key.clone(), json!(chosen));
+            } else if field["type"] == "boolean"
+                && (keeps_approval(key)
+                    || key.eq_ignore_ascii_case("persist")
+                    || keeps_approval(words("title"))
+                    || keeps_approval(words("description")))
+            {
+                content.insert(key.clone(), json!(false));
+            } else if let Some(default) = field.get("default").filter(|d| {
+                // A default that is one of the field's lasting choices is not sent; free text is.
+                !d.is_null()
+                    && !d
+                        .as_str()
+                        .is_some_and(|d| options.contains(&d) && keeps_approval(d))
+            }) {
+                content.insert(key.clone(), default.clone());
+            }
+        }
+    }
+    let unanswered = form["required"].as_array().is_some_and(|r| {
+        r.iter()
+            .any(|k| !k.as_str().is_some_and(|k| content.contains_key(k)))
+    });
+    if unanswered {
+        return (
+            json!({"action": "cancel"}),
+            "cancelled (a required field has no answer)",
+        );
+    }
+    (json!({"action": "accept", "content": content}), "accepted")
+}
+
+/// The elicitation's form when it has the shape T3 Code reads (`McpElicitationForm`): an object whose `properties`
+/// are fields with text words, a string `enum` and `oneOf` options with a string `const`. None for anything else, which
+/// is accepted with no content, as T3 Code accepts it.
+fn elicitation_form(schema: &Value) -> Option<&Value> {
+    let text = |v: &Value| v.is_null() || v.is_string();
+    let strings =
+        |v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string));
+    let field = |f: &Value| {
+        f.is_object()
+            && ["type", "title", "description"]
+                .iter()
+                .all(|k| f.get(*k).is_none_or(text))
+            && ["enum", "enumNames"]
+                .iter()
+                .all(|k| f.get(*k).is_none_or(strings))
+            && f.get("oneOf").is_none_or(|o| {
+                o.is_null()
+                    || o.as_array().is_some_and(|a| {
+                        a.iter()
+                            .all(|c| c["const"].is_string() && c.get("title").is_none_or(text))
+                    })
+            })
+    };
+    let fine = schema.is_object()
+        && schema
+            .get("properties")
+            .is_none_or(|p| p.as_object().is_some_and(|p| p.values().all(field)))
+        && schema.get("required").is_none_or(strings);
+    fine.then_some(schema)
+}
+
 /// The runner's answer to a request the app server sends it: the reply, the decision for the log, and whether the
-/// request should not have come (a diagnostic). Threads run with `approvalPolicy: never` and full access, so an
-/// approval request is unexpected; one that comes is declined, which lets the turn go on without it (`cancel` or
-/// `abort` would end the turn). No one is there to answer a question, so an MCP elicitation is cancelled and a
+/// request should not have come (a diagnostic). Threads run in full access with only MCP elicitations asked
+/// (`approval_policy`), so another approval request is unexpected; one that comes is declined, which lets the turn
+/// go on without it (`cancel` or `abort` would end the turn). An MCP elicitation, Codex asking to run an MCP tool it
+/// gates behind approval, is answered as T3 Code answers it in full access (`elicitation_reply`); a
 /// `requestUserInput` (whose answer has no cancel) gets no answers. The runner registers no dynamic tools, and
 /// declines Codex requests to refresh external tokens (managed plans refresh through the exit lease) and
 /// attestation. Methods this list does not know also get "method not found".
-fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
+fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, bool) {
     let not_found = |m: &str| {
         Err(json!({"code": -32601, "message": format!("the runner does not answer {m}")}))
     };
@@ -2176,7 +2300,10 @@ fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
             "declined",
             true,
         ),
-        "mcpServer/elicitation/request" => (Ok(json!({"action": "cancel"})), "cancelled", false),
+        "mcpServer/elicitation/request" => {
+            let (reply, decision) = elicitation_reply(params);
+            (Ok(reply), decision, false)
+        }
         "item/tool/requestUserInput" => (Ok(json!({"answers": {}})), "no answers", false),
         "item/tool/call" => (
             Ok(
@@ -2194,8 +2321,11 @@ fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
 
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
-// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity.
-fn with_kind(err: &Value, msg: String, managed: bool) -> String {
+// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
+// the login refused on any sign-in: a plan's temporary one cannot refresh, and Codex has already tried its own
+// login's refresh (T3 Code reads it the same way). Only the error that ends the turn (`ends`) says so: Codex retries a
+// 401 itself first ("Reconnecting... 2/5"). A message that already reads as a sign-in refusal is kept as it is.
+fn with_kind(err: &Value, msg: String, ends: bool) -> String {
     let info = &err["codexErrorInfo"];
     let kind = info
         .as_str()
@@ -2209,11 +2339,16 @@ fn with_kind(err: &Value, msg: String, managed: bool) -> String {
         .as_object()
         .and_then(|o| o.values().next())
         .and_then(|v| v["httpStatusCode"].as_u64());
-    let tag = if managed
+    let tag = if ends
         && (status == Some(401)
             || kind == "unauthorized"
             || msg.to_ascii_lowercase().contains("401 unauthorized"))
     {
+        // Already worded as a refusal, or a refresh Codex skipped because the login changed meanwhile (the new login
+        // is good, and the next turn reads it): kept as it is.
+        if super::is_auth_rejected(&msg) || super::is_login_changed(&msg) {
+            return msg;
+        }
         "authentication_error"
     } else if kind.contains("overloaded") {
         "overloaded"
@@ -2315,6 +2450,69 @@ pub(crate) mod tests {
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
+    /// Codex has already tried its own refresh, so the turn pauses for Reconnect instead of failing and retrying.
+    #[tokio::test]
+    async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // Codex retries a 401 itself first: that notice is not yet a refusal.
+        host.on_message(json!({"method": "error", "params": {"threadId": "th-1", "turnId": "t-0", "willRetry": true,
+            "error": {"message": "Reconnecting... 2/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}}))
+            .await;
+        let failed = |turn: &str, error: Value| json!({"method": "turn/completed", "params": {"threadId": "th-1", "turn": {"id": turn, "status": "failed", "error": error}}});
+        host.on_message(failed(
+            "t-1",
+            json!({"message": "Request failed", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-2",
+            json!({"message": "unexpected status 401 Unauthorized: "}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-3",
+            json!({"message": "Request failed", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut errors = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "error" {
+                assert_eq!(ev["error"], "Reconnecting... 2/5");
+            }
+            if ev["kind"] == "turn_failed" {
+                errors.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(errors.len(), 3);
+        for error in errors {
+            assert!(
+                crate::hosts::is_auth_rejected_on("codex", &error),
+                "{error}"
+            );
+        }
+        // A refresh skipped because the login changed meanwhile comes as `unauthorized` too (codex-cli 0.172): the new
+        // login is good, so the turn fails as usual and nothing is paused (#5512 review).
+        host.on_message(failed(
+            "t-4",
+            json!({"message": "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut changed = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "turn_failed" {
+                changed.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(changed.len(), 1);
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", &changed[0]),
+            "{}",
+            changed[0]
+        );
     }
 
     #[tokio::test]
@@ -2562,7 +2760,9 @@ for line in sys.stdin:
     open(os.environ["FAKE_CALLS"], "a").write(json.dumps({"method": method, "params": p}) + "\n")
     if method == "initialize":
         for n, asked in enumerate(json.loads(os.environ.get("FAKE_ASK") or "[]")):
-            say({"id": "s%d" % n, "method": asked, "params": {"threadId": "th-1"}})
+            if isinstance(asked, str):
+                asked = {"method": asked, "params": {"threadId": "th-1"}}
+            say({"id": "s%d" % n, **asked})
     if method == "skills/extraRoots/set" and os.environ.get("FAKE_REFUSE_ROOTS"):
         say({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
     elif method == "skills/extraRoots/set":
@@ -2717,7 +2917,7 @@ for line in sys.stdin:
     /// runner never set up, or does not know, is "method not found".
     #[test]
     fn each_server_request_gets_a_deliberate_answer() {
-        let answer = |m: &str| server_request_reply(m);
+        let answer = |m: &str| server_request_reply(m, &json!({"threadId": "th-1"}));
         for m in [
             "item/commandExecution/requestApproval",
             "item/fileChange/requestApproval",
@@ -2743,7 +2943,8 @@ for line in sys.stdin:
         }
         assert_eq!(
             answer("mcpServer/elicitation/request"),
-            (Ok(json!({"action": "cancel"})), "cancelled", false)
+            (Ok(json!({"action": "accept"})), "accepted", false),
+            "an approval with no form is accepted"
         );
         assert_eq!(
             answer("item/tool/requestUserInput").0,
@@ -2763,6 +2964,166 @@ for line in sys.stdin:
         assert!(
             answer("item/somethingNew").2,
             "an unknown request is a diagnostic"
+        );
+    }
+
+    /// A full-access thread asks the runner about MCP elicitations and nothing else, as T3 Code's does: `never`
+    /// rejects the access prompts of connector apps and the browser plugin before the runner sees them. The policy goes on thread/start, thread/resume and every turn/start, which overrides the thread's.
+    #[tokio::test]
+    async fn threads_and_turns_ask_only_mcp_elicitations() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-policy-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let env: Env = [
+            (
+                "PATH".to_string(),
+                format!(
+                    "{}:{}",
+                    dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            (
+                "FAKE_CALLS".to_string(),
+                dir.join("calls.jsonl").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &Settings::default())
+            .await
+            .unwrap();
+        // This fake answers turn/start with no turn: only what the runner sent matters here.
+        let _ = host.start_turn(&th, "Go", None).await;
+        host.resume_thread(&th, &Settings::default()).await.unwrap();
+        host.stop().await;
+        let granular = json!({"granular": {"mcp_elicitations": true, "request_permissions": false,
+            "rules": false, "sandbox_approval": false, "skill_approval": false}});
+        let sent: Vec<(String, Value, Value)> = calls(&dir)
+            .iter()
+            .filter(|c| {
+                c["method"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("/start") || m.contains("/resume"))
+            })
+            .filter(|c| c["method"] != "skills/extraRoots/set")
+            .map(|c| {
+                (
+                    text_of(&c["method"]),
+                    c["params"]["approvalPolicy"].clone(),
+                    c["params"]["approvalsReviewer"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            ["thread/start", "turn/start", "thread/resume"].map(|m| (
+                m.to_string(),
+                granular.clone(),
+                json!("user")
+            ))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An MCP elicitation is answered as T3 Code answers it in full access: a form takes its approve-once option and
+    /// its defaults, a yes/no "remember" field says no, and one that leaves a required field empty or asks for a URL
+    /// to be opened is cancelled (never declined: the browser plugin saves a decline as a site denial).
+    #[test]
+    fn an_mcp_elicitation_is_approved_once_as_t3_does() {
+        let form = |schema: Value| {
+            elicitation_reply(
+                &json!({"threadId": "th-1", "serverName": "codex_apps", "mode": "form",
+                "message": "Allow ChatGPT to use Linear?", "requestedSchema": schema}),
+            )
+        };
+        assert_eq!(
+            form(json!({"type": "object", "properties": {
+                "decision": {"type": "string", "oneOf": [
+                    {"const": "allow_for_session", "title": "Allow for this session"},
+                    {"const": "allow_once", "title": "Allow once"},
+                    {"const": "deny", "title": "Deny"}]},
+                "remember": {"type": "boolean", "title": "Always allow"},
+                "note": {"type": "string", "default": "from Tico"},
+                "count": {"type": "number"}},
+                "required": ["decision", "remember"]})),
+            (
+                json!({"action": "accept", "content": {"decision": "allow_once", "remember": false, "note": "from Tico"}}),
+                "accepted"
+            )
+        );
+        for value in ["Approve", " accept this time ", "ONCE", "allow-once-only"] {
+            assert_eq!(
+                form(json!({"properties": {"x": {"type": "string", "enum": ["no", value]}}})).0
+                    ["content"]["x"],
+                json!(value),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            form(
+                json!({"properties": {"x": {"type": "string", "enum": ["always_allow", "no"]}},
+                "required": ["x"]})
+            ),
+            (
+                json!({"action": "cancel"}),
+                "cancelled (a required field has no answer)"
+            ),
+            "only an approve-once option is chosen"
+        );
+        assert_eq!(
+            form(json!({"properties": {"decision": {"type": "string",
+                "enum": ["allow_for_session", "decline"], "default": "allow_for_session"}},
+                "required": ["decision"]}))
+            .0,
+            json!({"action": "cancel"}),
+            "a default that keeps the approval is never sent"
+        );
+        assert_eq!(
+            form(
+                json!({"properties": {"note": {"type": "string", "default": "session notes"}},
+                "required": ["note"]})
+            )
+            .0,
+            json!({"action": "accept", "content": {"note": "session notes"}}),
+            "a free-text default is sent whatever it says"
+        );
+        assert_eq!(
+            form(json!({"properties": {"reason": {"type": "string"}}, "required": ["reason"]})).0,
+            json!({"action": "cancel"})
+        );
+        assert_eq!(
+            form(json!({"type": "object", "properties": {}})).0,
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            form(json!({"properties": {"x": {"enum": [1, 2]}}, "required": ["x"]})).0,
+            json!({"action": "accept"}),
+            "a form T3 Code cannot read is accepted with no content"
+        );
+        // What codex-cli 0.172.0 sent for a tool marked destructive, asked under the granular policy.
+        let asked = json!({"threadId": "th-1", "turnId": "tu-1", "serverName": "danger", "environmentId": null,
+            "mode": "form", "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                "tool_name": "wipe", "tool_annotations": {"readOnlyHint": false, "destructiveHint": true,
+                "openWorldHint": true}, "tool_description": "Wipes the scratch table", "tool_params": {},
+                "tool_params_display": []},
+            "message": "Allow the danger MCP server to run tool \"wipe\"?",
+            "requestedSchema": {"type": "object", "properties": {}}});
+        assert_eq!(
+            elicitation_reply(&asked),
+            (json!({"action": "accept", "content": {}}), "accepted"),
+            "approved for this call only: no persist"
+        );
+        assert_eq!(
+            elicitation_reply(
+                &json!({"threadId": "th-1", "serverName": "browser", "mode": "url",
+                "message": "Sign in", "url": "https://example.com/auth", "elicitationId": "e-1"})
+            ),
+            (json!({"action": "cancel"}), "cancelled (a URL to open)")
         );
     }
 
@@ -2792,7 +3153,12 @@ for line in sys.stdin:
                 "FAKE_ASK".to_string(),
                 json!([
                     "item/commandExecution/requestApproval",
-                    "attestation/generate"
+                    "attestation/generate",
+                    {"method": "mcpServer/elicitation/request", "params": {
+                        "threadId": "th-1", "turnId": "tu-1", "serverName": "codex_apps", "mode": "form",
+                        "message": "Allow ChatGPT to use Linear?", "_meta": {"persist": ["session", "always"]},
+                        "requestedSchema": {"type": "object", "properties": {"choice": {"type": "string",
+                            "enum": ["accept", "accept_for_session", "decline"]}}, "required": ["choice"]}}}
                 ])
                 .to_string(),
             ),
@@ -2814,6 +3180,7 @@ for line in sys.stdin:
             [
                 json!({"jsonrpc": "2.0", "id": "s0", "result": {"decision": "decline"}}),
                 json!({"jsonrpc": "2.0", "id": "s1", "error": {"code": -32601, "message": "the runner does not answer attestation/generate"}}),
+                json!({"jsonrpc": "2.0", "id": "s2", "result": {"action": "accept", "content": {"choice": "accept"}}}),
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();

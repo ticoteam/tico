@@ -20,7 +20,9 @@
 //! the saved one is never sent into another, and stops instead. On any other turn a conversation agy could not resume
 //! gives way to a new one in the same process, given the whole prompt with the conversation's history when there is one
 //! (`full_prompt`); the thread moves to it only once the model has worked there, its record asking that the next turn
-//! be told everything again (`needs_history`) unless this one was and succeeded.
+//! be told everything again (`needs_history`) unless this one was and succeeded. A conversation the model will no
+//! longer take (a thinking block's signature it refuses, BROKEN) is let go: the thread's next turn begins a new one,
+//! told everything. A prompt agy says nothing on for PROMPT_SILENCE while no tool runs fails, its process gone with it.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -63,6 +65,32 @@ const CANCEL_WAIT: Duration = crate::keeper::INTERRUPT_WAIT;
 const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 120 });
 /// How long any other request before the prompt may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// How long `session/new` and `session/resume` may take: a long conversation resumes slowly (T3 Code's 90 s).
+const SESSION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 90 });
+/// How long a prompt may go with nothing from agy while no tool it started is still running, before the turn fails
+/// and its process goes (T3 Code's promptInactivityTimeout).
+const PROMPT_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 * 60 });
+/// How a prompt agy went silent on fails (`silent`).
+const SILENT: &str = "Antigravity sent nothing for";
+/// The session updates that are the prompt's progress (T3 Code's ACP_PROMPT_ACTIVITY_UPDATES): metadata is not.
+const PROGRESS: &[&str] = &[
+    "agent_message",
+    "agent_message_chunk",
+    "agent_thought",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "tool_call_content_chunk",
+    "terminal_output_chunk",
+    "terminal_update",
+    "plan",
+    "plan_update",
+    "plan_removed",
+    "compaction_update",
+    "compaction_summary_chunk",
+];
+/// What a turn whose conversation the model will no longer take fails with (T3 Code's INVALID_THINKING_SIGNATURE).
+const BROKEN: &str = "Antigravity's saved conversation can no longer be sent to the model. The next message starts a new Antigravity conversation with this thread's context";
 /// Lines that are not JSON (a banner, a warning) skipped before the stream counts as broken, and how many of the last
 /// ones a failure's error keeps (each cut to KEPT_CHARS).
 const SKIP_MAX: usize = 100;
@@ -77,6 +105,166 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
+/// The runner's own folder in the system's temp folder, where every `agy` it starts unpacks its runtime (about 1 GB a
+/// start): one folder per start, removed once that agy has gone, and whatever a killed run left is cleared at the next
+/// runner start (`clear_scratch`), as T3 Code clears its leftover runtime folders. One per runner user, made by it.
+pub fn scratch_root() -> PathBuf {
+    scratch_root_in(&std::env::temp_dir())
+}
+
+fn scratch_root_in(base: &Path) -> PathBuf {
+    // SAFETY: geteuid cannot fail.
+    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+}
+
+/// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
+/// to the folder of their own a start makes there, never list or write.
+fn own_scratch(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let root = scratch_root_in(base);
+    match std::fs::DirBuilder::new().mode(0o711).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("could not make {}: {e}", root.display())),
+    }
+    let md = std::fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+    // SAFETY: geteuid cannot fail.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err(format!(
+            "{} is not this runner's own folder",
+            root.display()
+        ));
+    }
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711))
+        .map_err(|e| e.to_string())?;
+    Ok(root)
+}
+
+/// One `agy` start's folder in the scratch root, held while it is in use: a lock file beside it (`<name>.lock`) is
+/// locked for as long as this lives, so a sweep (`clear_scratch`, by this runner or another of the same user) never
+/// takes a folder a live process still holds. Dropped, the folder and its lock go; a killed process's lock is free, so
+/// the next sweep takes what it left.
+pub struct Scratch {
+    dir: PathBuf,
+    lock: PathBuf,
+    _held: std::fs::File,
+}
+
+impl Scratch {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Lock `file` for this open file only, without waiting: false when another holds it.
+fn lock_now(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `login` or `check`) in the scratch root, 0700
+/// and, where turns are isolated, the bot user's.
+pub fn scratch(what: &str) -> Result<Scratch, String> {
+    scratch_in(&std::env::temp_dir(), what)
+}
+
+fn scratch_in(base: &Path, what: &str) -> Result<Scratch, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = own_scratch(base)?;
+    // A sweep can take a lock in the moment between its making and its locking here (a free lock is a leftover to
+    // it): then the lock locked here is not the one at its name any more, and a new name is tried.
+    for _ in 0..3 {
+        let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
+        // The lock first: a folder with no lock beside it is a leftover to any sweep.
+        let lock = root.join(format!("{name}.lock"));
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+            .map_err(|e| e.to_string())?;
+        if !lock_now(&held) || !still_at(&held, &lock) {
+            if still_at(&held, &lock) {
+                let _ = std::fs::remove_file(&lock);
+            }
+            continue;
+        }
+        let scratch = Scratch {
+            dir: root.join(&name),
+            lock,
+            _held: held,
+        };
+        crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
+        return Ok(scratch);
+    }
+    Err(format!("could not lock a folder in {}", root.display()))
+}
+
+/// Whether `file` is still the file at `path`, not one a sweep removed from there.
+fn still_at(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
+/// A folder another live process holds stays.
+pub fn clear_scratch() {
+    let cleared = clear_scratch_in(&std::env::temp_dir());
+    if cleared > 0 {
+        log(&format!(
+            "antigravity: cleared {cleared} folder(s) a stopped agy left in {}",
+            scratch_root().display()
+        ));
+    }
+}
+
+fn clear_scratch_in(base: &Path) -> usize {
+    let Ok(root) = own_scratch(base) else {
+        return 0;
+    };
+    let mut cleared = 0;
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lock = match name.strip_suffix(".lock") {
+            // A lock whose folder is gone, or not yet made: taken only when free.
+            Some(dir) if root.join(dir).exists() => continue,
+            Some(_) => path.clone(),
+            None => root.join(format!("{name}.lock")),
+        };
+        // Held while the folder and its lock go, so no one takes the name meanwhile.
+        let held = match std::fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(f) if lock_now(&f) => Some(f),
+            Ok(_) => continue, // a live process holds it
+            Err(_) => None,    // no lock: a leftover
+        };
+        let gone = if path == lock {
+            std::fs::remove_file(&path)
+        } else {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            }
+        };
+        if held.is_some() && path != lock {
+            let _ = std::fs::remove_file(&lock);
+        }
+        cleared += usize::from(gone.is_ok());
+    }
+    cleared
+}
+
 /// `agy acp` on `home` (its `--gemini-dir`), everything of its own in APP_DATA_DIR there.
 pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
     let mut argv = cmd.to_vec();
@@ -86,9 +274,10 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
 /// home or open a browser, then its home, no self-update, unbuffered output, `tmp` as its TMPDIR and, on Linux, a CA
-/// bundle its own Python may not find. A plan's (`plan`) also goes without any other Google sign-in, and keeps its
-/// sign-in in a file of its home, never the keyring: told it runs over SSH, which the 1.5 CLI needs for that. Any other
-/// keeps the computer's own sign-in (its keyring, a key or its Application Default Credentials) as it is.
+/// bundle its own Python may not find. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
+/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
+/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
+/// signed in with one of those, is not told it runs over SSH.
 pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
     let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
@@ -106,7 +295,7 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     out.extend(crate::harness_tools::env_for("antigravity"));
     for (k, v) in [
         ("GEMINI_HOME", home),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         ("PYTHONUNBUFFERED", "1"),
     ] {
         out.insert(k.into(), v.into());
@@ -115,12 +304,21 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     if let Some(ca) = ca_bundle(env) {
         out.insert("SSL_CERT_FILE".into(), ca);
     }
+    out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
     if plan {
-        out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
         out.extend(
             t.iter()
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
+    } else if auth_method(env, false) == AUTH_METHOD {
+        let (k, v) = crate::model_subscriptions::OVER_SSH;
+        let own = env.get(k).filter(|v| !v.is_empty());
+        out.insert(k.into(), own.map_or(v, String::as_str).into());
+    } else {
+        match env.get("SSH_CONNECTION") {
+            Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
+            None => out.remove("SSH_CONNECTION"),
+        };
     }
     out
 }
@@ -385,15 +583,18 @@ fn step_error(log: &Path, before: i64) -> Option<String> {
     })
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota, else the model API's own message and
-/// status, else that there was an error. Scrubbed of credentials and bounded.
+/// A failure from what an error step says (T3 Code's turnFailure): the quota, else a conversation the model will no
+/// longer take (BROKEN), else the model API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
 fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 3]> = OnceLock::new();
-    let [quota, api, status] = R.get_or_init(|| {
+    static R: OnceLock<[Regex; 4]> = OnceLock::new();
+    let [quota, broken, api, status] = R.get_or_init(|| {
         [
             Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
+            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
             // The Go harness's rendering of a Google API error.
             Regex::new(r"(?s)Error (\d{3}), Message: (.+?), Status: ([A-Z_]+|\d{3}[^,\n]*)")
                 .unwrap(),
@@ -403,6 +604,9 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     });
     if quota.is_match(text) {
         return QUOTA.into();
+    }
+    if broken.is_match(text) {
+        return BROKEN.into();
     }
     let (code, message, name) = match (api.captures(text), status.captures(text)) {
         (Some(c), _) => (c[1].to_string(), c[2].to_string(), c[3].to_string()),
@@ -420,6 +624,52 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
     )
+}
+
+/// Whether a tool call launches a child agent (T3 Code's classifyAntigravitySubagentToolCall): `invoke_subagent` or
+/// `start_subagent`, or `swarm` with the action `add`; never an MCP server's tool of that name.
+fn launches_child(u: &Value) -> bool {
+    if u["kind"].as_str().is_some_and(|k| k != "other") || u["_meta"]["is_mcp_tool_call"] == true {
+        return false;
+    }
+    let title = u["title"].as_str().unwrap_or_default().trim();
+    let swarm = &u["_meta"]["antigravity"]["swarm"];
+    let named = swarm["tool"]
+        .as_str()
+        .filter(|t| ["swarm", "post_message", "read_board", "swarm_wait"].contains(t));
+    let legacy = ["swarm", "post_message", "read_board", "swarm_wait"]
+        .into_iter()
+        .find(|t| {
+            [
+                format!("Running {t}"),
+                format!("Run {t}?"),
+                format!("Run {t}"),
+            ]
+            .contains(&title.to_string())
+        });
+    if let Some(tool) = named.or(legacy) {
+        let action = swarm["action"]
+            .as_str()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .or_else(|| u["rawInput"]["action"].as_str().map(str::trim));
+        return tool == "swarm" && action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
+    }
+    [
+        "Running start_subagent",
+        "Run start_subagent?",
+        "Running invoke_subagent",
+        "Run invoke_subagent?",
+        "Run invoke_subagent",
+    ]
+    .contains(&title)
+}
+
+/// What a prompt agy said nothing on for `quiet` fails with.
+fn silent(quiet: Duration) -> String {
+    let minutes = (quiet.as_secs() / 60).max(1);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{SILENT} {minutes} {unit}, so the turn was stopped and Antigravity restarted. Send a message to continue")
 }
 
 /// What a stop reason that ends the turn unfinished means, as the turn's failure: None for `end_turn` and `cancelled`.
@@ -686,6 +936,11 @@ struct Stream {
     skipped_count: usize,
     /// The tool calls reported (by `toolCallId`): each once, from its `tool_call` or an update that came first.
     tools: Vec<Value>,
+    /// The tool calls still running (by `toolCallId`): while any is, a silent prompt is waited for.
+    running: Vec<Value>,
+    /// The child agent launches (by `toolCallId`) that did not fail: agy reports no end for a child (it outlives its
+    /// launch), so while any is here the prompt is waited for.
+    children: Vec<Value>,
 }
 
 /// How a turn's stream ended.
@@ -865,12 +1120,16 @@ impl AntigravityHost {
         let record: Value =
             serde_json::from_str(&std::fs::read_to_string(path).map_err(|_| missing())?)
                 .map_err(|_| missing())?;
-        let provider = record["conversation_id"]
-            .as_str()
-            .and_then(conversation)
-            .ok_or_else(missing)?;
+        let provider = record["conversation_id"].as_str().and_then(conversation);
+        // A thread whose conversation the model would no longer take (`forget`) begins a new one, told everything; a
+        // turn that must continue the conversation finds none.
+        if provider.is_none()
+            && (record["needs_history"] != true || settings.require_existing_session)
+        {
+            return Err(missing());
+        }
         let mut inner = self.inner();
-        inner.provider = Some(provider);
+        inner.provider = provider;
         inner.thread = Some(thread_id.into());
         inner.settings = Some(settings.clone());
         inner.restored = false;
@@ -917,6 +1176,42 @@ impl AntigravityHost {
     /// Save `cid` as the thread's conversation, and whether it lacks the conversation's history: one write, so the id
     /// is never kept without what the next turn must be told.
     fn save(&self, inner: &mut Inner, cid: &str, needs_history: bool) -> Result<(), String> {
+        let record = if needs_history {
+            json!({"conversation_id": cid, "needs_history": true})
+        } else {
+            json!({"conversation_id": cid})
+        };
+        self.write_record(inner, &record)?;
+        inner.provider = Some(cid.into());
+        inner.needs_history = needs_history;
+        inner.flagged |= needs_history;
+        Ok(())
+    }
+
+    /// Let the thread's conversation go, as the model will no longer take it: its record keeps only that the next turn,
+    /// which begins a new conversation, is told everything.
+    fn forget(&self, inner: &mut Inner) -> Result<(), String> {
+        self.write_record(inner, &json!({"needs_history": true}))?;
+        inner.provider = None;
+        inner.needs_history = true;
+        inner.flagged = true;
+        Ok(())
+    }
+
+    /// The model will no longer take the conversation (`failure` is BROKEN): the thread lets it go, so its next turn
+    /// begins a new one told everything rather than fail the same way for good.
+    fn let_broken_go(&self, inner: &mut Inner, failure: Option<&str>) {
+        if failure == Some(BROKEN) {
+            if let Err(e) = self.forget(inner) {
+                log(&format!(
+                    "Antigravity: could not let the broken conversation go: {e}"
+                ));
+            }
+        }
+    }
+
+    /// Write the thread's record (supervisor-only) in one step.
+    fn write_record(&self, inner: &Inner, record: &Value) -> Result<(), String> {
         let path = inner
             .thread
             .as_deref()
@@ -932,18 +1227,9 @@ impl AntigravityHost {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
-        let record = if needs_history {
-            json!({"conversation_id": cid, "needs_history": true})
-        } else {
-            json!({"conversation_id": cid})
-        };
-        f.write_all(py_dumps(&record).as_bytes())
+        f.write_all(py_dumps(record).as_bytes())
             .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        inner.provider = Some(cid.into());
-        inner.needs_history = needs_history;
-        inner.flagged |= needs_history;
-        Ok(())
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
     /// The conversation agy began for this turn, once the model worked in it or the turn succeeded: a new thread's own,
@@ -955,7 +1241,14 @@ impl AntigravityHost {
             if stream.restored {
                 inner.restored = true;
             }
-            self.save(inner, &cid, stream.restored)?;
+            // A new conversation for a thread whose last one was let go (`forget`) is owed the history as that was,
+            // until a turn told everything completes there (`history_told`).
+            let owed = inner.needs_history && !stream.restored;
+            let flagged = inner.flagged;
+            self.save(inner, &cid, stream.restored || owed)?;
+            if owed {
+                inner.flagged = flagged;
+            }
         }
         Ok(())
     }
@@ -997,7 +1290,8 @@ impl AntigravityHost {
     }
 
     /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own (it unpacks its runtime there on every start), removed once it and its group have gone.
+    /// its own in the scratch root (it unpacks its runtime there on every start), removed once it and its group have
+    /// gone, else at the next runner start.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1013,11 +1307,15 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-        let made = crate::isolation::mkdir(&tmp, 0o700)
-            .map_err(|e| failed(format!("could not make Antigravity's TMPDIR: {e}")));
-        let started = made
-            .and_then(|_| self.command(settings, home, &tmp, Some(&file)))
+        let tmp = match scratch("run") {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tokens);
+                return Err(failed(format!("could not make Antigravity's TMPDIR: {e}")));
+            }
+        };
+        let started = self
+            .command(settings, home, tmp.path(), Some(&file))
             .and_then(|mut c| {
                 c.spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
@@ -1025,7 +1323,7 @@ impl AntigravityHost {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&tmp);
+                drop(tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -1068,7 +1366,7 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&tmp)).await;
+            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
@@ -1412,7 +1710,7 @@ impl AntigravityHost {
                 Answer::Err(json!({"message": "this agy cannot resume a conversation"}))
             } else {
                 let params = acp::open_session(&saved, &settings.cwd, servers.clone());
-                match self.call(c, method, params, Some(REQUEST_WAIT)).await {
+                match self.call(c, method, params, Some(SESSION_WAIT)).await {
                     Ok(a) => a,
                     Err(why) => return Err(End::Closed(why)),
                 }
@@ -1437,7 +1735,7 @@ impl AntigravityHost {
             None => {
                 let params = acp::new_session(&settings.cwd, servers);
                 let v = match self
-                    .call(c, "session/new", params, Some(REQUEST_WAIT))
+                    .call(c, "session/new", params, Some(SESSION_WAIT))
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
@@ -1499,11 +1797,19 @@ impl AntigravityHost {
             Ok(a) => a,
             Err(why) => return End::Closed(why),
         };
-        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer.
+        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
+        // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring it).
         let failure = match (&answer, native, before) {
             (Answer::Ok(result), Some(log), Some(before))
                 if stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
             {
+                tokio::task::spawn_blocking(move || step_error(&log, before))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|text| step_failure(&text, c.scrub))
+            }
+            (Answer::Late, Some(log), Some(before)) => {
                 tokio::task::spawn_blocking(move || step_error(&log, before))
                     .await
                     .ok()
@@ -1524,6 +1830,7 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
+                self.let_broken_go(&mut inner, failure.as_deref());
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -1549,7 +1856,16 @@ impl AntigravityHost {
                 }
                 End::Failed(said(&e, c.scrub))
             }
-            Answer::Late => End::Closed(None),
+            // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
+            Answer::Late => {
+                if stream.worked {
+                    if let Err(e) = self.commit(&mut inner, stream) {
+                        return End::Closed(Some(e));
+                    }
+                }
+                self.let_broken_go(&mut inner, failure.as_deref());
+                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE)))
+            }
         }
     }
 
@@ -1591,7 +1907,8 @@ impl AntigravityHost {
     }
 
     /// Send `method` and read agy's stream until it answers, within `wait` when given: what agy asks meanwhile is
-    /// answered, and the session's updates once the prompt went are the turn's events. Err(why) when the stream ended
+    /// answered, and the session's updates once the prompt went are the turn's events. The prompt is Late once agy has
+    /// said nothing of it for PROMPT_SILENCE while no tool it started is running (T3 Code's inactivity watchdog). Err(why) when the stream ended
     /// (None: it closed, or the turn stopped).
     async fn call(
         &self,
@@ -1619,8 +1936,12 @@ impl AntigravityHost {
         }
         drop(gate);
         let by = wait.map(|w| tokio::time::Instant::now() + w);
+        let watched = method == "session/prompt";
+        let mut heard = tokio::time::Instant::now();
         loop {
-            let next = match by {
+            let quiet = (watched && c.stream.running.is_empty() && c.stream.children.is_empty())
+                .then(|| heard + PROMPT_SILENCE);
+            let next = match by.into_iter().chain(quiet).min() {
                 Some(by) => match tokio::time::timeout_at(by, c.agent.io.stdout.next()).await {
                     Ok(next) => next,
                     Err(_) => return Ok(Answer::Late),
@@ -1678,10 +1999,16 @@ impl AntigravityHost {
                 } => {
                     let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
+                    heard = tokio::time::Instant::now();
                 }
                 Message::Notification { method, params } if method == "session/update" => {
                     let p = &params;
                     if c.stream.prompting && text_of(&p["sessionId"]) == c.stream.session {
+                        if PROGRESS
+                            .contains(&p["update"]["sessionUpdate"].as_str().unwrap_or_default())
+                        {
+                            heard = tokio::time::Instant::now();
+                        }
                         let done = {
                             let mut inner = self.inner();
                             self.on_update(&mut inner, c.tid, c.turn, c.stream, &p["update"])
@@ -1750,6 +2077,25 @@ impl AntigravityHost {
                     stream.new_message = true;
                 }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
+                // A child agent works on after its launch completes, and agy says nothing of its end; a launch that
+                // failed started none (T3 Code's subagent status).
+                if u["status"] == "failed" {
+                    stream.children.retain(|t| *t != id);
+                } else if launches_child(u) && !stream.children.contains(&id) {
+                    stream.children.push(id.clone());
+                }
+                // Running until it says it completed or failed; a call that names no status is pending (ACP's).
+                match u["status"].as_str() {
+                    Some("completed" | "failed") => stream.running.retain(|t| *t != id),
+                    Some("pending" | "in_progress") | None
+                        if !id.is_null()
+                            && (kind == "tool_call" || u["status"].is_string())
+                            && !stream.running.contains(&id) =>
+                    {
+                        stream.running.push(id.clone())
+                    }
+                    _ => {}
+                }
                 if id.is_null() || !stream.tools.contains(&id) {
                     if !id.is_null() {
                         stream.tools.push(id.clone());
@@ -2082,7 +2428,10 @@ mod tests {
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
     /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
-    /// there. With `$STUCK`
+    /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
+    /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
+    /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
+    /// then says nothing. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2095,6 +2444,7 @@ env = os.environ.get
 log = env("ARGS_LOG")
 open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
 open(log + ".pid", "w").write(str(os.getpid()))
+open(log + ".tmpdir", "w").write(env("TMPDIR") or "")
 if env("STUCK"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(log + ".ready", "w").close()
@@ -2146,6 +2496,8 @@ for line in sys.stdin:
         else:
             answer(i, {})
     elif method in ("session/resume", "session/load"):
+        if env("SLOW_RESUME"):
+            time.sleep(float(env("SLOW_RESUME")))
         if env("SIGNED_OUT"):
             refuse(i, -32000, "Authentication required")
         elif env("LOSE"):
@@ -2204,6 +2556,32 @@ for line in sys.stdin:
             refuse(i, -32603, "no")
         elif text == "hang":
             hung = i
+        elif text == "silent":
+            chunk("thinking")
+        elif text == "tool":
+            tool = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            tool["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+        elif text == "failed child":
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+        elif text == "child":
+            # agy 1.5: invoke_subagent completes at once, its child works on in a session of its own.
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": {"conversation_id": "child-1"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            child = {"sessionId": "child-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}}
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": child})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
@@ -2242,7 +2620,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn only_a_plan_turns_agy_runs_over_ssh_and_on_nothing_but_the_plan() {
+    fn a_plan_turns_agy_runs_on_nothing_but_the_plan_and_any_google_sign_in_is_a_file() {
         use crate::model_subscriptions as subs;
         let rig = Rig::new();
         let value = r#"{"token":{"access_token":"ya29.synthetic-access-token-0123456789"}}"#;
@@ -2311,7 +2689,7 @@ for line in sys.stdin:
             assert_eq!(plan["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
-            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("1"));
+            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
             assert_eq!(
                 plan["TMPDIR"].as_deref(),
                 Some(rig.dir.join("tmp").to_str().unwrap())
@@ -2322,8 +2700,8 @@ for line in sys.stdin:
         }
         // Tico's own commands in the turn (git) get the turn's environment, which never says SSH and keeps the bot's key.
         assert!(!env.contains_key("SSH_CONNECTION") && env.contains_key("GEMINI_API_KEY"));
-        // On the computer's own sign-in (a Mac's keychain) agy runs on the bot's own ~/.gemini, never told it runs
-        // over SSH or to keep its sign-in in a file, and keeps the computer's key.
+        // On the computer's own sign-in agy runs on the bot's own ~/.gemini and keeps the computer's key: signed in
+        // with that key, it is not told it runs over SSH.
         let mut own = env.clone();
         own.remove("GEMINI_HOME");
         let (args, computer) = command(&own, &None).unwrap();
@@ -2333,15 +2711,27 @@ for line in sys.stdin:
             "{args:?}"
         );
         assert_eq!(computer["GEMINI_HOME"].as_deref(), Some(gemini.as_str()));
-        assert!(
-            !computer.contains_key("SSH_CONNECTION")
-                && !computer.contains_key("AGY_ACP_FORCE_FILE_STORAGE")
-        );
+        assert!(!computer.contains_key("SSH_CONNECTION"), "{computer:?}");
         assert_eq!(
             computer["GEMINI_API_KEY"].as_deref(),
             Some("AIza-computer-key")
         );
         assert!(!computer.contains_key("BROWSER"));
+        // The computer's Google sign-in is in the file of that home, never the keychain or keyring a runner started as
+        // a background service cannot reach (#4470): told it runs over SSH, with file storage (T3 Code's).
+        own.remove("GEMINI_API_KEY");
+        own.remove("AGY_ADC_AUTH");
+        let (_, google) = command(&own, &None).unwrap();
+        assert_eq!(google["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
+        own.insert("SSH_CONNECTION".into(), "10.0.0.2 50000 10.0.0.1 22".into());
+        let (_, over_ssh) = command(&own, &None).unwrap();
+        assert_eq!(
+            over_ssh["SSH_CONNECTION"].as_deref(),
+            Some("10.0.0.2 50000 10.0.0.1 22")
+        );
+        for env in [&computer, &google] {
+            assert_eq!(env["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
+        }
         // Its sign-in gone (a home let go), a plan turn's agy is not started at all.
         subs::finish(&mut got);
         assert!(!home.exists());
@@ -2450,6 +2840,116 @@ for line in sys.stdin:
             "{}",
             rig.read(".replies")
         );
+    }
+
+    #[tokio::test]
+    async fn agy_unpacks_its_runtime_in_the_runners_own_scratch_folder() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let tmp = PathBuf::from(rig.read(".tmpdir"));
+        assert_eq!(tmp.parent(), Some(scratch_root().as_path()), "{tmp:?}");
+        host.stop().await;
+    }
+
+    /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
+    fn base() -> PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("agy-scratch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    /// What a runner killed mid-run leaves: the folder, its runtime unpacked, and a lock no one holds any more.
+    fn left_by_a_killed_runner(base: &Path, what: &str) -> PathBuf {
+        let root = own_scratch(base).unwrap();
+        let dir = root.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
+        std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
+        std::fs::write(
+            root.join(format!(
+                "{}.lock",
+                dir.file_name().unwrap().to_string_lossy()
+            )),
+            b"",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_killed_runs_unpacked_runtime_goes_at_the_next_runner_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = base();
+        let run = left_by_a_killed_runner(&base, "run");
+        let check = left_by_a_killed_runner(&base, "check");
+        let login = left_by_a_killed_runner(&base, "login");
+        // One from before folders had locks, and a lock whose folder is already gone.
+        let root = scratch_root_in(&base);
+        std::fs::create_dir_all(root.join("run-old/runtime")).unwrap();
+        std::fs::write(root.join("run-gone.lock"), b"").unwrap();
+        clear_scratch_in(&base);
+        assert!(!run.exists() && !check.exists() && !login.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_runner_starting_beside_a_live_one_leaves_its_running_agy_alone() {
+        let base = base();
+        // Another runner of the same user, with its own state folder, has agy running and a sign-in starting.
+        let live = scratch_in(&base, "run").unwrap();
+        std::fs::create_dir_all(live.path().join("runtime")).unwrap();
+        std::fs::write(live.path().join("runtime/blob"), b"in use").unwrap();
+        let starting = scratch_in(&base, "login").unwrap();
+        let left = left_by_a_killed_runner(&base, "run");
+        // This runner starts: only what the killed one left goes.
+        clear_scratch_in(&base);
+        assert!(!left.exists());
+        assert!(live.path().join("runtime/blob").exists() && starting.path().exists());
+        // Once the live agy has gone, so has its folder, and the next start finds nothing.
+        let (dir, lock) = (live.path().to_path_buf(), live.lock.clone());
+        drop(live);
+        drop(starting);
+        assert!(!dir.exists() && !lock.exists());
+        assert_eq!(
+            std::fs::read_dir(scratch_root_in(&base)).unwrap().count(),
+            0
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_lock_a_sweep_took_before_it_was_locked_is_never_held_as_ours() {
+        let base = base();
+        let root = own_scratch(&base).unwrap();
+        let lock = root.join("run-raced.lock");
+        let file = std::fs::File::create(&lock).unwrap();
+        assert!(still_at(&file, &lock));
+        // The sweep found it free and removed it, and another start made a new one at the name.
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::write(&lock, b"").unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_scratch_root_someone_else_put_there_is_never_used_or_cleared() {
+        let base = base();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep"), b"theirs").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, scratch_root_in(&base)).unwrap();
+        assert!(scratch_in(&base, "run").is_err());
+        clear_scratch_in(&base);
+        assert!(elsewhere.join("keep").exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]
@@ -2675,6 +3175,219 @@ for line in sys.stdin:
             (failed["error"].as_str(), failed["limit"].as_bool()),
             (Some(QUOTA), Some(true))
         );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_whose_conversation_has_a_broken_thinking_signature_goes_on_in_a_new_one_told_everything(
+    ) {
+        // The model refuses a thinking block saved in the conversation: every later prompt there fails the same way,
+        // so the thread lets that conversation go and its next turn begins a new one, told everything.
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.3.content.0: Invalid `signature` in `thinking` block, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        assert!(host.needs_history(&thread));
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // A turn that must continue the dropped conversation finds none.
+        let mut must = rig.settings(&[]);
+        must.require_existing_session = true;
+        let (cold, mut rx) = rig.host();
+        assert!(crate::continuity::missing(
+            &cold.resume_thread(&thread, &must).unwrap_err().to_string()
+        ));
+        // Any other turn begins a new conversation, still asking for the history until a turn told it completes.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!cold.restored(&thread));
+        let calls = rig.read(".calls");
+        let opened: Vec<&str> = methods(&calls)
+            .into_iter()
+            .filter(|m| ["session/resume", "session/new"].contains(m))
+            .collect();
+        assert_eq!(opened, ["session/resume", "session/new"]);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && record.contains("needs_history"),
+            "{record}"
+        );
+        cold.history_told(&thread);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && !record.contains("needs_history"),
+            "{record}"
+        );
+        cold.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_agy_goes_silent_on_fails_and_its_process_goes() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
+            "{events:?}"
+        );
+        assert!(gone(rig.pid()).await, "the process is replaced");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_tool_running_longer_than_the_silence_wait_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "tool", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_agent_working_on_after_its_launch_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "child", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_launch_that_failed_leaves_a_silent_prompt_watched() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "failed child", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[test]
+    fn child_agents_are_agys_own_subagent_and_swarm_launches_only() {
+        let child = |u: Value| launches_child(&u);
+        assert!(child(
+            json!({"title": "Run invoke_subagent", "kind": "other"})
+        ));
+        assert!(child(json!({"title": "Running start_subagent"})));
+        assert!(child(
+            json!({"_meta": {"antigravity": {"swarm": {"tool": "swarm", "action": "add"}}}})
+        ));
+        assert!(child(
+            json!({"title": "Run swarm", "rawInput": {"action": "Add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run swarm", "rawInput": {"action": "list"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run post_message", "rawInput": {"action": "add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "_meta": {"is_mcp_tool_call": true}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "kind": "execute"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_broken_signature_agy_logs_before_going_silent_still_lets_the_conversation_go() {
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.1.content.0.thinking.signature: Field required, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // The next message begins a new conversation, told everything.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        let (cold, mut rx) = rig.host();
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        cold.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_resume_slower_than_other_requests_may_be_still_continues_the_conversation() {
+        let rig = Rig::new();
+        // Longer than any other request may take, within what a resume may.
+        let slow = (REQUEST_WAIT + SESSION_WAIT).as_secs_f64() / 2.0;
+        let s = rig.settings(&[("SLOW_RESUME", slow.to_string()), ("NEW", OTHER.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "two", "final": true})),
+            "{events:?}"
+        );
+        assert!(!host.restored(&thread));
+        assert!(!rig.read(".calls").contains("session/new"));
         host.stop().await;
     }
 

@@ -775,7 +775,10 @@ fn a_claude_turn_with_no_login_ends_as_a_refused_sign_in() {
         "",
         "--disable-slash-commands",
         "--settings",
-        "{\"disableAllHooks\":true}",
+        "{\"disableAllHooks\":true,\"showThinkingSummaries\":true}",
+        // Hidden from `--help`, so only a real turn shows it is still taken (hosts/claude.rs argv).
+        "--thinking-display",
+        "summarized",
         "--session-id",
         &uuid::Uuid::new_v4().to_string(),
     ]));
