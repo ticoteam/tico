@@ -126,6 +126,13 @@ pub struct AcpSpec {
     /// How long a cancelled turn waits for the agent to end it before the host ends it as interrupted and stops the
     /// process (T3 Code's cancel timeout).
     pub cancel_timeout: Duration,
+    /// The oldest release whose `session/load` sends all of its history before it answers (`load_minimum`). Set,
+    /// the agent's version is read as it starts, and a saved session is never loaded on an older release, or one
+    /// whose version cannot be read: history it sends after the answer carries no mark and would join the next reply.
+    pub load_minimum: String,
+    /// How the CLI says its version: the manifest's `[version] args` and `pattern` (set by harness_tools).
+    pub version_args: Vec<String>,
+    pub version_pattern: String,
 }
 
 const KEYS: &[&str] = &[
@@ -151,6 +158,7 @@ const KEYS: &[&str] = &[
     "initialize_meta",
     "steer_method",
     "cancel_timeout_s",
+    "load_minimum",
 ];
 
 impl AcpSpec {
@@ -373,6 +381,16 @@ impl AcpSpec {
             initialize_meta,
             steer_method: text("steer_method")?,
             cancel_timeout: seconds("cancel_timeout_s")?.unwrap_or(Duration::from_secs(15)),
+            load_minimum: match text("load_minimum")? {
+                v if crate::cli_compat::Compat::parse(&v, &[]).is_ok() => v,
+                v => {
+                    return Err(format!(
+                        "{at}: acp.load_minimum {v:?} is not a version (1.2.3)"
+                    ))
+                }
+            },
+            version_args: vec!["--version".into()],
+            version_pattern: r"(\d+\.\d+\.\d+)".into(),
             args,
         })
     }
@@ -453,6 +471,8 @@ struct Prompt {
 struct Running {
     cmd: Vec<String>,
     env: Env,
+    /// The CLI's version as it started, read only for `load_minimum`; empty when not read or unreadable.
+    version: String,
     stopper: super::Stopper,
     /// Its output closed: nothing more comes back from it.
     ended: Arc<AtomicBool>,
@@ -531,6 +551,8 @@ const XAI_PROMPT_COMPLETE: &[&str] = &[
 ];
 /// How long `authenticate` may take: a cached login that is not there can leave it unanswered (Grok 1.0.92).
 const AUTH_WAIT: Duration = Duration::from_secs(15);
+/// How long the CLI may take to say its version (`load_minimum`) before it counts as unreadable.
+const VERSION_WAIT: Duration = Duration::from_secs(15);
 /// How long a prompt's own answer is waited for once xAI says the prompt ended well: the answer decides (it can be a
 /// -32003 limit), and the notice ends the turn only when no answer comes.
 const XAI_ANSWER_GRACE: Duration = Duration::from_secs(2);
@@ -622,6 +644,7 @@ impl AcpHost {
             .env_clear()
             .envs(&full);
         super::new_group(&mut command);
+        let version = self.version(&cmd[0], &full).await;
         let mut child = command
             .spawn()
             .map_err(|e| failed(format!("could not start {label}: {e}")))?;
@@ -694,6 +717,7 @@ impl AcpHost {
                 *self.0.child.lock().unwrap() = Some(Running {
                     cmd,
                     env,
+                    version,
                     stopper,
                     ended,
                     exited,
@@ -713,6 +737,35 @@ impl AcpHost {
                 Err(e)
             }
         }
+    }
+
+    /// The version `program` says in `env`, asked only when the manifest sets `load_minimum`; empty when unread.
+    async fn version(&self, program: &str, env: &Env) -> String {
+        let spec = &self.0.spec;
+        if spec.load_minimum.is_empty() {
+            return String::new();
+        }
+        let mut command = super::harness_command(None, program);
+        command
+            .args(&spec.version_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .env_clear()
+            .envs(env)
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(VERSION_WAIT, command.output()).await;
+        let Ok(Ok(out)) = out else {
+            return String::new();
+        };
+        regex::Regex::new(&spec.version_pattern)
+            .ok()
+            .and_then(|re| {
+                re.captures(&String::from_utf8_lossy(&out.stdout))
+                    .map(|c| c[1].to_string())
+            })
+            .filter(|_| out.status.success())
+            .unwrap_or_default()
     }
 
     /// Nothing runs until the first thread says which model, effort and environment the bot uses.
@@ -1352,6 +1405,9 @@ impl AcpHost {
     ) -> Result<String, HostError> {
         self.configure(settings).await?;
         let method = self.resume_method()?;
+        if method == "session/load" {
+            self.loads_history_first()?;
+        }
         let params = acp::open_session(thread_id, &settings.cwd, self.servers(settings));
         let res = self.open(method, params).await?;
         // The saved session opened: a refused model is not a missing session (continuity::missing reads the words).
@@ -1368,6 +1424,39 @@ impl AcpHost {
             }));
         }
         Ok(thread_id.into())
+    }
+
+    /// Err unless the running agent is at `load_minimum` or newer (or the manifest sets none). The words name no
+    /// missing session (continuity::missing): the conversation is kept for a CLI that can load it.
+    fn loads_history_first(&self) -> Result<(), HostError> {
+        let minimum = &self.0.spec.load_minimum;
+        if minimum.is_empty() {
+            return Ok(());
+        }
+        let version = self
+            .0
+            .child
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.version.clone())
+            .unwrap_or_default();
+        if !version.is_empty()
+            && crate::harness_tools::version_key(&version)
+                >= crate::harness_tools::version_key(minimum)
+        {
+            return Ok(());
+        }
+        let installed = if version.is_empty() {
+            "whose version could not be read".to_string()
+        } else {
+            version
+        };
+        Err(failed(format!(
+            "{} {installed} can send a saved conversation's history after reopening it, into the next reply: update \
+             it to {minimum} or newer to continue this conversation",
+            self.label()
+        )))
     }
 
     pub async fn start_turn(&self, thread_id: &str, text: &str) -> Result<String, HostError> {
@@ -1772,6 +1861,11 @@ mod tests {
                 Usage::InputHoldsCache
             )
         );
+        assert_eq!(
+            (gemini.load_minimum.as_str(), &gemini.version_args[..]),
+            ("0.68.0", &["--version".to_string()][..]),
+            "a saved session loads only where Gemini sends its history before the answer"
+        );
         assert!(gemini.env.is_empty());
 
         let cursor =
@@ -1789,11 +1883,14 @@ mod tests {
         );
         assert_eq!(cursor.model_names(), ["cursor-auto"]);
         assert_eq!(
-            crate::hosts::models("cursor", None),
+            crate::hosts::models("cursor", None, ""),
             ["cursor-auto"],
             "model_list = \"host\" reads [acp.models]"
         );
-        assert_eq!(crate::hosts::models("gemini", None), ["gemini-3.8-flash"]);
+        assert_eq!(
+            crate::hosts::models("gemini", None, ""),
+            ["gemini-3.8-flash"]
+        );
         assert_eq!(
             (
                 cursor.label.as_str(),
@@ -1897,6 +1994,10 @@ ACME_NO_TELEMETRY = "1""#,
             (
                 "args = [\"{effort}\"]\nefforts = [\"low\"]\ndefault_effort = \"high\"",
                 "acp.default_effort is not one of acp.efforts",
+            ),
+            (
+                "args = [\"a\"]\nload_minimum = \"latest\"",
+                "acp.load_minimum \"latest\" is not a version",
             ),
             (
                 "args = [\"a\"]\nresume = \"never\"",
@@ -2185,6 +2286,9 @@ ACME_NO_TELEMETRY = "1""#,
     /// FAKE_INIT_FAIL_ONCE exists, `initialize` is refused (once) and the agent keeps running.
     const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys, time
+if sys.argv[1:] == ["--version"]:
+    print(os.environ.get("FAKE_VERSION", "1.0.0"))
+    sys.exit(0)
 def life(what):
     if os.environ.get("FAKE_LIFE"):
         with open(os.environ["FAKE_LIFE"], "a") as f:
@@ -2207,7 +2311,7 @@ def say(m):
     print(json.dumps(m), flush=True)
 def chunk(sid, text, mid):
     say({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}}})
-sessions, waiting, authed, linger = 0, {}, False, False
+sessions, waiting, authed, linger, late = 0, {}, False, False, set()
 say({"method": "_acme/banner", "params": {}})
 print("Welcome to acme", flush=True)
 for line in sys.stdin:
@@ -2277,12 +2381,19 @@ for line in sys.stdin:
         # Grok's hang: the replay ends and the load is never answered.
         chunk(p["sessionId"], "old history", "h1")
         chunk(p["sessionId"], " and more", "h1")
+    elif method == "session/load" and p["sessionId"].startswith("late-"):
+        # Gemini CLI before 0.68: the load answers while its history is still streaming, unmarked.
+        say({"id": msg["id"], "result": {}})
+        late.add(p["sessionId"])
     elif method in ("session/load", "session/resume"):
         # History replayed before the answer belongs to no turn.
         chunk(p["sessionId"], "old history", "h1")
         say({"id": msg["id"], "result": {}})
     elif method == "session/prompt":
         sid, text = p["sessionId"], p["prompt"][0]["text"]
+        if sid in late:
+            late.discard(sid)
+            chunk(sid, "old history", "h1")
         if text == "hi":
             chunk(sid, "Hello", "m1")
             say({"id": "perm-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t1"}, "options": [{"kind": "allow_once", "optionId": "once"}, {"kind": "reject_once", "optionId": "no"}]}})
@@ -3680,6 +3791,79 @@ clientType = "extension""#,
         assert_eq!(texts(&events, "message"), ["Hello there"]);
         assert_eq!(host.resume_thread("saved-1", &s).await.unwrap(), "saved-1");
         host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_session_is_never_loaded_on_a_cli_that_sends_its_history_after_the_answer() {
+        let late = |minimum: &str| {
+            acme_with(
+                r#"args = ["acp"]"#,
+                &format!("resume = \"load\"\npermission = \"turn\"\n{minimum}"),
+            )
+        };
+        let turn = |host: AcpHost, mut rx: mpsc::UnboundedReceiver<Value>, sid: &'static str| async move {
+            host.start_turn(sid, "hi").await.unwrap();
+            let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+            host.stop().await;
+            events
+        };
+        // Why: on an agent that answers the load first, history it sends after reaches the next turn unmarked.
+        let fake = Fake::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "acme", &fake.program, late(""), tx);
+        let s = settings(&fake, fake.env("{}", &[("FAKE_VERSION", "0.60.0")]));
+        host.resume_thread("late-1", &s).await.unwrap();
+        let events = turn(host, rx, "late-1").await;
+        assert!(
+            texts(&events, "delta").concat().contains("old history"),
+            "the hazard load_minimum guards: {events:?}"
+        );
+
+        // Below load_minimum, or at a version it cannot read, the load is refused before it is sent, keeping the
+        // conversation for an updated CLI (no missing-session words).
+        for version in ["0.60.0", "0.67.9", "not a version"] {
+            let fake = Fake::new();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let spec = late("load_minimum = \"0.68.0\"");
+            let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+            let s = settings(&fake, fake.env("{}", &[("FAKE_VERSION", version)]));
+            let refused = host
+                .resume_thread("late-1", &s)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("update it to 0.68.0 or newer"),
+                "{refused}"
+            );
+            assert!(!crate::continuity::missing(&refused), "{refused}");
+            assert!(
+                !fake.methods().iter().any(|m| m == "session/load"),
+                "{version}: no load was sent"
+            );
+            assert!(
+                rx.try_recv().iter().all(|e| e["kind"] != "delta"),
+                "{version}: no history reached anything"
+            );
+            host.stop().await;
+        }
+
+        // At the minimum, the saved session opens, and its history stays out of the next answer.
+        let fake = Fake::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new(
+            "acme",
+            "acme",
+            &fake.program,
+            late("load_minimum = \"0.68.0\""),
+            tx,
+        );
+        let s = settings(&fake, fake.env("{}", &[("FAKE_VERSION", "0.68.0")]));
+        assert_eq!(host.resume_thread("saved-1", &s).await.unwrap(), "saved-1");
+        assert_eq!(fake.methods().last().unwrap(), "session/load");
+        let events = turn(host, rx, "saved-1").await;
+        assert_eq!(texts(&events, "message"), ["Hello there"]);
+        assert!(!texts(&events, "delta").concat().contains("old history"));
     }
 
     #[tokio::test]

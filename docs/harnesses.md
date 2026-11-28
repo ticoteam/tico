@@ -604,6 +604,9 @@ cancel_wait_s = 15             # how long session/cancel may wait (default: the 
 limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
 session_model = false          # true: model and effort set by session/set_model, never in args (needs default_model)
 load_idle_s = 2                # session/load is open once its replay is this quiet, answered or not (default: wait)
+load_minimum = "0.68.0"        # session/load only on this release or newer, read with [version] args as the agent
+                               # starts; older or unreadable refuses the load before sending it (Gemini CLI: before
+                               # 0.68 its unmarked history could arrive after the answer, into the next reply)
 auth_method = "cached_token"   # asked with `authenticate` (at most 15 s) when opening a session says -32000, listed
                                # in initialize's authMethods or not (default: never)
 api_key_auth_method = "key"    # asked instead when one of auth.api_key_env is set for the turn or in [acp.env]

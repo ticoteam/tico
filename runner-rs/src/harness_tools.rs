@@ -700,6 +700,9 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             let mut spec = crate::hosts::acp_host::AcpSpec::parse(raw, executable, &at)?;
             // Which `authenticate` method a session asks for depends on whether an API key signs the turn in.
             spec.api_key_env = keys.clone();
+            // `load_minimum` reads the version as the manifest says the CLI tells it.
+            spec.version_args = version_args.clone();
+            spec.version_pattern = pattern.clone();
             Some(spec)
         }
         _ => None,

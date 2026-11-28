@@ -1,7 +1,7 @@
 """A stand-in for the Gemini CLI, for the runner conformance suite (runner_support/tests/test_conformance.py).
 
-`--version` answers as Gemini CLI 0.40.0. `--acp` speaks ACP (acp_agent.py) the way the generic host drives it from
-runner-rs/harnesses/gemini-cli.toml. Sessions live in $GEMINI_CLI_HOME, so a `session/load` of one this home never
+`--version` answers as Gemini CLI 0.68.0, the oldest whose sessions the runner loads. `--acp` speaks ACP
+(acp_agent.py) the way the generic host drives it from runner-rs/harnesses/gemini-cli.toml. Sessions live in $GEMINI_CLI_HOME, so a `session/load` of one this home never
 saw fails the way the CLI does. A finished prompt reports usage whose input already holds the cached tokens."""
 
 import os
@@ -23,7 +23,7 @@ GRANTED = (
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        print("0.40.0")
+        print("0.68.0")
         return
     serve(
         "gemini",

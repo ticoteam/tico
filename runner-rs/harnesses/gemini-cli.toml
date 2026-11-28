@@ -16,6 +16,9 @@ package = "@google/gemini-cli"
 [version]
 args = ["--version"]
 pattern = '(\d+\.\d+\.\d+)'
+# The oldest release whose `session/load` sends the whole saved history before it answers (google-gemini/gemini-cli
+# PR 30112, first released in 0.68.0): before it, history still streaming after the answer joined the next reply.
+minimum = "0.68.0"
 
 [update]
 policy = "latest"
@@ -32,6 +35,8 @@ label = "gemini agent"
 default_model = "gemini-3.8-flash"
 mcp_servers = "acp"
 resume = "load"
+# A saved conversation is reopened only on a CLI at [version] minimum or newer, read as the agent starts.
+load_minimum = "0.68.0"
 # --approval-mode yolo: a tool's permission the agent still asks for is given, but only while a turn runs on its
 # session (the old host's process lived for one turn).
 permission = "turn"
