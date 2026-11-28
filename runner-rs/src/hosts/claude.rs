@@ -3405,7 +3405,9 @@ fn limit_rejected(info: &Value) -> bool {
 /// The usage windows of a `rate_limit_event` as `rate_limits` payloads. Claude Code 2.1.30x adds `unifiedWindows`
 /// (`five_hour`, `seven_day`), each with a `utilization` from 0 to 1; that field is undocumented, so a window whose
 /// utilization is missing or out of range reads unknown (null), never 0 or 100, and any other window name is left out.
-/// Without it (an older CLI) only `rateLimitType`'s window goes, with no percentage.
+/// `rateLimitType`'s own window also takes the event's top-level `utilization` (0 to 1) where no unified window gives
+/// one, as T3 Code reads it (pingdotgg/t3code apps/server/src/provider/claudeUsageLimits.ts, MIT). A model-scoped week
+/// (`seven_day_overage_included`) goes with no window, so it is never read as the plan's week.
 pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
     let minutes = |name: &str| match name {
         "five_hour" => Some(300),
@@ -3418,15 +3420,18 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
         None if name == named => info.get("status").cloned().unwrap_or(Value::Null),
         None => Value::Null,
     };
+    let fraction = |v: &Value| {
+        v.as_f64()
+            .filter(|u| v.is_number() && u.is_finite() && (0.0..=1.0).contains(u))
+    };
+    let own = fraction(&info["utilization"]).filter(|_| minutes(named).is_some());
     let mut out = vec![];
     let mut covered = false;
     for (name, window) in info["unifiedWindows"].as_object().into_iter().flatten() {
         let Some(mins) = minutes(name).filter(|_| window.is_object()) else {
             continue;
         };
-        let used = window["utilization"].as_f64().filter(|u| {
-            window["utilization"].is_number() && u.is_finite() && (0.0..=1.0).contains(u)
-        });
+        let used = fraction(&window["utilization"]).or(own.filter(|_| name == named));
         let reset = if window["resetsAt"].is_null() && name == named {
             &info["resetsAt"]
         } else {
@@ -3438,7 +3443,8 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
     }
     if !covered {
         let window = minutes(named).map_or(Value::Null, |m| json!(m));
-        out.push(json!({"used_percent": null, "window_minutes": window, "resets_at": iso(&info["resetsAt"]),
+        let used = own.map(|u| (u * 10000.0).round() / 100.0);
+        out.push(json!({"used_percent": used, "window_minutes": window, "resets_at": iso(&info["resetsAt"]),
                         "status": info.get("status").cloned().unwrap_or(Value::Null)}));
     }
     out
@@ -5700,6 +5706,71 @@ cat >/dev/null"#;
             vec![
                 json!({"used_percent": null, "window_minutes": 300, "resets_at": iso(&json!(1792120200)), "status": "allowed_warning"})
             ]
+        );
+    }
+
+    #[test]
+    fn the_named_window_takes_the_events_own_utilization() {
+        // The event as T3 Code reads it (claudeUsageLimits.ts:167-184): `rateLimitType` with a top-level `utilization`
+        // from 0 to 1, and no `unifiedWindows`.
+        let week = json!({"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.42, "resetsAt": 1792440000});
+        assert_eq!(
+            rate_limit_windows(&week),
+            vec![
+                json!({"used_percent": 42.0, "window_minutes": 10080, "resets_at": iso(&json!(1792440000)), "status": "allowed"})
+            ]
+        );
+        let session = json!({"status": "allowed_warning", "rateLimitType": "five_hour", "utilization": 0.905, "resetsAt": 1792120200});
+        assert_eq!(rate_limit_windows(&session)[0]["used_percent"], 90.5);
+        // A unified window keeps its own reading; the top-level one fills only a window it leaves unknown.
+        let both = json!({"rateLimitType": "five_hour", "utilization": 0.6, "resetsAt": 1792120200,
+                          "unifiedWindows": {"five_hour": {"utilization": 0.53, "resetsAt": 1792120200},
+                                             "seven_day": {"utilization": null, "resetsAt": 1792440000}}});
+        let got = rate_limit_windows(&both);
+        assert_eq!(
+            (
+                got[0]["used_percent"].clone(),
+                got[1]["used_percent"].clone()
+            ),
+            (json!(53.0), json!(null))
+        );
+        let unknown = json!({"rateLimitType": "five_hour", "utilization": 0.6, "unifiedWindows": {"five_hour": {"utilization": "x"}}});
+        assert_eq!(rate_limit_windows(&unknown)[0]["used_percent"], 60.0);
+        // Out of range or not a number still reads unknown.
+        for bad in [json!(1.01), json!(-0.1), json!("0.4"), json!(null)] {
+            let got =
+                rate_limit_windows(&json!({"rateLimitType": "seven_day", "utilization": bad}));
+            assert!(got[0]["used_percent"].is_null(), "{bad}: {got:?}");
+        }
+        // A plan's week read from a turn's stream now has its percentage.
+        let line = format!(
+            "{}\n",
+            json!({"type": "rate_limit_event", "rate_limit_info": week})
+        );
+        assert_eq!(
+            crate::subscription_refresh::plan_week(line.as_bytes())["plan"]["used_percent"],
+            42.0
+        );
+    }
+
+    #[test]
+    fn a_model_scoped_week_is_never_the_plans_week() {
+        // `seven_day_overage_included` is one model's weekly allowance (T3 Code maps it to that model's row only once
+        // a usage read named the model). The plan's own week must not take its percentage.
+        let scoped = json!({"status": "allowed", "rateLimitType": "seven_day_overage_included", "utilization": 0.97, "resetsAt": 1792440000});
+        let got = rate_limit_windows(&scoped);
+        assert!(
+            got.iter()
+                .all(|w| w["window_minutes"] != 10080 && w["window_minutes"] != 300),
+            "{got:?}"
+        );
+        let line = format!(
+            "{}\n",
+            json!({"type": "rate_limit_event", "rate_limit_info": scoped})
+        );
+        assert_eq!(
+            crate::subscription_refresh::plan_week(line.as_bytes())["state"],
+            "failed"
         );
     }
 
