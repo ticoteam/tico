@@ -637,6 +637,8 @@ export const pipelineSettingsNow = (pipeline: string) => queryClient.fetchQuery(
 export async function renameStage(pipeline: string, stage: string, from: string, name: string): Promise<Pipeline> {
   const rec = await pipelineSettingsNow(pipeline);
   const now = rec.stages.find((s) => s.id === stage);
+  // Refused: the board reads its stages again, so the column shows what the record says now.
+  if (!now || now.name !== from) void queryClient.invalidateQueries({ queryKey: pipelinesQuery.queryKey });
   if (!now) throw new ApiError(404, 'stage_gone', `${from} is no longer on this board`);
   if (now.name !== from) throw new ApiError(409, 'stage_renamed', `Someone renamed ${from} to ${now.name} first`);
   const stages = rec.stages.map((s) => ({ id: s.id, name: s.id === stage ? name : s.name, side: s.side }));

@@ -1559,7 +1559,11 @@ describe('A board owner on the board (board settings, part 2)', () => {
 
   it('a rename after someone else renamed the stage first saves nothing and says who won', async () => {
     const theirs = { ...REC, settings_version: 4, stages: [{ ...REC.stages[0], name: 'Triage' }, REC.stages[1]] };
-    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: theirs } } : { status: 200, body: {} }));
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: theirs } };
+      if (url === '/api/v2/pipelines' && method === 'GET') return { status: 200, body: { pipelines: [{ ...theirs, may_change: true }] } };
+      return { status: 200, body: {} };
+    });
     seedAs({});
     show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
     fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
@@ -1569,6 +1573,8 @@ describe('A board owner on the board (board settings, part 2)', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(await screen.findByText('Someone renamed Inbox to Triage first')).toBeTruthy();
     expect(posts).toHaveLength(0);
+    // The board reads its stages again: the column now shows the name that won, not the stale one.
+    expect(await screen.findByRole('region', { name: 'Triage' })).toBeTruthy();
   });
 
   it('a rename of a stage removed meanwhile saves nothing', async () => {

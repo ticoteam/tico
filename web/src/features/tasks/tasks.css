@@ -49,6 +49,10 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 
 /* a stage head's "+" and "⋯" show under a pointer (parts.css .ib-ghost), and stay while their menu is open */
 .stage-head .ib-ghost[aria-expanded="true"]{opacity:1}
+/* the same for a board column's "⋯" and the list's empty-stage line (stage menu: Rename, Edit board); a touch screen has
+   no pointer to hover with, so there it always shows */
+.col-head:hover .ib-ghost,.stage-line .sec-name:hover .ib-ghost,:is(.col-head,.stage-line) .ib-ghost[aria-expanded="true"]{opacity:1}
+@media (hover:none){:is(.col-head,.stage-line) .ib-ghost{opacity:1}}
 
 /* the head's Flow button (parts-kit.js playBtn: playDot(22)) */
 
