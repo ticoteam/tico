@@ -2728,9 +2728,11 @@ impl AntigravityHost {
                     continue;
                 }
             }
+            // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
             let now = crate::util::epoch_s();
-            let failure =
-                error.map(|(text, answered)| step_failure(&text, answered, refused, now, c.scrub));
+            let failure = error.map(|(text, answered)| {
+                step_failure(&text, answered || continued, refused, now, c.scrub)
+            });
             break (answer, failure);
         };
         let mut inner = self.inner();
@@ -4960,6 +4962,13 @@ for line in sys.stdin:
             "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
         );
         assert_eq!(prompts(&rig.read(".calls")).len(), 2);
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // The continuation's own 404 before it answers is no unknown model: the model answered earlier in this turn.
+        let events = turn(json!([[[15, ""], [17, missing]], [[17, missing]]])).await;
+        assert_eq!(
+            end(&events)["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
+        );
         let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
         // Before the model answered, a 404 is a model this account cannot use: the turn fails, saying so.
         let events = turn(json!([[[17, missing]]])).await;
