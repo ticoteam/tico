@@ -3216,6 +3216,11 @@ impl ClaudeHost {
                 }
             }
             ("user", _) => {
+                // A subagent moved to the background mid-call (a steer asks for that) returns at once with a launch
+                // result, `tool_use_result.status` "async_launched", before or after its `task_updated` says so: the
+                // call goes on until its `task_notification`. The structured result is the message's one call's.
+                let results = blocks().filter(|b| b["type"] == "tool_result").count();
+                let launched = results == 1 && msg["tool_use_result"]["status"] == "async_launched";
                 for b in blocks().filter(|b| b["type"] == "tool_result") {
                     let status = if crate::util::truthy(b.get("is_error")) {
                         "failed"
@@ -3223,6 +3228,10 @@ impl ClaudeHost {
                         "completed"
                     };
                     let id = b["tool_use_id"].as_str().unwrap_or_default();
+                    if launched && status == "completed" {
+                        self.moved_to_background(id, tid, turn);
+                        continue;
+                    }
                     let ended = self.tool_ended(id, status, false, &Value::Null, tid, turn);
                     if let (Some(call), "failed") = (ended, status) {
                         // A failed call's command and the end of what it printed, for the run's capture only. A
@@ -3244,18 +3253,18 @@ impl ClaudeHost {
             }
             ("system", "task_started") if msg["is_backgrounded"] == true => {
                 let id = msg["tool_use_id"].as_str().unwrap_or_default();
-                let moved = match self.inner().tools.get_mut(id) {
-                    Some(call) if !call.background && !call.ended => {
-                        call.background = true;
-                        Some(call.clone())
-                    }
-                    _ => None,
-                };
-                // A call that did not ask for the background at its start was moved there while it ran.
-                if let Some(call) = moved {
-                    let fields = json!({"tool": call.name, "status": "backgrounded", "item_id": id, "parent_id": call.parent,
-                                        "background": true});
-                    self.emit(event("tool", Some(tid), Some(turn), fields));
+                self.moved_to_background(id, tid, turn);
+            }
+            // A task started in the foreground and moved to the background later, by its task id.
+            ("system", "task_updated") if msg["patch"]["is_backgrounded"] == true => {
+                let task = msg["task_id"].as_str().unwrap_or_default();
+                let call = self
+                    .inner()
+                    .pipe
+                    .as_ref()
+                    .and_then(|p| p.task_calls.get(task).cloned());
+                if let Some(id) = call {
+                    self.moved_to_background(&id, tid, turn);
                 }
             }
             ("system", "task_notification") => {
@@ -3277,6 +3286,23 @@ impl ClaudeHost {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A call that did not ask for the background at its start was moved there while it ran: it ends with its
+    /// `task_notification`, not its `tool_result`. Said once.
+    fn moved_to_background(&self, id: &str, tid: &str, turn: &str) {
+        let moved = match self.inner().tools.get_mut(id) {
+            Some(call) if !call.background && !call.ended => {
+                call.background = true;
+                Some(call.clone())
+            }
+            _ => None,
+        };
+        if let Some(call) = moved {
+            let fields = json!({"tool": call.name, "status": "backgrounded", "item_id": id, "parent_id": call.parent,
+                                "background": true});
+            self.emit(event("tool", Some(tid), Some(turn), fields));
         }
     }
 
@@ -6416,11 +6442,11 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         assert_eq!(last["text"], "Docs too.");
     }
 
-    #[tokio::test]
-    async fn a_steer_waits_for_the_running_command_and_moves_a_running_subagent_to_the_background()
-    {
-        // Mid-turn: a test command runs, a subagent runs in the foreground with one of its own, and one subagent
-        // already runs in the background.
+    /// One turn mid-way through which a test command runs, a subagent runs in the foreground with one of its own,
+    /// and one subagent already runs in the background; a steer goes in then. Claude echoes it, writes `after`, then
+    /// answers. Its events, every line the runner wrote after the prompt (up to and with the steer), and whether the
+    /// steer was taken.
+    async fn steered_turn(after: &[String]) -> (Vec<Value>, Vec<Value>, Option<bool>) {
         let calls = r#"{"type": "assistant", "message": {"id": "m0", "content": [{"type": "tool_use", "id": "bash-1", "name": "Bash", "input": {"command": "cargo test"}}, {"type": "tool_use", "id": "agent-1", "name": "Agent", "input": {"prompt": "read"}}, {"type": "tool_use", "id": "agent-3", "name": "Agent", "input": {"prompt": "watch", "run_in_background": true}}]}}"#;
         let nested = r#"{"type": "assistant", "parent_tool_use_id": "agent-1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "agent-2", "name": "Agent", "input": {"prompt": "deeper"}}]}}"#;
         let prompt = r#"{"type": "user", "isReplay": true, "message": {"role": "user", "content": "hello"}}"#;
@@ -6429,16 +6455,15 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             assistant_line("m2", "Checking.")
         );
         let echo = r#"{"type": "user", "isReplay": true, "message": {"role": "user", "content": "Also the docs."}}"#;
-        let then = format!(
-            "{echo}\n{}\n{}\n",
-            assistant_line("m3", "Docs too."),
-            result_line("Docs too.")
-        );
+        let mut then = vec![echo.to_string()];
+        then.extend(after.iter().cloned());
+        then.push(assistant_line("m3", "Docs too."));
+        then.push(result_line("Docs too."));
         let dir =
             std::env::temp_dir().join(format!("claude-steer-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
-        std::fs::write(dir.join("then.jsonl"), then).unwrap();
+        std::fs::write(dir.join("then.jsonl"), then.join("\n") + "\n").unwrap();
         let path = dir.join("claude");
         // Every line after the prompt goes to `calls`, up to and with the steer.
         crate::util::write_script(
@@ -6474,6 +6499,13 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         std::fs::remove_dir_all(dir).unwrap();
+        (got, written, steered)
+    }
+
+    #[tokio::test]
+    async fn a_steer_waits_for_the_running_command_and_moves_a_running_subagent_to_the_background()
+    {
+        let (got, written, steered) = steered_turn(&[]).await;
         assert_eq!(steered, Some(true), "{got:?}");
         // The foreground subagent the bot started is asked to move to the background, so the steer need not wait
         // for it; the test command, the nested subagent and the one already in the background are left alone.
@@ -6494,6 +6526,53 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         assert_eq!(steer["priority"], "next", "{written:?}");
         assert_eq!(steer["message"]["content"][0]["text"], "Also the docs.");
         assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_subagent_a_steer_moved_runs_on_until_it_ends_and_keeps_its_failure() {
+        // As Claude Code reports a foreground subagent it moved: a `task_updated` and the call's launch result, in
+        // either order, then the subagent's own end.
+        let started = r#"{"type": "system", "subtype": "task_started", "task_id": "t-a1", "tool_use_id": "agent-1", "is_backgrounded": false}"#;
+        let updated = r#"{"type": "system", "subtype": "task_updated", "task_id": "t-a1", "patch": {"is_backgrounded": true}}"#;
+        let launched = r#"{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "agent-1", "content": "Async agent launched successfully."}]}, "tool_use_result": {"status": "async_launched", "agentId": "a1", "description": "read", "prompt": "read"}}"#;
+        // A Claude that gives no structured result: the update alone says the call was moved.
+        let plain = r#"{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "agent-1", "content": "Async agent launched successfully."}]}}"#;
+        let failed = r#"{"type": "system", "subtype": "task_notification", "task_id": "t-a1", "tool_use_id": "agent-1", "status": "failed", "summary": "The subagent hit an error."}"#;
+        for (name, order) in [
+            ("update first", [updated, launched]),
+            ("launch result first", [launched, updated]),
+            ("update, then a plain launch result", [updated, plain]),
+        ] {
+            let after: Vec<String> = [started, order[0], order[1], failed]
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
+            let (got, _, steered) = steered_turn(&after).await;
+            assert_eq!(steered, Some(true), "{name}: {got:?}");
+            let agent: Vec<(&str, bool)> = got
+                .iter()
+                .filter(|e| e["kind"] == "tool" && e["item_id"] == "agent-1")
+                .map(|e| (e["status"].as_str().unwrap(), e["background"] == true))
+                .collect();
+            // Moved, not done: it ends once, failed, with its subagent saying so.
+            assert_eq!(
+                agent,
+                [("started", false), ("backgrounded", true), ("failed", true)],
+                "{name}: {got:?}"
+            );
+            let end = got
+                .iter()
+                .find(|e| {
+                    e["kind"] == "tool" && e["item_id"] == "agent-1" && e["status"] == "failed"
+                })
+                .unwrap();
+            assert_eq!(end["subagent"]["status"], "failed", "{name}");
+            assert!(
+                got.iter()
+                    .any(|e| e["kind"] == "diagnostic" && e["failed_tool"]["item_id"] == "agent-1"),
+                "{name}: the failure's diagnostic: {got:?}"
+            );
+        }
     }
 
     #[tokio::test]
