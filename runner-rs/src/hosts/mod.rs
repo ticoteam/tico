@@ -1384,7 +1384,7 @@ impl Host {
             Host::Claude(h) => h.steer(thread_id, turn_id, text),
             Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
             Host::Gemini(_) => Err(failed("Gemini runtime cannot steer a running turn")),
-            Host::Antigravity(h) => h.steer(),
+            Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
             Host::MuseCode(_) => Err(HostError::SteerRefused(
                 "Muse Code cannot steer a running turn".into(),
             )),

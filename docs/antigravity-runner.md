@@ -72,9 +72,10 @@ thread, holding its conversation open, in the runner's session keeper (`keeper.r
 least 8). The hub still claims, starts and completes each message; only the process is reused, and the turn's timings
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
-can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. A late reply is `agy`'s one
-background work: from its first words or a permission it asks, through its wake, to the turn that wake starts, the
-process stays up to 30 minutes, not the keeper's general 4 hours for other harnesses' background work), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
+can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. Its background work keeps it
+longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes),
+and a late reply, from its first words or a permission it asks, through its wake, to the turn that wake starts, up to
+30 minutes), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
 a turn no longer handed the plan never goes on in its process): that turn starts a new one. The turn's own token and
 its turn-limit scope (`TICO_TURN_SCOPE`) are not compared: on a computer with turn limits the process stays in the
@@ -110,6 +111,25 @@ given the whole prompt and the conversation's recent history when there is one; 
 the new one has worked, and the next turn is told the history again unless this one was and succeeded. Nothing runs
 twice. When `agy` exits, whatever of its process group is left (a tool it started) is stopped too; a tool it left
 running when its turn ended keeps running while the process is kept.
+
+A command `agy` leaves running when it answers the prompt (one that is not a daemon), its own `schedule` call, or a
+child agent it launched that is still at work keeps the turn open, as T3 Code does: `agy` replies by itself once that
+ends, with no prompt open, and that reply is the turn's, in the same thread; the turn ends once nothing is left running
+and the reply has ended (its closing `usage_update`), or 10 seconds after the last one ended with no reply begun. Only
+the turn's own work holds it: a command an earlier turn left running does not. What it asks meanwhile is answered as
+during the prompt. `agy` says nothing over ACP of a child agent's end, so the turn reads `agy`'s own records of it under
+`antigravity-acp/brain/` (as T3 Code does: a child is at work until it reports in its parent's inbox, is killed or is
+parked; every 5 seconds, bounded in size, never through a link). A schedule or child is waited for until it ends, the
+turn is stopped or the run's time is up. As `agy` can lose a command's end, a turn waiting only on commands with nothing
+heard for 30 minutes ends as completed; the process stays past the idle time while that work runs, and what it says
+after the turn ended goes to the thread as a late reply, above. A Stop while the turn waits ends it at once and sends `session/cancel`, which stops
+that work in `agy`.
+
+A message a person sends while the prompt runs goes to `agy` 1.5.0 or later (by `initialize`'s version) as another
+`session/prompt`, which it takes as a steer: it answers the running prompt and carries the turn on under the new one,
+its tools and subagents left alone (T3 Code's; stopping and starting again would stop them). The turn ends with `agy`'s
+answer to the last prompt, its usage that of all of them. Once the prompt is answered (a turn waiting on a command
+included), or on an older `agy`, the message waits for a turn of its own.
 
 Only the initial run gets the recent conversation bootstrap (up to 30 messages).
 Later runs send messages after the last successfully delivered human request,

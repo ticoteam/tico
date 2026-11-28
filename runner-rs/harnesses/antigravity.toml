@@ -68,6 +68,9 @@ SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0"
 tool_events = true
 # `agy acp`: one process per conversation between turns (crate::keeper), a plan's with its home.
 persistent_session = true
+# A message for the running turn goes in as another session/prompt, which agy 1.5.0 and later take as a steer
+# (hosts/antigravity.rs `steer`); an older one's message waits for the next turn.
+steer = true
 mcp_unsupported = "agy takes no http or sse MCP servers over ACP (its initialize offers none), and Tico does not touch the config file in the operator's home (the operator's own servers would reach every bot)"
 resume_command = "agy --conversation"
 

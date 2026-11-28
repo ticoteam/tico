@@ -16,6 +16,12 @@
 //! agy ends the prompt as cancelled in time. `agy` runs in a process group of its own, owned by the shared process
 //! owner: a stop reaches the group, and whatever of it is left when `agy` exits goes too.
 //!
+//! A command, schedule or child agent of the turn's that agy leaves running when it answers the prompt keeps the turn
+//! open (`hold`, T3 Code's post-settle hold) for the reply agy gives by itself once that ends, children read from agy's
+//! own records (`children_at_work`); a kept process with such work running stays past the idle time
+//! (`Session::background`). On agy 1.5.0 and later a message for the running turn is another
+//! `session/prompt` (`steer`), which agy takes as a steer of it.
+//!
 //! The prompt goes only once agy has resumed the saved conversation or begun the turn's own: a turn that must continue
 //! the saved one is never sent into another, and stops instead. On any other turn a conversation agy could not resume
 //! gives way to a new one in the same process, given the whole prompt with the conversation's history when there is one
@@ -26,6 +32,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -772,7 +779,209 @@ type Stdin = Arc<acp::Input<ChildStdin>>;
 struct Io {
     stdin: Stdin,
     stdout: acp::Reader<ChildStdout>,
-    next: i64,
+    /// The last request id used: a steer (`AntigravityHost::steer`) takes the next one too.
+    next: Arc<AtomicI64>,
+}
+
+/// What agy goes on running after its prompt has ended (`outlives`), by `toolCallId`, true for a schedule: a turn waits
+/// on what it started itself (`hold`), and a kept process stays past the idle time while any of it runs
+/// (`Session::background`).
+type Outliving = Arc<Mutex<std::collections::BTreeMap<String, bool>>>;
+
+/// agy's own `schedule` call, which it keeps in progress until the wake fires and then replies by itself (T3 Code's
+/// ANTIGRAVITY_SCHEDULE_TITLES).
+const SCHEDULE_TITLES: &[&str] = &["Run schedule", "Running schedule"];
+
+/// Whether tool update `u` starts what agy goes on running once its prompt has ended and reports on by itself (T3 Code's
+/// antigravityToolOutlivesPrompt): a command that is not a daemon (a daemon may never end), or a schedule.
+fn outlives(u: &Value) -> Option<bool> {
+    if schedule(u) {
+        Some(true)
+    } else {
+        (u["kind"] == "execute" && u["rawInput"]["IsDaemon"] != true).then_some(false)
+    }
+}
+
+fn schedule(u: &Value) -> bool {
+    u["title"]
+        .as_str()
+        .is_some_and(|t| SCHEDULE_TITLES.contains(&t))
+}
+
+/// Tool update `u` in `outliving`: one that outlives the prompt is added while it runs, and goes once it has completed
+/// or failed. True when one went.
+fn track(outliving: &Outliving, u: &Value) -> bool {
+    if !matches!(
+        u["sessionUpdate"].as_str(),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return false;
+    }
+    let Some(id) = u["toolCallId"].as_str() else {
+        return false;
+    };
+    let mut open = outliving.lock().unwrap_or_else(|p| p.into_inner());
+    match u["status"].as_str() {
+        Some("completed" | "failed") => open.remove(id).is_some(),
+        _ => {
+            if let Some(schedule) = outlives(u) {
+                open.insert(id.to_string(), schedule);
+            }
+            false
+        }
+    }
+}
+
+/// The most a child agent record is read of, how many children and messages are read at all, as T3 Code bounds them.
+const CHILD_FILE_BYTES: u64 = 1024 * 1024;
+const CHILDREN_MAX: usize = 64;
+const MESSAGES_MAX: usize = 256;
+
+/// `rel` under `home` as agy wrote it: every part of the path there, none a link (T3 Code's antigravityManagedPath),
+/// so a record never leads to another conversation's.
+fn managed(home: &Path, rel: &[&str], dir: bool) -> Option<PathBuf> {
+    let mut path = home.to_path_buf();
+    for (i, part) in rel.iter().enumerate() {
+        path.push(part);
+        let md = std::fs::symlink_metadata(&path).ok()?;
+        let want_dir = dir || i + 1 < rel.len();
+        if md.file_type().is_symlink() || md.is_dir() != want_dir {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// The JSON files of a folder agy keeps (`read.json`, its read receipts, aside), each parsed: None past a bound or
+/// on a file that cannot be read, so nothing is taken as proven.
+fn records(home: &Path, rel: &[&str], max: usize) -> Option<Vec<(String, Value)>> {
+    let Some(dir) = managed(home, rel, true) else {
+        return Some(vec![]);
+    };
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json") && n != "read.json")
+        .collect();
+    if names.len() > max {
+        return None;
+    }
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut file = rel.to_vec();
+            file.push(&name);
+            let path = managed(home, &file, false)?;
+            if std::fs::metadata(&path).ok()?.len() > CHILD_FILE_BYTES {
+                return None;
+            }
+            let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            Some((name.trim_end_matches(".json").to_string(), v))
+        })
+        .collect()
+}
+
+/// The child agents conversation `root` launched that are still at work (T3 Code's readAntigravityChildrenAtWork):
+/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message in the
+/// root's inbox once it is done or waits for guidance; a killed one never reports. With `launches`, only children
+/// started by those tool calls (named in the child's own inbox); with none, every child. Zero when the records prove
+/// nothing.
+fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usize {
+    let at_work = || -> Option<usize> {
+        conversation(root).filter(|r| r == root)?;
+        let brain = |id: &str, folder: &str| {
+            ["antigravity-acp", "brain", id, ".system_generated", folder].map(String::from)
+        };
+        fn rel(p: &[String]) -> Vec<&str> {
+            p.iter().map(String::as_str).collect()
+        }
+        let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
+        let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
+            .into_iter()
+            .filter_map(|(_, m)| m["sender"].as_str().map(String::from))
+            .collect();
+        let members = managed(
+            home,
+            &[rel(&brain(root, "swarm")), vec!["members.json"]].concat(),
+            false,
+        )
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= CHILD_FILE_BYTES))
+        .and_then(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
+        .unwrap_or(Value::Null);
+        // A swarm member killed, or parked until it is mentioned, is not at work.
+        let idle = |child: &str| {
+            members["members"].as_object().is_some_and(|all| {
+                all.values().any(|m| {
+                    m["conversation_id"] == child
+                        && (m["desired_state"] == "KILLED"
+                            || m["phase"] == "KILLED"
+                            || m["wake_mode"] == "mentions"
+                            || m["wake_mode"] == "anything")
+                })
+            })
+        };
+        let mut n = 0;
+        for (child, record) in kids {
+            if conversation(&child).as_deref() != Some(child.as_str())
+                || reported.contains(&child)
+                || record["state"] == "SUBAGENT_STATE_KILLED"
+                || record["conversationId"]
+                    .as_str()
+                    .is_some_and(|c| c != child)
+                || idle(&child)
+            {
+                continue;
+            }
+            let ours = match launches {
+                None => true,
+                Some(launches) => {
+                    launches.contains(&format!("swarm:{child}"))
+                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)?
+                            .iter()
+                            .any(|(_, m)| {
+                                let call = &m["sourceMetadata"]["tool"]["toolCall"];
+                                m["sender"] == root
+                                    && ["invoke_subagent", "swarm"]
+                                        .contains(&call["name"].as_str().unwrap_or_default())
+                                    && call["id"]
+                                        .as_str()
+                                        .is_some_and(|id| launches.iter().any(|l| l == id))
+                            })
+                }
+            };
+            n += usize::from(ours);
+        }
+        Some(n)
+    };
+    at_work().unwrap_or(0)
+}
+
+/// agy 1.5.0 and later take a `session/prompt` sent while one runs as a steer of it: the running prompt is answered
+/// `end_turn` and the turn carries on under the new one, its tools and subagents left alone (T3 Code's
+/// antigravitySteersWithPrompt, by `initialize`'s agentInfo.version); the 1.4 harness queues it.
+fn steers_with_prompt(init: &Value) -> bool {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE
+        .get_or_init(|| regex::Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
+    let version = init["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    re.captures(version).is_some_and(|c| {
+        let n = |i: usize| c[i].parse::<u64>().unwrap_or(0);
+        (n(1), n(2), n(3)) >= (1, 5, 0)
+    })
+}
+
+/// The running turn's prompts agy has not answered yet, the first and each steer, while it takes a steer.
+struct Steering {
+    stdin: Stdin,
+    session: String,
+    next: Arc<AtomicI64>,
+    open: Vec<i64>,
 }
 
 /// Where a process's stderr goes: the events of the host holding it, none while it is kept between turns.
@@ -796,6 +1005,10 @@ struct Agent {
     /// The conversation it holds open, and that session's config options as they now stand.
     session: Option<String>,
     options: Value,
+    /// It takes a prompt sent mid-turn as a steer (`steers_with_prompt`).
+    steers: bool,
+    /// What it goes on running after its prompt ended.
+    outliving: Outliving,
     /// Its output ended.
     closed: bool,
     /// Where what it says after this attempt's turn goes while it is kept (`between`): set per attempt (`on_late`).
@@ -841,8 +1054,9 @@ impl Agent {
 }
 
 /// agy's adapter for the session keeper (crate::keeper): kept with its token blanked and its stderr going nowhere, what
-/// it says meanwhile read by `between`. Its only background work is a reply after its own turn (`Waiting::until`): it
-/// stays while that reply comes and for the turn it wakes, up to `WAKE_HOLD`.
+/// it says meanwhile read by `between`. Its background work, which keeps it past the idle time: a command or schedule
+/// it left running (T3's hasPendingBackgroundWork) or a child agent still at work, up to the keeper's 4 hours; and a
+/// reply after its own turn (`Waiting::until`), while that reply comes and for the turn it wakes, up to `WAKE_HOLD`.
 impl Session for Agent {
     fn alive(&self) -> bool {
         !self.closed && self.proc.exited.borrow().is_none()
@@ -850,12 +1064,21 @@ impl Session for Agent {
 
     fn background(&self) -> Option<crate::keeper::Probe> {
         let waiting = self.waiting.clone();
+        let outliving = self.outliving.clone();
+        let (home, session) = (PathBuf::from(&self.home), self.session.clone());
         Some(Arc::new(move || {
             waiting
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .until
                 .is_some_and(|until| std::time::Instant::now() < until)
+                || !outliving
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+                || session
+                    .as_deref()
+                    .is_some_and(|root| children_at_work(&home, root, None) > 0)
         }))
     }
 
@@ -909,6 +1132,24 @@ pub type Wake = Arc<
         + Send
         + Sync,
 >;
+
+/// How long a turn waits on a command or schedule agy left running with nothing heard from it (T3 Code's
+/// postSettleCommandHold, there for commands only), how long on a reply begun after one ended before its
+/// `usage_update` (T3's ACP_OPEN_REPLY_QUIET_LIMIT), and how long for a reply to begin once the last ended (T3's 3
+/// seconds, which it pairs with a read of agy's session log for a reply still to come; Tico waits longer instead).
+const COMMAND_HOLD: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 * 60 });
+const REPLY_QUIET: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 * 60 });
+const SETTLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How often a turn waiting on child agents looks at their records again.
+const CHILD_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5000 });
+/// The updates that are a reply agy is giving.
+const REPLY_KINDS: &[&str] = &[
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "plan",
+];
 
 /// How long a kept agy is given to read an answer to what it asked between turns.
 const REPLY_WAIT: Duration = Duration::from_secs(5);
@@ -991,7 +1232,7 @@ async fn answer_between(agent: &Agent, wanted: &mut oneshot::Receiver<()>, reply
 /// the thread as one wake (`Wake`), its process kept for the turn that wake starts; a permission it asks for in that
 /// conversation is held for that turn to give (T3's wakeOnDetachedRequest). With no wake to send, or once the hub woke
 /// no one, a permission is refused as no turn runs; anything else it asks is answered as unsupported, and the rest is
-/// dropped, so the next turn reads only its own.
+/// dropped, so the next turn reads only its own. A command or schedule it left running is followed to its end (`track`).
 async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
     let mut late = Late::default();
     loop {
@@ -1037,10 +1278,16 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
         let Line::Message(msg) = line else {
             continue;
         };
+        let msg = acp::classify(&msg);
+        if let Message::Notification { method, params } = &msg {
+            if method == "session/update" {
+                track(&agent.outliving, &params["update"]);
+            }
+        }
         let ours = |params: &Value| {
             agent.session.is_some() && params["sessionId"].as_str() == agent.session.as_deref()
         };
-        match acp::classify(&msg) {
+        match msg {
             Message::Request { id, method, params }
                 if method == "session/request_permission"
                     && agent.wake.is_some()
@@ -1174,6 +1421,58 @@ enum End {
     Mismatch(&'static str),
 }
 
+/// What a turn started that agy goes on with once its prompt is answered (`AntigravityHost::work`).
+#[derive(Default)]
+struct Work {
+    commands: usize,
+    schedules: usize,
+    children: usize,
+}
+
+impl Work {
+    fn total(&self) -> usize {
+        self.commands + self.schedules + self.children
+    }
+}
+
+/// What a turn's reader acts on (`AntigravityHost::read`).
+enum Next {
+    Response(Value, acp::Reply),
+    /// agy asked something, and was answered.
+    Asked,
+    /// An update of the turn's, by its `sessionUpdate`; `ended` when a command or schedule left running ended with it.
+    Update {
+        kind: String,
+        ended: bool,
+    },
+    Late,
+    /// What the reader waited on besides agy came (`read`'s `until`).
+    Woken,
+}
+
+/// How agy answered a prompt and the steers of it (by request id): its last answer, with the usage of all of them.
+fn last_answer(mut answered: Vec<(i64, acp::Reply)>) -> Answer {
+    answered.sort_by_key(|(id, _)| *id);
+    let Some((_, last)) = answered.pop() else {
+        return Answer::Late;
+    };
+    let mut result = match last {
+        Err(e) => return Answer::Err(e),
+        Ok(result) => result,
+    };
+    if result.is_object() {
+        for earlier in answered.iter().filter_map(|(_, a)| a.as_ref().ok()) {
+            for k in ["inputTokens", "outputTokens", "cachedReadTokens"] {
+                let n = count(&earlier["usage"][k]).max(0);
+                if n > 0 {
+                    result["usage"][k] = json!(count(&result["usage"][k]).max(0) + n);
+                }
+            }
+        }
+    }
+    Answer::Ok(result)
+}
+
 /// A request's answer.
 enum Answer {
     Ok(Value),
@@ -1223,6 +1522,10 @@ struct Inner {
     agent: Option<Agent>,
     /// The prompt in flight: where `session/cancel` goes, and for which session.
     live: Option<(Stdin, String)>,
+    /// Where a steer goes while the running prompt takes one.
+    steering: Option<Steering>,
+    /// A stop of the running turn came: a turn waiting on what agy left running ends (`hold`).
+    cancelled: bool,
     /// The attempt's first process was a kept one already running (its timings' `warm`): set once.
     warm: Option<bool>,
     /// The launch scopes of the processes this attempt went on in (`scopes`).
@@ -1233,6 +1536,9 @@ struct Inner {
 struct Shared {
     /// Held while `session/prompt` is written, and by `stop` while it records the stop: no prompt goes after one.
     gate: tokio::sync::Mutex<()>,
+    /// Told when what a reader waits on besides agy may have come (`read`'s `until`): a stop of the running turn
+    /// (`Inner::cancelled`), or a steer given up.
+    wake: tokio::sync::Notify,
     allocation: super::Allocation,
     home: PathBuf,
     cmd: Vec<String>,
@@ -1247,6 +1553,7 @@ impl AntigravityHost {
     pub fn new(home: &Path, cmd: Vec<String>, tx: Events, keeper: Arc<Keeper>) -> AntigravityHost {
         AntigravityHost(Arc::new(Shared {
             gate: tokio::sync::Mutex::new(()),
+            wake: tokio::sync::Notify::new(),
             allocation: super::Allocation::default(),
             home: home.to_path_buf(),
             cmd,
@@ -1265,6 +1572,8 @@ impl AntigravityHost {
                 reader: None,
                 agent: None,
                 live: None,
+                steering: None,
+                cancelled: false,
                 warm: None,
                 units: vec![],
                 tx,
@@ -1593,7 +1902,7 @@ impl AntigravityHost {
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
                 stdout: acp::Reader::new(stdout),
-                next: 0,
+                next: Arc::new(AtomicI64::new(0)),
             },
             stderr,
             sink,
@@ -1604,6 +1913,8 @@ impl AntigravityHost {
             unit,
             session: None,
             options: Value::Null,
+            steers: false,
+            outliving: Outliving::default(),
             closed: false,
             wake: None,
             scrub: None,
@@ -1712,6 +2023,7 @@ impl AntigravityHost {
         }
         let mut inner = self.inner();
         inner.flagged = false;
+        inner.cancelled = false;
         inner.proc = Some(agent.proc.clone());
         inner.turn = Some(turn.clone());
         let host = self.clone();
@@ -1788,7 +2100,11 @@ impl AntigravityHost {
                 Err(e) => break End::Failed(e.to_string()),
             }
         };
-        self.inner().live = None;
+        {
+            let mut inner = self.inner();
+            inner.live = None;
+            inner.steering = None;
+        }
         // agy answered the prompt cleanly and goes on: it stays for the thread's next turn (`release`). A failed answer
         // (a step error, a refusal, a cut-off) ends it like any failure, its stderr read for the turn's error.
         let clean = matches!(&end, End::Result(result, None)
@@ -1914,6 +2230,7 @@ impl AntigravityHost {
             Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub))),
             Err(why) => return Err(End::Closed(why)),
         };
+        c.agent.steers = steers_with_prompt(&init);
         let method = auth_method(&env_of(settings), plan);
         match self
             .call(
@@ -2022,7 +2339,7 @@ impl AntigravityHost {
             None => None,
         };
         let params = acp::prompt(session, &prompt);
-        let answer = match self.call(c, "session/prompt", params, None).await {
+        let mut answer = match self.call(c, "session/prompt", params, None).await {
             // An answer with neither a result nor an error is no answer.
             Ok(Answer::Ok(result)) if !result.is_object() => {
                 Answer::Err(json!({"message": "Antigravity answered the prompt with no result"}))
@@ -2030,6 +2347,18 @@ impl AntigravityHost {
             Ok(a) => a,
             Err(why) => return End::Closed(why),
         };
+        // Work of this turn's agy goes on with (a command, a schedule, a child agent): the turn waits for what agy says
+        // once it ends (`hold`).
+        if let Answer::Ok(result) = &mut answer {
+            let stop = result["stopReason"].as_str().unwrap_or("end_turn");
+            if stop == "end_turn" && self.work(c).await.total() > 0 {
+                match self.hold(c).await {
+                    Ok(true) => result["stopReason"] = json!("cancelled"),
+                    Ok(false) => {}
+                    Err(why) => return End::Closed(why),
+                }
+            }
+        }
         // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
         // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring it).
         let failure = match (&answer, native, before) {
@@ -2150,8 +2479,7 @@ impl AntigravityHost {
         params: Value,
         wait: Option<Duration>,
     ) -> Result<Answer, Option<String>> {
-        c.agent.io.next += 1;
-        let id = c.agent.io.next;
+        let id = c.agent.io.next.fetch_add(1, Ordering::SeqCst) + 1;
         let gate = match method {
             "session/prompt" => Some(self.0.gate.lock().await),
             _ => None,
@@ -2173,10 +2501,21 @@ impl AntigravityHost {
         }
         write(&c.agent.io, &acp::request(id, method, params)).await?;
         // The prompt went: updates from here on are the turn's, and a stop of the turn is agy's `session/cancel`, which
-        // agy reads only after the prompt.
+        // agy reads only after the prompt. An agy that takes a steer takes it from now until it has answered.
         if let Some(session) = prompted {
             c.stream.prompting = true;
-            self.inner().live = Some((c.agent.io.stdin.clone(), session));
+            {
+                let mut inner = self.inner();
+                inner.live = Some((c.agent.io.stdin.clone(), session.clone()));
+                if c.agent.steers {
+                    inner.steering = Some(Steering {
+                        stdin: c.agent.io.stdin.clone(),
+                        session,
+                        next: c.agent.io.next.clone(),
+                        open: vec![id],
+                    });
+                }
+            }
             // What agy said while kept after its wake went starts this turn's reply: the thread sees it too.
             let after = std::mem::take(&mut c.agent.waiting().after);
             if !after.trim().is_empty() {
@@ -2194,15 +2533,90 @@ impl AntigravityHost {
         let by = wait.map(|w| tokio::time::Instant::now() + w);
         let watched = method == "session/prompt";
         let mut heard = tokio::time::Instant::now();
+        let mut answered = vec![];
         loop {
             let quiet = (watched && c.stream.running.is_empty() && c.stream.children.is_empty())
                 .then(|| heard + PROMPT_SILENCE);
-            let next = match by.into_iter().chain(quiet).min() {
-                Some(by) => match tokio::time::timeout_at(by, c.agent.io.stdout.next()).await {
-                    Ok(next) => next,
-                    Err(_) => return Ok(Answer::Late),
+            // A steer given up before agy read it may leave nothing more to wait for.
+            let got = !answered.is_empty();
+            let done = |i: &Inner| got && i.steering.as_ref().is_some_and(|s| s.open.is_empty());
+            let at = by.into_iter().chain(quiet).min();
+            let (asked, reply) = match self.read(c, at, &done).await? {
+                Next::Response(asked, reply) => (asked, reply),
+                Next::Late => return Ok(Answer::Late),
+                Next::Asked => {
+                    heard = tokio::time::Instant::now();
+                    continue;
+                }
+                Next::Update { kind, .. } => {
+                    if PROGRESS.contains(&kind.as_str()) {
+                        heard = tokio::time::Instant::now();
+                    }
+                    continue;
+                }
+                Next::Woken => {
+                    self.inner().steering = None;
+                    return Ok(last_answer(answered));
+                }
+            };
+            let Some(asked) = asked.as_i64() else {
+                continue;
+            };
+            // The prompt and each steer of it: the turn goes on until agy has answered the last of them.
+            let (ours, left) = {
+                let mut inner = self.inner();
+                match inner.steering.as_mut() {
+                    Some(s) if s.open.contains(&asked) => {
+                        s.open.retain(|o| *o != asked);
+                        let left = !s.open.is_empty();
+                        if !left {
+                            inner.steering = None;
+                        }
+                        (true, left)
+                    }
+                    _ => (asked == id, false),
+                }
+            };
+            if ours {
+                answered.push((asked, reply));
+                if !left {
+                    return Ok(last_answer(answered));
+                }
+            }
+        }
+    }
+
+    /// What agy says next that its caller acts on: an answer, a request of agy's (answered), an update of the turn's (its
+    /// events sent on the way), Late once `by` has passed, or Woken once `until` holds (looked at again whenever
+    /// `Shared::wake` is told).
+    async fn read(
+        &self,
+        c: &mut Conv<'_>,
+        by: Option<tokio::time::Instant>,
+        until: &(dyn Fn(&Inner) -> bool + Sync),
+    ) -> Result<Next, Option<String>> {
+        loop {
+            let wake = self.0.wake.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            if until(&self.inner()) {
+                return Ok(Next::Woken);
+            }
+            // Reading a line is cancel safe: one cut short by the stop or the time is read whole by the next read.
+            let line = async {
+                match by {
+                    Some(by) => tokio::time::timeout_at(by, c.agent.io.stdout.next())
+                        .await
+                        .ok(),
+                    None => Some(c.agent.io.stdout.next().await),
+                }
+            };
+            let next = tokio::select! {
+                _ = &mut wake => continue,
+                next = line => match next {
+                    Some(next) => next,
+                    None => return Ok(Next::Late),
                 },
-                None => c.agent.io.stdout.next().await,
             };
             let msg = match next {
                 Ok(Some(Line::Message(v))) => v,
@@ -2238,14 +2652,7 @@ impl AntigravityHost {
                 return Err(None);
             }
             match acp::classify(&msg) {
-                Message::Response { id: asked, reply } => {
-                    if asked.as_i64() == Some(id) {
-                        return Ok(match reply {
-                            Err(e) => Answer::Err(e),
-                            Ok(result) => Answer::Ok(result),
-                        });
-                    }
-                }
+                Message::Response { id, reply } => return Ok(Next::Response(id, reply)),
                 // agy asks its client: a tool's permission is given, as the turn runs with every permission (T3 Code
                 // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`).
                 Message::Request {
@@ -2255,24 +2662,117 @@ impl AntigravityHost {
                 } => {
                     let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
-                    heard = tokio::time::Instant::now();
+                    return Ok(Next::Asked);
                 }
                 Message::Notification { method, params } if method == "session/update" => {
-                    let p = &params;
+                    let (p, u) = (&params, &params["update"]);
+                    let ended = track(&c.agent.outliving, u);
                     if c.stream.prompting && text_of(&p["sessionId"]) == c.stream.session {
-                        if PROGRESS
-                            .contains(&p["update"]["sessionUpdate"].as_str().unwrap_or_default())
-                        {
-                            heard = tokio::time::Instant::now();
-                        }
                         let done = {
                             let mut inner = self.inner();
-                            self.on_update(&mut inner, c.tid, c.turn, c.stream, &p["update"])
+                            self.on_update(&mut inner, c.tid, c.turn, c.stream, u)
                         };
                         done.map_err(Some)?;
+                        let kind = text_of(&u["sessionUpdate"]);
+                        return Ok(Next::Update { kind, ended });
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// What this turn started that agy goes on with: its commands and schedules still running (`outlives`) and its
+    /// child agents still at work (`children_at_work`). Work a past turn left is not this turn's to wait on: it only
+    /// keeps the process (`Session::background`).
+    async fn work(&self, c: &Conv<'_>) -> Work {
+        let mut work = Work::default();
+        for (id, schedule) in c
+            .agent
+            .outliving
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            if c.stream
+                .tools
+                .iter()
+                .any(|t| t.as_str() == Some(id.as_str()))
+            {
+                *(if *schedule {
+                    &mut work.schedules
+                } else {
+                    &mut work.commands
+                }) += 1;
+            }
+        }
+        if !c.stream.children.is_empty() {
+            let launches: Vec<String> = c.stream.children.iter().map(text_of).collect();
+            let (home, root) = (PathBuf::from(&c.agent.home), c.stream.session.clone());
+            work.children = tokio::task::spawn_blocking(move || {
+                children_at_work(&home, &root, Some(&launches))
+            })
+            .await
+            .unwrap_or(0);
+        }
+        work
+    }
+
+    /// After agy answered the prompt with work of this turn's still going on (`work`), the turn stays open as T3 Code
+    /// keeps it: agy wakes when that ends and replies by itself, with no prompt open, each reply ending with a
+    /// `usage_update`. The turn ends once nothing is left and that reply has ended, or SETTLE after the last ended with
+    /// no reply begun. A schedule or a child agent is waited for until it ends (a schedule's wake), the turn is
+    /// stopped or its run's time is up; agy can lose a command's end, so a turn waiting only on commands ends after
+    /// COMMAND_HOLD with nothing heard, its process kept past the idle time while they run. Children are looked for
+    /// again every CHILD_POLL, as agy says nothing of their end. True when a stop of the turn ended it.
+    async fn hold(&self, c: &mut Conv<'_>) -> Result<bool, Option<String>> {
+        let (mut heard, mut replying, mut replied) = (tokio::time::Instant::now(), false, false);
+        let mut before = usize::MAX;
+        loop {
+            let work = self.work(c).await;
+            // Work that ended is replied to after it.
+            if work.total() < before {
+                replied = false;
+            }
+            before = work.total();
+            if work.total() == 0 && replied {
+                return Ok(false);
+            }
+            let quiet = if work.schedules + work.children > 0 {
+                None
+            } else if work.commands > 0 {
+                Some(heard + COMMAND_HOLD)
+            } else if replying {
+                Some(heard + REPLY_QUIET)
+            } else {
+                Some(heard + SETTLE)
+            };
+            let poll =
+                (!c.stream.children.is_empty()).then(|| tokio::time::Instant::now() + CHILD_POLL);
+            let stopped = |i: &Inner| i.cancelled;
+            match self
+                .read(c, quiet.into_iter().chain(poll).min(), &stopped)
+                .await?
+            {
+                Next::Late if quiet.is_some_and(|q| tokio::time::Instant::now() >= q) => {
+                    return Ok(false)
+                }
+                Next::Late => {}
+                Next::Woken => return Ok(true),
+                Next::Update { kind, ended } => {
+                    heard = tokio::time::Instant::now();
+                    if ended {
+                        replied = false;
+                    }
+                    if kind == "usage_update" {
+                        replied |= std::mem::take(&mut replying);
+                    } else if !ended && REPLY_KINDS.contains(&kind.as_str()) {
+                        // The update that ends a command or schedule is not its reply.
+                        (replying, replied) = (true, false);
+                    }
+                }
+                Next::Asked => heard = tokio::time::Instant::now(),
+                Next::Response(..) => {}
             }
         }
     }
@@ -2521,8 +3021,46 @@ impl AntigravityHost {
         inner.turn = None;
     }
 
-    pub fn steer(&self) -> Result<(), HostError> {
-        Err(failed("Antigravity steering is not enabled"))
+    /// A message for the running turn, sent as another `session/prompt` while its prompt runs on an agy that takes it
+    /// as a steer (`steers_with_prompt`), as T3 Code steers it: cancelling and starting again would stop its
+    /// subagents. Any other time it is refused, and the message gets a turn of its own.
+    pub async fn steer(&self, thread: &str, turn: &str, text: &str) -> Result<(), HostError> {
+        let refused = || {
+            HostError::SteerRefused(
+                "Antigravity is not running a prompt that takes a message".into(),
+            )
+        };
+        // As a prompt: written whole, and never after a stop.
+        let _gate = self.0.gate.lock().await;
+        let (stdin, id, params) = {
+            let mut inner = self.inner();
+            // A stop of the turn takes no more input, sent or not.
+            if !inner.up
+                || inner.cancelled
+                || inner.thread.as_deref() != Some(thread)
+                || inner.turn.as_deref() != Some(turn)
+            {
+                return Err(refused());
+            }
+            let Some(s) = inner.steering.as_mut() else {
+                return Err(refused());
+            };
+            let id = s.next.fetch_add(1, Ordering::SeqCst) + 1;
+            s.open.push(id);
+            (s.stdin.clone(), id, acp::prompt(&s.session, text))
+        };
+        // Reserved before it is written, as agy may answer it at once; given up unless the write ends whole, this
+        // future dropped mid-write included, so the turn never waits on an answer to a prompt agy never read.
+        let mut reserved = Reserved(self, Some(id));
+        let msg = acp::request(id, "session/prompt", params);
+        let sent = tokio::time::timeout(REQUEST_WAIT, acp::write(&stdin, &msg)).await;
+        if matches!(sent, Ok(Ok(()))) {
+            reserved.1 = None;
+            return Ok(());
+        }
+        Err(failed(
+            "Antigravity did not take the message for its running turn",
+        ))
     }
 
     /// A stop of the running turn (T3 Code's): once its prompt went, agy is told `session/cancel` and ends the prompt
@@ -2536,6 +3074,9 @@ impl AntigravityHost {
         if !running {
             return;
         }
+        // A turn waiting on what agy left running ends now (`hold`); `session/cancel` stops that work in agy.
+        self.inner().cancelled = true;
+        self.0.wake.notify_waiters();
         if let Some((stdin, session)) = live {
             // One deadline for the cancel and the prompt's end: agy may have stopped reading while the reader's own
             // write holds its input.
@@ -2601,6 +3142,7 @@ impl AntigravityHost {
             inner.up = false;
             inner.turn = None;
             inner.live = None;
+            inner.steering = None;
             (inner.proc.take(), inner.reader.take(), inner.agent.take())
         };
         drop(gate);
@@ -2612,6 +3154,20 @@ impl AntigravityHost {
         }
         if let Some(r) = reader {
             let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
+        }
+    }
+}
+
+/// A steer's prompt id, kept among the prompts the turn waits on (`Steering::open`) only once it was written.
+struct Reserved<'a>(&'a AntigravityHost, Option<i64>);
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.1 {
+            if let Some(s) = self.0.inner().steering.as_mut() {
+                s.open.retain(|o| *o != id);
+            }
+            self.0 .0.wake.notify_waiters();
         }
     }
 }
@@ -2719,7 +3275,7 @@ mod tests {
         crate::util::write_script(
             &path,
             &r##"#!/usr/bin/env python3
-import json, os, signal, subprocess, sys, time
+import json, os, signal, subprocess, sys, threading, time
 env = os.environ.get
 log = env("ARGS_LOG")
 open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
@@ -2733,9 +3289,10 @@ if env("STUCK"):
 if env("ORPHAN"):
     tool = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sleep 30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     open(log + ".orphan", "w").write(str(tool.pid))
-INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
+INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": env("VERSION") or "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
 NO_BROWSER = "@NO_BROWSER@"
-model, level, sid, fresh, hung = "gemini-4-neon", "high", None, False, None
+model, level, sid, fresh, hung, steered = "gemini-4-neon", "high", None, False, None, None
+out = threading.Lock()
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
 def chunk(text):
@@ -2745,12 +3302,36 @@ def options():
              "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}, {"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"}]},
             {"id": "thinking_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": level,
              "options": [{"value": e, "name": e} for e in ("low", "medium", "high", "xhigh")]}]
-import threading
-out = threading.Lock()
 def send_line(text):
     with out:
         sys.stdout.write(text + "\n")
         sys.stdout.flush()
+def update(u):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+def command(call, daemon=False):
+    update({"sessionUpdate": "tool_call", "toolCallId": call, "title": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {"CommandLine": "pytest", "IsDaemon": daemon}})
+def reply_after(call, text):
+    # Like agy: what it left running ends after the prompt was answered, and agy replies by itself, with no prompt
+    # open, the reply ending with a usage_update.
+    if call:
+        update({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})
+    chunk(text)
+    update({"sessionUpdate": "usage_update", "used": 100, "size": 1000})
+def answered(i):
+    answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+    open(log + ".answered", "a").write(str(i) + "\n")
+def when(path, then):
+    # Waits for the test's go-ahead (a file it makes), never for a time.
+    def wait():
+        while not os.path.exists(path):
+            time.sleep(0.02)
+        then()
+    threading.Thread(target=wait, daemon=True).start()
+def brain(conv, folder):
+    home = sys.argv[sys.argv.index("--gemini-dir") + 1]
+    path = os.path.join(home, "antigravity-acp", "brain", conv, ".system_generated", folder)
+    os.makedirs(path, exist_ok=True)
+    return path
 def send(m):
     send_line(json.dumps(m))
 def answer(i, result):
@@ -2837,6 +3418,44 @@ for line in sys.stdin:
                 sys.stderr.write(open(stderr).read())
                 sys.stderr.flush()
                 sys.exit(1)
+        elif steered is not None:
+            # agy 1.5: a prompt while one runs steers it, the running one answered end_turn and the turn carried on.
+            answer(steered, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            steered = None
+            chunk(" " + text)
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 5, "outputTokens": 1}})
+        elif text == "steerable":
+            chunk("working")
+            steered = i
+        elif text == "background":
+            command("cmd1")
+            command("srv1", daemon=True)
+            answered(i)
+            reply_after("cmd1", "tests passed")
+        elif text == "background forever":
+            command("cmd2")
+            answered(i)
+        elif text == "background quiet":
+            # The command ends, and agy says nothing after it.
+            command("cmd3")
+            answered(i)
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "cmd3", "status": "completed"})
+        elif text == "schedule":
+            update({"sessionUpdate": "tool_call", "toolCallId": "wake1", "title": "Run schedule", "kind": "other", "status": "in_progress", "rawInput": {"DurationSeconds": 3600, "Prompt": "check the build"}})
+            answered(i)
+            when(log + ".wake", lambda: reply_after("wake1", "woke"))
+        elif text == "child at work":
+            # agy 1.5: the launch call completes at once, the child works on, recorded in the root's brain folder, and
+            # reports by a message in the root's inbox.
+            kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3"
+            json.dump({"conversationId": kid, "state": "SUBAGENT_STATE_RUNNING"}, open(os.path.join(brain(sid, "subagents"), kid + ".json"), "w"))
+            json.dump({"sender": sid, "content": "go", "sourceMetadata": {"tool": {"toolCall": {"id": "launch1", "name": "invoke_subagent"}}}}, open(os.path.join(brain(kid, "messages"), "m1.json"), "w"))
+            update({"sessionUpdate": "tool_call", "toolCallId": "launch1", "title": "Run invoke_subagent", "kind": "other", "status": "completed", "rawInput": {"Role": "tester", "Prompt": "run the tests"}})
+            answered(i)
+            def report():
+                json.dump({"sender": kid, "content": "all green"}, open(os.path.join(brain(sid, "messages"), "r1.json"), "w"))
+                reply_after(None, "child done")
+            when(log + ".report", report)
         elif env("REFUSE_FRESH") and fresh:
             refuse(i, -32603, "no")
         elif text == "hang":
@@ -3140,6 +3759,23 @@ for line in sys.stdin:
 
         fn read(&self, what: &str) -> String {
             std::fs::read_to_string(self.dir.join(format!("args.log{what}"))).unwrap_or_default()
+        }
+
+        /// Waits until agy answered the turn's prompt.
+        async fn answered(&self) {
+            let by = std::time::Instant::now() + Duration::from_secs(10);
+            while self.read(".answered").is_empty() {
+                assert!(
+                    std::time::Instant::now() < by,
+                    "the prompt was never answered"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Lets the fake go on (`when` in it).
+        fn go(&self, what: &str) {
+            std::fs::write(self.dir.join(format!("args.log{what}")), "").unwrap();
         }
 
         fn runs(&self) -> Vec<String> {
@@ -4588,6 +5224,244 @@ for line in sys.stdin:
             .any(|e| e["kind"] == "turn_completed"));
         assert!(next.warm() && rig.runs().len() == 1);
         next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_agy_left_running_holds_the_turn_until_its_reply() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        // What agy said once the command it put in the background ended is the turn's own answer, in this thread; a
+        // daemon it started does not hold the turn.
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "tests passed", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        assert!(host.alive());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_that_never_reports_back_ends_the_turn_and_pins_its_process() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let pool = Arc::new(Keeper::new(rig.dir.join("pinned"), 4));
+        let (host, mut rx) = rig.host_on(pool.clone());
+        let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        // Held for the command's quiet time first (T3's 30 minutes; a second in tests).
+        assert!(started.elapsed() >= COMMAND_HOLD, "{:?}", started.elapsed());
+        host.release(true, None).await;
+        let pid = rig.pid();
+        // Kept past the idle time while the command runs: background work pins it (keeper::MAX_PIN).
+        let kept = std::time::Instant::now();
+        pool.prune_at(kept + crate::keeper::IDLE + Duration::from_secs(1), false)
+            .await;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "pinned by its command");
+        pool.prune(true).await;
+        assert!(gone(pid).await);
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_turn_waits_on_a_command_ends_it_and_cancels_in_agy() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        rig.answered().await;
+        host.interrupt().await;
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        // Told to stop the command too; the turn ends without waiting for agy to read it.
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".calls").contains("session/cancel") {
+            assert!(std::time::Instant::now() < by, "agy was never told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(host.alive());
+        host.stop().await;
+    }
+
+    /// What the turn sent so far, without waiting.
+    fn sent(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_schedule_agy_set_holds_the_turn_past_a_commands_quiet_time() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "schedule", None).await.unwrap();
+        rig.answered().await;
+        // A schedule is waited on until it fires (T3 holds commands only 30 minutes), not ended at a command's time.
+        tokio::time::sleep(COMMAND_HOLD + SETTLE).await;
+        let early = sent(&mut rx);
+        assert!(
+            !early.iter().any(|e| e["kind"] == "turn_completed"),
+            "{early:?}"
+        );
+        rig.go(".wake");
+        let events = turn_events(&mut rx).await;
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "woke", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_agent_still_at_work_holds_the_turn_until_it_reports() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "child at work", None)
+            .await
+            .unwrap();
+        rig.answered().await;
+        // Its launch completed at once; agy's own records say the child works on, so the turn is not over.
+        tokio::time::sleep(SETTLE + Duration::from_secs(1)).await;
+        let early = sent(&mut rx);
+        assert!(
+            !early.iter().any(|e| e["kind"] == "turn_completed"),
+            "{early:?}"
+        );
+        rig.go(".report");
+        let events = turn_events(&mut rx).await;
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "child done", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_ending_with_no_reply_ends_the_turn_after_the_settle_time() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "background quiet", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        // The update that ended the command is not a reply begun, waited on for REPLY_QUIET.
+        assert!(started.elapsed() < REPLY_QUIET, "{:?}", started.elapsed());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_left_by_an_earlier_turn_does_not_hold_the_next() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        // agy never said the command ended: the process stays pinned by it, but only a turn's own work holds that turn.
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        assert!(started.elapsed() < SETTLE, "{:?}", started.elapsed());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_mid_turn_steers_agy_with_another_prompt() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let turn = host.start_turn(&thread, "steerable", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".prompts").contains("steerable") {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.steer(&thread, &turn, "also this").await.unwrap();
+        let events = turn_events(&mut rx).await;
+        // One turn, carried on under the steer: its answer is both prompts', its usage both prompts' too.
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "working also this", "{events:?}");
+        let tokens = events.iter().find(|e| e["kind"] == "tokens").unwrap();
+        assert_eq!(
+            (tokens["input"].clone(), tokens["output"].clone()),
+            (json!(15), json!(3))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["kind"] == "turn_completed")
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(rig.read(".prompts"), "steerable\nalso this\n");
+        // Over, the turn takes no steer: the message gets a turn of its own.
+        assert!(matches!(
+            host.steer(&thread, &turn, "late").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_agy_older_than_1_5_is_never_steered() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("VERSION", "1.4.9".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let turn = host.start_turn(&thread, "hang", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".prompts").contains("hang") {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Its harness queues a prompt sent mid-turn (T3's PROMPT_STEERING_RELEASE): the message waits for its own turn.
+        assert!(matches!(
+            host.steer(&thread, &turn, "also this").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        assert_eq!(rig.read(".prompts"), "hang\n");
+        host.interrupt().await;
+        turn_events(&mut rx).await;
+        host.stop().await;
     }
 
     #[tokio::test]
