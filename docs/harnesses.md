@@ -127,7 +127,9 @@ that runs anything beyond what it ran when it said it was up is stopped then, an
 `--resume`. So is one whose session's transcript gained messages after the last one it emitted that it never emitted
 (a person's `claude --resume` of the bot's session in a terminal, which the bot's next turn would otherwise fork or
 write over), and one whose `claude` now resolves to another program (an update swapped it), as T3 Code's adapter
-checks both before it reuses a live process. Once the message is queued, a kept process that dies is a crash: the
+checks both before it reuses a live process. Unlike T3 Code, a transcript check that cannot tell also stops it: no
+transcript found or read, or none of the process's own messages in the transcript's last 32 MiB (a terminal may have
+added more than that). Once the message is queued, a kept process that dies is a crash: the
 turn fails and nothing is sent again.
 A kept Claude that names another session than the thread's before or in its echo of the message fails the turn and is
 stopped. A turn routed through a plan exit, one with a credential file, one that leaves any process under Claude beyond
@@ -142,13 +144,17 @@ work does not apply to Claude. A full Claude login's turn home stays while its p
 every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the keeper a turn's stdin closes once it is over and
 Claude exits.
 
-A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers (or
-after 10 seconds it is killed), so nothing the stopped turn left half done, such as queued input or a subagent, reaches
-the next turn. Each cold `--resume` of a thread's own session reads the end of its transcript first (`resume_from`):
-when it ends on the "[Request interrupted by user]" rows a stop or a kill leaves, Claude is started with
-`--resume-session-at` the message before them, and unless the history ends on a failed request (which Claude re-runs
-by itself) it gets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` and `CLAUDE_CODE_RESUME_REASON=user_resume`, as T3 Code
-sets them.
+A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers, so
+nothing the stopped turn left half done, such as queued input or a subagent, reaches the next turn. If the turn has not
+ended 10 seconds after the stop (`INTERRUPT_GRACE`), Claude's stdin is closed and its process group gets SIGTERM, then
+SIGKILL 10 seconds later (`STOP_TIMEOUT`); at once when its token could not be blanked. Each cold `--resume` of a
+thread's own session reads the end of its transcript first (`resume_from`): when it ends on the "[Request interrupted
+by user]" rows a stop leaves and the message before them is a finished answer (assistant text, no tool call), Claude
+is started with `--resume-session-at` that answer, as T3 Code's `claudeResumeSessionAt`. Otherwise the stop rows stay:
+cut back to the stopped prompt, a tool result or a tool call, Claude Code sends that as pending work with the next
+message. Unlike T3 Code, a turn never gets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` or `CLAUDE_CODE_RESUME_REASON` (they
+are removed from what it inherits): Claude would re-run the cut-off turn by itself before the new message, and the
+runner would take that answer for the new message's.
 
 **Compact at** applies to a pi turn: the turn's `settings.json` (in the same agent folder) sets pi's
 `compaction.reserveTokens` to the model's context window less the bot's Compact at (`reserve_tokens` in `hosts/pi.rs`,

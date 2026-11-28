@@ -14,8 +14,8 @@
 //! `claude --resume` in a terminal), and the `claude` it was started as is still the same program (an update did not
 //! replace it). Any other is stopped then, and the turn starts cold. Once the prompt is queued a death is a crash: the
 //! turn fails, and nothing is sent again. A turn stopped on Claude's interrupt never keeps the process: Claude is
-//! closed once it has answered the stop, and the next turn resumes the session before the stop's abort rows, asked to
-//! go on as a person resuming it would (`resume_from`), as T3 Code does. Between turns it reads HUB_TOKEN from a
+//! closed once it has answered the stop, and the next turn resumes the session before the stop's abort rows when they
+//! follow a finished answer, else with them (`resume_from`). Between turns it reads HUB_TOKEN from a
 //! blanked token file (crate::warm), blanked or removed whenever it is stopped, and nothing reads what it says. A full
 //! Claude login's turn home stays while it runs (model_subscriptions::keep_home), and gets each new token as every home
 //! of that plan does. Without a keeper, or once a turn cannot keep it, stdin closes when the turn is over and the
@@ -446,19 +446,26 @@ impl Live {
         matches!((&self.program, now), (Some(then), Some(now)) if *then != now)
     }
 
-    /// Its session's transcript holds messages it never emitted, after the last one it did: someone else (a person's
-    /// `claude --resume`) went on in the session, and a turn here would fork or write over that. As T3 Code's
-    /// liveProcessMissedTranscriptMessages: a file that cannot be read, or holds none of its messages, proves nothing.
+    /// Its session's transcript may hold messages it never emitted, after the last one it did: someone else (a
+    /// person's `claude --resume`) went on in the session, and a turn here would fork or write over that. As T3 Code's
+    /// liveProcessMissedTranscriptMessages, except that what cannot be told counts as missed: a transcript not found
+    /// or not read, or one whose last 32 MiB hold none of its messages (a terminal may have added more than that).
+    /// A cold start costs a few seconds; a turn on a stale process loses the person's work. One that emitted nothing
+    /// of the session has nothing to compare and is not held to it.
     fn missed_transcript(&self) -> bool {
-        let Some(session) = self.session.as_deref().filter(|_| !self.emitted.is_empty()) else {
+        if self.emitted.is_empty() {
             return false;
-        };
-        let Some(path) = transcript_in(&self.home, session) else {
-            return false;
+        }
+        let Some(path) = self
+            .session
+            .as_deref()
+            .and_then(|session| transcript_in(&self.home, session))
+        else {
+            return true;
         };
         for max in [TRANSCRIPT_TAIL, TRANSCRIPT_WIDE_TAIL] {
             let Some((lines, whole)) = tail_lines(&path, max) else {
-                return false;
+                return true;
             };
             if let Some(missed) = unseen_after(&lines, &self.emitted) {
                 return missed;
@@ -467,7 +474,7 @@ impl Live {
                 break;
             }
         }
-        false
+        true
     }
 
     /// Its exit code, once it has exited.
@@ -1882,6 +1889,8 @@ impl ClaudeHost {
                 format!("tico-file:{}", dir.join("lease-token").display()),
             );
         }
+        // Resolved before the start, so an update that swaps `claude` meanwhile is seen as one (`Live::replaced`).
+        let program = program_of(&self.0.cmd[0], env.get("PATH").map_or("", String::as_str));
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -1944,7 +1953,7 @@ impl ClaudeHost {
             closed: false,
             helpers: None,
             spare: false,
-            program: program_of(&self.0.cmd[0], env.get("PATH").map_or("", String::as_str)),
+            program,
             argv0: self.0.cmd[0].clone(),
             path: env.get("PATH").cloned().unwrap_or_default(),
             home: env.get("HOME").cloned().unwrap_or_default(),
@@ -1964,7 +1973,7 @@ impl ClaudeHost {
         // A resume of the thread's own session starts before the abort rows a stop or a kill left, as T3 Code's.
         let resume = (t.started && t.fork_from.is_none())
             .then(|| resume_from(&t.settings, &session_of(thread_id, t)));
-        if let Some(Resume { at: Some(at), .. }) = &resume {
+        if let Some(Resume { at: Some(at) }) = &resume {
             // Before `--resume <session>`, which ends the command line.
             let end = argv.len().saturating_sub(2);
             argv.splice(end..end, ["--resume-session-at".to_string(), at.clone()]);
@@ -2024,10 +2033,10 @@ impl ClaudeHost {
         if (t.started || t.fork_from.is_some()) && !env.contains_key("MCP_CONNECTION_NONBLOCKING") {
             env.insert("MCP_CONNECTION_NONBLOCKING".into(), "0".into());
         }
-        command.env_clear().envs(env);
-        if resume.is_some_and(|r| r.go_on) {
-            command.envs(RESUME_ENV.iter().copied());
+        for name in RESUME_ENV {
+            env.remove(name);
         }
+        command.env_clear().envs(env);
         // Inherited by all the turn starts, a job that leaves its session too: what is left when it ends is stopped.
         command.env(crate::turn_sweep::MARK_ENV, mark);
         #[cfg(test)]
@@ -3665,19 +3674,19 @@ fn transcript_in(home: &str, session: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// What a cold resume asks for, as T3 Code's openQuery: start the session at `at` (before the abort rows it ends on),
-/// and `go_on` with the interrupted turn as a person resuming it would (RESUME_ENV).
+/// What a cold resume asks for: start the session at `at`, before the abort rows it ends on, as T3 Code's
+/// claudeResumeSessionAt, but only when what is left ends on a finished answer (`resume_at`).
 #[derive(Debug, PartialEq)]
 struct Resume {
     at: Option<String>,
-    go_on: bool,
 }
 
-/// What resuming the session asks Claude to do with a turn it was cut off in, unless its history ends on a failed
-/// request: Claude re-runs that by itself, and would then run the turn as a second one.
-const RESUME_ENV: [(&str, &str); 2] = [
-    ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1"),
-    ("CLAUDE_CODE_RESUME_REASON", "user_resume"),
+/// What would have Claude go on by itself with a turn it was cut off in (T3 Code sets them on every resume). Never
+/// given, and removed from what a turn inherits: Claude would re-run work a person stopped, and the runner would take
+/// that re-run's answer for the new message's, which it starts reading at once on a cold start.
+const RESUME_ENV: [&str; 2] = [
+    "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+    "CLAUDE_CODE_RESUME_REASON",
 ];
 
 /// How much of a transcript's end is read for its last messages (its lines can pass 100 KB), and the one wider read
@@ -3685,22 +3694,34 @@ const RESUME_ENV: [(&str, &str); 2] = [
 const TRANSCRIPT_TAIL: u64 = 2 * 1024 * 1024;
 const TRANSCRIPT_WIDE_TAIL: u64 = 32 * 1024 * 1024;
 
-/// How a resume of `session` starts (`Resume`), from the end of its transcript. One not found asks to go on from
-/// where it is.
+/// How a resume of `session` starts (`Resume`), from the end of its transcript. One not found resumes where it is.
 fn resume_from(settings: &Settings, session: &str) -> Resume {
     let lines = transcript(settings, session)
         .and_then(|path| tail_lines(&path, TRANSCRIPT_TAIL))
         .map(|(lines, _)| lines)
         .unwrap_or_default();
-    let rows = conversation(&lines);
-    let end = before_trailing_aborts(&rows);
     Resume {
-        at: (end < rows.len())
-            .then(|| end.checked_sub(1))
-            .flatten()
-            .and_then(|i| rows[i]["uuid"].as_str().map(String::from)),
-        go_on: !ends_on_failed_request(&rows),
+        at: resume_at(&conversation(&lines)),
     }
+}
+
+/// The message to resume at so the abort rows `rows` end on are left out, when the one before them is a finished
+/// answer: an assistant message with text and no tool call (a thinking block alone is no answer). Anything else keeps the stop in the history. Cut back to the
+/// stopped prompt (a stop while Claude was thinking), to a tool result (a stop after a tool ran) or to a tool call
+/// (a stop in one), Claude Code 2.1.332 sends that as pending work with the next message, so the model would go on
+/// with what the person stopped. A predecessor outside the tail read is not known to be an answer either.
+fn resume_at(rows: &[Value]) -> Option<String> {
+    let end = before_trailing_aborts(rows);
+    if end == rows.len() || end == 0 {
+        return None;
+    }
+    let last = &rows[end - 1];
+    let answered = last["type"] == "assistant"
+        && blocks(last).iter().any(|b| b["type"] == "text")
+        && blocks(last).iter().all(|b| b["type"] != "tool_use");
+    answered
+        .then(|| last["uuid"].as_str().map(String::from))
+        .flatten()
 }
 
 /// The complete lines of the last `max` bytes of `path`, and whether that is the whole file: the first is dropped when
@@ -3709,13 +3730,17 @@ fn tail_lines(path: &std::path::Path, max: u64) -> Option<(Vec<String>, bool)> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(max);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    // From the byte before the cut: a newline there means the read starts on a whole line, which is kept.
+    let from = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
-    file.take(len - start).read_to_end(&mut bytes).ok()?;
+    file.take(len - from).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
     lines.pop();
     if start > 0 && !lines.is_empty() {
+        // The piece before the first newline: the byte before the cut alone (empty) when that was a newline, else
+        // the cut line.
         lines.remove(0);
     }
     Some((lines, start == 0))
@@ -3792,12 +3817,6 @@ fn before_trailing_aborts(rows: &[Value]) -> usize {
         break;
     }
     end
-}
-
-/// The history ends on the placeholder reply Claude records for a failed request.
-fn ends_on_failed_request(rows: &[Value]) -> bool {
-    rows.last()
-        .is_some_and(|r| r["type"] == "assistant" && r["message"]["model"] == "<synthetic>")
 }
 
 /// Whether `lines` hold a message after the last of `emitted` that is none of them and is not only abort rows (T3
@@ -6612,7 +6631,7 @@ mod warm_tests {
     /// A `claude -p` that answers each user message on its stdin until stdin closes, as Claude does with streaming
     /// input. It notes each start (`starts`: its pid, HUB_TOKEN and arguments), each message it reads (`prompts`: its
     /// pid, the hub token it could read then, and the text), and its start, the children it starts and its end with the
-    /// token it could read then (`events`). "stall" is answered with no `result`, so the turn waits for a stop; an
+    /// token it could read then (`events`). "stall" is answered with no `result`, so the turn waits for a stop, and "think" gets no answer at all; an
     /// interrupt is answered and the turn's `result` follows. "race" ends on its own as the stop comes, which goes
     /// unanswered. "late" comes as work of Claude's own ends: its answer is out before the message's replay. "orphan"
     /// leaves a job holding its output and dies. "spawn" leaves a child running, and "leak" writes the token it reads to
@@ -6727,6 +6746,10 @@ for line in sys.stdin:
         sys.stderr.write("leaked " + token() + "\n")
         sys.stderr.flush()
         time.sleep(1.5)
+    if text == "think":
+        # Thinking streams, and the stop comes before its block is written to the transcript.
+        send({"type": "stream_event", "parent_tool_use_id": None, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Hmm"}}})
+        continue
     said(m["uuid"], "Said: " + text)
     if text == "stall":
         continue
@@ -6792,7 +6815,11 @@ note("events", ["exit", os.getpid(), token()])
             .unwrap();
         let (mut events, mut stopped) = (vec![], false);
         while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            if stop && !stopped && ev["kind"] == "message" {
+            // "think" says nothing: it is stopped on its first event past the turn's start, as it thinks.
+            if stop
+                && !stopped
+                && (ev["kind"] == "message" || (text == "think" && ev["kind"] != "status"))
+            {
                 host.interrupt(thread, &turn);
                 stopped = true;
             }
@@ -6832,6 +6859,11 @@ note("events", ["exit", os.getpid(), token()])
             settings
                 .env
                 .insert("WARM_DIR".into(), self.dir.display().to_string());
+            // Claude always writes the session's transcript, which a kept process is checked against.
+            settings
+                .env
+                .insert("HOME".into(), self.dir.display().to_string());
+            settings.env.insert("WARM_TRANSCRIPT".into(), "1".into());
             settings.env.insert(
                 "HUB_TOKEN".into(),
                 format!("token-{}", uuid::Uuid::new_v4().simple()),
@@ -7064,12 +7096,7 @@ note("events", ["exit", os.getpid(), token()])
 
     /// The settings of a turn whose Claude writes its transcript under the rig's folder (`record` in FAKE).
     fn transcribed(rig: &Rig) -> Settings {
-        let mut settings = rig.settings("opus");
-        settings
-            .env
-            .insert("HOME".into(), rig.dir.display().to_string());
-        settings.env.insert("WARM_TRANSCRIPT".into(), "1".into());
-        settings
+        rig.settings("opus")
     }
 
     /// The transcript the fake wrote for `thread`'s session.
@@ -7089,7 +7116,7 @@ note("events", ["exit", os.getpid(), token()])
     }
 
     /// As T3 Code's interruptTurn: the stop is answered, then Claude is closed and the next turn starts it again on the
-    /// session, before the stop's abort row and asked to go on as a person resuming it would.
+    /// session, before the stop's abort row when it follows a finished answer, and never asked to go on by itself.
     #[tokio::test]
     async fn a_stopped_turn_ends_claude_and_the_next_resumes_it_before_the_stop() {
         let rig = Rig::new();
@@ -7123,29 +7150,63 @@ note("events", ["exit", os.getpid(), token()])
                 one.thread.clone()
             ]
         );
-        assert_eq!(starts[1]["resume"], json!(["1", "user_resume"]));
+        assert_eq!(starts[1]["resume"], json!([null, null]));
         assert_eq!(rig.read_by(&starts[1]["pid"]), ["second"]);
         rig.done().await;
     }
 
-    /// Claude re-runs a request that failed by itself on resume: asked to resume the turn too, it would run twice.
+    /// Stopped while Claude was still thinking, the stop's row follows the prompt itself: resumed before it, Claude
+    /// would send the stopped prompt again as pending with the next message. The stop stays in the history.
     #[tokio::test]
-    async fn a_resume_after_a_failed_request_does_not_ask_claude_to_go_on() {
+    async fn a_turn_stopped_before_any_answer_resumes_with_its_stop() {
         let rig = Rig::new();
         let one = rig
-            .attempt_with(None, &transcribed(&rig), "first", false, false)
+            .attempt(None, &rig.settings("opus"), "think", true)
             .await;
-        assert_eq!(one.status(), "completed", "{:?}", one.events);
-        let failed = json!({"type": "assistant", "uuid": "failed-1", "message": {"model": "<synthetic>",
-            "role": "assistant", "content": [{"type": "text", "text": "API Error: 500"}]}});
-        append(&transcript_of(&rig, &one.thread), &failed);
+        assert_eq!(one.status(), "interrupted", "{:?}", one.events);
+        let rows = std::fs::read_to_string(transcript_of(&rig, &one.thread))
+            .unwrap_or_else(|e| panic!("{e} {:?}", one.events));
+        assert_eq!(rows.lines().count(), 2, "{rows}");
         let two = rig
-            .attempt(Some(&one.thread), &transcribed(&rig), "second", false)
+            .attempt(Some(&one.thread), &rig.settings("opus"), "second", false)
             .await;
         assert_eq!(two.status(), "completed", "{:?}", two.events);
         let start = rig.starts()[1].clone();
-        assert_eq!(start["resume"], json!([null, null]));
-        assert!(!args_of(&start).contains(&"--resume-session-at".to_string()));
+        let args = args_of(&start);
+        assert!(
+            !args.contains(&"--resume-session-at".to_string()),
+            "{args:?}"
+        );
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--resume".to_string(), one.thread.clone()]
+        );
+        rig.done().await;
+    }
+
+    /// The runner's own environment may carry Claude's go-on variables: a turn never passes them to Claude, which would
+    /// re-run a cut-off turn whose answer the runner then takes for the new message's.
+    #[tokio::test]
+    async fn a_resume_never_asks_claude_to_go_on_with_the_cut_off_turn() {
+        let rig = Rig::new();
+        let mut settings = rig.settings("opus");
+        settings
+            .env
+            .insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+        settings
+            .env
+            .insert("CLAUDE_CODE_RESUME_REASON".into(), "user_resume".into());
+        let one = rig
+            .attempt_with(None, &settings, "first", false, false)
+            .await;
+        assert_eq!(one.status(), "completed", "{:?}", one.events);
+        let two = rig
+            .attempt(Some(&one.thread), &settings, "second", false)
+            .await;
+        assert_eq!(two.status(), "completed", "{:?}", two.events);
+        for start in rig.starts() {
+            assert_eq!(start["resume"], json!([null, null]), "{start}");
+        }
         rig.done().await;
     }
 
@@ -7184,6 +7245,37 @@ note("events", ["exit", os.getpid(), token()])
         assert_eq!(starts.len(), 2, "{starts:?}");
         assert!(gone(starts[0]["pid"].as_u64().unwrap()).await);
         assert_eq!(rig.read_by(&starts[1]["pid"]), ["third"]);
+        rig.done().await;
+    }
+
+    /// A transcript the check cannot tell from (gone, or holding none of the kept Claude's messages, as when a terminal
+    /// added more than the tail read) counts as changed: the next turn starts Claude again on the session.
+    #[tokio::test]
+    async fn a_kept_claude_whose_transcript_cannot_be_checked_is_replaced() {
+        let rig = Rig::new();
+        let one = rig
+            .attempt(None, &rig.settings("opus"), "first", false)
+            .await;
+        let path = transcript_of(&rig, &one.thread);
+        std::fs::write(
+            &path,
+            json!({"type": "user", "uuid": "t-1", "message": {"role": "user", "content": "from a terminal"}})
+                .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let two = rig
+            .attempt(Some(&one.thread), &rig.settings("opus"), "second", false)
+            .await;
+        assert_eq!(two.status(), "completed", "{:?}", two.events);
+        assert!(!two.warm, "no message of its own to anchor on");
+        std::fs::remove_file(&path).unwrap();
+        let three = rig
+            .attempt(Some(&one.thread), &rig.settings("opus"), "third", false)
+            .await;
+        assert_eq!(three.status(), "completed", "{:?}", three.events);
+        assert!(!three.warm, "no transcript found");
+        assert_eq!(rig.starts().len(), 3);
         rig.done().await;
     }
 
@@ -7653,39 +7745,57 @@ mod resume_tests {
     }
 
     fn at(lines: &[Value]) -> Option<String> {
-        let rows = conversation(&rows(lines));
-        let end = before_trailing_aborts(&rows);
-        (end < rows.len())
-            .then(|| end.checked_sub(1))
-            .flatten()
-            .map(|i| text_of(&rows[i]["uuid"]))
+        resume_at(&conversation(&rows(lines)))
     }
 
+    fn assistant(uuid: &str, content: Value) -> Value {
+        json!({"type": "assistant", "uuid": uuid, "message": {"role": "assistant", "content": content}})
+    }
+
+    fn stop(uuid: &str, text: &str) -> Value {
+        user(uuid, json!([{"type": "text", "text": text}]))
+    }
+
+    /// Each stop timing the review probed on Claude Code 2.1.332: only a stop after a finished answer loses its row.
     #[test]
-    fn a_stop_in_a_tool_call_is_trimmed_back_to_the_call_with_its_refused_result() {
-        let lines = [
-            user("u1", json!("Fix it")),
-            said("a1"),
-            user(
-                "r1",
-                json!([{"type": "tool_result", "tool_use_id": "t", "is_error": true,
+    fn a_stop_is_trimmed_only_back_to_a_finished_answer() {
+        let ask = user("u1", json!("Fix it"));
+        let call = assistant(
+            "c1",
+            json!([{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]),
+        );
+        let ran = user(
+            "r1",
+            json!([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]),
+        );
+        let refused = user(
+            "r2",
+            json!([{"type": "tool_result", "tool_use_id": "t", "is_error": true,
                 "content": "The user doesn't want to proceed with this tool use. The tool use was rejected."}]),
-            ),
-            user(
-                "x1",
-                json!([{"type": "text", "text": "[Request interrupted by user for tool use]"}]),
-            ),
-        ];
-        assert_eq!(at(&lines).as_deref(), Some("a1"));
-        // A refused result with no "for tool use" stop after it is the conversation's own.
-        assert_eq!(at(&lines[..3]), None);
+        );
+        let aborted = stop("x1", "[Request interrupted by user]");
+        let aborted_tool = stop("x2", "[Request interrupted by user for tool use]");
+        // After a finished answer the stop goes.
+        assert_eq!(
+            at(&[ask.clone(), said("a1"), aborted.clone()]).as_deref(),
+            Some("a1")
+        );
+        // While thinking: what is left is the prompt, which Claude would send again as pending.
+        assert_eq!(at(&[ask.clone(), aborted.clone()]), None);
+        let thought = assistant("h1", json!([{"type": "thinking", "thinking": "..."}]));
+        assert_eq!(at(&[ask.clone(), thought, aborted.clone()]), None);
+        // After a tool ran: what is left is its result, sent again as pending.
+        assert_eq!(at(&[ask.clone(), call.clone(), ran, aborted.clone()]), None);
+        // In a tool call: trimmed with its refused result, what is left is the call.
+        assert_eq!(at(&[ask.clone(), call, refused, aborted_tool]), None);
         // Nothing to trim: the session resumes where it is.
-        assert_eq!(at(&lines[..2]), None);
-        // A subagent's or an injected row is not the conversation's.
-        let mut side = lines.to_vec();
-        side.push(json!({"type": "user", "uuid": "s1", "isSidechain": true,
-            "message": {"content": "[Request interrupted by user]"}}));
-        assert_eq!(at(&side).as_deref(), Some("a1"));
+        assert_eq!(at(&[ask.clone(), said("a1")]), None);
+        // Only abort rows in the tail read: what came before is not known to be an answer.
+        assert_eq!(at(&[aborted.clone()]), None);
+        // A subagent's row is not the conversation's.
+        let side = json!({"type": "user", "uuid": "s1", "isSidechain": true,
+            "message": {"content": "[Request interrupted by user]"}});
+        assert_eq!(at(&[ask, said("a1"), aborted, side]).as_deref(), Some("a1"));
     }
 
     #[test]
@@ -7735,6 +7845,16 @@ mod resume_tests {
         assert_eq!(
             tail_lines(&path, 22).unwrap(),
             (vec!["second".to_string(), "third".into()], false)
+        );
+        // 20 bytes from the end starts exactly on "second": it is whole, and kept.
+        assert_eq!(
+            tail_lines(&path, 20).unwrap(),
+            (vec!["second".to_string(), "third".into()], false)
+        );
+        // 19 bytes starts one byte into it.
+        assert_eq!(
+            tail_lines(&path, 19).unwrap(),
+            (vec!["third".to_string()], false)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
