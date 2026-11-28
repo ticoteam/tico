@@ -4299,6 +4299,8 @@ for line in sys.stdin:
         for other in [
             "https://accounts.google.com.evil.example/verify",
             "https://evil.example@accounts.google.com/verify",
+            r"https://acme.example\.google.com/verify",
+            "https://acme.example%2F.google.com/verify",
             "http://accounts.google.com/verify",
             "https://accounts.google.com/a b",
             "javascript:alert(1)",

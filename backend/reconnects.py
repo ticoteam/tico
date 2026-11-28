@@ -761,16 +761,15 @@ def google_link(link):
         or any(ch.isspace() or ord(ch) < 32 for ch in link)
     ):
         return False
-    try:
-        parts = urlsplit(link)
-        port = parts.port
-    except ValueError:
-        return False
-    host = (parts.hostname or "").lower()
+    import re
+
+    parts = urlsplit(link)
+    # The whole authority is a plain host name: no user part, port, escape or backslash, which a browser may read as
+    # the end of the host (https://acme.example\\.google.com opens acme.example).
+    host = parts.netloc.lower()
     return (
         parts.scheme == "https"
-        and "@" not in parts.netloc
-        and port is None
+        and re.fullmatch(r"[a-z0-9.-]+", host) is not None
         and (host == "google.com" or host.endswith(".google.com"))
     )
 
@@ -781,6 +780,12 @@ def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", lin
     the card (`fix.failed_at`), and the task's turn waits until a person writes on the task after it (`verify_waits`)."""
     link = link if google_link(link) else ""
     key = verify_key(runner_id, runtime, profile)
+    standing = c.execute(
+        "SELECT * FROM task_reconnects WHERE task_id=? AND key=? AND fixed_at IS NULL", (task_id, key)
+    ).fetchone()
+    if standing and link and json.loads(standing["fix"] or "{}").get("url") != link:
+        # A new link (the first refusal had none, or the old one lapsed): the person gets a card with this one.
+        _retire(c, dict(standing))
     record = _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, "verify", {"url": link})
     if record:
         c.execute(
@@ -790,11 +795,36 @@ def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", lin
     return record
 
 
+# A task's open verify card, if any (`verify_waits`): read once a snapshot, for every queued job at once (`prime_verify`).
+VERIFY_SQL = "SELECT task_id FROM task_reconnects WHERE task_id=? AND key LIKE 'verify:%' AND fixed_at IS NULL LIMIT 1"
+
+
+def prime_verify(c, task_ids):
+    """Read which of these tasks have an open verify card in one statement, so the claim's per-job `verify_waits`
+    reads none of them again (execution.prime_job_checks)."""
+    from .read_cache import prime
+
+    ids = sorted({t for t in task_ids if t})
+    if not ids or not _present(c):
+        return
+    found = {}
+    for part in _H().chunks(ids):
+        for row in c.execute(
+            "SELECT task_id FROM task_reconnects WHERE key LIKE 'verify:%%' AND fixed_at IS NULL AND task_id IN (%s)"
+            % ",".join("?" * len(part)),
+            part,
+        ):
+            found.setdefault(row["task_id"], row)
+    prime(c, VERIFY_SQL, {(t,): found.get(t) for t in ids})
+
+
 def verify_waits(c, task_id):
     """Whether the task's turn waits for a person to verify an account (`verify_needed`): its card stands and nobody
     has written on the task since the last turn the provider refused for it. Retrying before then is refused the same
     way, so a person's message is the one sign the account may be verified."""
-    if not task_id or not _present(c):
+    from .read_cache import one
+
+    if not task_id or not _present(c) or one(c, VERIFY_SQL, (task_id,)) is None:
         return False
     H = _H()
     live, args = _live()

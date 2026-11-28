@@ -3870,6 +3870,7 @@ def prime_job_checks(c, jobs, loads):
         ):
             snoozed.setdefault(row["task_id"], row)
     prime(c, OPEN_SNOOZE_SQL, {(task_id,): snoozed.get(task_id) for task_id in tasks})
+    reconnects.prime_verify(c, tasks)
 
 
 def bot_claimable(
@@ -9063,7 +9064,9 @@ class Execution:
             if model_subscriptions.handed(c, aid, runtime):
                 model_subscriptions.turn_worked(c, aid, runtime)
             else:
-                reconnects.run_works(c, row["runner_id"], runtime, body.profile_used or "")
+                # A turn handed out before the bot was moved ran on the runtime it was handed (`superseded`).
+                ran_on = (row["handed_runtime"] or runtime) if superseded else runtime
+                reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")
         if body.fallback:
             # The runner ran this turn on the bot's fallback harness: countable here, and
             # named in Runs, so a primary that keeps failing is noticed. `primary_runtime` is what the bot is

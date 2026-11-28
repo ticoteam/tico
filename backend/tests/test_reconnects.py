@@ -746,6 +746,14 @@ def test_an_account_to_verify_asks_a_person_with_its_link_and_its_turn_waits_for
     assert [c["status"] for c in cards(api, t)] == ["open"]
     heartbeat(api, machine, True)
     assert next_turn(api, machine) is None
+    # A run handed out on another runtime (the bot was moved while it ran) says nothing of this login: the card stands.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified now", "to": "bot:ops"}, token="ana-test")
+    elsewhere = next_turn(api, machine)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET handed_runtime='claude' WHERE id=?", (elsewhere["id"],))
+    post(api, f"attempts/{elsewhere['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(api, f"attempts/{elsewhere['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
+    assert [c["status"] for c in cards(api, t)] == ["open"]
     # A turn on that login that works ends it, with one wake.
     post(api, f"tasks/{t['id']}/comments", {"text": "Verified now", "to": "bot:ops"}, token="ana-test")
     done = next_turn(api, machine)
@@ -760,3 +768,25 @@ def test_an_account_to_verify_asks_a_person_with_its_link_and_its_turn_waits_for
     verify_refused(api, machine, claim(api, machine), link="https://accounts.google.com.evil.example/verify")
     [card] = cards(api, t)
     assert card["fix"]["url"] == "" and "evil" not in card_text(api, t)[0]
+    # A later refusal that carries the link: the person is given it, on the one standing card.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Where do I verify it?", "to": "bot:ops"}, token="ana-test")
+    heartbeat(api, machine, True)
+    verify_refused(api, machine, next_turn(api, machine))
+    [card] = [c for c in cards(api, t) if c["status"] == "open"]
+    assert card["fix"]["url"] == VERIFY_LINK and VERIFY_LINK in card_text(api, t)[-1]
+    with api.app.state.store.read() as c:
+        assert R.verify_waits(c, t["id"])
+
+
+def test_only_a_plain_google_host_is_a_verification_link():
+    assert R.google_link(VERIFY_LINK)
+    for link in (
+        "https://acme.example\\.google.com/verify",
+        "https://acme.example%2F.google.com/verify",
+        "https://accounts.google.com.acme.example/verify",
+        "https://ana@accounts.google.com/verify",
+        "https://accounts.google.com:8443/verify",
+        "http://accounts.google.com/verify",
+        "https://accounts.google.com/a b",
+    ):
+        assert not R.google_link(link), link
