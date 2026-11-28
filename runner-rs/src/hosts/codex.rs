@@ -2181,7 +2181,8 @@ fn keeps_approval(text: &str) -> bool {
 /// `toMcpElicitationResponse` with `accept`; MIT, Copyright (c) 2026 T3 Tools Inc.). A form is accepted: each field
 /// takes its approve-once option (`once`, `accept`, `approve` or `allow`, maybe with "once", "once only" or "this
 /// time"), a yes/no field that would keep the approval takes false, and any other field its default unless that
-/// default keeps the approval (an addition to T3 Code: an unattended bot approves only this once). When a
+/// default is one of its choices that keeps the approval (an addition to T3 Code: an unattended bot approves only
+/// this once). When a
 /// required field is left without an answer, or the request is a URL to open, it is cancelled: no one can fill it,
 /// and `decline` reads as the user's refusal (Codex's browser plugin saves it as a thread-wide site denial).
 fn elicitation_reply(p: &Value) -> (Value, &'static str) {
@@ -2218,10 +2219,13 @@ fn elicitation_reply(p: &Value) -> (Value, &'static str) {
                     || keeps_approval(words("description")))
             {
                 content.insert(key.clone(), json!(false));
-            } else if let Some(default) = field
-                .get("default")
-                .filter(|d| !d.is_null() && !d.as_str().is_some_and(keeps_approval))
-            {
+            } else if let Some(default) = field.get("default").filter(|d| {
+                // A default that is one of the field's lasting choices is not sent; free text is.
+                !d.is_null()
+                    && !d
+                        .as_str()
+                        .is_some_and(|d| options.contains(&d) && keeps_approval(d))
+            }) {
                 content.insert(key.clone(), default.clone());
             }
         }
@@ -3007,6 +3011,15 @@ for line in sys.stdin:
             .0,
             json!({"action": "cancel"}),
             "a default that keeps the approval is never sent"
+        );
+        assert_eq!(
+            form(
+                json!({"properties": {"note": {"type": "string", "default": "session notes"}},
+                "required": ["note"]})
+            )
+            .0,
+            json!({"action": "accept", "content": {"note": "session notes"}}),
+            "a free-text default is sent whatever it says"
         );
         assert_eq!(
             form(json!({"properties": {"reason": {"type": "string"}}, "required": ["reason"]})).0,
