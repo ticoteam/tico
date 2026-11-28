@@ -2719,11 +2719,7 @@ def _messages(view, rows, shared=None):
                 )
             else:
                 out.append((row, _SameForAll(cid, place, whole, refs)))
-        elif (
-            message.get("deleted_at")
-            and not threads.legacy_hidden(c, view.reader, message)
-            and _readable_before_deletion(view, dict(message))
-        ):
+        elif message.get("deleted_at") and _deleted_shown(view, message):
             out.append((row, {"id": subject, "conversation_id": cid, **place, "deleted": True}))
     return out
 
@@ -2891,10 +2887,16 @@ def _activity_shown(view, thread, message_id):
     if message.get("seq") is None and not H.is_bot(view.who.actor):
         return False  # Tico's notice to a bot is its run's input: it moves no person's row
     if message.get("deleted_at"):
-        return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(
-            view, dict(message)
-        )
+        return _deleted_shown(view, message)
     return threads.message_readable(view.c, view.reader, message, thread_checked=True)
+
+
+def _deleted_shown(view, message):
+    """A deleted message's tombstone goes to whoever read it before it went: past a migrated Home's history gate
+    (threads.legacy_hidden), by its sources and tasks."""
+    from . import threads
+
+    return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(view, dict(message))
 
 
 def _readable_before_deletion(view, message):
