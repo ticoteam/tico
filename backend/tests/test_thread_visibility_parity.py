@@ -189,7 +189,7 @@ def _token(w, reader):
     return {"ops": w["attempt"]["token"], "finance": "finance-test"}.get(reader) or PEOPLE[reader]
 
 
-def _reads(api, w, reader):
+def _reads(api, w, reader, words=WORDS):
     """{door: the labels (threads and messages) it lets `reader` read}."""
     auth, store = api.app.state.auth, api.app.state.store
     who, token = _identity(api, w, reader), _token(w, reader)
@@ -218,7 +218,7 @@ def _reads(api, w, reader):
         r[0] for r in query(api, "SELECT id FROM messages", token)["rows"]
     }
     # Search finds messages, each with its thread.
-    hits = [h for word in WORDS for h in ok(call(api, "GET", "threads/search?q=" + word, token))["hits"]]
+    hits = [h for word in words for h in ok(call(api, "GET", "threads/search?q=" + word, token))["hits"]]
     ids["search"] = {h["message_id"] for h in hits}
     labels = {v: k for k, v in {**w["threads"], **w["messages"]}.items()}
     found = {door: {labels[i] for i in got if i in labels} for door, got in ids.items()}
@@ -532,6 +532,8 @@ ROOMS = {
     "people": ("human:cara", ["human:cara", "bot:ops", "bot:finance"], "participants", None),
     "people_legacy": ("human:cara", ["human:cara", "bot:ops", "bot:finance"], None, None),
 }
+# Each room holds one message whose first word, unique in the world, is what search looks it up by.
+ROOM_WORDS = {label: "zqroom" + str(i) for i, label in enumerate(ROOMS)}
 ROOMS_READ = {
     "ana": {"ana_strategy", "people", "people_legacy"},
     "ben": set(),
@@ -557,19 +559,25 @@ def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api,
                 (audience, scope, owner, json.dumps(people), key, made["id"]),
             )
             rooms[label] = made["id"]
-        # Every room on the stream, as a rename sends it.
-        w = {**w, "threads": rooms, "messages": {}, "since": E.latest(c)}
+        since = E.latest(c)
+        # Every room on the stream, as a rename sends it, and its one message, as a write sends it.
         marks = ",".join("?" * len(rooms))
         c.execute(f"UPDATE conversations SET subject='renamed' WHERE id IN ({marks})", list(rooms.values()))
+        said = {}
+        for label, (_, people, _, _) in ROOMS.items():
+            row = H.conversation(c, rooms[label])
+            written = H._write_message(c, people[0], None, ROOM_WORDS[label] + " a line", row, "say", {}, None, None)
+            said[label + "_said"] = written["id"]
+        w = {**w, "threads": rooms, "messages": said, "since": since}
     with store.read() as c:
         assert {
             r[0] for r in c.execute(f"SELECT audience FROM conversations WHERE id IN ({marks})", list(rooms.values()))
         } == {None, "personal", "participants"}
     for reader in READERS:
-        found = _reads(api, w, reader)
-        assert found["python"] == ROOMS_READ[reader], (reader, sorted(found["python"] ^ ROOMS_READ[reader]))
+        found = _reads(api, w, reader, words=ROOM_WORDS.values())
+        expected = ROOMS_READ[reader] | {label + "_said" for label in ROOMS_READ[reader]}
         for door, labels in found.items():
-            assert labels == found["python"], (reader, door, sorted(labels ^ found["python"]))
+            assert labels == expected, (reader, door, sorted(labels ^ expected))
 
 
 def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(api, world):
