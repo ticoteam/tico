@@ -64,7 +64,9 @@ impl Failure {
 
 fn too_large_status() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"(?i)^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b").unwrap()
+    })
 }
 
 fn too_large_reason() -> &'static Regex {
@@ -87,9 +89,14 @@ fn reset_after_re() -> &'static Regex {
 /// sessions get no `rate_limit_info`, so this text is the only place their reset is.
 pub fn reset_after(text: &str, now: f64) -> Option<String> {
     let c = reset_after_re().captures(text)?;
-    let part = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
+    let part = |i: usize| {
+        c.get(i)
+            .and_then(|m| m.as_str().parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
     let seconds = part(1) * 3600.0 + part(2) * 60.0 + part(3);
-    (seconds > 0.0 && seconds <= RESET_MAX_S).then(|| crate::util::text_of(&crate::util::iso(&json!(now + seconds))))
+    (seconds > 0.0 && seconds <= RESET_MAX_S)
+        .then(|| crate::util::text_of(&crate::util::iso(&json!(now + seconds))))
 }
 
 fn unsupported_version_re() -> &'static Regex {
@@ -229,16 +236,29 @@ mod tests {
         // A 503 that wraps an upstream 429 rate limit is the same limit, with the gateway's cooldown.
         let wrapped = r#"API Error: 503 [proxy] [429]: {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}} (reset after 45s)"#;
         let f = claude(Some(&result(503, wrapped)), false, wrapped, NOW);
-        assert_eq!((f.class, f.resets_at.as_deref()), (USAGE_LIMIT, Some("2027-01-01T00:00:45+00:00")));
+        assert_eq!(
+            (f.class, f.resets_at.as_deref()),
+            (USAGE_LIMIT, Some("2027-01-01T00:00:45+00:00"))
+        );
     }
 
     #[test]
     fn a_limit_shown_only_as_a_status_is_still_a_limit() {
         // No words any text rule knows: only the status says it.
-        let f = claude(Some(&result(429, "API Error: Request rejected")), false, "API Error: Request rejected", NOW);
+        let f = claude(
+            Some(&result(429, "API Error: Request rejected")),
+            false,
+            "API Error: Request rejected",
+            NOW,
+        );
         assert!(f.is_limit() && f.resets_at.is_none(), "{f:?}");
         assert!(!super::super::is_limit("API Error: Request rejected"));
-        let busy = claude(Some(&result(529, "API Error: Repeated server errors")), false, "API Error: Repeated server errors", NOW);
+        let busy = claude(
+            Some(&result(529, "API Error: Repeated server errors")),
+            false,
+            "API Error: Repeated server errors",
+            NOW,
+        );
         assert!(busy.is_limit() && busy.capacity, "{busy:?}");
     }
 
@@ -261,8 +281,16 @@ mod tests {
     fn a_failed_sign_in_asks_for_a_new_one_however_it_is_worded() {
         let text = "Your Claude session could not be verified.";
         assert!(!super::super::is_auth_rejected(text));
-        let f = claude(Some(&json!({"is_error": true, "result": text})), true, text, NOW);
-        assert_eq!((f.class, f.sign_in, f.retryable), (PERMISSION_ERROR, true, Some(false)));
+        let f = claude(
+            Some(&json!({"is_error": true, "result": text})),
+            true,
+            text,
+            NOW,
+        );
+        assert_eq!(
+            (f.class, f.sign_in, f.retryable),
+            (PERMISSION_ERROR, true, Some(false))
+        );
         assert_eq!(f.fields()["auth_rejected"], true);
     }
 
@@ -270,23 +298,45 @@ mod tests {
     fn an_unsupported_claude_version_is_not_retried() {
         let text = "API Error: 400 Claude Code 2.0.1 does not support this model; version 2.1.0 or newer is required.";
         let f = claude(Some(&result(400, text)), false, text, NOW);
-        assert_eq!((f.class, f.code.as_deref(), f.retryable), (VALIDATION_ERROR, Some("unsupported_version"), Some(false)));
+        assert_eq!(
+            (f.class, f.code.as_deref(), f.retryable),
+            (VALIDATION_ERROR, Some("unsupported_version"), Some(false))
+        );
     }
 
     #[test]
     fn with_no_field_the_words_decide_as_before() {
         let f = claude(None, false, "You've hit your usage limit", NOW);
         assert!(f.is_limit());
-        let f = claude(Some(&json!({"is_error": true, "terminal_reason": "budget_exhausted", "result": "stopped"})), false, "stopped", NOW);
-        assert_eq!((f.class, f.code.as_deref()), (PROVIDER_ERROR, Some("budget_exhausted")));
-        assert_eq!(from_text("claude", "Invalid API key · Please run /login").class, PERMISSION_ERROR);
-        assert_eq!(from_text("claude", super::super::tests::CLOUDFLARE_502).class, TRANSPORT_ERROR);
+        let f = claude(
+            Some(
+                &json!({"is_error": true, "terminal_reason": "budget_exhausted", "result": "stopped"}),
+            ),
+            false,
+            "stopped",
+            NOW,
+        );
+        assert_eq!(
+            (f.class, f.code.as_deref()),
+            (PROVIDER_ERROR, Some("budget_exhausted"))
+        );
+        assert_eq!(
+            from_text("claude", "Invalid API key · Please run /login").class,
+            PERMISSION_ERROR
+        );
+        assert_eq!(
+            from_text("claude", super::super::tests::CLOUDFLARE_502).class,
+            TRANSPORT_ERROR
+        );
     }
 
     #[test]
     fn a_reset_too_far_or_zero_is_not_believed() {
         assert_eq!(reset_after("(reset after 0s)", NOW), None);
         assert_eq!(reset_after("(reset after 300h)", NOW), None);
-        assert_eq!(reset_after("(reset after 2m5s)", NOW).as_deref(), Some("2027-01-01T00:02:05+00:00"));
+        assert_eq!(
+            reset_after("(reset after 2m5s)", NOW).as_deref(),
+            Some("2027-01-01T00:02:05+00:00")
+        );
     }
 }

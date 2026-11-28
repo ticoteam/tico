@@ -682,8 +682,8 @@ impl Runner {
                     });
                     limited = truthy(event.get("limit"));
                     // The harness's own fields first (hosts::failure): a 529, a sign-in failure, a reset; then words.
-                    capacity = limited
-                        && (truthy(event.get("capacity")) || hosts::is_capacity(&error));
+                    capacity =
+                        limited && (truthy(event.get("capacity")) || hosts::is_capacity(&error));
                     resets_at = event["resets_at"]
                         .as_str()
                         .filter(|_| limited)
@@ -1315,11 +1315,21 @@ mod tests {
         let (runner, dir) = runner_at(&url);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
-        tx.send(json!({"kind": "turn_failed", "thread_id": "th-r", "turn_id": "turn-1", "limit": true,
+        tx.send(
+            json!({"kind": "turn_failed", "thread_id": "th-r", "turn_id": "turn-1", "limit": true,
                        "class": "usage_limit", "resets_at": "2027-01-01T01:30:00+00:00",
-                       "error": "API Error: Request rejected (429) (reset after 1h30m)"})).unwrap();
+                       "error": "API Error: Request rejected (429) (reset after 1h30m)"}),
+        )
+        .unwrap();
         let (drove, _, _, rejected) = drive_rejected(
-            &runner, &host, &mut rx, &flags(false), "th-r", "claude", None, BTreeMap::new(),
+            &runner,
+            &host,
+            &mut rx,
+            &flags(false),
+            "th-r",
+            "claude",
+            None,
+            BTreeMap::new(),
             Duration::from_secs(10),
         )
         .await;
@@ -1334,11 +1344,21 @@ mod tests {
         let (runner, dir) = runner_at(&url);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
-        tx.send(json!({"kind": "turn_failed", "thread_id": "th-a", "turn_id": "turn-1", "limit": false,
+        tx.send(
+            json!({"kind": "turn_failed", "thread_id": "th-a", "turn_id": "turn-1", "limit": false,
                        "auth_retry": false, "class": "permission_error", "auth_rejected": true,
-                       "error": "Your Claude session could not be verified."})).unwrap();
+                       "error": "Your Claude session could not be verified."}),
+        )
+        .unwrap();
         let (drove, _, _, rejected) = drive_rejected(
-            &runner, &host, &mut rx, &flags(false), "th-a", "claude", None, BTreeMap::new(),
+            &runner,
+            &host,
+            &mut rx,
+            &flags(false),
+            "th-a",
+            "claude",
+            None,
+            BTreeMap::new(),
             Duration::from_secs(10),
         )
         .await;
@@ -1346,7 +1366,10 @@ mod tests {
         assert_eq!((drove.outcome.as_str(), drove.retryable), ("failed", false));
         assert_eq!(
             rejected,
-            Some(("claude".into(), "Your Claude session could not be verified.".into()))
+            Some((
+                "claude".into(),
+                "Your Claude session could not be verified.".into()
+            ))
         );
         std::fs::remove_dir_all(dir).ok();
     }

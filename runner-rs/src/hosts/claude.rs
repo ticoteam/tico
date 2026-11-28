@@ -3242,7 +3242,13 @@ impl ClaudeHost {
                     inner.context.insert(tid.into(), last);
                 }
             }
-            (inner.interrupted.contains(turn), usage, reply, limited, auth_failed)
+            (
+                inner.interrupted.contains(turn),
+                usage,
+                reply,
+                limited,
+                auth_failed,
+            )
         };
         if let Some(u) = usage.as_ref().filter(|u| u.input + u.output > 0) {
             self.emit(event("tokens", Some(tid), Some(turn), u.token_event()));
@@ -3296,8 +3302,9 @@ impl ClaudeHost {
             );
             let mut fields = class.fields();
             fields["error"] = json!(error);
-            fields["limit"] = json!((limited || class.is_limit() || is_limit(&error))
-                && class.retryable != Some(false));
+            fields["limit"] = json!(
+                (limited || class.is_limit() || is_limit(&error)) && class.retryable != Some(false)
+            );
             fields["auth_retry"] = json!(
                 is_auth_retryable(&error) && class.retryable != Some(false) && !class.sign_in
             );
