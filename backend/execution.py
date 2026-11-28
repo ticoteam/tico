@@ -9033,6 +9033,7 @@ class Execution:
                 },
             )
             link = verify_link(c, aid)
+            refused_by = body.auth_rejected.runtime if body.auth_rejected else ""
             if not subscription and link is not None:
                 # The account the login signs in with needs a person to verify it: a card with the provider's link.
                 reconnects.verify_needed(
@@ -9040,7 +9041,7 @@ class Execution:
                     self.store.settings,
                     row["bot_id"],
                     row["runner_id"],
-                    body.auth_rejected.runtime,
+                    refused_by,
                     turn_task_id,
                     body.profile_used or "",
                     link,
