@@ -128,7 +128,7 @@ fn auth_rejected_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)incorrect api key|invalid[ _-]?(?:x-)?api[ _-]?key|api key (?:is )?(?:invalid|revoked|expired)|not logged in|please run /login|invalid authentication credentials|authentication_error|oauth session expired and could not be refreshed|missing meta credentials|missing bearer or basic authentication",
+            r"(?i)incorrect api key|invalid[ _-]?(?:x-)?api[ _-]?key|api key (?:is )?(?:invalid|revoked|expired)|not logged in|please run /login|invalid authentication credentials|authentication_error|oauth session expired and could not be refreshed|missing meta credentials|missing bearer or basic authentication|log out and sign in again|has no refresh token; sign in again",
         )
         .unwrap()
     })
@@ -2151,6 +2151,27 @@ pub(crate) mod tests {
 
     /// The Tico AI Gateway's Cloudflare edge answering for it (Tico Team, Nov 18), as pi printed it.
     pub(crate) const CLOUDFLARE_502: &str = r#"502 {"type":"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502/","title":"Error 502: Bad gateway","status":502,"detail":"The origin web server returned an invalid or incomplete response to Cloudflare. This typically indicates the origin is overloaded or misconfigured.","error_name":"origin_bad_gateway","ray_id":"a5c90c403eed9ea1","zone":"updates.tico.team","cloudflare_error":true,"retryable":true,"retry_after":60}"#;
+
+    /// Codex's own words when a ChatGPT login's refresh token is dead (codex-cli 0.172 `login/src/auth/manager.rs`):
+    /// no retry can help until it signs in again, so the plan pauses for Reconnect. A refresh skipped because another
+    /// process signed in meanwhile is not one: the next turn reads the new login.
+    #[test]
+    fn a_codex_refresh_token_that_died_is_a_sign_in_to_renew() {
+        for dead in [
+            "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "Your authentication session could not be refreshed automatically. Please log out and sign in again.",
+            "Codex account has no refresh token; sign in again",
+        ] {
+            assert!(is_auth_rejected_on("codex", dead), "{dead}");
+            assert!(!is_auth_retryable(dead), "{dead}");
+        }
+        assert!(!is_auth_rejected(
+            "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again."
+        ));
+    }
 
     #[test]
     fn the_python_classifiers_agree() {
