@@ -41,6 +41,24 @@ const MISSING_FOR: Duration = Duration::from_secs(600);
 /// A job done here is not done again for this long, whatever the server hands.
 const REMEMBER: Duration = Duration::from_secs(30 * 60);
 const MAX_JOBS: usize = 4;
+/// The most plans one poll may report (backend/claude_login.py MAX_LIVE): more go in further polls (`bodies`).
+const MAX_LIVE: usize = 50;
+
+/// The poll's bodies for the plans held here (`live`): at most MAX_LIVE each, one even when none is held. A longer list
+/// is refused (422), which reads as a server without the route and stops every refresh here for MISSING_FOR.
+fn bodies(live: &[(String, i64)]) -> Vec<Value> {
+    let plans: Vec<Value> = live
+        .iter()
+        .map(|(id, revision)| json!({"subscription": id, "revision": revision}))
+        .collect();
+    if plans.is_empty() {
+        return vec![json!({"live": []})];
+    }
+    plans
+        .chunks(MAX_LIVE)
+        .map(|chunk| json!({"live": chunk}))
+        .collect()
+}
 
 #[derive(Default)]
 pub struct Logins {
@@ -57,17 +75,16 @@ impl Logins {
         recover(&dir);
         // An answer may name a newer login than the turns here hold: asked for now, not on the next tick.
         let answered = flush(runner, &dir).await?;
-        let live = crate::model_subscriptions::live_logins();
+        let mut live = crate::model_subscriptions::live_logins();
+        live.extend(crate::codex_plans::live());
         if !(ask || answered) || self.missing.is_some_and(|at| at.elapsed() < MISSING_FOR) {
             return Ok(());
         }
-        let body = json!({"live": live
-            .iter()
-            .map(|(id, revision)| json!({"subscription": id, "revision": revision}))
-            .collect::<Vec<_>>()});
+        let mut bodies = bodies(&live).into_iter();
+        let first = bodies.next().unwrap_or_else(|| json!({"live": []}));
         let answer = match runner
             .client
-            .post("runner-claude-logins", &body, None)
+            .post("runner-claude-logins", &first, None)
             .await
         {
             Ok(a) => a,
@@ -79,10 +96,21 @@ impl Logins {
         };
         self.missing = None;
         self.done.retain(|_, at| at.elapsed() < REMEMBER);
-        for token in answer["tokens"].as_array().into_iter().flatten() {
-            let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
-            if let Some(revision) = token["revision"].as_i64() {
-                crate::model_subscriptions::rewrite(&id, revision, &value);
+        // Each answer's tokens are stored as it comes, so a host waiting on one does not wait on the next poll.
+        take_tokens(&answer);
+        // The rest of the plans held here, for their tokens only: each answer names the same jobs, done once below.
+        let mut failed = None;
+        for body in bodies {
+            match runner
+                .client
+                .post("runner-claude-logins", &body, None)
+                .await
+            {
+                Ok(more) => take_tokens(&more),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
             }
         }
         for job in answer["refreshes"]
@@ -130,7 +158,19 @@ impl Logins {
                 }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Store the new tokens one answer of the plan poll hands for the plans held here.
+fn take_tokens(answer: &Value) {
+    for token in answer["tokens"].as_array().into_iter().flatten() {
+        let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
+        if let Some(revision) = token["revision"].as_i64() {
+            if !crate::codex_plans::rewrite(&id, revision, &value) {
+                crate::model_subscriptions::rewrite(&id, revision, &value);
+            }
+        }
     }
 }
 
@@ -667,6 +707,74 @@ mod tests {
             "claudeAiOauth": {"accessToken": access, "refreshToken": refresh, "expiresAt": 1, "scopes": ["user:inference"]},
             "oauthAccount": {"emailAddress": "ops@acme.example", "organizationUuid": "org-1"}
         })
+    }
+
+    /// More plans than one poll may report go in further polls, each within the server's limit, none left out.
+    #[test]
+    fn fifty_claude_plans_and_a_chatgpt_plan_fit_the_servers_limit() {
+        let mut live: Vec<(String, i64)> = (0..50).map(|n| (format!("claude-{n}"), 3)).collect();
+        live.push(("chatgpt-1".into(), 7));
+        let sent = bodies(&live);
+        assert_eq!(sent.len(), 2);
+        assert!(sent
+            .iter()
+            .all(|b| b["live"].as_array().unwrap().len() <= 50));
+        let named: Vec<&str> = sent
+            .iter()
+            .flat_map(|b| b["live"].as_array().unwrap().iter())
+            .map(|p| p["subscription"].as_str().unwrap())
+            .collect();
+        assert_eq!(named.len(), 51);
+        assert_eq!(named[50], "chatgpt-1");
+        assert_eq!(bodies(&[]), vec![json!({"live": []})]);
+    }
+
+    /// A plan's new token in the first poll's answer is stored at once, though a later poll for the rest fails.
+    #[tokio::test]
+    async fn a_first_answers_token_is_kept_when_a_later_poll_fails() {
+        use std::io::{Read, Write};
+        let id = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        let tokens = json!({"access_token": "old-access", "account_id": "acct-1"});
+        let held: Vec<_> = (0..=MAX_LIVE)
+            .map(|n| crate::codex_plans::hold(&format!("{id}-{n}"), 1, &tokens))
+            .collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first = format!("{id}-0");
+        let value = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "new-access", "account_id": "acct-1"}}).to_string();
+        std::thread::spawn(move || {
+            for (n, sock) in listener.incoming().enumerate() {
+                let mut sock = sock.unwrap();
+                let _ = sock.read(&mut [0u8; 65536]);
+                let (status, body) = if n == 0 {
+                    ("200 OK", json!({"tokens": [{"subscription": first, "revision": 2, "value": value}], "refreshes": [], "usage": []}).to_string())
+                } else {
+                    (
+                        "500 Internal Server Error",
+                        json!({"error": "down"}).to_string(),
+                    )
+                };
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        let dir =
+            std::env::temp_dir().join(format!("tico-logins-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = crate::config::Config::load(&path).unwrap();
+        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Arc::new(Runner::new(
+            config,
+            client,
+            crate::state::State::open(&dir.join("state")).unwrap(),
+        ));
+        assert!(Logins::default().poll(&runner, true).await.is_err());
+        let got = crate::codex_plans::newer(&format!("{id}-0"), "old-access", Duration::ZERO).await;
+        assert_eq!(got.unwrap()["access_token"], "new-access");
+        drop(held);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -691,7 +691,10 @@ def test_codex_keys_stay_direct_and_the_claude_shell_gets_no_routed_login(api, r
 def test_upgrading_with_routing_already_on_fences_a_direct_codex_turn(api, monkeypatch):
     bot, _, _ = queue_codex(api)
     attempt = claim_reply(api, bot)["attempt"]
-    assert "synthetic-refresh" in attempt["attempt_credential"]["value"]
+    assert json.loads(attempt["attempt_credential"]["value"]) == {
+        "tokens": {"access_token": "a-synthetic-refresh", "account_id": "acct-1"},
+        "auth_mode": "chatgptAuthTokens",
+    }
     monkeypatch.setattr(plan_exits, "enabled", lambda _: True)
     with api.app.state.store.transaction() as c:
         plan_exits.initialize(c)

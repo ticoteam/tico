@@ -35,6 +35,7 @@ mod cli_compat;
 mod cli_contract;
 mod client;
 mod cloud_machine;
+mod codex_plans;
 mod commands;
 mod company_skills;
 mod config;

@@ -249,7 +249,25 @@ struct PlanLogin {
     cwd: PathBuf,
     config: Vec<String>,
     provider: &'static str,
+    /// A plan whose access token alone was handed here (no exit tunnel): Codex's request for a new one is answered
+    /// with the newest the server has handed for it (crate::codex_plans), and the access token it holds now.
+    renews: Option<(String, crate::codex_plans::Hold, Mutex<String>)>,
 }
+
+impl PlanLogin {
+    /// What a process signs in with when it starts: the access token held now, which a renewal moved on
+    /// (`CodexHost::renew`), so a restarted process never starts on the one Codex was refused with.
+    fn login_params(&self) -> Value {
+        let mut params = self.params.clone();
+        if let Some((_, _, held)) = &self.renews {
+            params["accessToken"] = json!(*held.lock().unwrap());
+        }
+        params
+    }
+}
+
+/// How long Codex's request for a new plan token waits for the plan poll: Codex gives up after ten seconds.
+const RENEW_WAIT: Duration = Duration::from_secs(8);
 
 pub(crate) fn external_login(token: &Value, account: &Value) -> Value {
     json!({"type": "chatgptAuthTokens", "accessToken": token, "chatgptAccountId": account})
@@ -422,9 +440,12 @@ impl CodexHost {
         }))
     }
 
+    /// Sign the app-server in with a plan's access token (`tokens`, of the plan and revision `login`), or through the
+    /// plan's exit tunnel at `url`.
     pub(crate) fn with_plan(
         mut self,
         tokens: &Value,
+        login: Option<(&str, i64)>,
         url: Option<&str>,
         cwd: &std::path::Path,
     ) -> Result<Self, HostError> {
@@ -450,11 +471,20 @@ impl CodexHost {
             )
             .map_err(failed)?;
         }
+        let renews = login.filter(|_| url.is_none()).map(|(id, revision)| {
+            let access = text_of(&tokens["access_token"]);
+            (
+                id.to_string(),
+                crate::codex_plans::hold(id, revision, tokens),
+                Mutex::new(access),
+            )
+        });
         shared.plan = Some(PlanLogin {
             params: external_login(&tokens["access_token"], &tokens["account_id"]),
             cwd,
             config,
             provider,
+            renews,
         });
         Ok(self)
     }
@@ -943,7 +973,7 @@ impl CodexHost {
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
-                .request("account/login/start", plan.params.clone(), START_TIMEOUT)
+                .request("account/login/start", plan.login_params(), START_TIMEOUT)
                 .await?["type"]
                 != "chatgptAuthTokens"
             {
@@ -1171,6 +1201,14 @@ impl CodexHost {
                     });
                 }
             }
+            (Some(id), Some(method))
+                if method == "account/chatgptAuthTokens/refresh"
+                    && self.0.plan.as_ref().is_some_and(|p| p.renews.is_some()) =>
+            {
+                // Answered off the reader, which goes on reading while the plan poll is waited for.
+                let host = self.clone();
+                tokio::spawn(async move { host.renew(id).await });
+            }
             (Some(id), Some(method)) => {
                 let (reply, decision, unexpected) = server_request_reply(&method, &msg["params"]);
                 let thread = msg["params"]["threadId"].as_str().unwrap_or("-");
@@ -1195,6 +1233,33 @@ impl CodexHost {
                 self.on_notification(method.as_deref().unwrap_or_default(), &p);
             }
         }
+    }
+
+    /// Codex was refused with the plan's access token: answer with the plan's newer one, refreshed by the one computer
+    /// that refreshes it, or as before when none comes in time (the turn then fails on the 401).
+    async fn renew(&self, id: Value) {
+        let Some((plan, _, held)) = self.0.plan.as_ref().and_then(|p| p.renews.as_ref()) else {
+            return;
+        };
+        let stale = held.lock().unwrap().clone();
+        let answer = match crate::codex_plans::newer(plan, &stale, RENEW_WAIT).await {
+            Some(tokens) => {
+                *held.lock().unwrap() = text_of(&tokens["access_token"]);
+                log("codex: answered account/chatgptAuthTokens/refresh: the plan's newer token");
+                json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "accessToken": tokens["access_token"],
+                    "chatgptAccountId": tokens["account_id"],
+                    "chatgptPlanType": null,
+                }})
+            }
+            None => {
+                log("codex: answered account/chatgptAuthTokens/refresh: no newer plan token came");
+                let (reply, _, _) =
+                    server_request_reply("account/chatgptAuthTokens/refresh", &json!({}));
+                json!({"jsonrpc": "2.0", "id": id, "error": reply.err()})
+            }
+        };
+        let _ = self.write(&answer).await;
     }
 
     fn on_notification(&self, method: &str, p: &Value) {
@@ -2557,8 +2622,9 @@ fn elicitation_form(schema: &Value) -> Option<&Value> {
 /// go on without it (`cancel` or `abort` would end the turn). An MCP elicitation, Codex asking to run an MCP tool it
 /// gates behind approval, is answered as T3 Code answers it in full access (`elicitation_reply`); a
 /// `requestUserInput` (whose answer has no cancel) gets no answers. The runner registers no dynamic tools, and
-/// declines Codex requests to refresh external tokens (managed plans refresh through the exit lease) and
-/// attestation. Methods this list does not know also get "method not found".
+/// declines attestation, and a request to refresh external tokens that the plan's newer token does not answer
+/// (`CodexHost::renew`; through an exit tunnel the exit signs each request in). Methods this list does not know also
+/// get "method not found".
 fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, bool) {
     let not_found = |m: &str| {
         Err(json!({"code": -32601, "message": format!("the runner does not answer {m}")}))
@@ -3040,7 +3106,9 @@ for line in sys.stdin:
             if isinstance(asked, str):
                 asked = {"method": asked, "params": {"threadId": "th-1"}}
             say({"id": "s%d" % n, **asked})
-    if method == "skills/extraRoots/set" and os.environ.get("FAKE_REFUSE_ROOTS"):
+    if method == "account/login/start":
+        say({"id": msg["id"], "result": {"type": p.get("type")}})
+    elif method == "skills/extraRoots/set" and os.environ.get("FAKE_REFUSE_ROOTS"):
         say({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
     elif method == "skills/extraRoots/set":
         say({"id": msg["id"], "result": {}})
@@ -3459,6 +3527,103 @@ for line in sys.stdin:
                 json!({"jsonrpc": "2.0", "id": "s1", "error": {"code": -32601, "message": "the runner does not answer attestation/generate"}}),
                 json!({"jsonrpc": "2.0", "id": "s2", "result": {"action": "accept", "content": {"choice": "accept"}}}),
             ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A plan turn that outlives its access token keeps running: when Codex is refused (a 401) and asks for a new
+    /// token, it gets the plan's newer one, which the one computer that refreshes the plan made (crate::codex_plans),
+    /// where it used to get "method not found" and the turn failed.
+    #[tokio::test]
+    async fn a_plan_turn_refused_its_token_gets_the_plans_newer_one() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-renew-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let (answers, log) = (dir.join("answers.jsonl"), dir.join("calls.jsonl"));
+        let env: Env = [
+            (
+                "PATH".to_string(),
+                format!(
+                    "{}:{}",
+                    dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("FAKE_CALLS".to_string(), log.display().to_string()),
+            ("FAKE_ANSWERS".to_string(), answers.display().to_string()),
+            (
+                "FAKE_ASK".to_string(),
+                json!(["account/chatgptAuthTokens/refresh"]).to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let plan = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_plan(
+                &json!({"access_token": "old-access", "account_id": "acct-1"}),
+                Some((&plan, 7)),
+                None,
+                &dir,
+            )
+            .unwrap();
+        // The exit refreshed the plan and the plan poll brought its new access token.
+        let refreshed = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "new-access", "account_id": "acct-1"}});
+        assert!(crate::codex_plans::rewrite(
+            &plan,
+            8,
+            &refreshed.to_string()
+        ));
+        host.start().await.unwrap();
+        let mut got: Vec<Value> = vec![];
+        for _ in 0..400 {
+            got = std::fs::read_to_string(&answers)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            if !got.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        host.stop().await;
+        assert_eq!(
+            got,
+            [
+                json!({"jsonrpc": "2.0", "id": "s0", "result": {"accessToken": "new-access", "chatgptAccountId": "acct-1", "chatgptPlanType": null}})
+            ]
+        );
+        // Started again (a process that exited), it signs in on the renewed token, not the refused one. (The fake asks
+        // again on `initialize`, answered at once with the token the poll brings next.)
+        std::fs::remove_file(&log).unwrap();
+        let next = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "next-access", "account_id": "acct-1"}});
+        assert!(crate::codex_plans::rewrite(&plan, 9, &next.to_string()));
+        host.start().await.unwrap();
+        for _ in 0..400 {
+            if std::fs::read_to_string(&answers)
+                .unwrap_or_default()
+                .lines()
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        host.stop().await;
+        let login: Vec<Value> = calls(&dir)
+            .into_iter()
+            .filter(|c| c["method"] == "account/login/start")
+            .map(|c| c["params"]["accessToken"].clone())
+            .collect();
+        assert_eq!(login.len(), 1);
+        assert_ne!(login[0], json!("old-access"));
+        drop(host);
+        assert!(
+            !crate::codex_plans::rewrite(&plan, 10, &next.to_string()),
+            "the plan is let go with its host"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

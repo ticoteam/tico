@@ -2782,7 +2782,7 @@ impl Runner {
             let turn_identity = vault.for_model(&mut env, model.as_deref(), isolated).map_err(Fail::runtime)?;
             vault.model_exit_environment(&self.state.directory, &mut env).map_err(Fail::runtime)?;
             let codex_login = crate::model_subscriptions::for_runtime(&vault.subscriptions, &runtime)
-                .and_then(|d| d.codex_external());
+                .and_then(|d| d.codex_external().map(|tokens| (tokens, d.id.clone(), d.revision)));
             if codex_login.is_some() {
                 env.retain(|key, _| key == "CODEX_HOME" || !crate::env::competing_codex_env(key));
             }
@@ -3012,9 +3012,9 @@ impl Runner {
                 self.make_host(&bot, &runtime, &env, selected.as_ref(), tx)?
             };
             let made = match (made, codex_login) {
-                (Host::Codex(h), Some(login)) => {
+                (Host::Codex(h), Some((login, id, revision))) => {
                     let url = vault.model_exit.as_ref().map(|exit| exit.url.as_str());
-                    Host::Codex(h.with_plan(&login, url, &execution_path)?)
+                    Host::Codex(h.with_plan(&login, Some((&id, revision)), url, &execution_path)?)
                 }
                 (host, _) => host,
             };

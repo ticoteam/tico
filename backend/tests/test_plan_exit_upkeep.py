@@ -883,3 +883,87 @@ def test_codex_exit_owns_refresh_and_usage_even_with_a_local_turn(api, computers
     assert post(api, endpoint, report, e["token"])["state"] == "succeeded"
     select(api, a)
     post(api, endpoint, report, e["token"], expected=404)
+
+
+def test_a_running_codex_turn_on_the_exit_gets_the_plans_refreshed_access_token_only(api, computers):
+    """A long Codex turn outlives its access token: Codex asks the runner for a new one, which the runner has from
+    this poll once the exit refreshed the plan (runner-rs codex_plans.rs). The refresh token never goes to a turn."""
+    e, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    select(api, e)
+    on(api, "ops", "codex", "")
+    assign(api, e, "ops")
+    heartbeat(api, e, "ops", tool="codex")
+    pick(api, "ops", "codex", sid)
+    post(api, "chat/ops", {"text": "Use my plan."})
+    local = claim(api, e)
+    post(api, f"attempts/{local['id']}/started", {"thread_id": "codex-long"}, e["token"])
+    [job] = poll(api, e, sid)["refreshes"]
+    assert poll(api, e, sid)["tokens"] == []
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, e["token"]) == {"stored": True, "revision": 2}
+    [token] = poll(api, e, sid)["tokens"]
+    assert token["subscription"] == sid and token["revision"] == 2
+    assert json.loads(token["value"]) == {
+        "auth_mode": "chatgptAuthTokens",
+        "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+    }
+    assert poll(api, e, sid, revision=2)["tokens"] == []
+    assert poll(api, a, sid)["tokens"] == []
+
+
+def codex_turn_on(api, machine, bot, sid):
+    on(api, bot, "codex", "")
+    assign(api, machine, bot)
+    heartbeat(api, machine, bot, tool="codex")
+    pick(api, bot, "codex", sid)
+    post(api, f"chat/{bot}", {"text": "Use my plan."})
+    turn = claim(api, machine)
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": f"codex-{bot}"}, machine["token"])
+    return turn
+
+
+def test_two_computers_on_a_plan_without_an_exit_hold_its_access_token_and_one_refreshes(api, computers):
+    """With no exit for the plan, every computer running it used to get the whole login and could refresh it at the
+    same time as another (a refresh token works once, and a second use may revoke the login). Now each turn holds the
+    access token alone and one computer at a time refreshes the plan, the others getting the new token from it."""
+    e, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM plan_exits WHERE person_id='ana'")
+        assert plan_exits.routed(c, MS.row(c, sid)) is None
+    turns = {m["runner_id"]: codex_turn_on(api, m, bot, sid) for m, bot in ((e, "ops"), (a, "cpo"))}
+    for turn in turns.values():
+        handed = json.loads(turn["attempt_credential"]["value"])
+        assert handed["auth_mode"] == "chatgptAuthTokens"
+        assert set(handed["tokens"]) == {"access_token", "account_id"}
+    jobs = {m["runner_id"]: poll(api, m, sid)["refreshes"] for m in (e, a, e, a)}
+    leased = [rid for rid, got in jobs.items() if got]
+    assert len(leased) == 1, jobs
+    [job] = jobs[leased[0]]
+    assert job["provider"] == "codex" and json.loads(job["value"])["tokens"]["refresh_token"] == "codex-refresh-1"
+    owner, other = (e, a) if leased[0] == e["runner_id"] else (a, e)
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, other["token"]) == {"stored": False}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, owner["token"]) == {"stored": True, "revision": 2}
+    for machine in (e, a):
+        [token] = poll(api, machine, sid)["tokens"]
+        assert json.loads(token["value"]) == {
+            "auth_mode": "chatgptAuthTokens",
+            "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+        }
+
+
+def test_a_plan_login_kept_for_shell_commands_carries_no_refresh_token(api, computers):
+    """A ChatGPT plan a turn on another runtime keeps for its `codex` commands cannot rotate the plan either."""
+    _, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    with api.app.state.store.read() as c:
+        sub = MS.row(c, sid)
+        given = {"runtime": "codex", "exit_generation": None, "capabilities": "[]"}
+        shell = json.loads(MS._lease_value(c, api.app.state.vault, given, sub, "shell")["value"])
+    assert shell["tokens"]["refresh_token"] == ""
+    assert shell["tokens"]["access_token"].startswith("h.") and shell["tokens"]["account_id"] == "acct-1"
+    assert shell["tokens"]["id_token"] and shell["last_refresh"]
