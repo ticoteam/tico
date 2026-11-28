@@ -771,7 +771,7 @@ impl AcpHost {
     }
 
     /// The `authenticate` method for the environment the running process got (`[acp.env]` over the turn's). Asked
-    /// for whether or not the agent lists it: Grok 1.0.92 lists only `grok.com` and takes `xai.api_key`.
+    /// for whether or not the agent lists it: Grok 1.0.92 lists only its interactive sign-in and takes `xai.api_key`.
     fn auth_method(&self) -> Option<String> {
         let mut env = self.0.child.lock().unwrap().as_ref()?.env.clone();
         env.extend(self.0.spec.env.iter().cloned());
@@ -804,6 +804,8 @@ impl AcpHost {
             {}
         };
         let got = tokio::select! {
+            // The answer first: a refusal ready with the quiet deadline is still a refusal.
+            biased;
             got = client.request(method, params, wait) => got,
             () = quiet => {
                 log(&format!(
@@ -975,8 +977,14 @@ impl AcpHost {
         let (s, t) = (Some(sid.as_str()), Some(turn.as_str()));
         match (u["sessionUpdate"].as_str().unwrap_or_default(), text) {
             ("agent_message_chunk", Some(text)) => {
+                // Under the reply lock, which `finish` takes after marking the turn done: a chunk for a turn that has
+                // ended (xAI's grace timer) is dropped, and one that comes first is in the reply and emitted before
+                // the turn's end.
+                let mut reply = self.0.reply.lock().unwrap();
+                if self.0.done_turns.lock().unwrap().contains(&turn) {
+                    return;
+                }
                 let piece = {
-                    let mut reply = self.0.reply.lock().unwrap();
                     let r = reply.entry(turn.clone()).or_default();
                     if self.0.boundary.lock().unwrap().remove(&turn) {
                         r.clear();
@@ -999,6 +1007,7 @@ impl AcpHost {
                     t,
                     json!({"text": piece, "delta_kind": "text"}),
                 ));
+                drop(reply);
             }
             ("tool_call", _) => {
                 // A new tool call separates progress from the answer that follows; the call is reported by its

@@ -555,8 +555,9 @@ environment restarts the process (never during a turn), and a process that exits
 thread starts it again. With `session_model` the model and effort are set on each session instead
 (`session/set_model`, effort as `_meta.reasoningEffort`), so changing them restarts nothing.
 
-A prompt fails as a usage limit (the runner holds the bot as limited) when its answer is error -32003 or stop reason
-`rate_limit`, or its error reads like one. Each `session/prompt` carries the turn id as `_meta.promptId`; xAI's
+A prompt fails as a usage limit (the runner holds the bot as limited) when its answer is an error code the manifest
+lists in `limit_codes` (Grok lists xAI's -32003; another harness lists its own, or none count), stop reason
+`rate_limit`, or an error that reads like one. Each `session/prompt` carries the turn id as `_meta.promptId`; xAI's
 `turn_completed` (on `x.ai/session_notification`) or `session/prompt_complete` for that prompt ends the turn too, as
 T3 Code does, since Grok's answer can be late or missing. A limit or an error there ends it at once; any other end
 waits 2 s for the answer, which decides when it comes.
