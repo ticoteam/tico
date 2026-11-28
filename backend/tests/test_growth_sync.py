@@ -285,6 +285,7 @@ def test_the_source_list_columns_leave_out_the_stored_file():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE gtm_sources (id TEXT, system TEXT, last_payload TEXT, retired_at TEXT)")
     c.execute("CREATE TABLE growth_source_secrets (source_id TEXT, signing_secret TEXT)")
+    c.execute("CREATE TABLE credentials (id TEXT, kind TEXT)")
     c.execute("INSERT INTO gtm_sources VALUES ('s1', 'Signups sheet', 'month,channel\n', NULL)")
     cols = GS.listed(c)
     assert "last_payload," not in cols + "," and "id" in cols and "retired_at" in cols
