@@ -90,6 +90,8 @@ const STEER_MIN_VERSION: (u64, u64, u64) = (2, 1, 296);
 /// The first Claude Code with `--effort`; an older one refuses the whole command for an unknown option. Every other
 /// flag `argv` passes is as old as the manifest's `[version] minimum` (runner-rs/harnesses/claude-code.toml).
 const EFFORT_MIN_VERSION: (u64, u64, u64) = (2, 1, 38);
+/// The first Claude Code with `--thinking-display` (2.1.92 lacks it). Print mode reads the display from this flag only.
+const THINKING_DISPLAY_MIN_VERSION: (u64, u64, u64) = (2, 1, 94);
 /// The tools that start a subagent: `Agent`, called `Task` by older Claude Code.
 const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
 /// The tools whose every call keeps running in the background.
@@ -1173,6 +1175,8 @@ struct Shared {
     tx: Events,
     steer: std::sync::atomic::AtomicBool,
     effort: std::sync::atomic::AtomicBool,
+    /// `--thinking-display` (Features::thinking_display).
+    thinking_display: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     capture: Mutex<Option<Arc<crate::capture::Capture>>>,
     /// The run this host's turn belongs to, for its timing marks (flight.rs); empty until the runner names it.
@@ -1192,6 +1196,8 @@ struct Features {
     steer: bool,
     /// `--effort` (EFFORT_MIN_VERSION), read from Claude Code's own version line only; unknown leaves it out.
     effort: bool,
+    /// `--thinking-display` (THINKING_DISPLAY_MIN_VERSION), read the same way.
+    thinking_display: bool,
 }
 
 fn features() -> &'static Mutex<HashMap<Vec<String>, Features>> {
@@ -1207,6 +1213,7 @@ fn read_features(version: &str) -> Features {
         version: version.to_string(),
         steer: own.is_some_and(|v| v >= STEER_MIN_VERSION),
         effort: own.is_some_and(|v| v >= EFFORT_MIN_VERSION),
+        thinking_display: own.is_some_and(|v| v >= THINKING_DISPLAY_MIN_VERSION),
     }
 }
 
@@ -1249,6 +1256,7 @@ impl ClaudeHost {
             tx,
             steer: false.into(),
             effort: false.into(),
+            thinking_display: false.into(),
             inner: Mutex::new(Inner::default()),
             capture: Mutex::new(None),
             attempt: Mutex::new(String::new()),
@@ -1322,6 +1330,9 @@ impl ClaudeHost {
         self.0
             .effort
             .store(known.effort, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .thinking_display
+            .store(known.thinking_display, std::sync::atomic::Ordering::Relaxed);
         self.inner().up = true;
         Ok(())
     }
@@ -1686,12 +1697,20 @@ impl ClaudeHost {
         {
             argv.extend(["--effort".into(), e]);
         }
+        // Thinking comes back summarized, not empty: on Claude 5.1+ the summary before a tool call is the bot's
+        // progress line (progress_line). Print mode reads only this flag; an older Claude Code would refuse it.
+        if self
+            .0
+            .thinking_display
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            argv.extend(["--thinking-display".into(), "summarized".into()]);
+        }
         // Where it compacts is the turn's "Compact at", handed over in the environment (turn_env). Its auto memory is
         // kept in the bot's repository (Settings::memory_dir), as a flag setting the bot's own settings cannot move,
         // and the bot's output style goes in the same one `--settings` (a second would replace the first).
         let mut flag = serde_json::Map::new();
-        // Thinking comes back summarized, not empty: on Claude 5.1+ the summary before a tool call is the bot's
-        // progress line (progress_line). A setting, not `--thinking-display`, so an older Claude Code still starts.
+        // As T3 Code passes it beside `--thinking-display`: the setting the interactive app reads for the same display.
         flag.insert("showThinkingSummaries".into(), json!(true));
         if let Some(dir) = t.settings.memory_dir.as_deref() {
             flag.insert("autoMemoryDirectory".into(), json!(dir));
@@ -2931,7 +2950,8 @@ impl ClaudeHost {
 
     /// On Claude 5.1+ what the model says before a tool call comes as a second thinking block of the message, right
     /// before the `tool_use`: that block is shown as a `message`, as T3 Code does (ClaudeAdapterV2.ts, MIT, (c) 2026
-    /// T3 Tools Inc.). It is a progress line, never the turn's reply. Subagents' messages are not the bot's.
+    /// T3 Tools Inc.). It is marked `progress`: shown in the thread, never the turn's reply (drive.rs). Subagents'
+    /// messages are not the bot's.
     fn progress_line(&self, msg: &Value, tid: &str, turn: &str) {
         if msg["type"] != "assistant" || crate::util::truthy(msg.get("parent_tool_use_id")) {
             return;
@@ -2974,7 +2994,7 @@ impl ClaudeHost {
                 "message",
                 Some(tid),
                 Some(turn),
-                json!({"text": text, "final": false, "item_id": item}),
+                json!({"text": text, "final": false, "progress": true, "item_id": item}),
             ));
         }
     }
@@ -4140,7 +4160,8 @@ mod tests {
                "message": {"id": id, "model": model, "role": "assistant", "content": [block]}})
     }
 
-    /// The `message` and `tool` events the lines make, in order, as (kind, text or tool name, final).
+    /// The `message` and `tool` events the lines make, in order, as (kind, text or tool name, a progress line: marked
+    /// `progress` and not `final`).
     fn shown(model: &str, blocks: &[Value]) -> (Vec<(String, String, bool)>, Option<String>) {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
@@ -4150,9 +4171,11 @@ mod tests {
         let mut got = vec![];
         while let Ok(ev) = rx.try_recv() {
             match ev["kind"].as_str() {
-                Some("message") => {
-                    got.push(("message".into(), text_of(&ev["text"]), ev["final"] == true))
-                }
+                Some("message") => got.push((
+                    "message".into(),
+                    text_of(&ev["text"]),
+                    ev["progress"] == true && ev["final"] == false,
+                )),
                 Some("tool") => got.push(("tool".into(), text_of(&ev["name"]), false)),
                 _ => {}
             }
@@ -4177,7 +4200,7 @@ mod tests {
             let (got, reply) = shown(model, &turn);
             assert_eq!(
                 got.first(),
-                Some(&("message".to_string(), update.to_string(), false)),
+                Some(&("message".to_string(), update.to_string(), true)),
                 "{model}: {got:?}"
             );
             assert_eq!(
@@ -6019,6 +6042,37 @@ cat >/dev/null"#;
         assert_eq!(model_and_effort("2.1.37 (Claude Code)").await, model_only);
         // A wrapper's own number is not Claude Code's version: unknown, so the flag stays out.
         assert_eq!(model_and_effort("2.1.999").await, model_only);
+    }
+
+    #[tokio::test]
+    async fn thinking_summaries_are_asked_for_with_the_flag_print_mode_reads() {
+        // In print mode Claude Code takes the display from `--thinking-display` only (its showThinkingSummaries
+        // setting is read by the interactive app), so a turn on a Claude Code that has the flag passes it.
+        let display = |version: &'static str| async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let cmd = vec![format!("claude-{}", uuid::Uuid::new_v4().simple())];
+            note_version(&cmd, version).await;
+            let host = ClaudeHost::new("acme", cmd, tx);
+            host.start().await.unwrap();
+            let thread = host.start_thread(&Settings::default());
+            let argv = host
+                .argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap();
+            argv.iter()
+                .position(|a| a == "--thinking-display")
+                .map(|i| argv[i + 1].clone())
+        };
+        assert_eq!(
+            display("2.1.94 (Claude Code)").await.as_deref(),
+            Some("summarized")
+        );
+        assert_eq!(
+            display("2.1.332 (Claude Code)").await.as_deref(),
+            Some("summarized")
+        );
+        // Older than the flag (2.1.92), or a version that is not Claude Code's own: left out, so the turn starts.
+        assert_eq!(display("2.1.92 (Claude Code)").await, None);
+        assert_eq!(display("2.1.999").await, None);
     }
 
     #[test]
