@@ -457,7 +457,11 @@ def test_a_refreshed_chatgpt_login_comes_back_only_from_the_run_that_had_it(api)
     turn = claim(api, m)
     handed = turn["attempt_credential"]
     assert handed["file"] == "auth.json" and handed["revision"] == 1
-    assert json.loads(handed["value"])["tokens"]["refresh_token"] == "r-1"
+    # The access token alone: no turn rotates the plan (claude_login._refreshes leases each refresh to one computer).
+    assert json.loads(handed["value"]) == {
+        "tokens": {"access_token": "a-r-1", "account_id": "acct-1"},
+        "auth_mode": "chatgptAuthTokens",
+    }
     body = {"attempt": turn["id"], "subscription": sid, "revision": 1}
     other = runner(api, label="Other Mac")
     post(

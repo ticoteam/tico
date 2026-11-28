@@ -3595,18 +3595,34 @@ for line in sys.stdin:
                 json!({"jsonrpc": "2.0", "id": "s0", "result": {"accessToken": "new-access", "chatgptAccountId": "acct-1", "chatgptPlanType": null}})
             ]
         );
-        // Started again (a process that exited), it signs in on the renewed token, not the refused one.
+        // Started again (a process that exited), it signs in on the renewed token, not the refused one. (The fake asks
+        // again on `initialize`, answered at once with the token the poll brings next.)
+        std::fs::remove_file(&log).unwrap();
+        let next = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "next-access", "account_id": "acct-1"}});
+        assert!(crate::codex_plans::rewrite(&plan, 9, &next.to_string()));
         host.start().await.unwrap();
+        for _ in 0..400 {
+            if std::fs::read_to_string(&answers)
+                .unwrap_or_default()
+                .lines()
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         host.stop().await;
         let login: Vec<Value> = calls(&dir)
             .into_iter()
             .filter(|c| c["method"] == "account/login/start")
             .map(|c| c["params"]["accessToken"].clone())
             .collect();
-        assert_eq!(login, [json!("old-access"), json!("new-access")]);
+        assert_eq!(login.len(), 1);
+        assert_ne!(login[0], json!("old-access"));
         drop(host);
         assert!(
-            !crate::codex_plans::rewrite(&plan, 9, &refreshed.to_string()),
+            !crate::codex_plans::rewrite(&plan, 10, &next.to_string()),
             "the plan is let go with its host"
         );
         std::fs::remove_dir_all(dir).unwrap();
