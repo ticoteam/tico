@@ -1132,9 +1132,9 @@ def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
             out.append({**row, "deprecated": True})
             continue
         known = tuple(row.get("efforts") or ())
-        efforts = tuple(e for e in known if e in plan["efforts"]) or known
-        default = plan["default_effort"] if plan["default_effort"] in efforts else row.get("default_effort")
-        out.append({**row, "efforts": efforts, "default_effort": default})
+        takes = tuple(e for e in known if e in plan["efforts"]) or known
+        default = plan["default_effort"] if plan["default_effort"] in takes else row.get("default_effort")
+        out.append({**row, "efforts": takes, "default_effort": default})
     return out
 
 
