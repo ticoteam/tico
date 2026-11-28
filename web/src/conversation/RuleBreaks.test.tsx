@@ -6,7 +6,7 @@ import { bind } from '@/actions/bind';
 import { keys, queryClient } from '@/data';
 import type * as Live from '@/live';
 import { Conversation } from './Conversation';
-import { timelineKey } from './queries';
+import { timelineKey, timelineQuery } from './queries';
 import type { ChatMessage, RuleBreak } from './types';
 
 /* A Warn rule's break on a bot's message (Spec "Rule warning asks Block or Don't block", AC 1-4, 8-10): the question in
@@ -260,5 +260,34 @@ describe('Review fixes: the fold follows each new block, and a late read never u
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole('button', { name: "Don't block" })).toBeNull();
     expect(screen.getByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false })).toBeTruthy();
+  });
+});
+
+describe('Review fixes, round 2', () => {
+  it('a folded long message offers no Read: its words open only with Show message', async () => {
+    serve();
+    const long = `${WARNED}\n\n${'More detail. '.repeat(200)}`;
+    show([msg([brk({ answer: 'block', answered_by: 'human:ann', answered_by_name: 'Ann Lee', answered_at: '2026-11-25T11:00:00Z', may_answer: false })], long)]);
+    await screen.findByRole('button', { name: 'Show message' });
+    expect(screen.queryByRole('button', { name: 'Read' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show message' }));
+    expect(screen.getByRole('button', { name: 'Read' })).toBeTruthy();
+  });
+
+  it('an answer leaves alone a read of another chat still loading', async () => {
+    serve((url, method) =>
+      method === 'GET' && url.includes('/threads/t2/')
+        ? new Promise<Reply>(() => {})
+        : url.endsWith('/answer')
+          ? answered(brk({ answer: 'pass', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: '2026-11-25T11:00:00Z', may_answer: false, may_undo: true }))
+          : undefined,
+    );
+    show([msg([brk()])]);
+    await question();
+    void queryClient.prefetchInfiniteQuery(timelineQuery('t2'));
+    await waitFor(() => expect(queryClient.getQueryState(timelineKey('t2'))?.fetchStatus).toBe('fetching'));
+    fireEvent.click(screen.getByRole('button', { name: "Don't block" }));
+    await screen.findByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false });
+    expect(queryClient.getQueryState(timelineKey('t2'))?.fetchStatus).toBe('fetching');
   });
 });

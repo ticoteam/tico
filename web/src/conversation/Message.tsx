@@ -361,7 +361,8 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const text = m.deleted ? 'Deleted' : ruled.breaks.length ? unwarned(body) : body;
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
-  const words = m.deleted || m.pending || shown ? '' : text.trim();
+  // folded by a "Yes, block", nothing copies or reads the words until Show message
+  const words = m.deleted || m.pending || shown || ruled.folded ? '' : text.trim();
   const pics = usePictures(m);
   const place = reading ? slackPlaceOf(m) : null;
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');

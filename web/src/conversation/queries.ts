@@ -260,7 +260,11 @@ export async function sendToDm(agent: string, text: string, from: FromPage): Pro
     chat itself, any view of them), so the message reads the same wherever it is drawn again. */
 async function keepBreak(b: RuleBreak): Promise<void> {
   // a read begun before the answer would land after it with the break as it was: it is dropped, never shown
-  const timelines = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' };
+  // only the chats whose read holds this break: another chat's read, still loading, is left to finish
+  const holds = (d: unknown) => !!(d as Timeline | undefined)?.pages?.some((p) => p.messages?.some((m) => m.rule_breaks?.some((x) => x.id === b.id)));
+  const timelines = {
+    predicate: (q: { queryKey: readonly unknown[]; state: { data: unknown } }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && holds(q.state.data),
+  };
   await queryClient.cancelQueries(timelines);
   const swap = (m: ChatMessage) => (m.rule_breaks?.some((x) => x.id === b.id) ? { ...m, rule_breaks: m.rule_breaks.map((x) => (x.id === b.id ? b : x)) } : m);
   queryClient.setQueriesData<Timeline>(timelines, (d) =>
