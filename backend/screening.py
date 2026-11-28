@@ -470,9 +470,21 @@ def person_for(c, bot, *prefer):
         actor = str(actor or "").replace("person:", "human:")
         if H.is_human(actor) and H.human(c, actor):
             return H.human_actor(H.actor_id(actor))
-    from .modules.support.support_triage import person_for as operator_or_default
-
     return operator_or_default(c, bot)
+
+
+def operator_or_default(c, bot):
+    """The bot's operator, else the default person, each only while still on the team; None when neither is. Support's
+    held tickets go to the same person (backend/modules/support/support_triage.py person_for)."""
+    row = (
+        c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_config'").fetchone()
+        else None
+    )
+    for pid in ((row["owner_id"] if row else "") or "", H.default_human(c)):
+        if pid and H.human(c, pid):
+            return H.human_actor(pid)
+    return None
 
 
 def _name(c, bot):

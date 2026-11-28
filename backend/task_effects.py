@@ -14,7 +14,7 @@ person handed off through their Assistant is reported back in their Assistant ch
 """
 
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -69,6 +69,21 @@ def noting(task_id: str, note: str | None) -> Generator[None]:
 def cause(by: str) -> str:
     """Who a move is attributed to: whoever made it, or for the engine's own move whoever caused it."""
     return (_CAUSE.get() or by) if by == SYSTEM else by
+
+
+# What happens when an Engineering task is done or its pull request on ticoteam/tico merges, fn(conn, task_id): Support
+# tells the customer's Help ticket (backend/modules/support/registration.py).
+ENGINEERING_DONE: list[Callable[[Any, str], None]] = []
+
+
+def register_engineering_done(step: Callable[[Any, str], None]) -> None:
+    if step not in ENGINEERING_DONE:
+        ENGINEERING_DONE.append(step)
+
+
+def engineering_finished(conn: Any, task_id: str) -> None:
+    for step in ENGINEERING_DONE:
+        step(conn, task_id)
 
 
 def _event_name(old: str, new: str) -> str | None:
@@ -355,9 +370,7 @@ def moved(
         return
     pipeline: Row = after.get("pipeline") or {}
     if new == "done" and pipeline.get("preset") == "engineering":
-        from .modules.support import support_hq
-
-        support_hq.engineering_finished(conn, after["id"])
+        engineering_finished(conn, str(after["id"]))
     from . import delivery, reconnects, rule_due, run_triggers
 
     reconnects_: Any = reconnects

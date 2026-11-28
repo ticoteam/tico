@@ -38,6 +38,15 @@ from .api_answers.tasks import TaskMakePage
 RUNNING_TTL_S = 120  # a confirm that has not settled in two minutes failed
 CONFIRM_TTL_H = 24  # a proposal nobody confirmed for a day is not run
 MAX_PENDING = 20
+# A module's check of a card's body, by the route it would call, fn(body), run before the card is made: Support's
+# message must be one its ticket takes (backend/modules/support/registration.py). A Problem refuses the card.
+CARD_CHECKS = {}
+
+
+def register_card_check(path, check):
+    CARD_CHECKS[path] = check
+
+
 MAX_BACKGROUND_PER_DAY = 5  # cards the Assistant's own background run may put in one person's chat a day
 MORNING_KEY = "morning"  # the message's refs key: the company day it was sent for (one a day per person)
 MORNING_LOOKBACK_DAYS = 30  # a morning naming the same items as one older than this goes again
@@ -1609,12 +1618,10 @@ def create_proposal(
                 "that is not the person's own to change in Settings",
                 422,
             )
-    if path == "/api/v2/support/tickets":
-        # The person approves the exact text, so it must be one the ticket will take: no card for a message that
-        # would fail (too long, control characters) only after the click.
-        from .modules.support.support import clean_message
-
-        clean_message((body or {}).get("message"))
+    if check := CARD_CHECKS.get(path):
+        # The person approves the exact text, so it must be one the route will take: no card for a support message
+        # that would fail (too long, control characters) only after the click.
+        check(body or {})
     if (
         c.execute("SELECT count(*) FROM assistant_actions WHERE owner=? AND status='pending'", (who.actor,)).fetchone()[
             0

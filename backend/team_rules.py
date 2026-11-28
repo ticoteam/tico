@@ -18,6 +18,16 @@ import os
 from .store import H
 
 KEY = "rules"
+# What ends when the owner turns Support access off, fn(c, actor, reason): every live support session
+# (backend/modules/support/registration.py).
+SUPPORT_ACCESS_OFF = []
+
+
+def register_support_access_off(end):
+    if end not in SUPPORT_ACCESS_OFF:
+        SUPPORT_ACCESS_OFF.append(end)
+
+
 DEFAULTS = {
     "assistant_direct": True,  # the Assistant makes tasks (for a person or a bot), comments and messages to bots without a card
     "assistant_approvals": True,  # a person may let their own Assistant decide their approvals (backend/assistant.py)
@@ -105,7 +115,6 @@ def save(c, actor, changes):
     if after != before:
         H.event(c, actor, "access.rules_updated", "", {"before": before, "after": after})
     if before["support_access"] and not after["support_access"]:
-        from .modules.support import support_access
-
-        support_access.end_all(c, actor, "turned_off")
+        for end in SUPPORT_ACCESS_OFF:
+            end(c, actor, "turned_off")
     return after

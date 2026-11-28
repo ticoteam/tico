@@ -165,8 +165,10 @@ def main(argv=None):
     storage.add_argument("--blob-bucket")
     args = parser.parse_args(argv)
     if args.command == "vault-rotate":
+        from . import api_routing
         from .vault_rotate import run
 
+        api_routing.register_modules()  # the modules' sealed columns (Support's ticket secrets) join the registry
         # The environment's settings, as the server reads them (TICO_DB, TICO_CREDENTIAL_KMS_*). Never a secret printed.
         try:
             settings = Settings.from_env()

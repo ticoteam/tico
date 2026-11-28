@@ -1,6 +1,5 @@
 {
   "backend/scheduler.py": {
-    "core-imports-app": 6,
-    "core-imports-module": 1
+    "core-imports-app": 6
   }
 }

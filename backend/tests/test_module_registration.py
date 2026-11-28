@@ -1,0 +1,33 @@
+"""Core reaches Support only through the hooks Support registers (backend/modules/support/registration.py): one call
+fills each, and a second changes nothing (backend/api_routing.py register_modules)."""
+
+from backend import api_routing, assistant, auth, health, onboarding, outbound_actions, scheduler, task_asks
+from backend import task_effects, team_rules, vault_rotate, watchers
+from backend.modules.support import registration, support, support_access, support_hq, support_triage
+
+
+def test_each_core_hook_holds_supports_once_however_often_it_registers():
+    api_routing.register_modules()
+    api_routing.register_modules()
+    assert auth._support_sessions is support_access
+    assert isinstance(watchers.desk, registration.SupportDesk)
+    assert scheduler.HOURLY_SWEEPS.count(support_triage.sweep) == 1
+    assert task_effects.ENGINEERING_DONE.count(support_hq.engineering_finished) == 1
+    assert team_rules.SUPPORT_ACCESS_OFF.count(support_access.end_all) == 1
+    assert task_asks.ON_OK["support"] is support.ok_given
+    assert assistant.CARD_CHECKS["/api/v2/support/tickets"] is registration.check_card
+    assert onboarding.PAGE_FIELDS.count(registration.page_fields) == 1
+    assert health.CLAIMED_REPORTS == [registration.claimed_reports]
+    assert outbound_actions.ADAPTERS[support_hq.CHANNEL] is registration.HELP_REPLIES
+    assert vault_rotate.CONTEXTS["support_tickets.hq_secret"] is registration.ticket_context
+
+
+def test_without_support_a_watcher_event_is_never_a_help_ticket():
+    """Core's own HelpDesk, for a server with no Support: nothing is held, nothing is HQ's, every event applies."""
+    desk = watchers.HelpDesk()
+    assert desk.help_event(support_triage.WATCHER, support_triage.KEY_PREFIX + "1") is False
+    assert desk.foreign_ref(support_hq.ORIGIN_PREFIX + "x") is False
+    assert desk.pending(None, "bot", "hq:1") is False and desk.held(None, "bot", "hq:1", {"owner_id": "x"}) is False
+    supported = registration.SupportDesk()
+    assert supported.help_event(support_triage.WATCHER, support_triage.KEY_PREFIX + "1") is True
+    assert supported.foreign_ref(support_hq.ORIGIN_PREFIX + "x") is True

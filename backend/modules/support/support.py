@@ -38,6 +38,7 @@ from pydantic import Field
 from backend import diagnostics, rule_links, task_asks, team_rules
 from . import support_asks
 from backend.census import hq_url
+from backend.hubdb_text import CONTROL_CHARS, SUPPORT_MAX_MESSAGE
 from backend.auth import Identity, validate_identity
 from backend.models import Contract
 from backend.replication import rehearsal_on
@@ -49,7 +50,7 @@ log = logging.getLogger("tico.support")
 REPORT_SAID = "A support request to Tico support"  # what the support link's check reads of a report (names only)
 UNSET = object()  # `Support.file`'s checked: not made by its caller
 
-MAX_MESSAGE = 4000
+MAX_MESSAGE = SUPPORT_MAX_MESSAGE  # Core checks it as well (backend/hubdb_text.py)
 PER_DAY = 10  # new tickets one person may file in a day; HQ limits the address as well
 # How often a ticket is asked about, at most. HQ counts every ask from this install (one address) together, so a ticket
 # nobody has written on for an hour is asked about less often.
@@ -80,7 +81,7 @@ SUBJECT = "support:"  # an OK's subject for one report: SUBJECT + a new id
 # read-back or their tap on a Confirm card (backend/app.py, backend/auth.py). Unconfirmed, they are refused here.
 CONFIRMED_VIA = ("botops", "assistant")
 TRANSPORT = None  # tests replace it with an httpx.MockTransport: nothing reaches the network
-CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+CONTROL = CONTROL_CHARS
 EMAIL = re.compile(r"[^@\s<>\",;()\[\]\\]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,24}")
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?")
 
@@ -469,6 +470,37 @@ class Support:
         self.previews = diagnostics.Previews()
         self.sending = threading.Lock()  # one OK is used once, even when two calls race
         self.app = None  # set by `install`
+
+    # ------------------------------------------------------------------ for Core
+    # What Core asks of Support through this service (app.state.support, store.report_support), so it imports nothing
+    # of the module (backend/cloud_agents.py, backend/maintenance_health.py). Each reads this module's function when
+    # called.
+    SOURCE_COPY = SOURCE_COPY
+
+    @staticmethod
+    def require_on(settings):
+        require_on(settings)
+
+    @staticmethod
+    def require_person(who):
+        require_person(who)
+
+    @staticmethod
+    def from_source():
+        return from_source()
+
+    @staticmethod
+    def ask_report(c, by, payload, **options):
+        return ask_report(c, by, payload, **options)
+
+    @staticmethod
+    def claimed(c):
+        return claimed(c)
+
+    @staticmethod
+    def ticket(**fields):
+        """A ticket to `file`, as the form sends it."""
+        return SupportTicket(**fields)
 
     def secret(self, row):
         """The ticket's HQ secret, opened with the vault. One still in plaintext (sealing failed at start) is sealed

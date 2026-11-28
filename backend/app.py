@@ -114,6 +114,7 @@ def _vault_start(store, cipher):
 
 def create_app(settings=None):
     settings = settings or Settings.from_env()
+    api_routing.register_modules()  # Support's hooks in Core: sign-in, watchers, the hourly sweep (backend/api_routing.py)
     SRC.set_assistant_name(settings.assistant_name)  # the labels of source lines (backend/sources.py)
     telemetry = Observability(settings)
     from . import flight
@@ -233,7 +234,9 @@ def _configure_app(
         if not auth.bot_admin(who):
             raise Problem("forbidden", "Only an owner or an admin " + what, 403)
 
-    billing_routes.register(app, admin_only, auth, mutate, settings, store)
+    from .modules.demo import demo_billing
+
+    billing_routes.register(app, admin_only, auth, mutate, settings, store, demo_billing)
 
     access_routes.register_people(
         admin_only,
