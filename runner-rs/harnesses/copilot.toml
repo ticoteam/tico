@@ -1,0 +1,60 @@
+# GitHub Copilot CLI (npm @github/copilot, published by GitHub). The first harness taken from the public ACP registry
+# (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, entry github-copilot-cli), as T3 Code runs it: the
+# registry gives the package and `--acp`; T3 Code drives every registry agent through one ACP driver.
+id = "copilot"
+name = "GitHub Copilot"
+host = "copilot"
+runtime = "copilot"
+executable = "copilot"
+providers = ["github"]
+# Runs on the generic ACP host (runner-rs/src/hosts/acp_host.rs), set up by [acp] below.
+protocol = "acp"
+
+[install]
+method = "npm"
+package = "@github/copilot"
+
+[version]
+args = ["--version"]
+pattern = '(\d+\.\d+\.\d+)'
+
+[update]
+policy = "latest"
+
+# Copilot signs in from `copilot login` on the computer, or from a GitHub token in COPILOT_GITHUB_TOKEN, which wins
+# over the stored login. Without either it answers initialize and refuses session/new ("Authentication required").
+[auth]
+methods = ["subscription", "api-key"]
+api_key_env = ["COPILOT_GITHUB_TOKEN"]
+
+# `copilot --acp --model <model> --no-auto-update`, one process per bot. The registry's command line is `--acp`;
+# --model picks the model, and the runner, not the CLI, updates it.
+[acp]
+args = ["--acp", "--model", "{model}", "--no-auto-update"]
+label = "copilot agent"
+default_model = "auto"
+mcp_servers = "acp"
+resume = "load"
+# A tool's permission is given only while a turn runs on that session.
+permission = "turn"
+# Its session/prompt answer carries no usage.
+usage = "none"
+request_timeout_s = 120
+stop_wait_s = 5
+
+# The models Tico offers on it (model_list = "host"), by the name the CLI takes; another passes through.
+[acp.models]
+"copilot-auto" = "auto"
+
+# --no-auto-update stops the CLI's own download; this also stops the plugin updates a session start runs.
+[acp.env]
+COPILOT_AUTO_UPDATE = "false"
+
+# What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
+[capabilities]
+terminal_login = ["login"]
+api_keys = "computer"
+api_key_in_turn = true
+mcp_transports = ["http", "sse"]
+resume_command = "copilot --resume"
+model_list = "host"

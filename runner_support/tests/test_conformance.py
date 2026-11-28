@@ -1,5 +1,5 @@
 """The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
-with fake `claude`, `codex`, `gemini`, `agy`, `muse`, `pi`, `cursor-agent` and `grok` executables first on PATH
+with fake `claude`, `codex`, `gemini`, `agy`, `muse`, `pi`, `cursor-agent`, `grok` and `copilot` executables first on PATH
 (runner_support/tests/conformance/). Every scenario runs on every harness, and checks the result through the server: the claim, the streamed events, the completion and its Idempotency-Keys, granted
 credentials and their redaction, session resume, and recovery after the runner is killed mid-turn.
 
@@ -211,10 +211,10 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     attempt = computer.attempts()[-1]
     assert attempt["state"] == "completed" and attempt["result"]["outcome"] == "completed"
     kinds = [e["kind"] for e in computer.events(attempt["id"])]
-    # Grok Build and cursor-agent report no token usage over ACP.
+    # Grok Build, cursor-agent and Copilot report no token usage over ACP.
     assert "message" in kinds and "delta" in kinds
     assert {f"started:{attempt['id']}", f"complete:{attempt['id']}"} <= computer.keys()
-    if computer.harness not in ("grok", "cursor"):
+    if computer.harness not in ("grok", "cursor", "copilot"):
         usage = attempt["result"].get("usage") or {}
         assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
 
@@ -228,7 +228,7 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     # Only this harness's own calls: the runner's background Codex usage read logs to the same file at any moment.
     calls = (
         computer.prompts()
-        if computer.harness in ("claude", "pi", "cursor", "grok", "gemini")
+        if computer.harness in ("claude", "pi", "cursor", "grok", "gemini", "copilot")
         else [c for c in computer.calls() if c["harness"] == computer.harness]
     )
     if computer.harness == "claude":
@@ -249,7 +249,7 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert len(calls) == 3 and named[0] == named[1] != named[2]
         assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
         assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
-    elif computer.harness in ("grok", "gemini", "cursor"):
+    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
         # On the generic ACP host the next turn loads the session the first made; another thread has its own.
         assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
         assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
@@ -272,6 +272,10 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
             assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
         elif computer.harness == "gemini":
             assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "gemini-3.8-flash"
+        elif computer.harness == "copilot":
+            # The registry's `copilot --acp`, on Copilot's own auto model, never updating itself mid-run.
+            assert calls[0]["argv"] == ["--acp", "--model", "auto", "--no-auto-update"]
+            assert calls[0]["env"]["COPILOT_AUTO_UPDATE"] == "false"
         else:
             assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
     elif computer.harness == "musecode":
@@ -482,7 +486,7 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
         # A new epoch is a new thread: its turn begins a conversation of its own, not a resume of the old.
         assert calls[1]["conversation"] == calls[0]["conversation"] != calls[-1]["conversation"]
         assert calls[-1]["resumed"] is None
-    elif computer.harness in ("grok", "gemini", "cursor"):
+    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
         # On the generic ACP host the new epoch's turn is on a new session, never a load of the old one.
         assert calls[-1]["session"] == third != calls[0]["session"]
         assert not any(c.get("method") == "session/load" and c["session"] == third for c in computer.calls())

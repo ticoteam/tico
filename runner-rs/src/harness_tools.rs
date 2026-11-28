@@ -51,6 +51,7 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../harnesses/claude-code.toml"),
     ),
     ("codex.toml", include_str!("../harnesses/codex.toml")),
+    ("copilot.toml", include_str!("../harnesses/copilot.toml")),
     (
         "cursor-agent.toml",
         include_str!("../harnesses/cursor-agent.toml"),
@@ -2716,14 +2717,16 @@ default_model = "acme-1"
             ["acme", "--acp", "--model", "acme-1"]
         );
         assert_eq!(spec.label, "acme");
-        // Grok Build, the Gemini CLI and Cursor's agent are three: their manifests, not Rust hosts, say how they run.
+        // GitHub Copilot, Grok Build, the Gemini CLI and Cursor's agent are four: their manifests, not Rust hosts, say how they run.
         let all = built_in();
         let acp: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.acp.is_some())
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(acp, ["cursor-agent", "gemini-cli", "grok"]);
+        assert_eq!(acp, ["copilot", "cursor-agent", "gemini-cli", "grok"]);
+        assert_eq!(acp_spec("copilot"), all["copilot"].acp);
+        assert_eq!(executable_for("copilot"), "copilot");
         assert_eq!(acp_spec("grok"), all["grok"].acp);
         assert_eq!(acp_spec("gemini"), all["gemini-cli"].acp);
         assert_eq!(acp_spec("cursor"), all["cursor-agent"].acp);
@@ -2808,7 +2811,7 @@ default_model = "acme-1"
     #[test]
     fn shipped_manifests_parse_and_claim_once() {
         let all = built_in();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         let claude = &all["claude-code"];
         assert_eq!(
             (

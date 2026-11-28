@@ -1919,6 +1919,47 @@ mod tests {
     }
 
     #[test]
+    fn copilot_runs_from_its_acp_registry_entry_on_the_generic_host() {
+        // The ACP registry's github-copilot-cli entry runs `@github/copilot --acp`; Tico adds the model and keeps the
+        // CLI from updating itself (the runner updates it).
+        let copilot =
+            crate::harness_tools::acp_spec("copilot").expect("copilot.toml is an ACP CLI");
+        for model in [None, Some(""), Some("copilot-auto")] {
+            assert_eq!(
+                copilot.argv("copilot", model, Some("high")).join(" "),
+                "copilot --acp --model auto --no-auto-update",
+                "Tico's copilot-auto is the CLI's auto: {model:?}"
+            );
+        }
+        assert_eq!(
+            copilot.argv("copilot", Some("claude-sonnet-5"), None)[1..4],
+            ["--acp", "--model", "claude-sonnet-5"],
+            "a model not listed passes through"
+        );
+        assert_eq!(crate::hosts::models("copilot", None), ["copilot-auto"]);
+        assert_eq!(
+            (
+                copilot.label.as_str(),
+                copilot.resume,
+                copilot.permission,
+                copilot.mcp_servers,
+                copilot.usage
+            ),
+            (
+                "copilot agent",
+                Reopen::Load,
+                Permissions::Turn,
+                McpServers::Acp,
+                Usage::None
+            )
+        );
+        assert_eq!(
+            copilot.env,
+            [("COPILOT_AUTO_UPDATE".to_string(), "false".to_string())]
+        );
+    }
+
+    #[test]
     fn an_acp_table_is_read_with_its_defaults_and_refused_when_wrong() {
         let s = spec(
             r#"args = ["--acp", "--model={model}"]

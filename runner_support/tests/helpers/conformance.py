@@ -29,6 +29,7 @@ MODELS = {
     "pi": "kimi-k3",
     "cursor": "cursor-auto",
     "grok": "grok-4.6",
+    "copilot": "copilot-auto",
 }
 
 
@@ -42,6 +43,7 @@ FAKE_PROGRAMS = {
     "pi": "pi",
     "cursor-agent": "cursor",
     "grok": "grok",
+    "copilot": "copilot",
 }
 
 
@@ -283,7 +285,7 @@ class Computer:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
 
-@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok"])
+@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok", "copilot"])
 def harness(request):
     return request.param
 
