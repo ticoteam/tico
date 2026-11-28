@@ -1207,7 +1207,8 @@ def readable_sql(
     if per_row:
         return (
             f"(EXISTS (SELECT 1 FROM conversations rd WHERE rd.id={root_id} AND ({root})){bound}) "
-            f"AND {x}deleted_at IS NULL AND ({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
+            f"AND {x}deleted_at IS NULL "
+            f"AND ({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
         )
     return scoped(f"({root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE {root}){bound}) AND {fence}")
 
