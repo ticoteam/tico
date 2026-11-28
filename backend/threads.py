@@ -1125,7 +1125,8 @@ def readable_sql(
 
     if entity and (v.is_bot or meeting):
         non_entity = f"{root_id} NOT IN (SELECT er.id FROM {t('conversations')} er WHERE er.audience='entity')"
-        fence += f" AND {non_entity}"
+        if v.is_bot:  # a bot reads no entity thread; a person's are decided by entity_scope
+            fence += f" AND {non_entity}"
     if v.is_bot:
         internal = v.runner_turn
         grant = _grant_sql(v, x + "id", x + "root_id", t) if internal else "0"
