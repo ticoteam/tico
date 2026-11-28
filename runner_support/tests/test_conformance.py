@@ -259,7 +259,9 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
             # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
             assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
             models = [
-                (c["session"], c["model"], c["effort"]) for c in computer.calls() if c.get("method") == "session/set_model"
+                (c["session"], c["model"], c["effort"])
+                for c in computer.calls()
+                if c.get("method") == "session/set_model"
             ]
             assert (calls[0]["session"], "grok-4.6", "high") in models and (
                 calls[2]["session"],

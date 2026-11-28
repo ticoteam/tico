@@ -1,7 +1,8 @@
 [
- {
-  "kind": "turn_failed",
-  "error": "Internal error: You've hit your usage limit for this billing cycle",
-  "limit": true
- }
+  {
+    "kind": "turn_failed",
+    "class": "usage_limit",
+    "error": "Internal error: You've hit your usage limit for this billing cycle",
+    "limit": true
+  }
 ]
