@@ -590,21 +590,34 @@ def test_usage_is_read_on_a_schedule_waits_out_a_429_and_reports_all_windows(api
 
 
 def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
-    """A full login's usage read carries the plan's reset credits (runner-rs claude_login.rs `reset_credits`):
-    Settings > Models shows how many it can use and of which kind, drops a kind once it has expired, and the next read
-    that has none clears them. Showing only: nothing here redeems one."""
+    """A full login's usage read carries the plan's reset credits, one option per kind and expiry (runner-rs
+    claude_login.rs `reset_credits`). Settings > Models shows each kind with its count and soonest expiry, drops only
+    the grants that have expired since the read, keeps them while the plan has no percentage to show, and the next read
+    that has none clears them. Showing only: nothing redeems one."""
     setup(api)
     company(api)
     sid = add(api, "claude_login", full(), name=None)["id"]
     m = computer(api, bot="ops")
     pick(api, "ops", "claude", sid)
+
+    def read_again():
+        with api.app.state.store.transaction() as c:
+            meta = CL._usage_meta(c, sid)
+            meta["schedule"]["next_at"] = at(minutes=-1)
+            CL._save_usage_meta(c, sid, meta)
+        [job] = poll(api, m)["usage"]
+        return job["id"]
+
     [job] = poll(api, m)["usage"]
+    soon, later = at(days=2), at(days=9)
     credits = {
-        "available": 3,
-        "next_expires_at": at(days=5),
+        "available": 1201,
+        "next_expires_at": soon,
         "options": [
-            {"kind": "weekly", "count": 2, "expires_at": at(days=5)},
             {"kind": "session", "count": 1, "expires_at": None},
+            # More than 1,000 of one kind: two grants of 600, which used to fail the whole read.
+            {"kind": "weekly", "count": 600, "expires_at": soon},
+            {"kind": "weekly", "count": 600, "expires_at": later},
         ],
     }
     read = {
@@ -615,39 +628,48 @@ def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
     }
     post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
     [sub] = listed(api)
-    assert sub["usage"]["reset_credits"] == credits
-    # The weekly grant has expired since the read: only the 5-hour reset is left to show.
+    assert sub["usage"]["used_pct"] == 40
+    assert sub["usage"]["reset_credits"] == {
+        "available": 1201,
+        "next_expires_at": soon,
+        "options": [
+            {"kind": "session", "count": 1, "expires_at": None},
+            {"kind": "weekly", "count": 1200, "expires_at": soon},
+        ],
+    }
+    # The sooner weekly grant has expired since the read: only it goes; the later one and the 5-hour reset stay.
     with api.app.state.store.transaction() as c:
         meta = CL._usage_meta(c, sid)
-        meta["reset_credits"]["options"][0]["expires_at"] = at(minutes=-1)
+        meta["reset_credits"]["options"][1]["expires_at"] = at(minutes=-1)
         meta["reset_credits"]["next_expires_at"] = at(minutes=-1)
         CL._save_usage_meta(c, sid, meta)
     [sub] = listed(api)
     assert sub["usage"]["reset_credits"] == {
-        "available": 1,
+        "available": 601,
         "next_expires_at": None,
-        "options": [{"kind": "session", "count": 1, "expires_at": None}],
+        "options": [
+            {"kind": "session", "count": 1, "expires_at": None},
+            {"kind": "weekly", "count": 600, "expires_at": later},
+        ],
     }
-    # A read with none (or from a runner that predates them) clears them.
+    # The week has reset since the read, so there is no percentage to show: the credits still show beside the reason.
     with api.app.state.store.transaction() as c:
         meta = CL._usage_meta(c, sid)
-        meta["schedule"]["next_at"] = at(minutes=-1)
+        meta["reading"]["resets_at"] = at(minutes=-1)
         CL._save_usage_meta(c, sid, meta)
-    [job] = poll(api, m)["usage"]
-    post(api, f"runner-claude-logins/{sid}/usage", {**read, "id": job["id"], "reset_credits": None}, m["token"])
+    [sub] = listed(api)
+    assert sub["usage"]["used_pct"] is None and sub["usage"]["reason"]
+    assert sub["usage"]["reset_credits"]["available"] == 601
+    # A read with none (or from a runner that predates them) clears them.
+    post(api, f"runner-claude-logins/{sid}/usage", {**read, "id": read_again(), "reset_credits": None}, m["token"])
     [sub] = listed(api)
     assert "reset_credits" not in sub["usage"]
-    # A kind the server does not know, or a count out of range, is refused rather than shown.
+    # A kind the server does not know is refused rather than shown.
     bad = {**credits, "options": [{"kind": "monthly", "count": 1, "expires_at": None}]}
-    with api.app.state.store.transaction() as c:
-        meta = CL._usage_meta(c, sid)
-        meta["schedule"]["next_at"] = at(minutes=-1)
-        CL._save_usage_meta(c, sid, meta)
-    [job] = poll(api, m)["usage"]
     post(
         api,
         f"runner-claude-logins/{sid}/usage",
-        {**read, "id": job["id"], "reset_credits": bad},
+        {**read, "id": read_again(), "reset_credits": bad},
         m["token"],
         expected=422,
     )

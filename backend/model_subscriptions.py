@@ -1426,19 +1426,24 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         # the most used.
         week = {"weekly_resets_at": weekly[3], "weekly_used_pct": weekly[0]} if weekly else {}
         return {"window": label, "used_pct": used, "cost_usd_month": None, "resets_at": resets, **week, **extra}
+
+    def reason(text):
+        # A plan with no percentage to show still shows the reset credits its last read found.
+        return {**_reason(text), **({"reset_credits": credits} if credits else {})}
+
     if percent_missing:
-        return _reason("No percentage from the plan")
+        return reason("No percentage from the plan")
     if route:
-        return _reason(
+        return reason(
             "Waiting for the exit's first usage reading"
             if route.runner_id and model_login._online(plan_exits.selected(c, sub, exits))
             else "Waiting for the plan's exit computer"
         )
     if outside:
-        return _reason("No usage reported since this subscription was added")
+        return reason("No usage reported since this subscription was added")
     if not any(model_login._online(runners[g["runner_id"]]) for g in readers):
-        return _reason("Its computers are offline")
-    return _reason("Waiting for a computer to report")
+        return reason("Its computers are offline")
+    return reason("Waiting for a computer to report")
 
 
 def payment_item(c, sid):

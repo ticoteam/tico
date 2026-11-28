@@ -166,29 +166,34 @@ const RESET_KINDS: Record<ResetCredits['options'][number]['kind'], string> = {
   full: 'full',
 };
 
-/** "5-hour reset, 2 weekly resets (expire Mar 4)": each kind of reset a Claude plan can use now, from its last usage read. */
+/** "5-hour reset, 2 weekly resets (next expires Mar 4)": each kind of reset a Claude plan can use now, with when the
+ * soonest of them expires, from its last usage read. */
 function resetCreditsText(credits: ResetCredits) {
   return credits.options
     .map(({ kind, count, expires_at }) => {
       const what = count === 1 ? `${RESET_KINDS[kind]} reset` : `${count} ${RESET_KINDS[kind]} resets`;
       const ends = expires_at && fmtDate(expires_at);
-      return ends ? `${what} (${count === 1 ? 'expires' : 'expire'} ${ends})` : what;
+      return ends ? `${what} (${count === 1 ? 'expires' : 'next expires'} ${ends})` : what;
     })
     .join(', ');
+}
+
+function creditsWord(count: number | undefined) {
+  return count ? ` · ${count} reset credit${count === 1 ? '' : 's'}` : '';
 }
 
 function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const u = s.usage;
+  const credits = u?.reset_credits?.available;
   if (u?.used_pct != null) {
     const reset = limitReset(s);
-    const credits = u.reset_credits?.available;
     return (
       <span className="provider-usage">
         <Meter pct={u.used_pct} over={atUsageLimit(s)} />
         <small>
           {Number(u.used_pct.toFixed(1))}%{u.window ? ` of ${u.window === 'week' ? 'week' : '5 hours'}` : ''}{reset && `, resets ${reset}`}
-          {!!credits && ` · ${credits} reset credit${credits === 1 ? '' : 's'}`}
+          {creditsWord(credits)}
         </small>
       </span>
     );
@@ -204,7 +209,7 @@ function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   };
   return (
     <span className="provider-usage provider-usage-missing">
-      <span>{u?.cost_usd_month != null ? `${usd(u.cost_usd_month)} this month` : u?.reason || '—'}</span>
+      <span>{u?.cost_usd_month != null ? `${usd(u.cost_usd_month)} this month` : u?.reason || '—'}{creditsWord(credits)}</span>
       {canRefresh && (
         <button type="button" className="verb is-quiet" disabled={refreshing} onClick={() => void refresh()}>
           Refresh

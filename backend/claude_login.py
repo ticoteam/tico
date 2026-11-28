@@ -987,8 +987,9 @@ def near(meta: Row) -> bool:
 
 def reset_credits(meta: Row, since: datetime) -> Row | None:
     """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
-    of reset it can use, with how many and when its first grant expires. A kind whose grant has expired since the read
-    is left out; None when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
+    of reset it can use, with how many and when the soonest of them expires. The read keeps one option per kind and
+    expiry, so grants that have expired since the read are dropped one by one and the rest of their kind stays; None
+    when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
     kept = meta.get("reset_credits")
     if not isinstance(kept, dict):
         return None
@@ -1003,14 +1004,24 @@ def reset_credits(meta: Row, since: datetime) -> Row | None:
         return at is None or (when is not None and when > now)
 
     kept_options: list[Row] = read.get("options") or []
-    options = [o for o in kept_options if live(o.get("expires_at"))]
-    if not options:
+    kinds: dict[str, Row] = {}
+    for o in kept_options:
+        ends = o.get("expires_at")
+        if not live(ends):
+            continue
+        kind = kinds.setdefault(o["kind"], {"kind": o["kind"], "count": 0, "expires_at": None})
+        kind["count"] += o["count"]
+        at = H.parse_ts(ends) if isinstance(ends, str) else None
+        soonest = H.parse_ts(kind["expires_at"]) if kind["expires_at"] else None
+        if at and (soonest is None or at < soonest):
+            kind["expires_at"] = ends
+    if not kinds:
         return None
     nxt = read.get("next_expires_at")
     return {
-        "available": sum(o["count"] for o in options),
+        "available": sum(k["count"] for k in kinds.values()),
         "next_expires_at": nxt if nxt is not None and live(nxt) else None,
-        "options": [{"kind": o["kind"], "count": o["count"], "expires_at": o.get("expires_at")} for o in options],
+        "options": list(kinds.values()),
     }
 
 
@@ -1118,14 +1129,17 @@ class ResetOption(M.Contract):
     a Fable reset (gives back what Fable used of the week) or both windows."""
 
     kind: Literal["session", "weekly", "fable", "full"]
-    count: int = Field(ge=1, le=1000)
+    # The runner caps a grant at 1,000 resets and reads at most 100 grants; one option adds up a kind's grants that
+    # expire together.
+    count: int = Field(ge=1, le=100_000)
     expires_at: str | None = Field(default=None, max_length=40)
 
 
 class ResetCredits(M.Contract):
     available: int = Field(ge=0, le=100_000)
     next_expires_at: str | None = Field(default=None, max_length=40)
-    options: list[ResetOption] = Field(default_factory=list, max_length=4)
+    # One per kind and expiry (runner-rs claude_login.rs MAX_RESET_OPTIONS).
+    options: list[ResetOption] = Field(default_factory=list, max_length=20)
 
 
 class UsageResult(M.Contract):

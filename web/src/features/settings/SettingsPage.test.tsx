@@ -554,18 +554,22 @@ describe('Settings › Providers › a subscription', () => {
     };
     const plan = { id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', runtime: 'claude', status: 'working', in_use_on: [], owner_id: 'human:p2', owner_name: 'Ben Sample', usage };
     const bare = { ...plan, id: 's2', name: 'Plan Two', usage: { ...usage, reset_credits: undefined } };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan, bare] } as never);
+    // No percentage to show (its week reset since the read): the reason, and still its credits.
+    const unread = { ...plan, id: 's3', name: 'Plan Three', usage: { ...usage, window: null, used_pct: null, reason: 'Waiting for a computer to report' } };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan, bare, unread] } as never);
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
     const row = (await screen.findByTitle('Plan One')).closest('.g-provider') as HTMLElement;
     expect(row.textContent).toContain('3 reset credits');
     const facts = await screen.findByText('Reset credits');
-    expect(facts.parentElement?.textContent).toBe(`Reset credits5-hour reset, 2 weekly resets (expire ${fmtDate(ends)})`);
+    expect(facts.parentElement?.textContent).toBe(`Reset credits5-hour reset, 2 weekly resets (next expires ${fmtDate(ends)})`);
     // A plan with none says nothing about them and has no facts to open for them.
     const other = (await screen.findByTitle('Plan Two')).closest('.g-provider') as HTMLElement;
     expect(other.textContent).not.toContain('reset credit');
     expect(within(other).queryByRole('link', { name: 'Plan Two' })).toBeNull();
+    const waiting = (await screen.findByTitle('Plan Three')).closest('.g-provider') as HTMLElement;
+    expect(waiting.textContent).toContain('Waiting for a computer to report · 3 reset credits');
   });
 });
 

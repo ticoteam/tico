@@ -670,7 +670,7 @@ async fn read_usage(token: &str) -> Value {
         return json!({"state": "failed"});
     }
     match reply.json::<Value>().await {
-        Ok(v) => usage_of(&v),
+        Ok(v) => usage_of(&v, crate::util::epoch_s()),
         Err(_) => json!({"state": "failed"}),
     }
 }
@@ -687,8 +687,8 @@ fn window(w: &Value) -> Option<Value> {
 }
 
 /// The windows of a `/api/oauth/usage` answer: the week, the 5-hour window when there is one, and each model's own
-/// week (`limits[]` scoped to a model). No week: a failed read.
-pub fn usage_of(v: &Value) -> Value {
+/// week (`limits[]` scoped to a model), and the reset credits usable at `now` (epoch seconds). No week: a failed read.
+pub fn usage_of(v: &Value, now: f64) -> Value {
     let Some(week) = window(&v["seven_day"]) else {
         return json!({"state": "failed"});
     };
@@ -704,23 +704,28 @@ pub fn usage_of(v: &Value) -> Value {
         }
     }
     json!({"state": "succeeded", "seven_day": week, "five_hour": window(&v["five_hour"]), "models": models,
-           "reset_credits": reset_credits(&v["cedar_ember"], crate::util::epoch_s())})
+           "reset_credits": reset_credits(&v["cedar_ember"], now)})
 }
+
+/// The most reset options a usage read sends (backend/claude_login.py `ResetCredits.options`).
+const MAX_RESET_OPTIONS: usize = 20;
 
 /// A complete stamp (`2026-12-03T10:00:00Z`, `+02:00` or fractions allowed) for a day that exists, as epoch seconds.
 fn stamp(text: &str) -> Option<f64> {
     static FORM: OnceLock<regex::Regex> = OnceLock::new();
     let form = FORM.get_or_init(|| {
-        regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+        // ASCII digits only: Rust's `\d` also matches other scripts' digits, which are wider than one byte.
+        regex::Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$")
             .unwrap()
     });
     if !form.is_match(text) {
         return None;
     }
     // `parse_iso` reads 2026-02-30 as March 2nd: the day must come back as written.
-    let day = crate::util::parse_iso(&format!("{}T00:00:00Z", &text[..10]));
+    let date = text.get(..10)?;
+    let day = crate::util::parse_iso(&format!("{date}T00:00:00Z"));
     let same = text_of(&crate::util::iso(&json!(day)));
-    (same.get(..10) == Some(&text[..10])).then(|| crate::util::parse_iso(text))
+    (same.get(..10) == Some(date)).then(|| crate::util::parse_iso(text))
 }
 
 /// What a grant resets, as Claude Code groups them: one that gives back weekly usage is a Fable reset, else its
@@ -747,9 +752,11 @@ fn grant_kind(grant: &Value) -> &'static str {
 
 /// The plan's reset credits from a usage read's `cedar_ember` block, read as T3 Code reads it
 /// (claudeResetCredits.ts `claudeResetCreditsToContract`, MIT, copyright T3 Tools Inc.): only grants that are usable
-/// now, not paused, not expired and well formed count, and only while the block's next grant is one of them. Each kind
-/// carries how many resets it has left and when its first grant expires; no grant's id leaves this computer. Null when
-/// the plan has none to use.
+/// now, not paused, not expired and well formed count, and only while the block's next grant is one of them. Grants of
+/// one kind that expire together make one option, with how many resets they have left (at most 1,000 a grant, so at
+/// most 100,000 an option) and when they expire, so the server can drop each one as it expires. At most
+/// `MAX_RESET_OPTIONS`, soonest first within a kind; no grant's id leaves this computer. Null when the plan has none to
+/// use.
 pub fn reset_credits(block: &Value, now: f64) -> Value {
     if block["eligible"] != true {
         return Value::Null;
@@ -787,12 +794,29 @@ pub fn reset_credits(block: &Value, now: f64) -> Value {
     };
     let mut options = vec![];
     for kind in ["session", "weekly", "fable", "full"] {
-        let grants: Vec<_> = live.iter().filter(|g| g.3 == kind && g.1 > 0).collect();
-        if let Some(first) = grants.first() {
-            let count: u64 = grants.iter().map(|g| g.1).sum();
-            options.push(json!({"kind": kind, "count": count, "expires_at": first.2}));
+        // (expiry, resets left) of this kind's grants by when they expire; one that never expires comes last.
+        let mut groups: Vec<(Option<(f64, Value)>, u64)> = vec![];
+        for g in live.iter().filter(|g| g.3 == kind && g.1 > 0) {
+            let at =
+                g.2.as_ref()
+                    .map(|t| (crate::util::parse_iso(&text_of(t)), t.clone()));
+            match groups.iter_mut().find(|(e, _)| *e == at) {
+                Some((_, count)) => *count += g.1,
+                None => groups.push((at, g.1)),
+            }
+        }
+        groups.sort_by(|a, b| match (&a.0, &b.0) {
+            (Some(x), Some(y)) => x.0.total_cmp(&y.0),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        for (at, count) in groups {
+            let expires = at.map_or(Value::Null, |(_, t)| t);
+            options.push(json!({"kind": kind, "count": count, "expires_at": expires}));
         }
     }
+    options.truncate(MAX_RESET_OPTIONS);
     let available: u64 = live.iter().map(|g| g.1).sum();
     if available == 0 {
         return Value::Null;
@@ -934,7 +958,7 @@ mod tests {
                 {"kind": "weekly", "percent": 10, "resets_at": "2026-11-20T10:00:00Z"}
             ]
         });
-        let got = usage_of(&v);
+        let got = usage_of(&v, 0.0);
         assert_eq!(got["state"], "succeeded");
         assert_eq!(got["seven_day"]["used_percent"], 42.5);
         assert!(got["five_hour"].is_null());
@@ -943,7 +967,7 @@ mod tests {
             json!([{"model": "Opus", "used_percent": 97.0, "resets_at": "2026-11-20T10:00:00Z"}])
         );
         assert_eq!(
-            usage_of(&json!({"five_hour": {"utilization": 3}}))["state"],
+            usage_of(&json!({"five_hour": {"utilization": 3}}), 0.0)["state"],
             "failed"
         );
     }
@@ -995,8 +1019,44 @@ mod tests {
         assert!(reset_credits(&stale, now).is_null());
         // A usage read carries them beside its windows.
         let v = json!({"seven_day": {"utilization": 42.5, "resets_at": "2026-11-30T10:00:00Z"}, "cedar_ember": block});
-        assert_eq!(usage_of(&v)["reset_credits"]["available"], 5);
-        assert!(usage_of(&json!({"seven_day": v["seven_day"]}))["reset_credits"].is_null());
+        assert_eq!(usage_of(&v, now)["reset_credits"]["available"], 5);
+        assert!(usage_of(&json!({"seven_day": v["seven_day"]}), now)["reset_credits"].is_null());
+    }
+
+    #[test]
+    fn grants_of_one_kind_keep_each_expiry_and_their_whole_count() {
+        // Two weekly grants that expire on different days are two options, soonest first whichever order they came in,
+        // so the server can drop the first when it expires and keep the second. Counts add up past 1,000.
+        let now = parse_iso("2026-11-28T12:00:00Z");
+        let early = json!({"id": "g_a", "resets_left": 600, "usable_now": true, "type": "weekly", "ends_at": "2026-12-01T00:00:00Z"});
+        let late = json!({"id": "g_b", "resets_left": 600, "usable_now": true, "type": "weekly", "ends_at": "2026-12-09T00:00:00Z"});
+        let same = json!({"id": "g_c", "resets_left": 5000, "usable_now": true, "type": "weekly", "ends_at": "2026-12-09T00:00:00Z"});
+        let forever = json!({"id": "g_d", "resets_left": 1, "usable_now": true, "type": "weekly"});
+        let want = json!([
+            {"kind": "weekly", "count": 600, "expires_at": "2026-12-01T00:00:00+00:00"},
+            {"kind": "weekly", "count": 1600, "expires_at": "2026-12-09T00:00:00+00:00"},
+            {"kind": "weekly", "count": 1, "expires_at": null}
+        ]);
+        for grants in [
+            vec![&early, &late, &same, &forever],
+            vec![&forever, &same, &late, &early],
+        ] {
+            let block = json!({"eligible": true, "next_grant_id": "g_a", "grants": grants});
+            let got = reset_credits(&block, now);
+            assert_eq!(got["options"], want, "{grants:?}");
+            assert_eq!(got["available"], 2201);
+        }
+    }
+
+    #[test]
+    fn a_stamp_with_other_digits_is_refused_never_a_panic() {
+        // `\d` would match an Arabic-Indic one (two bytes), and slicing the first 10 bytes would cut it.
+        assert_eq!(stamp("2026-11-2\u{0661}T10:00:00Z"), None);
+        assert_eq!(stamp("\u{0662}026-11-21T10:00:00Z"), None);
+        assert_eq!(
+            stamp("2026-11-21T10:00:00Z"),
+            Some(parse_iso("2026-11-21T10:00:00Z"))
+        );
     }
 
     #[test]
