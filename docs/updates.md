@@ -445,10 +445,11 @@ had, the runner does not start: it logs why and launchd or systemd tries again. 
 not drive is not ready, with the reason on that bot; the other bots on the computer run.
 
 The Python runner is gone; an `"engine"` setting in `runner.json` or `TICO_RUNNER_ENGINE` is not read. Python still runs
-the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`. A
-small `runner/` package forwards the two entry points older installs saved, until it is deleted: `python -m runner ...`
-(launchd plists and systemd units, `python -m runner --config <path> <job>`) and `python -m runner.cloud_machine boot`
-(cloud machine images). Each runner start points them at `python -m runner_support`. On Linux one
+the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`. The
+old `runner/` package that forwarded `python -m runner ...` and `python -m runner.cloud_machine boot` is deleted: a
+launchd plist, systemd unit or cloud machine image that still names them no longer starts. Reinstall such a computer's
+jobs with `scripts/tico-computer install` (it reloads them), or change `-m runner` to `-m runner_support`
+in its unit. Each runner start still points any old unit it finds at `python -m runner_support`. On Linux one
 `systemctl --user daemon-reload` follows, which each unit's next restart uses. On a Mac each helper job is reloaded
 (`launchctl bootout` and `bootstrap`); the runner's own job is never reloaded from inside itself, so its new plist
 takes effect at the next login or `scripts/tico-computer install`. A reload that fails puts the old file back, so the

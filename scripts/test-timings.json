@@ -1206,7 +1206,6 @@
   "runner_support/tests/test_freshness.py": 0.03,
   "runner_support/tests/test_git_credentials.py": 0.82,
   "runner_support/tests/test_importers.py": 0.94,
-  "runner_support/tests/test_legacy_runner_package.py": 1.81,
   "runner_support/tests/test_old_runner_skew.py": 0.0,
   "runner_support/tests/test_op.py": 0.0,
   "runner_support/tests/test_publish_history.py": 0.33,

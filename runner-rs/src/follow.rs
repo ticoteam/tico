@@ -114,8 +114,8 @@ fn etc() -> PathBuf {
 }
 
 /// Which package starts this runner, sent beside the release so Computers shows which computers still start through
-/// the legacy `runner/` package before it is deleted. "runner" when this start came through it (runner_support/__main__.py
-/// sets TICO_RUNNER_ENTRY from runner/__main__.py's word), when this cloud machine's boot record says so, or when its
+/// the legacy `runner/` package (now deleted). "runner" when TICO_RUNNER_ENTRY says so (the deleted
+/// runner/__main__.py set it through runner_support/__main__.py), when this cloud machine's boot record says so, or when its
 /// boot unit still names the old module (its next boot needs it). The record is written by each boot and, once the unit
 /// names runner_support, by the runner's start (runner_support/cloud_machine.py move_at_start). On a cloud machine with
 /// no clear "runner_support" record (a failed write or move), or whose boot unit is missing, unreadable or names neither
