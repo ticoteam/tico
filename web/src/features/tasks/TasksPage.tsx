@@ -1,8 +1,8 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { meQuery } from '@/data';
+import { meQuery, useActors } from '@/data';
 import { CardFix, lineFor, StatusLine, TaskSend } from '@/features/task/exports';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
@@ -21,6 +21,7 @@ import { ValueButton } from '@/kit/ValueButton';
 import { Board, BoardColumn, List, PageMore, Section } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, useShelves } from './Archived';
+import { BoardLog } from './BoardLog';
 import { BoardFit } from './BoardFit';
 import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
@@ -62,7 +63,12 @@ export function TasksPage({ pipeline, search }: { pipeline: string; search: Task
 
   const head = {
     path: `/tasks/${pipeline}`,
-    after: p && <PipelinePick pipelines={pipes} current={p} />,
+    after: p && (
+      <>
+        <PipelinePick pipelines={pipes} current={p} />
+        <BoardPeople p={p} />
+      </>
+    ),
     className: 'tasks-page',
   };
   if (view === 'archived') return <ArchivedPage pipeline={pipeline} p={p} search={search} head={head} />;
@@ -89,6 +95,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   // A phone's head has no room for the search: "⋯" › Search brings its line up under the head.
   const cards = useCards();
   const [finding, setFinding] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   // Select: null while off; the picked task ids while on. Another pipeline starts with it off.
   const [picked, setPicked] = useState<{ pipeline: string; ids: ReadonlySet<string> } | null>(null);
   const picking = picked?.pipeline === pipeline ? picked.ids : null;
@@ -117,6 +124,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         p={p}
         pipes={pipes}
         onSelect={() => setPicked({ pipeline, ids: new Set() })}
+        onLog={() => setLogOpen(true)}
         phone={cards ? { view, search, onNew, onFind: () => setFinding(true) } : undefined}
       />
     ),
@@ -141,7 +149,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const body: BodyProps | null = p
     ? { p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
     : null;
-  const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} />;
+  const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
   return (
     <>
@@ -150,6 +158,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
       ) : (
         <List {...page} sections={bare || (body ? <Sections {...body} edit={p?.mayChange} /> : null)} />
       )}
+      {p && <BoardLog p={p} open={logOpen} onOpenChange={setLogOpen} />}
       {composing && (
         <NewTask
           open
@@ -209,6 +218,54 @@ function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; 
   );
 }
 
+/** Who owns the board and who manages it, beside its name: only once an owner is set (an Admin sets one on Edit
+    board); a board with none shows the head as before. */
+function BoardPeople({ p }: { p: Pipeline }) {
+  const actors = useActors();
+  if (!p.boardOwner) return null;
+  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id;
+  return (
+    <span className="board-people">
+      <span>Owner: {nameOf(p.boardOwner)}</span>
+      {p.manager && <span>Manager: {nameOf(p.manager)}</span>}
+    </span>
+  );
+}
+
+/** A stage's name as a box in its head (the stage menu's Rename): Enter saves the new name, Esc or leaving it keeps the
+    old one. Only the name changes; the stage keeps its id, so its tasks stay in it. */
+function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: () => void }) {
+  const rename = useAction('tasks.renameStage');
+  const [name, setName] = useState(stage.name);
+  // The name as it was when the box opened: a later read of the board must not make a stale edit look current.
+  const [from] = useState(stage.name);
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Enter or Esc that confirms an input method's candidate belongs to it, not to the rename.
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onDone();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const next = name.trim();
+      onDone();
+      if (next && next !== from) void rename.run({ pipeline: p.id, stage: stage.id, from, name: next });
+    }
+  };
+  return (
+    <input
+      className="stage-rename"
+      aria-label="Stage name"
+      value={name}
+      maxLength={80}
+      autoFocus
+      onChange={(e) => setName(e.target.value)}
+      onKeyDown={onKeyDown}
+      onBlur={onDone}
+    />
+  );
+}
+
 /** What a phone's "⋯" adds first, since its head keeps only "⋯" (list.js phoneMore). */
 interface PhoneMore {
   view: 'board' | 'list';
@@ -217,10 +274,10 @@ interface PhoneMore {
   onFind: () => void;
 }
 
-/** The page's "⋯" (list.js moreItems): Archived, Select, then Edit pipeline, and New pipeline (not drawn in the mock;
+/** The page's "⋯" (list.js moreItems): Archived, Select, Log (what changed on the board), then Edit pipeline, and New pipeline (not drawn in the mock;
     quiet here) for whoever may make one: the company's owner, or who may change every pipeline (an Admin). On a phone,
     New task, Search, Filter and the other view come first. */
-function MoreMenu({ p, pipes, onSelect, phone }: { p: Pipeline; pipes: readonly Pipeline[]; onSelect: () => void; phone?: PhoneMore }) {
+function MoreMenu({ p, pipes, onSelect, onLog, phone }: { p: Pipeline; pipes: readonly Pipeline[]; onSelect: () => void; onLog: () => void; phone?: PhoneMore }) {
   const setView = useAction('tasks.setView');
   const edit = useAction('tasks.editPipeline');
   const make = useAction('tasks.newPipeline');
@@ -245,6 +302,7 @@ function MoreMenu({ p, pipes, onSelect, phone }: { p: Pipeline; pipes: readonly 
       )}
       <MenuItem icon="archive" label="Archived" onSelect={() => void setView.run({ pipeline: p.id, view: 'archived' })} />
       <MenuItem icon="square" label="Select" onSelect={onSelect} />
+      <MenuItem icon="clock" label="Log" onSelect={onLog} />
       {(p.mayChange || mayMake) && <MenuRule />}
       {p.mayChange && <MenuItem icon="edit" label="Edit pipeline" onSelect={() => void edit.run({ pipeline: p.id })} />}
       {mayMake && <MenuItem icon="plus" label="New pipeline" onSelect={() => void make.run({ pipeline: p.id })} />}
@@ -398,8 +456,9 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
 /** Where a board card lands: a stage's column. */
 const COLUMN = '.col[data-target^="stage:"]';
 
-function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle, onEdit }: BodyProps) {
   const move = useAction('tasks.move');
+  const [renaming, setRenaming] = useState<string | null>(null);
   // Dragging only moves: a card let go over another stage's column moves there.
   const drag = useDrag({
     zones: COLUMN,
@@ -435,6 +494,19 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
             folded={folded}
             onToggle={list.length ? () => fold(s.id, folded) : undefined}
             target={`stage:${s.id}`}
+            editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
+            menu={
+              !picking &&
+              (p.mayChange || list.length > 0) && (
+                <StageMenu
+                  p={p}
+                  stage={s}
+                  ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
+                  onEdit={p.mayChange ? onEdit : undefined}
+                  onRename={p.mayChange ? () => setRenaming(s.id) : undefined}
+                />
+              )
+            }
             waits={
               waits > 0 && (
                 <span className="col-flow" title={`${waits} wait${waits === 1 ? 's' : ''} on you`}>
@@ -478,6 +550,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
 
 function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, toggle, onNew, onEdit, edit }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
+  const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
   const none = p.stages.filter((s) => !groups.get(s.id)?.length);
   return (
@@ -490,6 +563,7 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
             <Section
               key={s.id}
               name={s.name}
+              editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
               count={countOf(s.id, list.length)}
               open={!folds.includes(s.id)}
               onOpenChange={(o) => fold(s.id, o)}
@@ -497,7 +571,13 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
               actions={
                 <>
                   <IconButton icon="plus" label={`New task in ${s.name}`} size="sm" className="ib-ghost" onClick={() => onNew(s.id)} />
-                  <StageMenu p={p} stage={s} ids={list.filter((t) => !isPending(t)).map((t) => t.id)} onEdit={edit ? onEdit : undefined} />
+                  <StageMenu
+                    p={p}
+                    stage={s}
+                    ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
+                    onEdit={edit ? onEdit : undefined}
+                    onRename={edit ? () => setRenaming(s.id) : undefined}
+                  />
                 </>
               }
             >
@@ -532,22 +612,29 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
             </Section>
           );
         })}
-      <StageLine stages={none} countOf={countOf} />
+      <StageLine stages={none} countOf={countOf} p={p} onEdit={edit ? onEdit : undefined} />
     </>
   );
 }
 
-/** Stages with no loaded rows: their names folded on one line under the list. */
-function StageLine({ stages, countOf }: { stages: readonly Stage[]; countOf?: BodyProps['countOf'] }) {
+/** Stages with no loaded rows: their names folded on one line under the list. Whoever may change the board (`onEdit`)
+    gets each one's menu, Rename and Edit board, as a stage with tasks has. */
+function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readonly Stage[]; countOf?: BodyProps['countOf']; onEdit?: () => void }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
   if (!stages.length) return null;
   return (
     <div className="stage-line">
       {stages.map((s) => (
         <h2 key={s.id} className="sec-name" data-target={`stage:${s.id}`}>
-          <span className="sec-fold">
-            <span>{s.name}</span>
-            <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
-          </span>
+          {renaming === s.id ? (
+            <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} />
+          ) : (
+            <span className="sec-fold">
+              <span>{s.name}</span>
+              <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
+            </span>
+          )}
+          {onEdit && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
         </h2>
       ))}
     </div>
@@ -556,7 +643,8 @@ function StageLine({ stages, countOf }: { stages: readonly Stage[]; countOf?: Bo
 
 /** Nothing in the pipeline: its stages stay (the board's heads, the list's folded line), with one line and New task
     (list.js listBody, boardBody). */
-function Bare({ p, board, onNew }: { p: Pipeline; board: boolean; onNew: () => void }) {
+function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: () => void }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
   const empty = (
     <Empty title={`Nothing in ${p.name}`}>
       <Button icon="plus" onClick={onNew}>
@@ -568,14 +656,20 @@ function Bare({ p, board, onNew }: { p: Pipeline; board: boolean; onNew: () => v
     return (
       <>
         {empty}
-        <StageLine stages={p.stages} />
+        <StageLine p={p} stages={p.stages} onEdit={p.mayChange ? onEdit : undefined} />
       </>
     );
   return (
     <>
       <div className="tk-heads">
         {p.stages.map((s) => (
-          <BoardColumn key={s.id} name={s.name} target={`stage:${s.id}`} />
+          <BoardColumn
+            key={s.id}
+            name={s.name}
+            target={`stage:${s.id}`}
+            editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
+            menu={p.mayChange && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
+          />
         ))}
       </div>
       {empty}

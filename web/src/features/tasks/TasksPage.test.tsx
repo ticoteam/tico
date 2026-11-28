@@ -1424,3 +1424,260 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
     }
   });
 });
+
+describe('A board owner on the board (board settings, part 2)', () => {
+  const PEOPLE = [
+    { id: 'human:dana', kind: 'person', name: 'Dana Ito' },
+    { id: 'bot:pm', kind: 'agent', name: 'Product Manager' },
+  ];
+  const REC = {
+    id: 'eng',
+    name: 'Engineering',
+    goal: '',
+    prefix: null,
+    manager_id: 'bot:pm',
+    owner_id: 'human:dana',
+    factory_id: null,
+    settings_version: 3,
+    done: null,
+    closed: null,
+    stages: [
+      { id: 's1', name: 'Inbox', side: false, purpose: 'New work', owner: null, task_limit: null, requirements: [] },
+      { id: 's2', name: 'Doing', side: false, purpose: '', owner: null, task_limit: 5, requirements: [] },
+    ],
+  };
+  const named = () => queryClient.setQueryData(['directory'], { actors: PEOPLE, byId: Object.fromEntries(PEOPLE.map((a) => [a.id, a])) });
+  const seedAs = (p: Partial<Pipeline>) => {
+    seed([task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Write the notes', 's2')]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm', boardOwner: 'human:dana', ...p }]);
+  };
+
+  it('the head names the board owner beside its manager', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    named();
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    expect(await screen.findByText('Owner: Dana Ito')).toBeTruthy();
+    expect(screen.getByText('Manager: Product Manager')).toBeTruthy();
+  });
+
+  it('a board with no owner set shows no owner line', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    named();
+    seedAs({ boardOwner: null });
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    await screen.findByTitle('Fix the export');
+    expect(screen.queryByText(/^Owner:/)).toBeNull();
+  });
+
+  it('Rename in a column menu edits the name in its head; Enter saves it and every task keeps its stage', async () => {
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: REC } };
+      if (url === '/api/v2/pipelines/eng') {
+        const body = posts.at(-1)!.body as typeof REC;
+        return { status: 200, body: { pipeline: { ...REC, stages: body.stages, settings_version: 4 } } };
+      }
+      return { status: 200, body: {} };
+    });
+    named();
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    expect(screen.getByRole('menuitem', { name: 'Edit board' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Bot ideas' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    // The whole record goes back at the version read, with only the one name changed: nothing else in it is lost.
+    expect(posts[0]!.body).toMatchObject({ settings_version: 3, owner_id: 'human:dana', stages: [{ ...REC.stages[0], name: 'Bot ideas' }, REC.stages[1]] });
+    expect(await screen.findByRole('region', { name: 'Bot ideas' })).toBeTruthy();
+    // The head shows the new name, and every other column keeps its own.
+    expect(screen.getByRole('heading', { name: /Bot ideas/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Doing/ })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Bot ideas' })).getByTitle('Fix the export')).toBeTruthy();
+    expect(stageOf('a1')).toBe('s1');
+  });
+
+  it('Esc leaves the name as it was and saves nothing', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Bot ideas' } });
+    fireEvent.keyDown(box, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Stage name' })).toBeNull());
+    expect(screen.getByRole('heading', { name: /Inbox/ })).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('a list section renames the same way', async () => {
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: REC } };
+      if (url === '/api/v2/pipelines/eng') return { status: 200, body: { pipeline: { ...REC, stages: [{ ...REC.stages[0], name: 'Bot ideas' }, REC.stages[1]], settings_version: 4 } } };
+      return { status: 200, body: {} };
+    });
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Bot ideas' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body).toMatchObject({ stages: [{ id: 's1', name: 'Bot ideas' }, { id: 's2', name: 'Doing' }] });
+  });
+
+  it('clicking in a list section\'s rename box leaves the section open', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.click(box);
+    // The box is not inside the fold button: placing the caret folds nothing, and the section's tasks stay on screen.
+    expect(box.closest('button')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Inbox' })).getByText('Fix the export')).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('a rename confirmed inside an input method saves nothing', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'ボット' } });
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    expect(screen.getByRole('textbox', { name: 'Stage name' })).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('a rename after someone else renamed the stage first saves nothing and says who won', async () => {
+    const theirs = { ...REC, settings_version: 4, stages: [{ ...REC.stages[0], name: 'Triage' }, REC.stages[1]] };
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: theirs } };
+      if (url === '/api/v2/pipelines' && method === 'GET') return { status: 200, body: { pipelines: [{ ...theirs, may_change: true }] } };
+      return { status: 200, body: {} };
+    });
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Bot ideas' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(await screen.findByText('Someone renamed Inbox to Triage first')).toBeTruthy();
+    expect(posts).toHaveLength(0);
+    // The board reads its stages again: the column now shows the name that won, not the stale one.
+    expect(await screen.findByRole('region', { name: 'Triage' })).toBeTruthy();
+  });
+
+  it('a rename of a stage removed meanwhile saves nothing', async () => {
+    const theirs = { ...REC, settings_version: 4, stages: [REC.stages[1]] };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: theirs } } : { status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Bot ideas' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(await screen.findByText('Inbox is no longer on this board')).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('an empty board still gives each column Rename and Edit board, and a rename saves', async () => {
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: REC } };
+      if (url === '/api/v2/pipelines/eng') return { status: 200, body: { pipeline: { ...REC, stages: [{ ...REC.stages[0], name: 'Bot ideas' }, REC.stages[1]], settings_version: 4 } } };
+      return { status: 200, body: {} };
+    });
+    seed([]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm', boardOwner: 'human:dana' }]);
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    expect(await screen.findByText('Nothing in Engineering')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More, Doing' }));
+    expect(screen.getByRole('menuitem', { name: 'Edit board' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const box = await screen.findByRole('textbox', { name: 'Stage name' });
+    fireEvent.change(box, { target: { value: 'Building' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body).toMatchObject({ stages: [{ id: 's1', name: 'Inbox' }, { id: 's2', name: 'Building' }] });
+  });
+
+  it('an empty list and the list\'s empty stages give the same menu; someone who may not change the board gets none', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed([task('a1', 7, 'Fix the export', 's1')]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE }]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Doing' }));
+    expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeTruthy();
+    cleanup();
+    seed([]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, mayChange: false }]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    expect(await screen.findByText('Nothing in Engineering')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'More, Inbox' })).toBeNull();
+  });
+
+  const LOG = {
+    learned: [],
+    log: [
+      {
+        at: '2026-11-26T14:05:00Z',
+        text: "Dana Ito changed Doing's limit from 5 to 3 and 2 more changes",
+        task_id: null,
+        by: 'human:dana',
+        why: '',
+        version: 21,
+        changes: ["Dana Ito changed Doing's limit from 5 to 3", "changed Doing's goal from none to Ship it", 'renamed the stage Inbox to Bot ideas'],
+      },
+      { at: '2026-11-26T14:02:00Z', text: 'Dana Ito renamed the stage Ideas to Inbox', task_id: null, by: 'human:dana', why: '', version: 20, changes: ['Dana Ito renamed the stage Ideas to Inbox'] },
+      { at: '2026-11-26T13:00:00Z', text: 'Builder moved Fix the export past Doing', task_id: 'a1', by: 'bot:b', why: 'stuck', version: null },
+    ],
+  };
+
+  it("the page's Log lists each change with its version; and N more changes opens the save's full list", async () => {
+    serve((url) => (url === '/api/v2/pipelines/eng/log' ? { status: 200, body: LOG } : { status: 200, body: {} }));
+    seedAs({ mayChange: false });
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Log' }));
+    const log = await screen.findByRole('dialog', { name: 'Log' });
+    expect(await within(log).findByText('Dana Ito renamed the stage Ideas to Inbox')).toBeTruthy();
+    expect(within(log).getByText(/version 20/)).toBeTruthy();
+    expect(within(log).getByText('Builder moved Fix the export past Doing')).toBeTruthy();
+    // The first change reads whole; the rest wait behind "and 2 more changes".
+    expect(within(log).getByText("Dana Ito changed Doing's limit from 5 to 3")).toBeTruthy();
+    expect(within(log).queryByText('renamed the stage Inbox to Bot ideas')).toBeNull();
+    fireEvent.click(within(log).getByRole('button', { name: 'and 2 more changes' }));
+    expect(within(log).getByText("changed Doing's goal from none to Ship it")).toBeTruthy();
+    expect(within(log).getByText('renamed the stage Inbox to Bot ideas')).toBeTruthy();
+  });
+
+  it('a board with nothing in its Log says so', async () => {
+    serve((url) => (url === '/api/v2/pipelines/eng/log' ? { status: 200, body: { log: [], learned: [] } } : { status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Log' }));
+    const log = await screen.findByRole('dialog', { name: 'Log' });
+    expect(await within(log).findByText('Nothing has changed on Engineering yet')).toBeTruthy();
+  });
+
+  it('someone who may not change the board gets no Rename and no Edit board in a stage menu', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedAs({ mayChange: false });
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    expect(await screen.findByRole('menuitem', { name: 'Close all' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Edit board' })).toBeNull();
+  });
+});
