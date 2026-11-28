@@ -80,6 +80,24 @@ class SupportDesk(HelpDesk):
         _triage.kick(app, store, auth)
 
 
+# Each hook below reads Support's module when it runs, not when it registered, so the function that runs is always the
+# module's current one (a test's patch of support_triage.sweep included).
+def hourly_sweep(store: Any, at: Any) -> None:
+    _triage.sweep(store, at)
+
+
+def engineering_done(c: Any, task_id: str) -> None:
+    support_hq.engineering_finished(c, task_id)
+
+
+def access_off(c: Any, actor: str, reason: str) -> None:
+    _access.end_all(c, actor, reason)
+
+
+def report_ok(c: Any, grant: Any, ctx: Any = None) -> object:
+    return _support.ok_given(c, grant, ctx)
+
+
 def check_card(body: dict[str, Any]) -> None:
     """A support card's message, cleaned as the ticket will clean it: a Problem refuses the card."""
     _support.clean_message(body.get("message"))
@@ -113,10 +131,10 @@ HELP_REPLIES = outbound_actions.Adapter(
 def register() -> None:
     _auth.register_support_sessions(support_access)
     _watchers.register_help_desk(SupportDesk())
-    _scheduler.register_hourly_sweep(_triage.sweep)
-    task_effects.register_engineering_done(support_hq.engineering_finished)
-    _team_rules.register_support_access_off(_access.end_all)
-    task_asks.register_on_ok("support", _support.ok_given)
+    _scheduler.register_hourly_sweep(hourly_sweep)
+    task_effects.register_engineering_done(engineering_done)
+    _team_rules.register_support_access_off(access_off)
+    task_asks.register_on_ok("support", report_ok)
     _assistant.register_card_check("/api/v2/support/tickets", check_card)
     _onboarding.register_page_fields(page_fields)
     _health.register_claimed_reports(claimed_reports)
