@@ -4252,7 +4252,22 @@ impl Runner {
                 self.stop_host(h, &aid).await;
             }
             match h {
-                Host::Antigravity(agy) => agy.release(kept, hold).await,
+                Host::Antigravity(agy) => {
+                    // Only the bot's own agy: the turn a late reply wakes runs on the bot's primary harness, so a
+                    // fallback's kept process (a side session) is never the one it takes.
+                    if kept && fallback.is_none() && !side_run {
+                        agy.on_late(
+                            crate::afterwatch::late_reply(
+                                self.client.clone(),
+                                &aid,
+                                &bot,
+                                redactor.clone(),
+                            ),
+                            redactor.clone(),
+                        );
+                    }
+                    agy.release(kept, hold).await
+                }
                 Host::Claude(claude) => claude.release(kept, hold).await,
                 _ => {}
             }

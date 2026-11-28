@@ -3084,6 +3084,20 @@ class BackgroundDone(Contract):
     commands: list[BackgroundCommand] = Field(min_length=1, max_length=20)
 
 
+class LateReply(Contract):
+    """What a kept Antigravity process said after its attempt's turn ended: its reply, and the permissions it asked for
+    then, held for the next turn to give (runner-rs/src/hosts/antigravity.rs `between`, afterwatch.rs `late_reply`)."""
+
+    text: str = Field(default="", max_length=8000)
+    asked: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def said_something(self):
+        if not self.text.strip() and not any(a.strip() for a in self.asked):
+            raise ValueError("A late reply carries its text or what it asked")
+        return self
+
+
 class StreamCapture(Contract):
     """A run's raw provider stream, one JSON record per line (runner-rs/src/capture.rs)."""
 

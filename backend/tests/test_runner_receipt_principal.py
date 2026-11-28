@@ -21,6 +21,7 @@ ATTEMPT_RECEIPTS = (
     "inputs",
     "ack",
     "background-done",
+    "late-reply",
     "complete",
 )
 
@@ -56,6 +57,7 @@ def test_private_make_page_receipts_replay_after_finish_and_recheck_person_and_c
             "inputs": {},
             "ack": {},
             "background-done": {"commands": [{"description": "Write the plan", "exit": 0}]},
+            "late-reply": {"text": "The plan is written.", "asked": []},
             "complete": {"outcome": "completed", "last_seq": 0, "text": "The plan is ready."},
         }[endpoint]
         if endpoint not in ("start-place", "started"):

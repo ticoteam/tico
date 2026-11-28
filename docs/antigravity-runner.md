@@ -61,7 +61,9 @@ it is not started. The home is removed once `agy` has exited (a kept one, below,
 stopped runner when it starts again. The file holds the plan's refresh token, so, as for a ChatGPT plan, a bot paid by
 the plan can read it while its turn runs, and while its `agy` is kept after it: about 2 minutes 15 seconds unused at
 most (the idle time and the 15-second check) plus the time to stop it, which is also how long a removed or revoked
-plan's sign-in can stay on the computer (SECURITY.md). No new turn reaches it.
+plan's sign-in can stay on the computer (SECURITY.md). That is the default idle release: a kept `agy` that replies
+after its turn (below) is held, with its plan home and sign-in, up to 30 minutes from its reply's first words, for the
+turn that reply wakes. No new turn reaches it.
 
 The `agy` process stays up after a turn that completed cleanly or that a person's Stop or a drain stopped (never after
 a timeout, a lost lease or an error), as T3 Code keeps it: one per
@@ -70,8 +72,9 @@ thread, holding its conversation open, in the runner's session keeper (`keeper.r
 least 8). The hub still claims, starts and completes each message; only the process is reused, and the turn's timings
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
-can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout; a session reporting background work still running is kept up to 4 hours, checked every 2 minutes, though
-`agy` reports none), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
+can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. A late reply is `agy`'s one
+background work: from its first words or a permission it asks, through its wake, to the turn that wake starts, the
+process stays up to 30 minutes, not the keeper's general 4 hours for other harnesses' background work), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
 a turn no longer handed the plan never goes on in its process): that turn starts a new one. The turn's own token and
 its turn-limit scope (`TICO_TURN_SCOPE`) are not compared: on a computer with turn limits the process stays in the
@@ -84,8 +87,16 @@ process is kept, is emptied and cloned afresh in the same folder for the room's 
 kept, its `.git` included), and is removed once the process has gone (or at the runner's next start, from the
 runner's own record of the copies it made, if it stopped meanwhile). Relationship turns, fresh stateless chats and
 one-off threads keep none. While kept, its
-`HUB_TOKEN` file is blank (a `tico-file:` reference, rewritten with each turn's token), what it asks is refused and what
-it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
+`HUB_TOKEN` file is blank (a `tico-file:` reference, rewritten with each turn's token). When `agy` goes on by itself
+in the thread's conversation (a command, schedule or child agent it left running finished, as T3 Code's post-settle
+continuation), its reply, up to 6,000 characters and ended by its usage update or 20 seconds quiet, goes to the hub
+once (`POST attempts/{aid}/late-reply`, scrubbed of the turn's secrets), which wakes the bot in the turn's task
+conversation with that text; from the reply's first words the process is kept up to 30 minutes for that turn, which
+goes on in the same conversation. A permission `agy` asks for then is held unanswered and named in the same wake (sent
+2 seconds after the ask, so a reply that follows goes in it too), and the next turn gives it before anything else;
+when the hub wakes no one (the task is done or closed), it is refused. What `agy` says once its wake went starts the
+next turn's reply. Anything else it asks is
+refused and the rest of what it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
 though handed a home of its own, goes on there. Stopping a turn sends
 `session/cancel`: when `agy` ends the prompt as cancelled within 15 seconds, its process stays; otherwise it is stopped.
 The runner keeps each thread's conversation ID locally (`state/agy/<bot>/`, readable by
