@@ -38,6 +38,9 @@ use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
+/// The app server, unloading a thread as soon as it has no subscriber rather than after its default delay (T3 Code's
+/// codexLaunchArgs.ts): Tico runs one thread per process, so nothing else is ever waiting to resume it there.
+const LAUNCH_ARGS: [&str; 3] = ["app-server", "-c", "thread_unload_delay_secs=0"];
 /// How long a compaction may take (it summarises the whole transcript with the model).
 const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(540);
 /// How long the turn-end read of a thread's background terminals may take (`settle_commands`, T3 Code's 10 seconds).
@@ -382,6 +385,10 @@ struct Shared {
     /// The snapshot as last delivered in this turn: a parked host drops its events (`Kept::park`), so what changed is
     /// measured from what was sent, not from what came in; cleared at each turn's start.
     rate_limits_sent: Mutex<Option<Value>>,
+    /// The releases codex.toml lists as broken, refused when the app server says its version (`start`).
+    compat: crate::cli_compat::Compat,
+    /// The folder and model of the thread this attempt started or resumed, which each `turn/start` names again.
+    turn_fields: Mutex<(String, Option<String>)>,
 }
 
 /// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
@@ -444,7 +451,15 @@ impl CodexHost {
             skill_roots: Mutex::new(Vec::new()),
             rate_limits: Mutex::new(None),
             rate_limits_sent: Mutex::new(None),
+            compat: crate::harness_tools::compat_for("codex"),
+            turn_fields: Mutex::default(),
         }))
+    }
+
+    #[cfg(test)]
+    fn with_compat(mut self, compat: crate::cli_compat::Compat) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().compat = compat;
+        self
     }
 
     /// Sign the app-server in with a plan's access token (`tokens`, of the plan and revision `login`), or through the
@@ -550,7 +565,7 @@ impl CodexHost {
         let plan = self.0.plan.as_ref().map(|p| {
             json!({"cwd": p.cwd.display().to_string(), "config": p.config, "provider": p.provider})
         });
-        inputs.add("argv", &json!(["codex", "app-server", plan]).to_string());
+        inputs.add("argv", &json!(["codex", LAUNCH_ARGS, plan]).to_string());
         let turn_home = self
             .codex_home()
             .filter(|home| crate::model_subscriptions::turn_only(home));
@@ -847,7 +862,7 @@ impl CodexHost {
         }
         let mut command = super::harness_command(None, "codex");
         command
-            .arg("app-server")
+            .args(LAUNCH_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -979,12 +994,24 @@ impl CodexHost {
             }
         });
         let info = json!({"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"});
-        self.request(
-            "initialize",
-            json!({"clientInfo": info, "capabilities": {"experimentalApi": true}}),
-            START_TIMEOUT,
-        )
-        .await?;
+        // No `turn/diff/updated`: the runner reads file changes from their items, and a turn's whole diff, sent again
+        // after each edit, is the largest message the app server sends.
+        let caps =
+            json!({"experimentalApi": true, "optOutNotificationMethods": ["turn/diff/updated"]});
+        let init = self
+            .request(
+                "initialize",
+                json!({"clientInfo": info, "capabilities": caps}),
+                START_TIMEOUT,
+            )
+            .await?;
+        // A release codex.toml lists as broken is refused as its session opens (T3 Code's CodexAdapterV2.ts), not
+        // only at the next readiness check: the process goes, so the next turn starts whatever is installed then.
+        if let Some(refused) = refused_version(&self.0.compat, &init["userAgent"]) {
+            log(&format!("codex: {refused}"));
+            let _ = self.stop_and_reap().await;
+            return Err(failed(refused));
+        }
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
@@ -2038,7 +2065,14 @@ impl CodexHost {
         }
     }
 
+    /// Keeps the folder and model `settings` give the thread for its turns (`start_turn`).
+    fn keep_turn_fields(&self, settings: &Settings) {
+        let model = settings.model.clone().filter(|m| !m.is_empty());
+        *self.0.turn_fields.lock().unwrap() = (settings.cwd.clone(), model);
+    }
+
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         let res = self
             .request("thread/start", self.thread_params(settings), START_TIMEOUT)
@@ -2058,6 +2092,7 @@ impl CodexHost {
         // A kept process (`take_kept`) has the thread loaded, started as this turn would start it: its next turn goes
         // straight in, told only this turn's company skills. One gone since is never started again: the turn ends as a
         // crash would.
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         if self.warm() && self.0.confirmed.lock().unwrap().contains(thread_id) {
             return Ok(thread_id.to_string());
@@ -2086,8 +2121,24 @@ impl CodexHost {
                 "The previous Codex thread uses another model provider",
             ))
         } else {
-            self.request("thread/resume", params.clone(), START_TIMEOUT)
+            match self
+                .request("thread/resume", params.clone(), START_TIMEOUT)
                 .await
+            {
+                // Codex resumes a thread archived elsewhere only once it is unarchived (T3 Code's CodexAdapterV2.ts).
+                Err(HostError::Failed(m)) if archived(&m) => {
+                    log("codex: unarchiving the thread to resume it");
+                    self.request(
+                        "thread/unarchive",
+                        json!({"threadId": thread_id}),
+                        START_TIMEOUT,
+                    )
+                    .await?;
+                    self.request("thread/resume", params.clone(), START_TIMEOUT)
+                        .await
+                }
+                other => other,
+            }
         };
         let mismatch = match &result {
             Ok(res) => res["thread"]["modelProvider"]
@@ -2149,8 +2200,26 @@ impl CodexHost {
         // turn/start overrides the thread's policy, so each turn carries it too (as T3 Code's does).
         let mut params = json!({"threadId": thread_id, "input": input,
             "approvalPolicy": approval_policy(), "approvalsReviewer": "user"});
-        if let Some(e) = effort.filter(|e| !e.is_empty()) {
+        let effort = effort.filter(|e| !e.is_empty());
+        if let Some(e) = effort {
             params["effort"] = json!(e);
+        }
+        // As T3 Code's turns do (CodexAdapterV2.ts): a model's catalogue can default summaries to "none" and turn/start
+        // overrides the config, so each turn asks for "auto". The folder, model, sandbox and mode go with each turn
+        // too, the mode with the model it needs, so a thread never keeps one an earlier turn or client set.
+        let (cwd, model) = self.0.turn_fields.lock().unwrap().clone();
+        params["summary"] = json!("auto");
+        params["sandboxPolicy"] = json!({"type": "dangerFullAccess"});
+        if !cwd.is_empty() {
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(model) = model {
+            let mut mode = json!({"model": model});
+            if let Some(e) = effort {
+                mode["reasoning_effort"] = json!(e);
+            }
+            params["model"] = json!(model);
+            params["collaborationMode"] = json!({"mode": "default", "settings": mode});
         }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
         let turn = res["turn"]["id"]
@@ -2521,6 +2590,30 @@ const DECLINED: &str = "Tico runs this bot unattended, so no one can approve thi
 /// before the runner sees them. Under this policy Codex asks before any MCP tool not marked read-only (codex-cli
 /// 0.172.0), and the runner approves it for that call (`elicitation_reply`). Commands, sandbox escapes, rules and
 /// skills are still never asked.
+/// Codex's refusal to resume an archived thread: "session <id> is archived. Run `codex unarchive <id>` to unarchive it
+/// first." (codex-cli 0.172.0).
+fn archived(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    (m.contains("session ") && m.contains(" is archived")) || m.contains("codex unarchive")
+}
+
+/// Why the app server whose `initialize` answered with `user_agent` (`tico-keeper/0.172.0 (Ubuntu ...) ...`) is not
+/// used: its release is on `compat`'s broken list. None for any other release, or a user agent with no version.
+fn refused_version(compat: &crate::cli_compat::Compat, user_agent: &Value) -> Option<String> {
+    let version = user_agent
+        .as_str()?
+        .split_once('/')?
+        .1
+        .split_whitespace()
+        .next()?;
+    compat.broken(version).map(|range| {
+        format!(
+            "Codex {version} is a known-broken release ({}); Tico will not run turns on it. Update Codex on this computer.",
+            range.text
+        )
+    })
+}
+
 fn approval_policy() -> Value {
     json!({"granular": {
         "mcp_elicitations": true,
@@ -3211,6 +3304,9 @@ pub(crate) mod tests {
 import json, os, sys
 def say(m): print(json.dumps(m), flush=True)
 threads = 0
+unarchived = False
+if os.environ.get("FAKE_ARGV"):
+    open(os.environ["FAKE_ARGV"], "w").write(json.dumps(sys.argv[1:]))
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -3235,8 +3331,19 @@ for line in sys.stdin:
     elif method == "thread/start":
         threads += 1
         say({"id": msg["id"], "result": {"thread": {"id": "th-%d" % threads}}})
+    elif method == "thread/resume" and os.environ.get("FAKE_ARCHIVED") and not unarchived:
+        t = p["threadId"]
+        say({"id": msg["id"], "error": {"code": -32600, "message": "session %s is archived. Run `codex unarchive %s` to unarchive it first." % (t, t)}})
+    elif method == "thread/unarchive":
+        unarchived = True
+        say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
     elif method == "thread/resume":
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
+    elif method == "initialize":
+        version = os.environ.get("FAKE_VERSION") or "0.172.0"
+        say({"id": msg["id"], "result": {"userAgent": "tico-keeper/%s (Ubuntu 24.4.0; x86_64) unknown (tico-keeper; 0.1)" % version}})
+    elif method == "turn/start":
+        say({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})
     elif method == "turn/steer" and os.environ.get("FAKE_STEER_ERROR"):
         say({"id": msg["id"], "error": {"code": -32600, "message": os.environ["FAKE_STEER_ERROR"]}})
     else:
@@ -3373,6 +3480,142 @@ for line in sys.stdin:
             methods,
             ["initialize", "skills/extraRoots/set", "thread/start"]
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A fake app server in a folder of its own, its requests recorded in `calls.jsonl` there, with `extra` set.
+    fn fake_host(name: &str, extra: &[(&str, &str)]) -> (CodexHost, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("codex-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: Env = [
+            ("PATH".to_string(), path),
+            (
+                "FAKE_CALLS".to_string(),
+                dir.join("calls.jsonl").display().to_string(),
+            ),
+            (
+                "FAKE_ARGV".to_string(),
+                dir.join("argv.json").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        (host, dir)
+    }
+
+    fn fake_calls(dir: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// T3 Code's launch and turn fields (CodexAdapterV2.ts at b3b67b31860d): the app server unloads a thread at
+    /// once, sends no `turn/diff/updated`, and every turn names the thread's folder, model, sandbox and mode and asks
+    /// for reasoning summaries, which a model's catalogue default ("none") would otherwise leave out.
+    #[tokio::test]
+    async fn a_turn_carries_the_threads_folder_model_and_mode_and_asks_for_reasoning_summaries() {
+        let (host, dir) = fake_host("turn", &[]);
+        let settings = Settings {
+            cwd: "/work/acme".into(),
+            model: Some("gpt-5.5".into()),
+            ..Settings::default()
+        };
+        host.start().await.unwrap();
+        let thread = host.start_thread("ops", &settings).await.unwrap();
+        assert_eq!(
+            host.start_turn(&thread, "hi", Some("high")).await.unwrap(),
+            "turn-1"
+        );
+        host.stop().await;
+        let argv: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("argv.json")).unwrap()).unwrap();
+        assert_eq!(
+            argv,
+            json!(["app-server", "-c", "thread_unload_delay_secs=0"])
+        );
+        let calls = fake_calls(&dir);
+        assert_eq!(
+            calls[0]["params"]["capabilities"]["optOutNotificationMethods"],
+            json!(["turn/diff/updated"])
+        );
+        let turn = calls.iter().find(|c| c["method"] == "turn/start").unwrap();
+        assert_eq!(
+            turn["params"],
+            json!({
+                "threadId": "th-1",
+                "input": [{"type": "text", "text": "hi"}],
+                "approvalPolicy": approval_policy(),
+                "approvalsReviewer": "user",
+                "effort": "high",
+                "summary": "auto",
+                "cwd": "/work/acme",
+                "model": "gpt-5.5",
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+                "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high"}},
+            })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Codex release listed as broken in codex.toml is refused when its app server opens, read from `initialize`'s
+    /// user agent, so a bad auto-update stops running turns at once instead of at the next readiness check.
+    #[tokio::test]
+    async fn a_known_broken_codex_is_refused_when_its_session_opens() {
+        let compat = crate::cli_compat::Compat::parse("0.136.0", &["0.170.0".into()]).unwrap();
+        let (host, dir) = fake_host("broken", &[("FAKE_VERSION", "0.170.0")]);
+        let host = host.with_compat(compat.clone());
+        let err = host.start().await.unwrap_err().to_string();
+        assert!(
+            err.contains("Codex 0.170.0 is a known-broken release (0.170.0)"),
+            "{err}"
+        );
+        assert!(!host.alive(), "the refused app server is stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (host, dir) = fake_host("fine", &[("FAKE_VERSION", "0.171.0")]);
+        let host = host.with_compat(compat);
+        host.start().await.unwrap();
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex will not resume a thread archived elsewhere (`codex archive`, another app) until it is unarchived.
+    #[tokio::test]
+    async fn an_archived_thread_is_unarchived_and_resumed() {
+        let (host, dir) = fake_host("archived", &[("FAKE_ARCHIVED", "1")]);
+        host.start().await.unwrap();
+        assert_eq!(
+            host.resume_thread("th-7", &Settings::default())
+                .await
+                .unwrap(),
+            "th-7"
+        );
+        host.stop().await;
+        let methods: Vec<String> = fake_calls(&dir)
+            .iter()
+            .map(|c| text_of(&c["method"]))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "thread/resume",
+                "thread/unarchive",
+                "thread/resume"
+            ]
+        );
+        assert_eq!(fake_calls(&dir)[2]["params"], json!({"threadId": "th-7"}));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
