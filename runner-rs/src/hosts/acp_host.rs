@@ -437,6 +437,8 @@ struct Shared {
     /// The `messageId` of each turn's last text chunk.
     message: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Held while a cancel timeout marks its process and ends its turn (`give_up_on`).
+    giving_up: Mutex<()>,
     /// Each session a `session/load` is opening with `load_idle`: woken by every update its replay sends.
     loading: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Each running turn's `session/prompt`: the client it went to and its id, retired when the turn ends another way.
@@ -487,6 +489,7 @@ impl AcpHost {
             boundary: Mutex::new(HashSet::new()),
             message: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            giving_up: Mutex::new(()),
             loading: Mutex::new(HashMap::new()),
             prompts: Mutex::new(HashMap::new()),
         }))
@@ -1330,11 +1333,19 @@ impl AcpHost {
         };
         tokio::spawn(async move {
             tokio::time::sleep(host.0.spec.cancel_timeout).await;
-            // Marked before the turn ends: from then on the process is given no permission and takes no turn.
-            retiring.store(true, Ordering::SeqCst);
-            if !host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"}))) {
-                // It ended the turn itself just now: it stays.
-                retiring.store(false, Ordering::SeqCst);
+            // Marked before the turn ends: from then on the process is given no permission and takes no turn. The
+            // timers of the process's other threads take this step one at a time, and one whose turn had already ended
+            // unmarks only a mark it made itself, never one another thread's stop set.
+            let ended = {
+                let _one_at_a_time = host.0.giving_up.lock().unwrap();
+                let marked = retiring.swap(true, Ordering::SeqCst);
+                let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
+                if !ended && !marked {
+                    retiring.store(false, Ordering::SeqCst);
+                }
+                ended
+            };
+            if !ended {
                 return;
             }
             log(&format!(
@@ -1870,7 +1881,8 @@ for line in sys.stdin:
         say({"id": "perm-3", "method": "session/request_permission", "params": {"sessionId": p["sessionId"], "toolCall": {"toolCallId": "t3"}, "options": [{"kind": "allow_once", "optionId": "once"}]}})
         continue
     if method == "session/cancel":
-        if "cancel" in waiting:
+        # A `wait` prompt ends on a cancel for its own session.
+        if "cancel" in waiting and waiting.get("cancel_sid") == p.get("sessionId"):
             say({"id": waiting.pop("cancel"), "result": {"stopReason": "cancelled"}})
         elif "ask" in waiting:
             # A tool still running when the cancel came asks anyway: the client must answer cancelled.
@@ -1926,7 +1938,7 @@ for line in sys.stdin:
             say({"id": "perm-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t1"}, "options": [{"kind": "allow_once", "optionId": "once"}, {"kind": "reject_once", "optionId": "no"}]}})
             waiting["perm"] = (msg["id"], sid)
         elif text == "wait":
-            waiting["cancel"] = msg["id"]
+            waiting["cancel"], waiting["cancel_sid"] = msg["id"], sid
         elif text == "ask after cancel":
             waiting["ask"] = msg["id"]
         elif text == "ignore cancel":
@@ -2433,6 +2445,55 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             assert_eq!(lines.len(), 3, "{lines:?}");
             host.stop().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_answered_on_another_thread_does_not_undo_the_stop_of_a_stuck_one() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let life = fake.dir.join("life");
+        let s = settings(
+            &fake,
+            fake.env(
+                r#"{"loadSession": true}"#,
+                &[("FAKE_LIFE", &life.display().to_string())],
+            ),
+        );
+        let stuck = host.start_thread("acme", &s).await.unwrap();
+        let answers = host.start_thread("acme", &s).await.unwrap();
+        host.start_turn(&stuck, "ignore cancel, linger")
+            .await
+            .unwrap();
+        host.start_turn(&answers, "wait").await.unwrap();
+        host.interrupt(&stuck).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.interrupt(&answers).await.unwrap();
+        let mut ended = 0;
+        while ended < 2 {
+            let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+            assert_eq!(events.last().unwrap()["status"], "interrupted");
+            ended += 1;
+        }
+        // The answered thread's timer has fired too, while the stuck agent is still on its way out.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!host.alive(), "the agent being stopped takes no more turns");
+        host.resume_thread(&answers, &s).await.unwrap();
+        let old = pid_of(&stuck);
+        let lines: Vec<String> = std::fs::read_to_string(&life)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            lines[..2],
+            [format!("start {old}"), format!("exit {old}")],
+            "the next agent started only once the stuck one exited: {lines:?}"
+        );
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        host.stop().await;
     }
 
     #[tokio::test]
