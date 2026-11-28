@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import { poll } from '@/lib';
 import { useVisible } from './parts';
 import './connect-plan.css';
-import { LIVE_SIGN_IN, readSignIn, subscriptionsQuery, type SignIn, type SignInKind } from './queries';
+import { LIVE_SIGN_IN, liveNote, readSignIn, subscriptionsQuery, type SignIn, type SignInKind } from './queries';
 
 const RETRY_MS = 3000;
 const WAKE_LIMIT_MS = 5 * 60_000;
@@ -204,7 +204,7 @@ function Connection({ kind, subscription, owner, onClose, onRetry, inline }: Con
     setConfirmed(true);
   };
   const title = restart ? 'Restart runs?' : `${subscription ? 'Reconnect' : 'Connect'} ${label}${owner ? ` for ${owner.name}` : ''}`;
-  const description = restart ?? (pasting ? error?.message : cancelError ?? ended ?? hostWarning ?? (waiting ?? signingIn));
+  const description = restart ?? (pasting ? error?.message : cancelError ?? ended ?? hostWarning ?? (waiting ?? liveNote(now) ?? signingIn));
   const actions = (
     <>
       <Button variant="quiet" onClick={onClose}>{ended && !pasting && !restart ? 'Close' : 'Cancel'}</Button>

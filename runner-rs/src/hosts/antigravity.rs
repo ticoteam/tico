@@ -274,9 +274,10 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
 /// home or open a browser, then its home, no self-update, unbuffered output, `tmp` as its TMPDIR and, on Linux, a CA
-/// bundle its own Python may not find. A plan's (`plan`) also goes without any other Google sign-in, and keeps its
-/// sign-in in a file of its home, never the keyring: told it runs over SSH, which the 1.5 CLI needs for that. Any other
-/// keeps the computer's own sign-in (its keyring, a key or its Application Default Credentials) as it is.
+/// bundle its own Python may not find. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
+/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
+/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
+/// signed in with one of those, is not told it runs over SSH.
 pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
     let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
@@ -303,12 +304,21 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     if let Some(ca) = ca_bundle(env) {
         out.insert("SSL_CERT_FILE".into(), ca);
     }
+    out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
     if plan {
-        out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
         out.extend(
             t.iter()
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
+    } else if auth_method(env, false) == AUTH_METHOD {
+        let (k, v) = crate::model_subscriptions::OVER_SSH;
+        let own = env.get(k).filter(|v| !v.is_empty());
+        out.insert(k.into(), own.map_or(v, String::as_str).into());
+    } else {
+        match env.get("SSH_CONNECTION") {
+            Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
+            None => out.remove("SSH_CONNECTION"),
+        };
     }
     out
 }
@@ -2610,7 +2620,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn only_a_plan_turns_agy_runs_over_ssh_and_on_nothing_but_the_plan() {
+    fn a_plan_turns_agy_runs_on_nothing_but_the_plan_and_any_google_sign_in_is_a_file() {
         use crate::model_subscriptions as subs;
         let rig = Rig::new();
         let value = r#"{"token":{"access_token":"ya29.synthetic-access-token-0123456789"}}"#;
@@ -2690,8 +2700,8 @@ for line in sys.stdin:
         }
         // Tico's own commands in the turn (git) get the turn's environment, which never says SSH and keeps the bot's key.
         assert!(!env.contains_key("SSH_CONNECTION") && env.contains_key("GEMINI_API_KEY"));
-        // On the computer's own sign-in (a Mac's keychain) agy runs on the bot's own ~/.gemini, never told it runs
-        // over SSH or to keep its sign-in in a file, and keeps the computer's key.
+        // On the computer's own sign-in agy runs on the bot's own ~/.gemini and keeps the computer's key: signed in
+        // with that key, it is not told it runs over SSH.
         let mut own = env.clone();
         own.remove("GEMINI_HOME");
         let (args, computer) = command(&own, &None).unwrap();
@@ -2701,15 +2711,27 @@ for line in sys.stdin:
             "{args:?}"
         );
         assert_eq!(computer["GEMINI_HOME"].as_deref(), Some(gemini.as_str()));
-        assert!(
-            !computer.contains_key("SSH_CONNECTION")
-                && !computer.contains_key("AGY_ACP_FORCE_FILE_STORAGE")
-        );
+        assert!(!computer.contains_key("SSH_CONNECTION"), "{computer:?}");
         assert_eq!(
             computer["GEMINI_API_KEY"].as_deref(),
             Some("AIza-computer-key")
         );
         assert!(!computer.contains_key("BROWSER"));
+        // The computer's Google sign-in is in the file of that home, never the keychain or keyring a runner started as
+        // a background service cannot reach (#4470): told it runs over SSH, with file storage (T3 Code's).
+        own.remove("GEMINI_API_KEY");
+        own.remove("AGY_ADC_AUTH");
+        let (_, google) = command(&own, &None).unwrap();
+        assert_eq!(google["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
+        own.insert("SSH_CONNECTION".into(), "10.0.0.2 50000 10.0.0.1 22".into());
+        let (_, over_ssh) = command(&own, &None).unwrap();
+        assert_eq!(
+            over_ssh["SSH_CONNECTION"].as_deref(),
+            Some("10.0.0.2 50000 10.0.0.1 22")
+        );
+        for env in [&computer, &google] {
+            assert_eq!(env["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
+        }
         // Its sign-in gone (a home let go), a plan turn's agy is not started at all.
         subs::finish(&mut got);
         assert!(!home.exists());

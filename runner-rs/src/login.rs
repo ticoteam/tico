@@ -349,12 +349,30 @@ const AGY_EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const AGY_NOT_APPROVED: &str = "Google sign-in was not approved. Start sign-in again.";
 const AGY_SUBSCRIPTION: &str =
     "Google requires an eligible Antigravity subscription for this account.";
-const AGY_NO_SESSION: &str = "Signed in, but Antigravity could not start a session or load models.";
-/// How long `agy acp --login` has to print anything, and then Google's link.
-const AGY_START: Duration = Duration::from_secs(90);
-const AGY_LINK: Duration = Duration::from_secs(30);
-/// The most an Antigravity sign-in's session check takes.
-const AGY_CHECK: Duration = Duration::from_secs(90);
+const AGY_NO_SESSION: &str =
+    "Antigravity authenticated, but could not initialize a session or load models.";
+const AGY_NOT_FINISHED: &str = "Antigravity could not finish Google sign-in. Start sign-in again.";
+const AGY_STOPPED: &str = "Antigravity sign-in stopped unexpectedly.";
+/// An Antigravity Connect that ran out of time before Google's link (T3 Code's NOT_RESPONDING and UNREACHABLE).
+const AGY_NOT_RESPONDING: &str =
+    "Antigravity did not respond. Its runtime may not run on this machine.";
+const AGY_UNREACHABLE: &str =
+    "Antigravity could not reach Google. Check this machine's network connection, then start sign-in again.";
+/// A sign-out's (T3 Code's AntigravityAuth.logout).
+const AGY_SIGNED_OUT: &str = "Signed out of Google.";
+const AGY_NO_LOGOUT: &str =
+    "This Antigravity version does not support sign-out. Update the provider.";
+const AGY_LOGOUT_TIMED_OUT: &str = "Antigravity sign-out timed out.";
+const AGY_LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
+/// When agy, slow to start (it unpacks about 1 GB each time), is said to be: once it has printed nothing, then once it
+/// has printed no link. Hints only: an Antigravity Connect, its session check included, fails only at AGY_DEADLINE
+/// (T3 Code's AUTH_TIMEOUT_MS), and a sign-out at AGY_LOGOUT.
+const AGY_START: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 90 });
+const AGY_LINK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+const AGY_DEADLINE: Duration = Duration::from_secs(300);
+const AGY_LOGOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 90 });
+/// How often a wait on agy looks whether a hint is due.
+const HINT_TICK: Duration = Duration::from_millis(200);
 
 /// What a person reads for an Antigravity Connect that got no sign-in: what its session check found (`checked`), else
 /// what `agy acp --login` said, else how it exited. The CLI's own text never leaves this computer.
@@ -378,8 +396,8 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
     }
     match code {
         Some(0) => AGY_NO_SESSION.into(),
-        Some(c) => format!("Antigravity exited with code {c}. Start sign-in again."),
-        None => "Antigravity exited unexpectedly. Start sign-in again.".into(),
+        Some(_) => AGY_NOT_FINISHED.into(),
+        None => AGY_STOPPED.into(),
     }
 }
 
@@ -389,21 +407,84 @@ pub const AGY_NO_SCRATCH: &str =
 
 /// An Antigravity sign-in in `home` counts once a session starts on it there, as T3 Code checks one: `agy acp` says
 /// `initialize`, `authenticate` and `session/new`, and the session offers a model. Headless `agy models` would read
-/// `$HOME/.gemini` whatever the home. Err is what agy said, for `agy_failure` only.
-fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> Result<(), String> {
+/// `$HOME/.gemini` whatever the home. `hint` is told when agy is slow (`AgyHints`). Err is what agy said, for
+/// `agy_failure` only.
+fn agy_session(
+    exe: &str,
+    home: &std::path::Path,
+    env: &Env,
+    most: Duration,
+    hint: &dyn Fn(&'static str),
+) -> Result<(), String> {
+    use crate::hosts::antigravity as agy;
+    agy_acp(exe, home, env, true, most, hint, |cwd, ask| {
+        ask("initialize", agy::initialize_params())?;
+        ask("authenticate", json!({"methodId": agy::AUTH_METHOD}))?;
+        let session = ask("session/new", json!({"cwd": cwd, "mcpServers": []}))?;
+        if agy::models(&session) == 0 {
+            return Err("session/new: no models".into());
+        }
+        Ok(())
+    })
+}
+
+/// Sign the computer's own Antigravity sign-in out of `home`, as T3 Code does (AntigravityAuth.logout): `agy acp` there
+/// is sent ACP's `logout` when its `initialize` offers one. Err is what a person reads.
+fn agy_logout(exe: &str, home: &std::path::Path, env: &Env) -> Result<(), String> {
+    use crate::hosts::antigravity as agy;
+    let mut offered = true;
+    agy_acp(exe, home, env, false, AGY_LOGOUT, &|_| {}, |_, ask| {
+        let started = ask("initialize", agy::initialize_params())?;
+        let logout = &started["agentCapabilities"]["auth"]["logout"];
+        if logout.is_null() || *logout == json!(false) {
+            offered = false;
+            return Err("initialize: no logout".into());
+        }
+        ask("logout", json!({})).map(drop)
+    })
+    .map_err(|why| {
+        if !offered {
+            AGY_NO_LOGOUT.into()
+        } else if why.ends_with(AGY_SILENT) {
+            AGY_LOGOUT_TIMED_OUT.into()
+        } else {
+            AGY_LOGOUT_FAILED.into()
+        }
+    })
+}
+
+/// What agy is said not to have answered in time (`agy_acp`).
+const AGY_SILENT: &str = "Antigravity did not answer";
+
+/// A short `agy acp` on `home` (a plan's sign-in, or the computer's own), in a scratch folder of its own, for `talk`:
+/// it is handed the folder agy works in and `ask`, which sends one request and waits for its answer, within `most` in
+/// all. `hint` is told when agy has not answered `initialize` after AGY_START, then when it has not finished the rest
+/// AGY_LINK after (T3 Code's starting hints). agy goes, with its whole process group, once `talk` is done.
+fn agy_acp<T>(
+    exe: &str,
+    home: &std::path::Path,
+    env: &Env,
+    plan: bool,
+    most: Duration,
+    hint: &dyn Fn(&'static str),
+    talk: impl FnOnce(
+        &std::path::Path,
+        &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
     use crate::hosts::antigravity as agy;
     use std::io::{BufRead, Write};
     // In the runner's scratch root: what a check killed with the runner left goes at its next start.
     let scratch = agy::scratch("check")?;
     let (cwd, tmp) = (scratch.path().join("work"), scratch.path().join("tmp"));
-    let checked = (|| -> Result<(), String> {
+    let checked = (|| -> Result<T, String> {
         for dir in [&cwd, &tmp] {
             crate::isolation::mkdir(dir, 0o700).map_err(|e| e.to_string())?;
         }
         let home = home.display().to_string();
         let argv = agy::acp_argv(&[], &home);
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let mut command = model_command(exe, &args, &agy::acp_env(env, &home, true, &tmp));
+        let mut command = model_command(exe, &args, &agy::acp_env(env, &home, plan, &tmp));
         command
             .current_dir(&cwd)
             .stdin(Stdio::piped())
@@ -433,16 +514,32 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
                 }
             }
         });
-        let deadline = Instant::now() + most.min(AGY_CHECK);
-        let mut ask = |id: i64, method: &str, params: Value| -> Result<Value, String> {
+        let started = Instant::now();
+        let deadline = started + most;
+        let mut hints = AgyHints::new(started);
+        let mut id = 0;
+        let mut ask = |method: &str, params: Value| -> Result<Value, String> {
+            id += 1;
             let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
             writeln!(stdin, "{line}").map_err(|e| format!("{method}: {e}"))?;
             loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let msg = rx
-                    .recv_timeout(left)
-                    .map_err(|_| format!("{method}: Antigravity did not answer"))?;
+                let now = Instant::now();
+                if let Some(message) = hints.due(now) {
+                    hint(message);
+                }
+                let left = deadline.saturating_duration_since(now);
+                if left.is_zero() {
+                    return Err(format!("{method}: {AGY_SILENT}"));
+                }
+                let msg = match rx.recv_timeout(left.min(HINT_TICK)) {
+                    Ok(msg) => msg,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => return Err(format!("{method}: Antigravity exited")),
+                };
                 if msg["id"] == id && msg.get("method").is_none() {
+                    if method == "initialize" {
+                        hints.printed(Instant::now());
+                    }
                     return match msg.get("error") {
                         Some(e) => Err(format!("{method}: {e}")),
                         None => Ok(msg["result"].clone()),
@@ -450,13 +547,7 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
                 }
             }
         };
-        let mut session = ask(1, "initialize", agy::initialize_params());
-        if session.is_ok() {
-            session = ask(2, "authenticate", json!({"methodId": agy::AUTH_METHOD}));
-        }
-        if session.is_ok() {
-            session = ask(3, "session/new", json!({"cwd": cwd, "mcpServers": []}));
-        }
+        let said = talk(&cwd, &mut ask);
         drop(stdin);
         // agy has a moment to exit on its own, watched without reaping it: then its whole group goes while the group's
         // number is still its own (as hosts/antigravity.rs's turns), and only then is it reaped.
@@ -481,13 +572,47 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
         if reader.is_finished() {
             let _ = reader.join();
         }
-        if agy::models(&session?) == 0 {
-            return Err("session/new: no models".into());
-        }
-        Ok(())
+        said
     })();
     drop(scratch);
     checked
+}
+
+/// T3 Code's starting hints for agy (AntigravityAuth.ts `publishStartingHint`): AGY_NOT_STARTED once agy has said
+/// nothing for AGY_START, AGY_NO_LINK once it has gone AGY_LINK since it first did without getting further. Each is
+/// said once, and only changes what a person reads: the sign-in still has until its deadline.
+struct AgyHints {
+    started: Instant,
+    printed: Option<Instant>,
+    said: Option<&'static str>,
+}
+
+impl AgyHints {
+    fn new(started: Instant) -> Self {
+        AgyHints {
+            started,
+            printed: None,
+            said: None,
+        }
+    }
+
+    /// agy first said something at `at`.
+    fn printed(&mut self, at: Instant) {
+        self.printed.get_or_insert(at);
+    }
+
+    /// The hint that is due at `now` and not yet said.
+    fn due(&mut self, now: Instant) -> Option<&'static str> {
+        let due = match self.printed {
+            None if now.duration_since(self.started) > AGY_START => AGY_NOT_STARTED,
+            Some(at) if now.duration_since(at) > AGY_LINK => AGY_NO_LINK,
+            _ => return None,
+        };
+        (self.said != Some(due)).then(|| {
+            self.said = Some(due);
+            due
+        })
+    }
 }
 
 /// What the login command has shown so far: {url, code, lines, prompt} (login.py `parse`). `hide` is a pasted
@@ -673,6 +798,16 @@ impl Session {
         }
         self.trace(reason, None);
         reason
+    }
+
+    /// What a person reads while the sign-in is still going (an Antigravity Connect slow to start): not a verdict.
+    /// `unlinked`: only while no link has been shown.
+    fn hint(&self, message: &str, unlinked: bool) {
+        let mut i = self.inner.lock().unwrap();
+        if !i.finished && i.message != message && !(unlinked && !i.url.is_empty()) {
+            i.message = message.into();
+            i.dirty = true;
+        }
     }
 
     fn live(&self) -> bool {
@@ -1422,6 +1557,13 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     if connect && !full && login.connect.is_empty() {
         return fail("failed", "Connect is not available for this tool");
     }
+    // Its sign-out is in the manifest only for Sign out (`agy_logout`): no switch was ever proved on agy.
+    if s.kind == "switch" && s.runtime == "antigravity" {
+        return fail(
+            "failed",
+            "Switching accounts is not available for antigravity; sign out, then sign in",
+        );
+    }
     let (exe, mut env, profile) = match login_env(&s.runtime, &config, &s.profile) {
         Ok(found) => found,
         Err(e) => return fail("failed", &e),
@@ -1584,6 +1726,8 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                 }
                 if i.state == "starting" && (!i.url.is_empty() || !i.code.is_empty()) {
                     i.state = "waiting".into();
+                    // A hint that it was slow to start (`Session::hint`) no longer holds.
+                    i.message.clear();
                     i.dirty = true;
                     s.trace("instructions_ready", None);
                 }
@@ -1592,15 +1736,21 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         })
     };
     let started_at = Instant::now();
-    let deadline = started_at + lifetime;
+    // An Antigravity Connect has T3 Code's five minutes, its session check included.
+    let deadline = started_at
+        + if plan_home.is_some() {
+            lifetime.min(AGY_DEADLINE)
+        } else {
+            lifetime
+        };
     // A Connect's command that printed its token and then would not end: its token still counts.
     let mut token_at = None;
     let mut stopped_after_token = false;
     // After a Connect's code is typed: what the command shows, as a scrubbed line, when it changes (`after_code`).
     let mut watch: Option<AfterCode> = None;
     let mut enter_at: Option<Instant> = None;
-    // When an Antigravity Connect's command first printed anything.
-    let mut printed_at: Option<Instant> = None;
+    // What an Antigravity Connect is told while agy is slow to show Google's link.
+    let mut hints = AgyHints::new(started_at);
     let verdict: Option<(String, String)> = loop {
         match child.try_wait() {
             Ok(Some(_)) | Err(_) => break None,
@@ -1615,33 +1765,36 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             kill(&mut child);
             if plan_home.is_some() {
                 s.why(None);
-                break Some(("failed".into(), AGY_EXPIRED.into()));
+                let (printed, linked) = {
+                    let i = s.inner.lock().unwrap();
+                    (i.seen > 0, !i.url.is_empty())
+                };
+                let message = match () {
+                    _ if linked => AGY_EXPIRED,
+                    _ if printed => AGY_UNREACHABLE,
+                    _ => AGY_NOT_RESPONDING,
+                };
+                break Some(("failed".into(), message.into()));
             }
             break Some((
                 "failed".into(),
                 "The sign-in was not finished in time".into(),
             ));
         }
-        // Antigravity shows Google's link within seconds once it runs (T3 Code's AntigravityAuth hints).
+        // Antigravity shows Google's link within seconds once it runs: until it does, a slow start is said, never
+        // failed (T3 Code's AntigravityAuth hints).
         if plan_home.is_some() {
             let (printed, linked) = {
                 let i = s.inner.lock().unwrap();
                 (i.seen > 0, !i.url.is_empty())
             };
-            if printed && printed_at.is_none() {
-                printed_at = Some(Instant::now());
+            if printed {
+                hints.printed(Instant::now());
             }
-            let stalled = match printed_at {
-                _ if linked => None,
-                None if started_at.elapsed() > AGY_START => Some(AGY_NOT_STARTED),
-                Some(at) if at.elapsed() > AGY_LINK => Some(AGY_NO_LINK),
-                _ => None,
-            };
-            if let Some(message) = stalled {
-                s.trace("timed_out", None);
-                kill(&mut child);
-                s.why(None);
-                break Some(("failed".into(), message.into()));
+            if !linked {
+                if let Some(message) = hints.due(Instant::now()) {
+                    s.hint(message, true);
+                }
             }
         }
         if connect && oauth_retry(&s.inner.lock().unwrap().raw) {
@@ -1734,6 +1887,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                     side,
                     &env,
                     deadline.saturating_duration_since(Instant::now()),
+                    &|message| s.hint(message, false),
                 ) {
                     Ok(()) => {
                         crate::model_subscriptions::read_codex_auth(&side.join(&login.connect_file))
@@ -1937,7 +2091,21 @@ fn run_sign_out(s: Arc<Session>, runner: Arc<Runner>, config: Config) {
             ));
         }
     }
-    log_out(&exe, &logout, &env);
+    // Antigravity's sign-out is a request to `agy acp`, not a command (T3 Code's).
+    let acp = s.runtime == "antigravity";
+    if acp {
+        let signed_out = login_home(&s.runtime, &env)
+            .ok_or_else(|| AGY_LOGOUT_FAILED.to_string())
+            .and_then(|home| agy_logout(&exe, &home, &env));
+        if let Err(why) = signed_out {
+            if own {
+                let _ = runner.sign_in.unmark_signed_out(&s.runtime);
+            }
+            return fail(&why);
+        }
+    } else {
+        log_out(&exe, &logout, &env);
+    }
     match sign_in_status(&s.runtime, &exe, &env) {
         None => {
             return fail(&format!(
@@ -1959,7 +2127,8 @@ fn run_sign_out(s: Arc<Session>, runner: Arc<Runner>, config: Config) {
     let account = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
     crate::accounts::forget(&account, &s.runtime);
     crate::profiles::forget_windows(&account, &s.runtime);
-    s.finish("signed_out", "Signed out", &runner, &default);
+    let said = if acp { AGY_SIGNED_OUT } else { "Signed out" };
+    s.finish("signed_out", said, &runner, &default);
 }
 
 /// The CLI and environment the computer's own key login runs with (signin.rs key_login), for a clear with no job.

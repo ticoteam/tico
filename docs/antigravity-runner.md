@@ -33,23 +33,29 @@ text and ends the turn as answered, so, as T3 Code does, the turn reads the step
 conversation's session log (`antigravity-cli/conversations/<id>.db`, read only): an error step fails it. Usage counts
 cache reads as input. What `agy` says refusing a request is passed on scrubbed and cut short, never its raw data.
 
-A turn signs in with the computer's own Google account (on a Mac, from its keychain), or with an Antigravity plan:
-Settings > Providers > Add > Antigravity plan. Connect runs `agy acp --login` on one of your computers, in a home of
-its own and told it runs over SSH, so it prints Google's link, reads the code the page shows (or the page's whole
-address) and writes its sign-in to a file there, never the keychain; it counts once a short `agy acp` there
-(`initialize`, `authenticate`, `session/new`) starts a session that offers a model. A failed Connect says why: Antigravity
-did not start within 90 seconds, or showed no Google link 30 seconds after it did (broken IPv6 is a common cause), the
-link expired, Google's page was not approved, the account has no eligible Antigravity subscription, `agy` exited with
-its code, or it signed in but could not start a session or load models; the scrubbed last lines it printed go to the
-runner's log. Only a computer on a Tico release that reports `antigravity_acp_v1` signs a plan in, installs `agy` for one,
-or runs its turns, and only with an `agy` at least as new as `antigravity.toml`'s minimum (an older one of the
+A turn signs in with the computer's own Google account, or with an Antigravity plan. Every `agy` Tico starts for a
+Google sign-in is told it runs over SSH with file storage (`antigravity.toml` `[env]`, T3 Code's
+antigravityEnvironment), so the sign-in is a file in its home (`antigravity-cli/antigravity-oauth-token`), never the
+keychain or keyring that a runner started as a background service (launchd, systemd) cannot reach. The computer's own
+is in the bot user's `~/.gemini`, signed in from Settings > Computers; a sign-in kept in the keychain before this is
+not read, so such a computer asks to be signed in once more. Sign out there starts `agy acp` on that home and sends it
+ACP's `logout` (when its `initialize` offers one), then checks the sign-in is gone; Switch account is not offered.
+A plan is added in Settings > Providers > Add > Antigravity plan. Connect runs `agy acp --login` on one of your
+computers, in a home of its own, so it prints Google's link, reads the code the page shows (or the page's whole
+address) and writes its sign-in to a file there; it counts once a short `agy acp` there (`initialize`, `authenticate`,
+`session/new`) starts a session that offers a model. As in T3 Code, Connect has five minutes in all: an `agy` that has
+said nothing after 90 seconds, or shown no Google link 30 seconds after it first did (broken IPv6 is a common cause),
+is only said to be slow, and the same goes for the session check. A failed Connect says why: Antigravity did not
+respond, could not reach Google, the link expired, Google's page was not approved, the account has no eligible
+Antigravity subscription, it could not finish Google sign-in, or it authenticated but could not initialize a session or
+load models; the scrubbed last lines it printed go to the runner's log. Only a computer on a Tico release that
+reports `antigravity_acp_v1` signs a plan in, installs `agy` for one, or runs its turns, and only with an `agy` at least as new as `antigravity.toml`'s minimum (an older one of the
 person's own is named, with the release to update to). With no online computer that has `agy`, the owner's first
 Connect turns Antigravity on for their computer (or the company's shared cloud computer) and the page waits while it
 installs. A plan is never pasted, and the API takes its sign-in from Connect only. Each turn on a plan gets a
 `GEMINI_HOME` of its own holding only that file (mode 600) and links to the bot's own `~/.gemini` rules, skills and
 conversations, so a move between plans resumes the same conversation; its conversation summaries (a SQLite file, which
-a link cannot share) do not carry across plans. That turn's `agy` alone is told it runs over SSH, and no Gemini or
-Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
+a link cannot share) do not carry across plans. No Gemini or Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
 during the turn, or while it is kept after it, is masked before anything it says is kept; without the file in place
 it is not started. The home is removed once `agy` has exited (a kept one, below, when it is stopped), and any left by a
 stopped runner when it starts again. The file holds the plan's refresh token, so, as for a ChatGPT plan, a bot paid by
