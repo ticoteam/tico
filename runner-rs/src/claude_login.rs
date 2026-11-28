@@ -82,7 +82,7 @@ impl Logins {
         }
         let mut bodies = bodies(&live).into_iter();
         let first = bodies.next().unwrap_or_else(|| json!({"live": []}));
-        let mut answer = match runner
+        let answer = match runner
             .client
             .post("runner-claude-logins", &first, None)
             .await
@@ -96,21 +96,20 @@ impl Logins {
         };
         self.missing = None;
         self.done.retain(|_, at| at.elapsed() < REMEMBER);
-        // The rest of the plans held here, for their tokens only: each answer names the same jobs.
-        let mut tokens: Vec<Value> = answer["tokens"].as_array().cloned().unwrap_or_default();
+        // Each answer's tokens are stored as it comes, so a host waiting on one does not wait on the next poll.
+        take_tokens(&answer);
+        // The rest of the plans held here, for their tokens only: each answer names the same jobs, done once below.
+        let mut failed = None;
         for body in bodies {
-            let more = runner
+            match runner
                 .client
                 .post("runner-claude-logins", &body, None)
-                .await?;
-            tokens.extend(more["tokens"].as_array().cloned().unwrap_or_default());
-        }
-        answer["tokens"] = Value::Array(tokens);
-        for token in answer["tokens"].as_array().into_iter().flatten() {
-            let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
-            if let Some(revision) = token["revision"].as_i64() {
-                if !crate::codex_plans::rewrite(&id, revision, &value) {
-                    crate::model_subscriptions::rewrite(&id, revision, &value);
+                .await
+            {
+                Ok(more) => take_tokens(&more),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
                 }
             }
         }
@@ -159,7 +158,19 @@ impl Logins {
                 }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Store the new tokens one answer of the plan poll hands for the plans held here.
+fn take_tokens(answer: &Value) {
+    for token in answer["tokens"].as_array().into_iter().flatten() {
+        let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
+        if let Some(revision) = token["revision"].as_i64() {
+            if !crate::codex_plans::rewrite(&id, revision, &value) {
+                crate::model_subscriptions::rewrite(&id, revision, &value);
+            }
+        }
     }
 }
 
@@ -716,6 +727,54 @@ mod tests {
         assert_eq!(named.len(), 51);
         assert_eq!(named[50], "chatgpt-1");
         assert_eq!(bodies(&[]), vec![json!({"live": []})]);
+    }
+
+    /// A plan's new token in the first poll's answer is stored at once, though a later poll for the rest fails.
+    #[tokio::test]
+    async fn a_first_answers_token_is_kept_when_a_later_poll_fails() {
+        use std::io::{Read, Write};
+        let id = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        let tokens = json!({"access_token": "old-access", "account_id": "acct-1"});
+        let held: Vec<_> = (0..=MAX_LIVE)
+            .map(|n| crate::codex_plans::hold(&format!("{id}-{n}"), 1, &tokens))
+            .collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first = format!("{id}-0");
+        let value = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "new-access", "account_id": "acct-1"}}).to_string();
+        std::thread::spawn(move || {
+            for (n, sock) in listener.incoming().enumerate() {
+                let mut sock = sock.unwrap();
+                let _ = sock.read(&mut [0u8; 65536]);
+                let (status, body) = if n == 0 {
+                    ("200 OK", json!({"tokens": [{"subscription": first, "revision": 2, "value": value}], "refreshes": [], "usage": []}).to_string())
+                } else {
+                    (
+                        "500 Internal Server Error",
+                        json!({"error": "down"}).to_string(),
+                    )
+                };
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        let dir =
+            std::env::temp_dir().join(format!("tico-logins-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = crate::config::Config::load(&path).unwrap();
+        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Arc::new(Runner::new(
+            config,
+            client,
+            crate::state::State::open(&dir.join("state")).unwrap(),
+        ));
+        assert!(Logins::default().poll(&runner, true).await.is_err());
+        let got = crate::codex_plans::newer(&format!("{id}-0"), "old-access", Duration::ZERO).await;
+        assert_eq!(got.unwrap()["access_token"], "new-access");
+        drop(held);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
