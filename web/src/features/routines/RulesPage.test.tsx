@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import { pageOwnersQuery, queryClient } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/exports';
+import { onJump } from '@/conversation/Outline';
 import { validateRulesSearch } from './load';
 import {
   constitutionQuery,
@@ -176,7 +177,7 @@ describe('Rules: the page and Company', () => {
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Rule' }), { target: { value: 'Ask before a refund' } });
     await pick('Who', 'Engineering', panel);
     await pick('Who', 'Ann Lee', panel);
-    fireEvent.click(within(within(panel).getByRole('group', { name: 'If broken' })).getByRole('button', { name: 'Ask first' }));
+    fireEvent.click(within(within(panel).getByRole('group', { name: 'If broken' })).getByRole('button', { name: 'Escalate' }));
     expect(within(panel).getByRole('combobox', { name: 'Ask' }).textContent).toContain('Manager');
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -636,7 +637,7 @@ describe('Rules: an Ask rule, Block or not (Spec "Rule warning asks Block or Don
     ...over,
   });
 
-  it('If broken reads "Ask: block or not" for a Warn rule, and the editor offers Stop, Ask first and Ask: block or not, never Warn', async () => {
+  it('If broken reads "Ask: block or not" for a Warn rule, and the editor offers Block, Escalate and Ask: block or not, never Warn', async () => {
     record();
     company([org({ id: 'o5', text: ASKS, if_broken: 'warn' })]);
     queryClient.setQueryData(ruleBreaksQuery('o5').queryKey, { tally: { breaks: 0, block: 0, pass: 0, open: 0 }, breaks: [] });
@@ -647,7 +648,7 @@ describe('Rules: an Ask rule, Block or not (Spec "Rule warning asks Block or Don
     fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
     const editor = await screen.findByRole('complementary', { name: 'Rule' });
     const choice = within(editor).getByRole('group', { name: 'If broken' });
-    expect(within(choice).getAllByRole('button').map((b) => b.textContent)).toEqual(['Stop', 'Ask first', 'Ask: block or not']);
+    expect(within(choice).getAllByRole('button').map((b) => b.textContent)).toEqual(['Block', 'Escalate', 'Ask: block or not']);
     expect(within(choice).getByRole('button', { name: 'Ask: block or not' }).getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -669,6 +670,12 @@ describe('Rules: an Ask rule, Block or not (Spec "Rule warning asks Block or Don
     expect(within(breaks).getByText("Last 30 days: 3 breaks \u00b7 1 Yes, block \u00b7 1 Don't block \u00b7 1 not answered")).toBeTruthy();
     expect(href(within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }))).toBe('/task/t7');
     expect(href(within(breaks).getByRole('link', { name: 'Sent only to bots: ship it?' }))).toBe('/threads/c9');
+    // the link lands on the message itself, not only its task's chat
+    const jumped: string[] = [];
+    const stop = onJump('c7', (m) => jumped.push(m));
+    fireEvent.click(within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }));
+    stop();
+    expect(jumped).toEqual(['m1']);
     const blockedRow = within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }).closest('li') as HTMLElement;
     expect(blockedRow.textContent).toContain('Release');
     expect(blockedRow.textContent).toContain('Blocked by your rule');

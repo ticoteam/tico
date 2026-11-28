@@ -336,8 +336,8 @@ export const STAGE_THENS = [
   { value: 'move_back', label: 'Move back' },
 ] as const;
 export const BROKEN = [
-  { value: 'block', label: 'Stop' },
-  { value: 'escalate', label: 'Ask first' },
+  { value: 'block', label: 'Block' },
+  { value: 'escalate', label: 'Escalate' },
   // stored as `warn`: a rule still deciding, so each break asks a person (backend/rule_breaks.py)
   { value: 'warn', label: 'Ask: block or not' },
 ] as const;

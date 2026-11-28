@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { answerLine, RuleCheck } from '@/conversation';
+import { answerLine, jumpTo, RuleCheck } from '@/conversation';
 import { queryClient, useActors } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
@@ -60,7 +60,7 @@ function Head({ onEdit, onRemove, can, tmp }: { onEdit: () => void; onRemove: ()
 
 // ---------------------------------------------------------------- a company rule
 
-const brokenWords = (r: Pick<OrgRule, 'if_broken'>) => BROKEN.find((b) => b.value === (r.if_broken ?? 'block'))?.label ?? 'Stop';
+const brokenWords = (r: Pick<OrgRule, 'if_broken'>) => BROKEN.find((b) => b.value === (r.if_broken ?? 'block'))?.label ?? 'Block';
 
 function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
   const active = useQuery(orgRulesQuery('active'));
@@ -143,6 +143,11 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 const breakHref = (b: { task_id: string | null; conversation_id: string | null }) =>
   b.task_id ? `/task/${encodeURIComponent(b.task_id)}` : b.conversation_id ? `/threads/${encodeURIComponent(b.conversation_id)}` : undefined;
 
+/** Its chat, once open, goes to the message itself, paging back to an older one (Outline jumpTo waits for the chat). */
+const toMessage = (b: RuleBreak) => () => {
+  if (b.conversation_id && b.message_id) jumpTo(b.conversation_id, b.message_id);
+};
+
 /** An Ask rule's breaks of the last 30 days and their tally (Spec "Rule warning asks Block or Don't block", AC 6, 7):
     the date, the bot, the message's first line going to it, the answer, who gave it and the note. An open one has the
     same two buttons as on the message, for its Admins and editors (`may_answer`), and is acted on the same way. */
@@ -167,7 +172,7 @@ function Breaks({ id }: { id: string }) {
                 <div className="rr-break-head">
                   <span className="row-sub">{`${fmtDate(b.created_at)} \u00b7 ${b.bot_name}`}</span>
                   {to && b.first_line ? (
-                    <Link className="verb" href={to}>
+                    <Link className="verb" href={to} onClick={toMessage(b)}>
                       {b.first_line}
                     </Link>
                   ) : (

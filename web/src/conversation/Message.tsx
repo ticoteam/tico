@@ -434,13 +434,18 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
             )}
             {quoted}
             {ruled.node}
-            {!ruled.folded && (shown ?? (text && md))}
-            {!m.deleted && !ruled.folded && below?.(m)}
-            <Steps run={m.run} />
-            <Shelf m={m} onPicture={pics.openAt} />
-            {aid && <Proposal aid={aid} />}
-            <Browsers m={m} me={me} />
-            {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+            {/* a "Yes, block" folds all the message holds, its files and asks too, until Show message */}
+            {!ruled.folded && (
+              <>
+                {shown ?? (text && md)}
+                {!m.deleted && below?.(m)}
+                <Steps run={m.run} />
+                <Shelf m={m} onPicture={pics.openAt} />
+                {aid && <Proposal aid={aid} />}
+                <Browsers m={m} me={me} />
+                {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+              </>
+            )}
           </div>
         </div>
       </Held>

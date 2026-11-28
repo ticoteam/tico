@@ -69,12 +69,12 @@ const msg = (breaks: RuleBreak[], body = WARNED): ChatMessage => ({
 
 type Reply = { status: number; body: unknown };
 const calls: { url: string; method: string; body: unknown }[] = [];
-function serve(reply: (url: string, method: string, body: unknown) => Reply | undefined = () => undefined) {
+function serve(reply: (url: string, method: string, body: unknown) => Reply | Promise<Reply> | undefined = () => undefined) {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     if (method !== 'GET') calls.push({ url: String(url), method, body });
-    const r = reply(String(url), method, body) ?? { status: 200, body: { messages: [], next_cursor: null } };
+    const r = (await reply(String(url), method, body)) ?? { status: 200, body: { messages: [], next_cursor: null } };
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -204,5 +204,61 @@ describe('the chat it is in', () => {
       const d = queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(timelineKey(T));
       expect(d?.pages[0]?.messages[0]?.rule_breaks?.[0]?.answer).toBe('pass');
     });
+  });
+});
+
+describe('Review fixes: the fold follows each new block, and a late read never undoes an answer', () => {
+  const blockedBy = (id: string, at: string, more: Partial<RuleBreak> = {}) =>
+    brk({ id, answer: 'block', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: at, may_answer: false, may_undo: true, ...more });
+
+  it('a second rule blocked after Show message folds the message again', async () => {
+    serve((url) => (url.endsWith('/rule-breaks/b2/answer') ? answered(blockedBy('b2', '2026-11-25T12:00:00Z', { rule_id: 'r2', rule_text: RULE2 })) : undefined));
+    show([msg([blockedBy('b1', '2026-11-25T11:00:00Z'), brk({ id: 'b2', rule_id: 'r2', rule_text: RULE2 })])]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show message' }));
+    expect(screen.getByText('Should QA retest the fix on staging before Friday?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, block' }));
+    await waitFor(() => expect(screen.queryByText('Should QA retest the fix on staging before Friday?')).toBeNull());
+  });
+
+  it('Show message, Undo, then Yes, block again folds the message again', async () => {
+    serve((url) => (url.endsWith('/undo') ? answered(brk()) : url.endsWith('/answer') ? answered(blockedBy('b1', '2026-11-25T13:00:00Z')) : undefined));
+    show([msg([blockedBy('b1', '2026-11-25T11:00:00Z')])]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, block' }));
+    await screen.findByRole('button', { name: 'Show message' });
+    expect(screen.queryByText('Should QA retest the fix on staging before Friday?')).toBeNull();
+  });
+
+  it('a blocked message folds its attachments too', async () => {
+    serve();
+    const shot = { id: 'f2', name: 'shot.png', content_type: 'image/png' };
+    show([{ ...msg([blockedBy('b1', '2026-11-25T11:00:00Z')]), refs: { attachments: [shot] } } as ChatMessage]);
+    await screen.findByRole('button', { name: 'Show message' });
+    expect(screen.queryByRole('button', { name: 'shot.png' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show message' }));
+    expect(screen.getByRole('button', { name: 'shot.png' })).toBeTruthy();
+  });
+
+  it('a chat read begun before the answer, landing after it, does not bring the question back', async () => {
+    let land: (r: Reply) => void = () => {};
+    const late = new Promise<Reply>((r) => (land = r));
+    serve((url, method) =>
+      method === 'GET' && url.includes('/timeline')
+        ? late
+        : url.endsWith('/answer')
+          ? answered(brk({ answer: 'pass', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: '2026-11-25T11:00:00Z', may_answer: false, may_undo: true }))
+          : undefined,
+    );
+    show([msg([brk()])]);
+    await question();
+    // a read of the chat starts before the answer, and returns the break as it was then
+    void queryClient.refetchQueries({ queryKey: timelineKey(T) });
+    fireEvent.click(screen.getByRole('button', { name: "Don't block" }));
+    await screen.findByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false });
+    land({ status: 200, body: { messages: [msg([brk()])], next_cursor: null } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole('button', { name: "Don't block" })).toBeNull();
+    expect(screen.getByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false })).toBeTruthy();
   });
 });

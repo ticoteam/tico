@@ -258,9 +258,12 @@ export async function sendToDm(agent: string, text: string, from: FromPage): Pro
 
 /** A rule's break as the server keeps it now, put in every chat read that shows its message (its task's chat, the
     chat itself, any view of them), so the message reads the same wherever it is drawn again. */
-function keepBreak(b: RuleBreak): void {
+async function keepBreak(b: RuleBreak): Promise<void> {
+  // a read begun before the answer would land after it with the break as it was: it is dropped, never shown
+  const timelines = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' };
+  await queryClient.cancelQueries(timelines);
   const swap = (m: ChatMessage) => (m.rule_breaks?.some((x) => x.id === b.id) ? { ...m, rule_breaks: m.rule_breaks.map((x) => (x.id === b.id ? b : x)) } : m);
-  queryClient.setQueriesData<Timeline>({ predicate: (q) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' }, (d) =>
+  queryClient.setQueriesData<Timeline>(timelines, (d) =>
     d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
   );
   // the rule's tally and list on the Rules page, and, for a block, the ❓ it took off Needs you and its task
@@ -275,14 +278,14 @@ function keepBreak(b: RuleBreak): void {
 export async function answerRuleBreak(id: string, answer: 'block' | 'pass', note?: string): Promise<RuleBreak> {
   const text = note?.trim();
   const r = await api.post<{ break: RuleBreak }>(`/api/v2/rule-breaks/${enc(id)}/answer`, { answer, ...(text ? { note: text } : {}) }, { idempotencyKey: newId() });
-  keepBreak(r.break);
+  await keepBreak(r.break);
   return r.break;
 }
 
 /** Take back your answer to a break, within 24 hours (POST /api/v2/rule-breaks/{id}/undo): the question shows again. */
 export async function undoRuleBreak(id: string): Promise<RuleBreak> {
   const r = await api.post<{ break: RuleBreak }>(`/api/v2/rule-breaks/${enc(id)}/undo`, {}, { idempotencyKey: newId() });
-  keepBreak(r.break);
+  await keepBreak(r.break);
   return r.break;
 }
 

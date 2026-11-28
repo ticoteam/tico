@@ -27,9 +27,6 @@ export function unwarned(body: string): string {
   }
 }
 
-/** Whether a "Yes, block" folds the message away. */
-export const blocked = (breaks: readonly RuleBreak[] | undefined) => !!breaks?.some((b) => b.answer === 'block');
-
 const by = (b: RuleBreak) => [b.answered_by_name, b.answered_at ? fmtDate(b.answered_at) : ''].filter(Boolean).join(', ');
 
 export function answerLine(b: RuleBreak): string {
@@ -96,18 +93,25 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
   );
 }
 
-/** A message's breaks, one question per rule, as answered here since its read (`m` changes: its read wins again). */
+/** A message's breaks, one question per rule, as answered here since its read (`m` changes: its read wins again).
+    Show message opens the message for the blocks it was pressed on: a new block (another rule's, or one undone and
+    given again) folds it again. */
 export function useRuleBreaks(breaks: readonly RuleBreak[] | undefined) {
   const [kept, setKept] = useState<{ from: readonly RuleBreak[] | undefined; by: Record<string, RuleBreak> }>({ from: breaks, by: {} });
-  const [shown, setShown] = useState(false);
+  const [shownFor, setShownFor] = useState<string | null>(null);
   const mine = kept.from === breaks ? kept.by : {};
   const now = (breaks ?? []).map((b) => mine[b.id] ?? b);
   const keep = (b: RuleBreak) => setKept((k) => ({ from: breaks, by: { ...(k.from === breaks ? k.by : {}), [b.id]: b } }));
-  const folded = blocked(now) && !shown;
+  const blocks = now
+    .filter((b) => b.answer === 'block')
+    .map((b) => `${b.id}@${b.answered_at ?? ''}`)
+    .join(',');
+  const shown = !!blocks && shownFor === blocks;
+  const folded = !!blocks && !shown;
   const node = now.length ? (
     <div className="rule-checks">
       {now.map((b) => (
-        <RuleCheck key={b.id} b={b} onChange={keep} shown={shown} onShow={setShown} />
+        <RuleCheck key={b.id} b={b} onChange={keep} shown={shown} onShow={(open) => setShownFor(open ? blocks : null)} />
       ))}
     </div>
   ) : null;
