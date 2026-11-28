@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import type { ContactsNamesResult, NeedsYouItem, NeedsYouSort, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
   FactoryMap,
@@ -631,9 +631,14 @@ export const pipelineLogQuery = (pipeline: string) =>
 export const pipelineSettingsNow = (pipeline: string) => queryClient.fetchQuery({ ...pipelineSettingsQuery(pipeline), staleTime: 0 });
 
 /** Rename one stage from the board: the record is read fresh and goes back whole at the version read, with only that
-    stage's name changed. The stage keeps its id, so every task in it stays put. */
-export async function renameStage(pipeline: string, stage: string, name: string): Promise<Pipeline> {
+    stage's name changed. The stage keeps its id, so every task in it stays put. `from` is the name the person saw when
+    they began typing: when someone renamed or removed the stage since, nothing is saved and the refusal says so, so a
+    stale box never overwrites a newer name. */
+export async function renameStage(pipeline: string, stage: string, from: string, name: string): Promise<Pipeline> {
   const rec = await pipelineSettingsNow(pipeline);
+  const now = rec.stages.find((s) => s.id === stage);
+  if (!now) throw new ApiError(404, 'stage_gone', `${from} is no longer on this board`);
+  if (now.name !== from) throw new ApiError(409, 'stage_renamed', `Someone renamed ${from} to ${now.name} first`);
   const stages = rec.stages.map((s) => ({ id: s.id, name: s.id === stage ? name : s.name, side: s.side }));
   return savePipeline(pipeline, { stages, version: rec.settings_version });
 }

@@ -10801,6 +10801,11 @@
             "minLength": 1,
             "maxLength": 100
           },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -10810,6 +10815,7 @@
         "required": [
           "pipeline",
           "stage",
+          "from",
           "name"
         ],
         "additionalProperties": false

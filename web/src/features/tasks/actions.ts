@@ -293,8 +293,13 @@ export const renameStage = defineAction({
   id: 'tasks.renameStage',
   title: 'Rename a stage',
   kind: 'change',
-  input: z.strictObject({ pipeline, stage: z.string().check(z.minLength(1), z.maxLength(100)), name: z.string().check(z.minLength(1), z.maxLength(80)) }),
-  run: (_ctx, { pipeline, stage, name }) => renameStageOn(pipeline, stage, name),
+  input: z.strictObject({
+    pipeline,
+    stage: z.string().check(z.minLength(1), z.maxLength(100)),
+    from: z.string().check(z.minLength(1), z.maxLength(80)),
+    name: z.string().check(z.minLength(1), z.maxLength(80)),
+  }),
+  run: (_ctx, { pipeline, stage, from, name }) => said(() => renameStageOn(pipeline, stage, from, name), 'Not renamed'),
   did: ({ name }) => `Renamed the stage to ${name}`,
   target: ({ pipeline }) => ({ kind: 'page', id: where(pipeline) }),
 });

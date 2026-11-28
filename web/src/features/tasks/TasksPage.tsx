@@ -149,7 +149,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const body: BodyProps | null = p
     ? { p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
     : null;
-  const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} />;
+  const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
   return (
     <>
@@ -237,7 +237,11 @@ function BoardPeople({ p }: { p: Pipeline }) {
 function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: () => void }) {
   const rename = useAction('tasks.renameStage');
   const [name, setName] = useState(stage.name);
+  // The name as it was when the box opened: a later read of the board must not make a stale edit look current.
+  const [from] = useState(stage.name);
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Enter or Esc that confirms an input method's candidate belongs to it, not to the rename.
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onDone();
@@ -245,7 +249,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
       e.preventDefault();
       const next = name.trim();
       onDone();
-      if (next && next !== stage.name) void rename.run({ pipeline: p.id, stage: stage.id, name: next });
+      if (next && next !== from) void rename.run({ pipeline: p.id, stage: stage.id, from, name: next });
     }
   };
   return (
@@ -558,8 +562,8 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
           return (
             <Section
               key={s.id}
-              name={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : s.name}
-              label={s.name}
+              name={s.name}
+              editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
               count={countOf(s.id, list.length)}
               open={!folds.includes(s.id)}
               onOpenChange={(o) => fold(s.id, o)}
@@ -608,22 +612,29 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
             </Section>
           );
         })}
-      <StageLine stages={none} countOf={countOf} />
+      <StageLine stages={none} countOf={countOf} p={p} onEdit={edit ? onEdit : undefined} />
     </>
   );
 }
 
-/** Stages with no loaded rows: their names folded on one line under the list. */
-function StageLine({ stages, countOf }: { stages: readonly Stage[]; countOf?: BodyProps['countOf'] }) {
+/** Stages with no loaded rows: their names folded on one line under the list. Whoever may change the board (`onEdit`)
+    gets each one's menu, Rename and Edit board, as a stage with tasks has. */
+function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readonly Stage[]; countOf?: BodyProps['countOf']; onEdit?: () => void }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
   if (!stages.length) return null;
   return (
     <div className="stage-line">
       {stages.map((s) => (
         <h2 key={s.id} className="sec-name" data-target={`stage:${s.id}`}>
-          <span className="sec-fold">
-            <span>{s.name}</span>
-            <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
-          </span>
+          {renaming === s.id ? (
+            <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} />
+          ) : (
+            <span className="sec-fold">
+              <span>{s.name}</span>
+              <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
+            </span>
+          )}
+          {onEdit && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
         </h2>
       ))}
     </div>
@@ -632,7 +643,8 @@ function StageLine({ stages, countOf }: { stages: readonly Stage[]; countOf?: Bo
 
 /** Nothing in the pipeline: its stages stay (the board's heads, the list's folded line), with one line and New task
     (list.js listBody, boardBody). */
-function Bare({ p, board, onNew }: { p: Pipeline; board: boolean; onNew: () => void }) {
+function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: () => void }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
   const empty = (
     <Empty title={`Nothing in ${p.name}`}>
       <Button icon="plus" onClick={onNew}>
@@ -644,14 +656,20 @@ function Bare({ p, board, onNew }: { p: Pipeline; board: boolean; onNew: () => v
     return (
       <>
         {empty}
-        <StageLine stages={p.stages} />
+        <StageLine p={p} stages={p.stages} onEdit={p.mayChange ? onEdit : undefined} />
       </>
     );
   return (
     <>
       <div className="tk-heads">
         {p.stages.map((s) => (
-          <BoardColumn key={s.id} name={s.name} target={`stage:${s.id}`} />
+          <BoardColumn
+            key={s.id}
+            name={s.name}
+            target={`stage:${s.id}`}
+            editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
+            menu={p.mayChange && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
+          />
         ))}
       </div>
       {empty}
