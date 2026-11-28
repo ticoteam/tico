@@ -20,7 +20,9 @@
 //! the saved one is never sent into another, and stops instead. On any other turn a conversation agy could not resume
 //! gives way to a new one in the same process, given the whole prompt with the conversation's history when there is one
 //! (`full_prompt`); the thread moves to it only once the model has worked there, its record asking that the next turn
-//! be told everything again (`needs_history`) unless this one was and succeeded.
+//! be told everything again (`needs_history`) unless this one was and succeeded. A conversation the model will no
+//! longer take (a thinking block's signature it refuses, BROKEN) is let go: the thread's next turn begins a new one,
+//! told everything. A prompt agy says nothing on for PROMPT_SILENCE while no tool runs fails, its process gone with it.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -63,6 +65,32 @@ const CANCEL_WAIT: Duration = crate::keeper::INTERRUPT_WAIT;
 const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 120 });
 /// How long any other request before the prompt may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// How long `session/new` and `session/resume` may take: a long conversation resumes slowly (T3 Code's 90 s).
+const SESSION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 90 });
+/// How long a prompt may go with nothing from agy while no tool it started is still running, before the turn fails
+/// and its process goes (T3 Code's promptInactivityTimeout).
+const PROMPT_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 * 60 });
+/// How a prompt agy went silent on fails (`silent`).
+const SILENT: &str = "Antigravity sent nothing for";
+/// The session updates that are the prompt's progress (T3 Code's ACP_PROMPT_ACTIVITY_UPDATES): metadata is not.
+const PROGRESS: &[&str] = &[
+    "agent_message",
+    "agent_message_chunk",
+    "agent_thought",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "tool_call_content_chunk",
+    "terminal_output_chunk",
+    "terminal_update",
+    "plan",
+    "plan_update",
+    "plan_removed",
+    "compaction_update",
+    "compaction_summary_chunk",
+];
+/// What a turn whose conversation the model will no longer take fails with (T3 Code's INVALID_THINKING_SIGNATURE).
+const BROKEN: &str = "Antigravity's saved conversation can no longer be sent to the model. The next message starts a new Antigravity conversation with this thread's context";
 /// Lines that are not JSON (a banner, a warning) skipped before the stream counts as broken, and how many of the last
 /// ones a failure's error keeps (each cut to KEPT_CHARS).
 const SKIP_MAX: usize = 100;
@@ -385,15 +413,18 @@ fn step_error(log: &Path, before: i64) -> Option<String> {
     })
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota, else the model API's own message and
-/// status, else that there was an error. Scrubbed of credentials and bounded.
+/// A failure from what an error step says (T3 Code's turnFailure): the quota, else a conversation the model will no
+/// longer take (BROKEN), else the model API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
 fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 3]> = OnceLock::new();
-    let [quota, api, status] = R.get_or_init(|| {
+    static R: OnceLock<[Regex; 4]> = OnceLock::new();
+    let [quota, broken, api, status] = R.get_or_init(|| {
         [
             Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
+            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
             // The Go harness's rendering of a Google API error.
             Regex::new(r"(?s)Error (\d{3}), Message: (.+?), Status: ([A-Z_]+|\d{3}[^,\n]*)")
                 .unwrap(),
@@ -403,6 +434,9 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     });
     if quota.is_match(text) {
         return QUOTA.into();
+    }
+    if broken.is_match(text) {
+        return BROKEN.into();
     }
     let (code, message, name) = match (api.captures(text), status.captures(text)) {
         (Some(c), _) => (c[1].to_string(), c[2].to_string(), c[3].to_string()),
@@ -420,6 +454,13 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
     )
+}
+
+/// What a prompt agy said nothing on for `quiet` fails with.
+fn silent(quiet: Duration) -> String {
+    let minutes = (quiet.as_secs() / 60).max(1);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{SILENT} {minutes} {unit}, so the turn was stopped and Antigravity restarted. Send a message to continue")
 }
 
 /// What a stop reason that ends the turn unfinished means, as the turn's failure: None for `end_turn` and `cancelled`.
@@ -686,6 +727,8 @@ struct Stream {
     skipped_count: usize,
     /// The tool calls reported (by `toolCallId`): each once, from its `tool_call` or an update that came first.
     tools: Vec<Value>,
+    /// The tool calls still running (by `toolCallId`): while any is, a silent prompt is waited for.
+    running: Vec<Value>,
 }
 
 /// How a turn's stream ended.
@@ -865,12 +908,16 @@ impl AntigravityHost {
         let record: Value =
             serde_json::from_str(&std::fs::read_to_string(path).map_err(|_| missing())?)
                 .map_err(|_| missing())?;
-        let provider = record["conversation_id"]
-            .as_str()
-            .and_then(conversation)
-            .ok_or_else(missing)?;
+        let provider = record["conversation_id"].as_str().and_then(conversation);
+        // A thread whose conversation the model would no longer take (`forget`) begins a new one, told everything; a
+        // turn that must continue the conversation finds none.
+        if provider.is_none()
+            && (record["needs_history"] != true || settings.require_existing_session)
+        {
+            return Err(missing());
+        }
         let mut inner = self.inner();
-        inner.provider = Some(provider);
+        inner.provider = provider;
         inner.thread = Some(thread_id.into());
         inner.settings = Some(settings.clone());
         inner.restored = false;
@@ -917,6 +964,30 @@ impl AntigravityHost {
     /// Save `cid` as the thread's conversation, and whether it lacks the conversation's history: one write, so the id
     /// is never kept without what the next turn must be told.
     fn save(&self, inner: &mut Inner, cid: &str, needs_history: bool) -> Result<(), String> {
+        let record = if needs_history {
+            json!({"conversation_id": cid, "needs_history": true})
+        } else {
+            json!({"conversation_id": cid})
+        };
+        self.write_record(inner, &record)?;
+        inner.provider = Some(cid.into());
+        inner.needs_history = needs_history;
+        inner.flagged |= needs_history;
+        Ok(())
+    }
+
+    /// Let the thread's conversation go, as the model will no longer take it: its record keeps only that the next turn,
+    /// which begins a new conversation, is told everything.
+    fn forget(&self, inner: &mut Inner) -> Result<(), String> {
+        self.write_record(inner, &json!({"needs_history": true}))?;
+        inner.provider = None;
+        inner.needs_history = true;
+        inner.flagged = true;
+        Ok(())
+    }
+
+    /// Write the thread's record (supervisor-only) in one step.
+    fn write_record(&self, inner: &Inner, record: &Value) -> Result<(), String> {
         let path = inner
             .thread
             .as_deref()
@@ -932,18 +1003,9 @@ impl AntigravityHost {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
-        let record = if needs_history {
-            json!({"conversation_id": cid, "needs_history": true})
-        } else {
-            json!({"conversation_id": cid})
-        };
-        f.write_all(py_dumps(&record).as_bytes())
+        f.write_all(py_dumps(record).as_bytes())
             .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        inner.provider = Some(cid.into());
-        inner.needs_history = needs_history;
-        inner.flagged |= needs_history;
-        Ok(())
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
     /// The conversation agy began for this turn, once the model worked in it or the turn succeeded: a new thread's own,
@@ -955,7 +1017,14 @@ impl AntigravityHost {
             if stream.restored {
                 inner.restored = true;
             }
-            self.save(inner, &cid, stream.restored)?;
+            // A new conversation for a thread whose last one was let go (`forget`) is owed the history as that was,
+            // until a turn told everything completes there (`history_told`).
+            let owed = inner.needs_history && !stream.restored;
+            let flagged = inner.flagged;
+            self.save(inner, &cid, stream.restored || owed)?;
+            if owed {
+                inner.flagged = flagged;
+            }
         }
         Ok(())
     }
@@ -1412,7 +1481,7 @@ impl AntigravityHost {
                 Answer::Err(json!({"message": "this agy cannot resume a conversation"}))
             } else {
                 let params = acp::open_session(&saved, &settings.cwd, servers.clone());
-                match self.call(c, method, params, Some(REQUEST_WAIT)).await {
+                match self.call(c, method, params, Some(SESSION_WAIT)).await {
                     Ok(a) => a,
                     Err(why) => return Err(End::Closed(why)),
                 }
@@ -1437,7 +1506,7 @@ impl AntigravityHost {
             None => {
                 let params = acp::new_session(&settings.cwd, servers);
                 let v = match self
-                    .call(c, "session/new", params, Some(REQUEST_WAIT))
+                    .call(c, "session/new", params, Some(SESSION_WAIT))
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
@@ -1524,6 +1593,15 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
+                // The model will no longer take the conversation: the thread lets it go, so its next turn begins a new
+                // one told everything rather than fail the same way for good.
+                if failure.as_deref() == Some(BROKEN) {
+                    if let Err(e) = self.forget(&mut inner) {
+                        log(&format!(
+                            "Antigravity: could not let the broken conversation go: {e}"
+                        ));
+                    }
+                }
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -1549,7 +1627,15 @@ impl AntigravityHost {
                 }
                 End::Failed(said(&e, c.scrub))
             }
-            Answer::Late => End::Closed(None),
+            // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
+            Answer::Late => {
+                if stream.worked {
+                    if let Err(e) = self.commit(&mut inner, stream) {
+                        return End::Closed(Some(e));
+                    }
+                }
+                End::Failed(silent(PROMPT_SILENCE))
+            }
         }
     }
 
@@ -1591,7 +1677,8 @@ impl AntigravityHost {
     }
 
     /// Send `method` and read agy's stream until it answers, within `wait` when given: what agy asks meanwhile is
-    /// answered, and the session's updates once the prompt went are the turn's events. Err(why) when the stream ended
+    /// answered, and the session's updates once the prompt went are the turn's events. The prompt is Late once agy has
+    /// said nothing of it for PROMPT_SILENCE while no tool it started is running (T3 Code's inactivity watchdog). Err(why) when the stream ended
     /// (None: it closed, or the turn stopped).
     async fn call(
         &self,
@@ -1619,8 +1706,11 @@ impl AntigravityHost {
         }
         drop(gate);
         let by = wait.map(|w| tokio::time::Instant::now() + w);
+        let watched = method == "session/prompt";
+        let mut heard = tokio::time::Instant::now();
         loop {
-            let next = match by {
+            let quiet = (watched && c.stream.running.is_empty()).then(|| heard + PROMPT_SILENCE);
+            let next = match by.into_iter().chain(quiet).min() {
                 Some(by) => match tokio::time::timeout_at(by, c.agent.io.stdout.next()).await {
                     Ok(next) => next,
                     Err(_) => return Ok(Answer::Late),
@@ -1678,10 +1768,16 @@ impl AntigravityHost {
                 } => {
                     let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
+                    heard = tokio::time::Instant::now();
                 }
                 Message::Notification { method, params } if method == "session/update" => {
                     let p = &params;
                     if c.stream.prompting && text_of(&p["sessionId"]) == c.stream.session {
+                        if PROGRESS
+                            .contains(&p["update"]["sessionUpdate"].as_str().unwrap_or_default())
+                        {
+                            heard = tokio::time::Instant::now();
+                        }
                         let done = {
                             let mut inner = self.inner();
                             self.on_update(&mut inner, c.tid, c.turn, c.stream, &p["update"])
@@ -1750,6 +1846,18 @@ impl AntigravityHost {
                     stream.new_message = true;
                 }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
+                // Running until it says it completed or failed; a call that names no status is pending (ACP's).
+                match u["status"].as_str() {
+                    Some("completed" | "failed") => stream.running.retain(|t| *t != id),
+                    Some("pending" | "in_progress") | None
+                        if !id.is_null()
+                            && (kind == "tool_call" || u["status"].is_string())
+                            && !stream.running.contains(&id) =>
+                    {
+                        stream.running.push(id.clone())
+                    }
+                    _ => {}
+                }
                 if id.is_null() || !stream.tools.contains(&id) {
                     if !id.is_null() {
                         stream.tools.push(id.clone());
@@ -2082,7 +2190,8 @@ mod tests {
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
     /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
-    /// there. With `$STUCK`
+    /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
+    /// `$TOOL_SECONDS` before it answers. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2146,6 +2255,8 @@ for line in sys.stdin:
         else:
             answer(i, {})
     elif method in ("session/resume", "session/load"):
+        if env("SLOW_RESUME"):
+            time.sleep(float(env("SLOW_RESUME")))
         if env("SIGNED_OUT"):
             refuse(i, -32000, "Authentication required")
         elif env("LOSE"):
@@ -2204,6 +2315,16 @@ for line in sys.stdin:
             refuse(i, -32603, "no")
         elif text == "hang":
             hung = i
+        elif text == "silent":
+            chunk("thinking")
+        elif text == "tool":
+            tool = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            tool["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
@@ -2675,6 +2796,123 @@ for line in sys.stdin:
             (failed["error"].as_str(), failed["limit"].as_bool()),
             (Some(QUOTA), Some(true))
         );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_whose_conversation_has_a_broken_thinking_signature_goes_on_in_a_new_one_told_everything(
+    ) {
+        // The model refuses a thinking block saved in the conversation: every later prompt there fails the same way,
+        // so the thread lets that conversation go and its next turn begins a new one, told everything.
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.3.content.0: Invalid `signature` in `thinking` block, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        assert!(host.needs_history(&thread));
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // A turn that must continue the dropped conversation finds none.
+        let mut must = rig.settings(&[]);
+        must.require_existing_session = true;
+        let (cold, mut rx) = rig.host();
+        assert!(crate::continuity::missing(
+            &cold.resume_thread(&thread, &must).unwrap_err().to_string()
+        ));
+        // Any other turn begins a new conversation, still asking for the history until a turn told it completes.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!cold.restored(&thread));
+        let calls = rig.read(".calls");
+        let opened: Vec<&str> = methods(&calls)
+            .into_iter()
+            .filter(|m| ["session/resume", "session/new"].contains(m))
+            .collect();
+        assert_eq!(opened, ["session/resume", "session/new"]);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && record.contains("needs_history"),
+            "{record}"
+        );
+        cold.history_told(&thread);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && !record.contains("needs_history"),
+            "{record}"
+        );
+        cold.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_agy_goes_silent_on_fails_and_its_process_goes() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
+            "{events:?}"
+        );
+        assert!(gone(rig.pid()).await, "the process is replaced");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_tool_running_longer_than_the_silence_wait_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "tool", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_resume_slower_than_other_requests_may_be_still_continues_the_conversation() {
+        let rig = Rig::new();
+        // Longer than any other request may take, within what a resume may.
+        let slow = (REQUEST_WAIT + SESSION_WAIT).as_secs_f64() / 2.0;
+        let s = rig.settings(&[("SLOW_RESUME", slow.to_string()), ("NEW", OTHER.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "two", "final": true})),
+            "{events:?}"
+        );
+        assert!(!host.restored(&thread));
+        assert!(!rig.read(".calls").contains("session/new"));
         host.stop().await;
     }
 
