@@ -2176,7 +2176,27 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
 /// The version the copy at `path` answers, asked with the harness's own `[env]` (agy's no-self-update setting among
 /// them): its first start comes before it is made read-only, and must not update it. Empty when it does not answer.
 fn answered_version(m: &Manifest, path: &Path) -> String {
-    run(path.as_os_str(), &m.version_args, &m.env, VERSION_TIMEOUT_S)
+    let mut env = m.env.clone();
+    // agy unpacks its runtime on this start too: in a scratch folder of the runner's own, which goes when the check
+    // ends, however it ends, or at the next runner start.
+    let _scratch = if m.host == "antigravity" {
+        match crate::hosts::antigravity::scratch("check") {
+            Ok(tmp) => {
+                env.push(("TMPDIR".into(), tmp.path().display().to_string()));
+                Some(tmp)
+            }
+            Err(e) => {
+                log(&format!(
+                    "Tico runner: {} has no scratch folder for its version check ({e})",
+                    m.name
+                ));
+                return String::new();
+            }
+        }
+    } else {
+        None
+    };
+    run(path.as_os_str(), &m.version_args, &env, VERSION_TIMEOUT_S)
         .ok()
         .filter(|(c, _)| *c == 0)
         .and_then(|(_, out)| {
@@ -3175,13 +3195,21 @@ default_model = "acme-1"
         let exe = dir.join("bin/agy");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         // An agy that would update itself on this start unless told not to.
-        place_download(
-            &exe,
-            b"#!/bin/sh\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
-        )
-        .unwrap();
+        let seen = dir.join("tmpdir");
+        // ...and unpacks its runtime in TMPDIR, as agy does on every start.
+        let script = format!(
+            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ -d \"$TMPDIR\" ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+            seen.display()
+        );
+        place_download(&exe, script.as_bytes()).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(answered_version(&built_in()["antigravity"], &exe), "1.5.16");
+        let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+        assert_eq!(
+            tmp.parent(),
+            Some(crate::hosts::antigravity::scratch_root().as_path())
+        );
+        assert!(!tmp.exists(), "{tmp:?} stayed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

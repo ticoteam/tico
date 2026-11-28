@@ -383,6 +383,10 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
     }
 }
 
+/// An Antigravity sign-in that could not have a scratch folder of the runner's own to unpack its runtime in.
+pub const AGY_NO_SCRATCH: &str =
+    "Antigravity could not start: the runner's temporary folder for it is not usable. Check the runner's log.";
+
 /// An Antigravity sign-in in `home` counts once a session starts on it there, as T3 Code checks one: `agy acp` says
 /// `initialize`, `authenticate` and `session/new`, and the session offers a model. Headless `agy models` would read
 /// `$HOME/.gemini` whatever the home. Err is what agy said, for `agy_failure` only.
@@ -1503,20 +1507,26 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     };
     // agy unpacks its runtime on every start, a sign-in's too: in a scratch folder of the runner's own, which goes
     // when this returns, or at the next runner start if the runner is killed first.
-    let _agy_tmp = (s.runtime == "antigravity")
-        .then(|| crate::hosts::antigravity::scratch("login"))
-        .and_then(|made| match made {
+    let _agy_tmp = if s.runtime == "antigravity" {
+        match crate::hosts::antigravity::scratch("login") {
             Ok(tmp) => {
                 env.insert("TMPDIR".into(), tmp.path().display().to_string());
                 Some(tmp)
             }
             Err(e) => {
+                // Never started where its runtime could stay behind.
                 log(&format!(
                     "Tico runner: Antigravity sign-in has no scratch folder ({e})"
                 ));
-                None
+                if let Some((_, side)) = &switch {
+                    discard(side);
+                }
+                return fail("failed", AGY_NO_SCRATCH);
             }
-        });
+        }
+    } else {
+        None
+    };
     let (mut child, read_fd, writer) = match spawn(&exe, command, &env, login.terminal) {
         Ok(x) => x,
         Err(e) => {
