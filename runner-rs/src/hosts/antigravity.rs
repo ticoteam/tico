@@ -800,6 +800,9 @@ struct Agent {
     closed: bool,
     /// Where what it says after this attempt's turn goes while it is kept (`between`): set per attempt (`on_late`).
     wake: Option<Wake>,
+    /// The secrets of the attempt whose wake that is: what agy says after it is scrubbed of them before the next turn
+    /// carries it (`take`), as that turn's own redactor does not hold them.
+    scrub: Option<Arc<crate::redact::Redactor>>,
     /// Permissions it asked for while kept, held unanswered for the next turn to give (`call`).
     held: Vec<(Value, Value)>,
     /// What it said and asked while kept, for the keeper (`Session::background`) and the next turn (`call`).
@@ -914,6 +917,8 @@ const REPLY_WAIT: Duration = Duration::from_secs(5);
 const LATE_QUIET: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 /// How long after such a reply's end what agy asks next still goes in the same wake.
 const LATE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2000 });
+/// What a permission agy asked for with no title is called in the wake.
+const UNTITLED: &str = "an action it gave no name";
 /// How much of the reply the wake carries.
 const LATE_CHARS: usize = 6000;
 /// How long a kept agy that woke its thread stays past the idle time for the turn that wake asked for.
@@ -936,6 +941,16 @@ struct Late {
 }
 
 impl Late {
+    /// Due `wait` from now: never later than it was while agy waits on a permission it asked (`asking`), which is
+    /// sent `LATE_SETTLE` after it asked however long it goes on speaking.
+    fn later(&mut self, wait: Duration, asking: bool) {
+        let at = tokio::time::Instant::now() + wait;
+        self.due = Some(match self.due {
+            Some(due) if asking => due.min(at),
+            _ => at,
+        });
+    }
+
     fn send(&mut self, agent: &Agent) {
         let Some(wake) = agent.wake.clone().filter(|_| !self.sent) else {
             return;
@@ -982,7 +997,14 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
     loop {
         let due = late.due;
         let line = tokio::select! {
-            _ = &mut wanted => return agent,
+            _ = &mut wanted => {
+                // Taken back before its reply went: that turn's reply starts with it instead.
+                if !late.sent && !late.text.trim().is_empty() {
+                    let mut waiting = agent.waiting();
+                    waiting.after.insert_str(0, &late.text);
+                }
+                return agent;
+            }
             woke = heard(&mut late.answer) => {
                 late.answer = None;
                 if woke == Some(false) {
@@ -1025,8 +1047,14 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                     && !late.unheard
                     && ours(&params) =>
             {
+                // ACP's title is optional: one it left out is still named, so the wake always says something.
                 let title = text_of(&params["toolCall"]["title"]);
-                if !late.sent && !title.is_empty() {
+                if !late.sent {
+                    let title = if title.trim().is_empty() {
+                        UNTITLED
+                    } else {
+                        title.trim()
+                    };
                     late.asked.push(title.chars().take(200).collect());
                 }
                 agent.held.push((id, params));
@@ -1066,12 +1094,12 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                         if !late.text.trim().is_empty() {
                             // Kept while it is still speaking: the keeper's idle time does not cut the reply off.
                             agent.hold();
-                            late.due = Some(tokio::time::Instant::now() + LATE_QUIET);
+                            late.later(LATE_QUIET, !agent.held.is_empty());
                         }
                     }
                     // The reply's end: sent once what it asks next has had a moment to come.
                     "usage_update" if !late.sent && !late.text.trim().is_empty() => {
-                        late.due = Some(tokio::time::Instant::now() + LATE_SETTLE);
+                        late.later(LATE_SETTLE, !agent.held.is_empty());
                     }
                     _ => {}
                 }
@@ -1578,6 +1606,7 @@ impl AntigravityHost {
             options: Value::Null,
             closed: false,
             wake: None,
+            scrub: None,
             held: vec![],
             waiting: Arc::default(),
         })
@@ -1631,7 +1660,14 @@ impl AntigravityHost {
                 agent.attach(Some(self.inner().tx.clone()));
                 // This turn is the one any wake asked for; a later keep is given its own attempt's wake.
                 agent.wake = None;
-                agent.waiting().until = None;
+                let scrub = agent.scrub.take();
+                {
+                    let mut waiting = agent.waiting();
+                    waiting.until = None;
+                    if let Some(scrub) = scrub {
+                        waiting.after = scrub.scrub_text(&waiting.after).into_owned();
+                    }
+                }
                 if let Some(plan) = &agent._plan {
                     plan.hide_current();
                 }
@@ -2531,9 +2567,11 @@ impl AntigravityHost {
     }
 
     /// Where what the process says after this attempt's turn goes while it is kept (`between`).
-    pub fn on_late(&self, wake: Wake) {
+    /// `scrub`: this attempt's secrets, which what it says reaches the next turn scrubbed of.
+    pub fn on_late(&self, wake: Wake, scrub: Option<Arc<crate::redact::Redactor>>) {
         if let Some(agent) = self.inner().agent.as_mut() {
             agent.wake = Some(wake);
+            agent.scrub = scrub;
         }
     }
 
@@ -2672,7 +2710,8 @@ mod tests {
     /// then says nothing. A resume waits `$SLOW_RESUME` seconds first. A prompt `later`
     /// is answered at once, then replied to again once `.go` is there (with `$LATE_ASK`, asking a permission after;
     /// with `$LATE_HOLD_END`, its end only once `.end` is there; with `$LATE_ASK_FIRST`, asking first, then a line, and
-    /// another once `.more` is there). Requests and answers are also logged in order (`.order`). With `$STUCK`
+    /// another (`$LATE_AFTER`, else " Pushed.") once `.more` is there, or with `$LATE_TALKING` a dot every 50 ms until
+    /// `.stop` is there; `$LATE_ASK_UNTITLED` asks with no title). A gate never opened ends the fake. Requests and answers are also logged in order (`.order`). With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2837,16 +2876,29 @@ for line in sys.stdin:
                     if os.path.exists(log + name):
                         return
                     time.sleep(0.02)
+                # A gate the test never opened: the fake ends, rather than say what the test held back.
+                sys.stderr.write(f"fake agy: {name} never arrived\n")
+                sys.stderr.flush()
+                os._exit(3)
             def ask():
-                send({"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t9", "title": "Push the branch"}, "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}, {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]}})
+                call = {"toolCallId": "t9"} if env("LATE_ASK_UNTITLED") else {"toolCallId": "t9", "title": "Push the branch"}
+                send({"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": call, "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}, {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]}})
             def late(sid=sid):
                 until(".go")
                 if env("LATE_ASK_FIRST"):
                     # Asks first, says a line at once, and goes on once `.more` is there.
                     ask()
                     chunk("Pushing now.")
+                    if env("LATE_TALKING"):
+                        # Goes on speaking until `.stop` is there.
+                        for _ in range(400):
+                            if os.path.exists(log + ".stop"):
+                                return
+                            chunk(".")
+                            time.sleep(0.05)
+                        return
                     until(".more")
-                    chunk(" Pushed.")
+                    chunk(env("LATE_AFTER") or " Pushed.")
                     return
                 chunk("Tests passed.")
                 chunk(" All 12.")
@@ -4146,7 +4198,7 @@ for line in sys.stdin:
         host.start_turn(&thread, "later", None).await.unwrap();
         turn_events(&mut rx).await;
         let (wake, mut woke) = recording_wake(Some(true));
-        host.on_late(wake);
+        host.on_late(wake, None);
         host.release(true, None).await;
         let pid = rig.pid();
         std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
@@ -4193,7 +4245,7 @@ for line in sys.stdin:
         host.start_turn(&thread, "later", None).await.unwrap();
         turn_events(&mut rx).await;
         let (wake, mut woke) = recording_wake(Some(true));
-        host.on_late(wake);
+        host.on_late(wake, None);
         let waiting = host.waiting_of();
         host.release(true, None).await;
         std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
@@ -4237,7 +4289,7 @@ for line in sys.stdin:
         host.start_turn(&thread, "later", None).await.unwrap();
         turn_events(&mut rx).await;
         let (wake, mut woke) = recording_wake(Some(true));
-        host.on_late(wake);
+        host.on_late(wake, None);
         let waiting = host.waiting_of();
         host.release(true, None).await;
         let pid = rig.pid();
@@ -4268,7 +4320,7 @@ for line in sys.stdin:
         host.start_turn(&thread, "later", None).await.unwrap();
         turn_events(&mut rx).await;
         let (wake, mut woke) = recording_wake(Some(true));
-        host.on_late(wake);
+        host.on_late(wake, None);
         let waiting = host.waiting_of();
         host.release(true, None).await;
         std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
@@ -4306,7 +4358,7 @@ for line in sys.stdin:
         turn_events(&mut rx).await;
         // The hub woke no one (its task has ended): what agy asks is refused, as no turn will give it.
         let (wake, mut woke) = recording_wake(Some(false));
-        host.on_late(wake);
+        host.on_late(wake, None);
         host.release(true, None).await;
         std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
         tokio::time::timeout(Duration::from_secs(10), woke.recv())
@@ -4318,6 +4370,117 @@ for line in sys.stdin:
         let refused = replies.lines().find(|l| l.contains("ask-1")).unwrap();
         assert!(refused.contains("cancelled"), "{refused}");
         rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_cut_off_by_the_next_turn_starts_that_turns_reply() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_HOLD_END", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // Its words are in, its end is not, when the thread's next turn takes the process.
+        assert!(waited(&waiting, |w| w.until.is_some()).await);
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(
+                &json!({"kind": "message", "text": "Tests passed. All 12.\n\ntwo", "final": true})
+            ),
+            "{events:?}"
+        );
+        assert!(
+            woke.try_recv().is_err(),
+            "no wake: that turn is already here"
+        );
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_permission_agy_asks_with_no_title_is_still_named_in_the_wake() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK", "1".into()), ("LATE_ASK_UNTITLED", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        // The hub takes no wake that says nothing: an unnamed ask is still an ask.
+        assert_eq!(body["asked"], json!([UNTITLED]));
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn agy_speaking_on_after_it_asked_does_not_hold_back_the_wake() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK_FIRST", "1".into()), ("LATE_TALKING", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // It keeps speaking until the test has the wake: the wake for its ask comes while it does.
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake while it speaks")
+            .unwrap();
+        std::fs::write(rig.dir.join("args.log.stop"), "").unwrap();
+        assert_eq!(body["asked"], json!(["Push the branch"]));
+        assert!(text_of(&body["text"]).starts_with("Pushing now."), "{body}");
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn what_agy_says_after_its_wake_reaches_the_next_turn_scrubbed_of_the_earlier_attempts_secrets(
+    ) {
+        let rig = Rig::new();
+        let s = rig.settings(&[
+            ("LATE_ASK_FIRST", "1".into()),
+            ("LATE_AFTER", " Pushed with tok-SYNTH-41.".into()),
+        ]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        let secrets = Arc::new(crate::redact::Redactor::new(&["tok-SYNTH-41".to_string()]));
+        host.on_late(wake, Some(secrets));
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        std::fs::write(rig.dir.join("args.log.more"), "").unwrap();
+        assert!(waited(&waiting, |w| w.after.contains("Pushed")).await);
+        // The next turn holds its own secrets only, not the earlier attempt's.
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let said = format!("{events:?}");
+        assert!(said.contains("Pushed with"), "{said}");
+        assert!(!said.contains("tok-SYNTH-41"), "{said}");
+        next.stop().await;
     }
 
     #[tokio::test]

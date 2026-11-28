@@ -7760,6 +7760,9 @@ class Execution:
             "Antigravity went on after your earlier turn had ended (a command, schedule or child agent it left running "
             "finished). The runner kept its process, so this turn goes on in the same Antigravity conversation."
         )
+        # What agy said and asked comes from the attempt's own reading: a room that cannot read a private task the
+        # attempt read is told only that it went on (privacy.require_destination, as the turn's own reply is).
+        bare = text
         if reply:
             text += f"\nWhat it said then, which no one has seen yet:\n```\n{reply}\n```"
         if asked:
@@ -7768,7 +7771,7 @@ class Execution:
                 + "; ".join(asked)
                 + ". This turn gives it, as a turn gives every permission."
             )
-        woke = self._wake_after_turn(c, row, aid, text, "late-reply", "background_done")
+        woke = self._wake_after_turn(c, row, aid, text, "late-reply", "background_done", bare=bare)
         H.event(
             c,
             H.TICO_ACTOR,
@@ -7785,28 +7788,40 @@ class Execution:
         return {"woke": woke["woke"]}
 
     @staticmethod
-    def _wake_after_turn(c, row, aid, text, wake, trigger):
+    def _wake_after_turn(c, row, aid, text, wake, trigger, bare=None):
         """One notice to the bot of attempt `row` in its turn's task conversation (else the conversation its message
-        came in), which wakes it under `wake`: unless the task has ended or the message is gone. Returns
+        came in), which wakes it under `wake`: unless the task has ended or the message is gone. With `bare`, the
+        notice says only that when its room could not read what the attempt read (a private task). Returns
         `{woke, task}`."""
         from . import run_triggers
         from .watchers import defang, live
 
         job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
         origin = H.message(c, job["message_id"]) if job else None
-        task = H.task(c, work_task_id(origin) or "") if origin else None
+        room = H.conversation(c, origin["conversation_id"]) if origin else None
+        task = H.task(c, work_task_id(origin, room) or "") if origin else None
         # As the claim decides (obsolete_notices_sql): a Tico notice on a finished task is cancelled, so no turn comes.
         woke = bool(origin) and (task is None or (live(task) and task["status"] != "done"))
         if woke:
             refs = {"task": task["id"]} if task else {}
-            with H.session_of("bot:" + row["bot_id"], H.TICO_ACTOR):  # its session's run notice on a task's thread
+            bot = "bot:" + row["bot_id"]
+            conversation_id = task["conversation_id"] if task else origin["conversation_id"]
+            if bare is not None:
+                try:
+                    who = Identity(bot, "bot", attempt_id=aid)
+                    privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
+                except Problem as refusal:
+                    if refusal.code != "privacy":
+                        raise
+                    text = bare
+            with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
                 H.say(
                     c,
                     H.TICO_ACTOR,
-                    "bot:" + row["bot_id"],
+                    bot,
                     defang(text, c),
                     kind="notice",
-                    conversation_id=task["conversation_id"] if task else (origin or {})["conversation_id"],
+                    conversation_id=conversation_id,
                     refs=run_triggers.stamp({**refs, "wake": wake}, trigger, aid),
                 )
         return {"woke": woke, "task": task["id"] if task else None}

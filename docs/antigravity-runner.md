@@ -72,8 +72,9 @@ thread, holding its conversation open, in the runner's session keeper (`keeper.r
 least 8). The hub still claims, starts and completes each message; only the process is reused, and the turn's timings
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
-can be held up to about 2 minutes 15 seconds plus the process's stop, or up to 30 minutes while a late reply wakes its thread; T3's idle timeout; a session reporting background work still running is kept up to 4 hours, checked every 2 minutes, though
-`agy` reports none), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
+can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. A late reply is `agy`'s one
+background work: from its first words or a permission it asks, through its wake, to the turn that wake starts, the
+process stays up to 30 minutes, not the keeper's general 4 hours for other harnesses' background work), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
 a turn no longer handed the plan never goes on in its process): that turn starts a new one. The turn's own token and
 its turn-limit scope (`TICO_TURN_SCOPE`) are not compared: on a computer with turn limits the process stays in the

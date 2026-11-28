@@ -772,3 +772,44 @@ def test_a_late_reply_on_a_task_already_done_wakes_no_one_so_the_runner_refuses_
         assert not c.execute(
             "SELECT 1 FROM messages WHERE recipient_id='bot:assistant' AND kind='notice' AND body LIKE '%Push the branch%'"
         ).fetchone()
+
+
+def test_a_late_reply_on_a_done_task_its_message_names_only_by_its_room_wakes_no_one(api):
+    # The claim finds a notice's task through its conversation too (obsolete_notices_sql), so the wake must as well.
+    from backend import hubdb as H
+
+    r, t, a = setup_attempt(api, bot="assistant")
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "completed", "text": "Pushing.", "last_seq": 0}, r["token"])
+    with api.app.state.store.transaction() as c:
+        job = c.execute("SELECT message_id FROM jobs WHERE id=(SELECT job_id FROM attempts WHERE id=?)", (a["id"],))
+        origin = H.message(c, job.fetchone()[0])
+        c.execute("UPDATE messages SET refs='{}' WHERE id=?", (origin["id"],))
+        assert H.conversation(c, origin["conversation_id"])["task_id"] == t["id"]
+        H.task_done(c, "human:ana", t["id"], "Done.")
+    late = {"text": "", "asked": ["Push the branch"]}
+    assert post(api, f"attempts/{a['id']}/late-reply", late, r["token"]) == {"woke": False}
+
+
+def test_a_late_reply_keeps_what_a_private_task_its_turn_read_out_of_a_room_that_cannot_read_it(api):
+    from backend import hubdb as H
+    from backend.tests.helpers.api import unrelated_task_managers
+
+    r, origin, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "completed", "text": "Checking.", "last_seq": 0}, r["token"])
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        packet = H.task_create(
+            c, "bot:finance", "Private packet", "Confidential figures.", "bot:ops", private=True, lint=False
+        )
+        # The turn carried the private packet's text (privacy.RUN_TASK_EVENTS_SQL), so its words may hold it.
+        H.event(c, H.TICO_ACTOR, "task.next-run.carried", a["id"], {"task": packet["id"]})
+    late = {"text": "The packet's figures are 4.2M.", "asked": ["Send the figures"]}
+    assert post(api, f"attempts/{a['id']}/late-reply", late, r["token"]) == {"woke": True}
+    with api.app.state.store.read() as c:
+        rows = c.execute(
+            "SELECT body FROM messages WHERE recipient_id='bot:ops' AND kind='notice' AND body LIKE 'Antigravity went on%'"
+        ).fetchall()
+    assert len(rows) == 1
+    assert "4.2M" not in rows[0]["body"] and "Send the figures" not in rows[0]["body"]

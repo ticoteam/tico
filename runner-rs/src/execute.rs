@@ -4254,12 +4254,15 @@ impl Runner {
             match h {
                 Host::Antigravity(agy) => {
                     if kept {
-                        agy.on_late(crate::afterwatch::late_reply(
-                            self.client.clone(),
-                            &aid,
-                            &bot,
+                        agy.on_late(
+                            crate::afterwatch::late_reply(
+                                self.client.clone(),
+                                &aid,
+                                &bot,
+                                redactor.clone(),
+                            ),
                             redactor.clone(),
-                        ));
+                        );
                     }
                     agy.release(kept, hold).await
                 }
