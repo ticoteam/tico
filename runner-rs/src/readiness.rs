@@ -18,14 +18,6 @@ use crate::profiles::{self, Profile};
 use crate::signin::{self, SignIn};
 use crate::util::text_of;
 
-pub const CLAUDE_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-opus-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-haiku-4-5-20251001",
-];
 pub const NO_RUNTIME: &str = "No AI provider is chosen: the owner picks providers and a default model in Settings > Computers";
 
 /// `run` in `env` (a profile's homes) when given. Err(true) is a timeout, Err(false) a command that did not start.
@@ -177,7 +169,7 @@ async fn runtime_readiness_from(
         None => (authenticated, detail),
     };
     let models: Vec<String> = if caps.model_list == "host" {
-        crate::hosts::models(runtime, profile)
+        crate::hosts::models(runtime, profile, &version)
     } else {
         vec![]
     };

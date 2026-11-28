@@ -110,6 +110,81 @@ pub fn own_version(text: &str) -> Option<(u64, u64, u64)> {
     Some((c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?))
 }
 
+/// The Claude models a turn may name, each with the oldest Claude Code that runs it (none: any release at the manifest's
+/// `[version] minimum`). Taken from T3 Code's model manifest, `providers.claudeAgent.models` in
+/// apps/server/src/provider/model-manifest.json at pingdotgg/t3code b3b67b31860d (2026-11-28; MIT, Copyright (c) 2026
+/// T3 Tools Inc.), in its order; its current models are Opus 5.5, Sonnet 5.5, Fable 5.2 and Haiku 5.5.
+pub const MODELS: &[(&str, Option<(u64, u64, u64)>)] = &[
+    ("claude-opus-5-5", Some((2, 1, 280))),
+    ("claude-sonnet-5-5", Some((2, 1, 284))),
+    ("claude-fable-5-2", Some((2, 1, 321))),
+    ("claude-fable-5-1", Some((2, 1, 257))),
+    ("claude-fable-5", Some((2, 1, 169))),
+    ("claude-opus-5", Some((2, 1, 219))),
+    ("claude-opus-4-8", Some((2, 1, 154))),
+    ("claude-opus-4-7", Some((2, 1, 111))),
+    ("claude-opus-4-6", None),
+    ("claude-opus-4-5", None),
+    ("claude-sonnet-5", None),
+    ("claude-sonnet-4-6", None),
+    ("claude-haiku-5-5", Some((2, 1, 293))),
+    ("claude-haiku-4-5", None),
+];
+
+/// The models in MODELS that the Claude Code whose `--version` line is `version` can run, as T3 Code hides the ones
+/// the installed CLI cannot. A line that is not Claude Code's own (a wrapper's) or none hides nothing: a turn on a
+/// model the CLI cannot run is refused, and `needs_update` names the fix.
+pub fn models(version: &str) -> Vec<String> {
+    let own = own_version(version);
+    MODELS
+        .iter()
+        .filter(|(_, min)| match (own, min) {
+            (Some(v), Some(min)) => v >= *min,
+            _ => true,
+        })
+        .map(|(slug, _)| slug.to_string())
+        .collect()
+}
+
+/// Claude Code's refusal of a model its release cannot run, as T3 Code reads it (ClaudeAdapterV2.ts
+/// CLAUDE_UNSUPPORTED_VERSION_ERROR): the reported and the required version.
+fn unsupported_version(error: &str) -> Option<((u64, u64, u64), (u64, u64, u64))> {
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    let r = R.get_or_init(|| {
+        regex::Regex::new(r"(?m)^API Error: 400 Claude Code (\d+)\.(\d+)\.(\d+) does not support this model; version (\d+)\.(\d+)\.(\d+) or newer is required\.").unwrap()
+    });
+    let c = r.captures(error.trim())?;
+    let n = |i: usize| c[i].parse::<u64>().ok();
+    Some(((n(1)?, n(2)?, n(3)?), (n(4)?, n(5)?, n(6)?)))
+}
+
+fn dotted((a, b, c): (u64, u64, u64)) -> String {
+    format!("{a}.{b}.{c}")
+}
+
+/// What a turn refused with Claude Code's "does not support this model" 400 says instead: update Claude Code, followed
+/// by Claude Code's own line, which the server reads as a refused request (backend/login_holds.py `_REFUSED_RE`) on a
+/// turn also flagged limited. When the computer's own Claude Code (`installed`, its `--version` line) already meets the
+/// requirement and the refusal names an older release, the version was likely rewritten on the way (an API endpoint or
+/// a proxy), and an update would not help (as T3 Code says it).
+pub fn needs_update(error: &str, installed: &str) -> Option<String> {
+    let (reported, required) = unsupported_version(error)?;
+    let advice = match own_version(installed) {
+        Some(own) if own >= required && reported < own => format!(
+            "This computer runs Claude Code {}, but the refusal names Claude Code {}: an API endpoint or a proxy in \
+             front of it may have rewritten the version, and updating Claude Code will not fix that.",
+            dotted(own),
+            dotted(reported)
+        ),
+        _ => format!(
+            "Update Claude Code on this computer: version {} cannot run this model, which needs {} or newer.",
+            dotted(reported),
+            dotted(required)
+        ),
+    };
+    Some(format!("{advice} Claude Code said: {}", error.trim()))
+}
+
 /// `claude --version` (or `--help`); "" when it cannot be read.
 pub async fn installed_version(cmd: &[String], flag: &str) -> String {
     let run = crate::isolation::command(&cmd[0])
@@ -3300,6 +3375,15 @@ impl ClaudeHost {
                 &error,
                 crate::util::epoch_s(),
             );
+            // Read on the refusal as Claude wrote it; then what people see says to update Claude Code, with
+            // Claude's line kept for the server's text rules.
+            let installed = features()
+                .lock()
+                .unwrap()
+                .get(&self.0.cmd)
+                .map(|f| f.version.clone())
+                .unwrap_or_default();
+            let error = needs_update(&error, &installed).unwrap_or(error);
             let mut fields = class.fields();
             fields["error"] = json!(error);
             fields["limit"] = json!(
@@ -3681,6 +3765,75 @@ fn turn_env(settings: &Settings) -> crate::env::Env {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_reports_the_claude_models_its_claude_code_can_run() {
+        let current = [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+            "claude-haiku-5-5",
+        ];
+        let new = crate::hosts::models("claude", None, "2.1.326 (Claude Code)");
+        for m in current {
+            assert!(new.iter().any(|n| n == m), "{m} missing from {new:?}");
+        }
+        // 2.1.290 runs Opus 5.5 (2.1.280) and Sonnet 5.5 (2.1.284) but not Haiku 5.5 (2.1.293) or Fable 5.2 (2.1.321).
+        let older = crate::hosts::models("claude", None, "2.1.290 (Claude Code)");
+        assert!(older.iter().any(|m| m == "claude-opus-5-5"), "{older:?}");
+        assert!(older.iter().any(|m| m == "claude-sonnet-5-5"), "{older:?}");
+        assert!(older.iter().any(|m| m == "claude-sonnet-5"), "{older:?}");
+        assert!(!older.iter().any(|m| m == "claude-haiku-5-5"), "{older:?}");
+        assert!(!older.iter().any(|m| m == "claude-fable-5-2"), "{older:?}");
+        // A version that is not Claude Code's own (a wrapper's) or none at all hides nothing: a turn's refusal says it.
+        assert_eq!(crate::hosts::models("claude", None, ""), new);
+        assert_eq!(crate::hosts::models("claude", None, "0.4.1"), new);
+    }
+
+    #[test]
+    fn a_model_the_installed_claude_code_cannot_run_asks_for_an_update() {
+        let refused = "API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required. Run claude update.";
+        // Claude Code's own line stays after the guidance: the server reads it as a refused request
+        // (backend/login_holds.py _REFUSED_RE), not a usage limit, when the turn is also flagged limited.
+        assert_eq!(
+            needs_update(refused, "2.1.296 (Claude Code)").as_deref(),
+            Some("Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer. Claude Code said: API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required. Run claude update.")
+        );
+        assert!(needs_update(refused, "").is_some_and(|m| m.starts_with("Update Claude Code")));
+        // An endpoint that rewrote the version while this computer's Claude Code is new enough: no update can fix it.
+        let rewritten = needs_update(refused, "2.1.330 (Claude Code)").unwrap();
+        assert!(!rewritten.contains("Update Claude Code"), "{rewritten}");
+        assert!(
+            rewritten.contains("does not support this model"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("2.1.330") && rewritten.contains("2.1.296"),
+            "{rewritten}"
+        );
+        assert_eq!(
+            needs_update(
+                "API Error: 400 invalid_request_error: bad",
+                "2.1.296 (Claude Code)"
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_refused_for_an_old_claude_code_fails_saying_update_claude_code() {
+        let refused = r#"{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "result": "API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required.", "usage": {"input_tokens": 0, "output_tokens": 0}}"#;
+        let got = error_first_turn(&format!("{refused}\n"), "", false, false).await;
+        let failed = got
+            .iter()
+            .find(|e| e["kind"] == "turn_failed")
+            .expect("a failed turn");
+        assert_eq!(
+            text_of(&failed["error"]),
+            "Update Claude Code on this computer: version 2.1.296 cannot run this model, which needs 2.1.321 or newer. Claude Code said: API Error: 400 Claude Code 2.1.296 does not support this model; version 2.1.321 or newer is required.",
+            "{failed}"
+        );
+    }
 
     #[test]
     fn a_thread_started_forked_reads_the_old_session_and_keeps_its_own_id() {

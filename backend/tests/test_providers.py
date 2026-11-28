@@ -1,6 +1,9 @@
 """The provider choice (backend/providers.py): stored, revisioned, seeded from the environment,
 and the only thing that decides a bot's runtime and model when the bot names none."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from backend import providers as P
@@ -532,3 +535,19 @@ def test_a_paid_by_bot_on_an_older_runner_keeps_its_fallbacks_off_once_its_antig
     older = {"runtimes": {"claude": {"installed": True}, "codex": {"installed": True}}}
     out = restrict_fallbacks(without_unknown_fallback(config, older), {"codex"}, [])
     assert out["fallback"] == {"off": True} and out["blocked_fallback_runtimes"] == ["codex"]
+
+
+def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current_ones_for_new_picks():
+    # The runner's Claude table (runner-rs/src/hosts/claude.rs MODELS, from T3 Code's manifest) and the catalog
+    # Settings > Models reads are one list; T3's legacy models stay for bots already on them, never a new pick.
+    source = (Path(__file__).resolve().parents[2] / "runner-rs/src/hosts/claude.rs").read_text()
+    table = source[source.index("pub const MODELS") :]
+    runner = re.findall(r'\("(claude-[a-z0-9-]+)",', table[: table.index("];")])
+    claude = [row for row in P.MODEL_CATALOG if row["runtime"] == "claude"]
+    assert sorted(row["id"] for row in claude) == sorted(runner)
+    assert sorted(row["id"] for row in claude if not row.get("deprecated")) == [
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ]

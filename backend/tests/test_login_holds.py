@@ -947,6 +947,26 @@ def test_a_refused_request_flagged_with_the_logins_limit_says_it_was_refused(api
     assert login_holds.window("") == "plan usage limit"
 
 
+def test_a_limited_turn_the_runner_says_needs_a_claude_code_update_is_a_refused_request(api, monkeypatch):
+    # The runner's failure text for this refusal (runner-rs/src/hosts/claude.rs needs_update), on a turn it also
+    # flagged limited: the person reads the update, and the login is not held for a usage limit.
+    at(monkeypatch, "2026-10-19T01:46:47.000000Z")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
+    error = (
+        "Update Claude Code on this computer: version 2.1.220 cannot run this model, which needs 2.1.280 or newer. "
+        "Claude Code said: API Error: 400 Claude Code 2.1.220 does not support this model; version 2.1.280 or newer "
+        "is required."
+    )
+    limit(api, machine, claim(api, machine), errors=(error,))
+    with api.app.state.store.read() as c:
+        focus = H.status(c, "ops")["focus"]
+        assert focus.startswith("Primary fake refused the request (Update Claude Code on this computer:"), focus
+        assert "plan usage limit" not in focus
+
+
 def test_both_limits_in_one_window_keep_two_holds_each_with_its_own_retry(api, monkeypatch):
     machine = two_bots(api, monkeypatch)
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
