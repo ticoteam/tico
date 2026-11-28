@@ -178,6 +178,23 @@ SCHEMAS.update(
                 ),
             ]
         },
+        "NeedsYouSnoozed": obj(
+            {
+                "items": items(
+                    {
+                        "allOf": [
+                            ref("NeedsYouItem"),
+                            obj({"snoozed_until": {"type": "string", "description": "When this ask comes back"}}),
+                        ]
+                    }
+                ),
+                "count": {"type": "integer", "description": "How many asks the caller has snoozed"},
+                "next": {
+                    "type": ["string", "null"],
+                    "description": "When the first of them comes back, or null when none is snoozed",
+                },
+            }
+        ),
         "NeedsYouSort": obj(
             {
                 "sorting": {
@@ -268,8 +285,6 @@ SCHEMAS.update(
                 "late",
                 "snoozed",
                 "pushed_past",
-                "stage_since",
-                "on_person",
             ],
             blocked_by=items(obj({"id": "n", "number": {"type": ["integer", "null"]}})),
             blocks=items(obj({"id": "s", "number": {"type": ["integer", "null"]}})),

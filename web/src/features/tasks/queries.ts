@@ -1,12 +1,9 @@
 import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '@/api/client';
-import type { ContactsNamesResult, NeedsYouItem, NeedsYouSort, TagCreate, TagResult, TagUpdate } from '@/api/schema';
+import { ApiError, operation } from '@/api/client';
+import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
-  FactoryMap,
-  PipelineLog,
   PipelineSettings,
-  PipelineSettingsList,
   PipelineSettingsResult,
   RequesterInput,
   TaskRequester,
@@ -14,12 +11,8 @@ import type {
   TaskRequesterList,
   Task,
   TaskList,
-  Origin,
-  TaskManyResult,
-  TaskMoveResult,
   Tag,
   TagDetail,
-  TagList,
 } from '@/api/schema';
 import { keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { toast } from '@/kit/Toast';
@@ -92,7 +85,7 @@ export const pipelinesQuery = queryOptions({
   queryKey: ['pipelines'] as const,
   // Route loaders share this request with the shell, even while its observers unmount.
   queryFn: async () => {
-    const r = await api.get<PipelineSettingsList>('/api/v2/pipelines');
+    const r = await operation('GET /api/v2/pipelines');
     return (r.pipelines as PipelineRecord[]).filter((p) => !p.retired_at).map(adaptPipeline);
   },
 });
@@ -194,9 +187,6 @@ export function inOrder<T extends Pick<TaskItem, 'id' | 'created_at'>>(rows: rea
 /** Any filter narrows the list: its rows are not the stage's whole count. */
 export const isFiltered = (f: Filters) => !!(f.owner || f.tag || f.late || f.q || f.waiting || f.asked || f.due);
 
-const query = (params: Record<string, string | number>) =>
-  new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
-
 /** The stream sends each card's status line as it changes; a board on screen also reads its loaded rows again this
     often (`refreshLoaded`), so a change the stream missed heals (push first, a slow read only as the backstop). */
 export const STATUS_BACKSTOP_MS = 5 * 60_000;
@@ -211,7 +201,7 @@ export async function refreshLoaded(params: Record<string, string | number>): Pr
   const fresh = new Map<string, TaskItem>();
   for (let i = 0; i < ids.length; i += BY_IDS) {
     const part = ids.slice(i, i + BY_IDS);
-    const page = await api.get<TaskPage>(`/api/v2/tasks?${query({ ids: part.join(','), status: 'all', limit: part.length })}`);
+    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length } });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
   if (!fresh.size) return;
@@ -231,7 +221,7 @@ export const pipelineTasksQuery = (pipeline: string, f: Filters) => {
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: async ({ signal }) => {
-      const page = await api.get<TaskPage>(`/api/v2/tasks?${query(params)}`, { signal });
+      const page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
       return page.counts ? { ...page, counted: perStage(page.tasks) } : page;
     },
   });
@@ -245,14 +235,14 @@ export const numberIn = (words: string): string | undefined => BOARD_ID.exec(wor
     title words or #N (the server's `search`), and by the id a board shows (the server knows a task by its number, not
     its pipeline's letters), that one first. Under the list root, so the stream's changes reach it. */
 export const taskHitsQuery = (words: string, limit: number) => {
-  const params = { search: words, limit, brief: 'true' };
+  const params: Record<string, string | number> = { search: words, limit, brief: 'true' };
   return queryOptions({
     queryKey: keys.tasks.list({ ...params, hits: 'true' }),
     queryFn: async ({ signal }) => {
       const id = numberIn(words);
       const [found, byId] = await Promise.all([
-        api.get<TaskPage>(`/api/v2/tasks?${query(params)}`, { signal }),
-        id ? api.get<TaskPage>(`/api/v2/tasks?${query({ ...params, search: id })}`, { signal }).catch(() => null) : null,
+        operation('GET /api/v2/tasks', { query: params }, { signal }),
+        id ? operation('GET /api/v2/tasks', { query: { ...params, search: id } }, { signal }).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];
       return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, limit) };
@@ -273,7 +263,7 @@ export async function loadMoreOf(params: Record<string, string | number>): Promi
   if (!have?.next_after || loading.has(id)) return;
   loading.add(id);
   try {
-    const page = await api.get<TaskPage>(`/api/v2/tasks?${query({ ...params, after: have.next_after })}`);
+    const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
     queryClient.setQueryData<TaskPage>(key, (cur) => {
       // read again from its first page meanwhile (a live insert resets a list in made order): this page no longer
       // starts where the list ends, so it is dropped rather than leave a hole
@@ -337,7 +327,7 @@ export async function moveTask(id: string, to: string): Promise<TaskItem> {
     optimistic: (cur: TaskPage | undefined) =>
       stage && cur?.tasks ? patchRow(cur, id, (t) => ({ ...t, stage_id: stage.id, stage_since: now })) : cur,
     send: (idempotencyKey) =>
-      api.post<{ task: TaskItem }>(`/api/v2/tasks/${encodeURIComponent(id)}/move`, { to: stage?.id ?? to, version: before?.version }, { idempotencyKey }),
+      operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to: stage?.id ?? to, version: before?.version } }, { idempotencyKey }),
     settle: (cur: TaskPage | undefined, answer) =>
       cur?.tasks ? patchRow(cur, id, (t) => (answer.task.status === t.status ? { ...t, ...answer.task } : null)) : cur,
     revert: (cur: TaskPage | undefined) =>
@@ -386,15 +376,15 @@ export async function createTask(input: NewTask, lists: QueryKey[]): Promise<Cre
     key: lists.length ? lists : keys.tasks.list(listParams(input.pipeline, {})),
     optimistic: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: [row, ...cur.tasks] },
     send: async (idempotencyKey) => {
-      const made = await api.post<{ task: TaskItem }>(
-        '/api/v2/tasks',
-        { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}) },
+      const made = await operation(
+        'POST /api/v2/tasks',
+        { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}) } },
         { idempotencyKey },
       );
       if (!into || made.task.stage_id === into) return made;
       // A new task has no stage of its own choosing: it is filed into the first, then moved. A refused move keeps it.
       try {
-        return await api.post<{ task: TaskItem }>(`/api/v2/tasks/${encodeURIComponent(made.task.id)}/move`, { to: into, version: made.task.version });
+        return await operation('POST /api/v2/tasks/{tid}/move', { path: { tid: made.task.id }, body: { to: into, version: made.task.version } });
       } catch (e) {
         notMoved = e;
         return made;
@@ -465,7 +455,7 @@ export async function moveMany(ids: readonly string[], to: string) {
   const { moved, moved_unseen, skipped } = await many(
     ids,
     (t) => (leaves ? null : to === 'reopen' ? t : { ...t, stage_id: to, stage_since: now }),
-    (idempotencyKey) => api.post<TaskMoveResult>('/api/v2/tasks/move', { ids, to }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/tasks/move', { body: { ids: [...ids], to } }, { idempotencyKey }),
   );
   return { moved, movedUnseen: moved_unseen, skipped: skippedOf(skipped) };
 }
@@ -475,7 +465,7 @@ export async function assignMany(ids: readonly string[], owner: string): Promise
   const { skipped } = await many(
     ids,
     (t) => ({ ...t, owner_id: owner }),
-    (idempotencyKey) => api.post<TaskManyResult>('/api/v2/tasks/owner', { ids, owner }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/tasks/owner', { body: { ids: [...ids], owner } }, { idempotencyKey }),
   );
   return skippedOf(skipped);
 }
@@ -485,7 +475,7 @@ export async function snoozeMany(ids: readonly string[], until: string): Promise
   const { skipped } = await many(
     ids,
     () => null,
-    (idempotencyKey) => api.post<TaskManyResult>('/api/v2/tasks/snooze', { ids, until }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/tasks/snooze', { body: { ids: [...ids], until } }, { idempotencyKey }),
   );
   return skippedOf(skipped);
 }
@@ -511,7 +501,7 @@ export const shelfQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
   const params = shelfParams(pipeline, shelf, f);
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }) => api.get<TaskPage>(`/api/v2/tasks?${query(params)}`, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
   });
 };
 
@@ -524,7 +514,7 @@ export const pipelineSettingsQuery = (pipeline: string) =>
   queryOptions({
     queryKey: ['pipelines', pipeline, 'settings'] as const,
     queryFn: async ({ signal }) =>
-      (await api.get<PipelineSettingsResult>(`/api/v2/pipelines/${encodeURIComponent(pipeline)}`, { signal })).pipeline as PipelineSettingsRecord,
+      (await operation('GET /api/v2/pipelines/{pipeline_id}', { path: { pipeline_id: pipeline } }, { signal })).pipeline as PipelineSettingsRecord,
   });
 
 /** A stage as the editor holds it: one already saved keeps its id; a new one has none until the save. A field left out
@@ -607,9 +597,12 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
     key: pipelinesQuery.queryKey,
     optimistic: shown,
     send: (idempotencyKey) =>
-      api.post<PipelineSettingsResult>(
-        `/api/v2/pipelines/${encodeURIComponent(pipeline)}`,
-        { ...kept, ...defined(facts), stages: next, settings_version: version ?? rec.settings_version, ...(moveTo ? { move_tasks_to: moveTo } : {}) },
+      operation(
+        'POST /api/v2/pipelines/{pipeline_id}',
+        {
+          path: { pipeline_id: pipeline },
+          body: { ...kept, ...defined(facts), stages: next, settings_version: version ?? rec.settings_version, ...(moveTo ? { move_tasks_to: moveTo } : {}) },
+        },
         { idempotencyKey },
       ),
     settle: (list: Pipeline[] | undefined, answer) => list?.map((p) => (p.id === pipeline ? adaptPipeline(answer.pipeline as PipelineRecord) : p)),
@@ -623,7 +616,7 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
 export const pipelineLogQuery = (pipeline: string) =>
   queryOptions({
     queryKey: ['pipelines', pipeline, 'log'] as const,
-    queryFn: async ({ signal }) => (await api.get<PipelineLog>(`/api/v2/pipelines/${encodeURIComponent(pipeline)}/log`, { signal })).log,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/pipelines/{pipeline_id}/log', { path: { pipeline_id: pipeline } }, { signal })).log,
     staleTime: 0,
   });
 
@@ -681,14 +674,14 @@ export function pipelineIdFor(name: string, taken: ReadonlySet<string>): string 
 /** Make a pipeline (POST /api/v2/pipelines/{new id}: the save that makes one). Only the company's owner and Admins may;
     the server says so otherwise. It shows in the pipeline menu at once. */
 export async function createPipeline(facts: PipelineFacts & { name: string }, stages: readonly StageDraft[]): Promise<Pipeline> {
-  const all = await api.get<PipelineSettingsList>('/api/v2/pipelines');
+  const all = await operation('GET /api/v2/pipelines');
   const id = pipelineIdFor(facts.name, new Set(all.pipelines.map((p) => p.id)));
   const record = { ...defined(facts), stages: stages.map((d) => stageOut({ ...d, id: undefined }, undefined)) };
   const made: Pipeline = { id, name: facts.name, stages: [], owner: facts.manager_id ?? null, done: null, closed: null, mayChange: true, manager: facts.manager_id ?? null };
   const out = await write<PipelineSettingsResult>({
     key: pipelinesQuery.queryKey,
     optimistic: (list: Pipeline[] | undefined) => (list ? [...list, made] : list),
-    send: (idempotencyKey) => api.post<PipelineSettingsResult>(`/api/v2/pipelines/${encodeURIComponent(id)}`, record, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/pipelines/{pipeline_id}', { path: { pipeline_id: id }, body: record }, { idempotencyKey }),
     settle: (list: Pipeline[] | undefined, answer) => list?.map((p) => (p.id === id ? adaptPipeline(answer.pipeline as PipelineRecord) : p)),
   });
   queryClient.setQueryData(pipelineSettingsQuery(id).queryKey, out.pipeline as PipelineSettingsRecord);
@@ -700,7 +693,7 @@ export const factoryChoicesQuery = queryOptions({
   queryKey: ['pipelines', 'factories'] as const,
   queryFn: async ({ signal }) => {
     try {
-      return (await api.get<FactoryMap>('/api/v2/factories?period=7d', { signal })).factories.map((f) => ({ id: f.id, name: f.name }));
+      return (await operation('GET /api/v2/factories', { query: { period: '7d' } }, { signal })).factories.map((f) => ({ id: f.id, name: f.name }));
     } catch {
       return null;
     }
@@ -769,7 +762,7 @@ export function useContactNames(pages: readonly (readonly Pick<FlowItem, 'entity
   }
   const reads = useQueries({ queries: batches.map((ids) => queryOptions({
     queryKey: ['contacts', 'names', ids] as const,
-    queryFn: ({ signal }) => api.post<ContactsNamesResult>('/api/v2/entities/names', { ids }, { signal }),
+    queryFn: ({ signal }) => operation('POST /api/v2/entities/names', { body: { ids } }, { signal }),
     staleTime: 0,
     gcTime: 0,
     // Names follow Contacts access live; a name lost while Flow stays open drops within two minutes.
@@ -810,8 +803,8 @@ export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infi
   // The list patcher refetches Flow's loaded pages for relevant task events.
   queryKey: ['tasks', 'flow', params] as const,
   initialPageParam: null as string | null,
-  queryFn: ({ pageParam, signal }) =>
-    api.get<TaskPage>(`/api/v2/tasks?${query(pageParam ? { ...params, after: pageParam } : params)}`, { signal }),
+  queryFn: ({ pageParam, signal }): Promise<TaskPage> =>
+    operation('GET /api/v2/tasks', { query: pageParam ? { ...params, after: pageParam } : params }, { signal }),
   getNextPageParam: (page) => page.next_after ?? undefined,
   staleTime: STATUS_BACKSTOP_MS,
   refetchInterval: STATUS_BACKSTOP_MS,
@@ -820,7 +813,9 @@ export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infi
 const flowCountStatusQuery = queryOptions({
   queryKey: ['flow', 'count'] as const,
   queryFn: async ({ signal }) => {
-    const read = await api.get<{ flow_count: number; snooze_refresh_in_ms?: number | null }>('/api/v2/needs-you?count=true', { signal });
+    const read = await operation('GET /api/v2/needs-you', { query: { count: true } }, { signal });
+    // count=true answers the counts alone, one of the two shapes NeedsYou declares
+    if (!('flow_count' in read)) throw new Error('Needs you answered without its counts');
     return {
       count: read.flow_count,
       wakeAt: read.snooze_refresh_in_ms == null ? null : performance.now() + read.snooze_refresh_in_ms,
@@ -854,7 +849,7 @@ export function useFlowCountRefresh(enabled: boolean) {
 
 export const flowSnoozedAsksQuery = queryOptions({
   queryKey: ['flow', 'snoozed'] as const,
-  queryFn: ({ signal }) => api.get<{ items: (NeedsYouItem & { snoozed_until: string })[] }>('/api/v2/needs-you/snoozed', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/needs-you/snoozed', {}, { signal }),
 });
 
 export async function unsnoozeFlowAsk(id: string) {
@@ -862,14 +857,14 @@ export async function unsnoozeFlowAsk(id: string) {
     key: flowQuery.queryKey,
     wait: true,
     optimistic: (current: Flow | undefined) => current,
-    send: (idempotencyKey) => api.post('/api/v2/needs-you/unsnooze', { id }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/needs-you/unsnooze', { body: { id } }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: ['needs'] });
 }
 
 export const flowOriginQuery = (id: string) => queryOptions({
   queryKey: ['flow', 'origin', id] as const,
-  queryFn: ({ signal }) => api.get<Origin>(`/api/v2/origins/${encodeURIComponent(id)}`, { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/origins/{ref}', { path: { ref: id } }, { signal }),
 });
 
 /** An access request, key card or key-drop proposal that waits on the person (Needs you `access`, `key`, `key_drop`):
@@ -911,7 +906,7 @@ export interface Flow {
 const needsYouSortQuery = (set: string) => queryOptions({
   queryKey: ['needs-you-sort', set] as const,
   queryFn: async ({ signal }) => {
-    const r = await api.post<NeedsYouSort>('/api/v2/needs-you/sort', { ids: set ? set.split(',') : [] }, { signal });
+    const r = await operation('POST /api/v2/needs-you/sort', { body: { ids: set ? set.split(',') : [] } }, { signal });
     if (r.sorting) void queryClient.invalidateQueries({ queryKey: flowQuery.queryKey });
     return r;
   },
@@ -951,7 +946,7 @@ export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) 
   delete params.counts; // the pipeline's read has the counts
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }) => api.get<TaskPage & { sorting?: boolean; sorting_until?: string | null }>(`/api/v2/tasks?${query(params)}`, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => operation('GET /api/v2/tasks', { query: params }, { signal }),
   });
 };
 
@@ -960,7 +955,7 @@ export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) 
 const stageSortQuery = (stage: string, set: string) => queryOptions({
   queryKey: ['stage-sort', stage, set] as const,
   queryFn: async ({ signal }) => {
-    const r = await api.post<NeedsYouSort>(`/api/v2/stages/${encodeURIComponent(stage)}/sort`, { ids: set ? set.split(',') : [] }, { signal });
+    const r = await operation('POST /api/v2/stages/{stage_id}/sort', { path: { stage_id: stage }, body: { ids: set ? set.split(',') : [] } }, { signal });
     if (r.sorting) void queryClient.invalidateQueries({ queryKey: stagePriorityKey(stage) });
     return r;
   },
@@ -1086,13 +1081,13 @@ export const flowQuery = queryOptions({
 export const tagsQuery = queryOptions({
   queryKey: ['tags'] as const,
   queryFn: async ({ signal }): Promise<Tag[]> =>
-    (await api.get<TagList>('/api/v2/tags?is_template=false', { signal })).tags.filter((t) => !t.is_template),
+    (await operation('GET /api/v2/tags', { query: { is_template: false } }, { signal })).tags.filter((t) => !t.is_template),
 });
 
 export const tagQuery = (tag: string) =>
   queryOptions({
     queryKey: ['tags', tag] as const,
-    queryFn: ({ signal }) => api.get<TagDetail>(`/api/v2/tags/${encodeURIComponent(tag)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/tags/{tag_id}', { path: { tag_id: tag } }, { signal }),
   });
 
 /* ---------------------------------------------------------------- Roadmap: who asked for a task */
@@ -1119,10 +1114,7 @@ export const requestersQuery = (task: string) =>
   infiniteQueryOptions({
     queryKey: requestersKey(task),
     queryFn: ({ pageParam, signal }) =>
-      api.get<RequesterList>(
-        `/api/v2/tasks/${encodeURIComponent(task)}/requesters?limit=${REQUESTERS_PAGE}${pageParam ? `&offset=${pageParam}` : ''}`,
-        { signal },
-      ),
+      operation('GET /api/v2/tasks/{tid}/requesters', { path: { tid: task }, query: { limit: REQUESTERS_PAGE, offset: pageParam || undefined } }, { signal }),
     initialPageParam: 0,
     getNextPageParam: (last) => last.next_offset ?? undefined,
   });
@@ -1161,7 +1153,7 @@ export async function addRequester(task: string, input: RequesterInput): Promise
     key: requestersKey(task),
     // a new requester is the newest: it goes at the end of the last page read
     optimistic: (cur: RequesterPages | undefined) => withRows(cur, (rows, _page, last) => (last ? [...rows, row] : rows)),
-    send: (idempotencyKey) => api.post<RequesterAdded>(`/api/v2/tasks/${encodeURIComponent(task)}/requesters`, input, { idempotencyKey }),
+    send: (idempotencyKey): Promise<RequesterAdded> => operation('POST /api/v2/tasks/{tid}/requesters', { path: { tid: task }, body: input }, { idempotencyKey }),
     settle: (cur: RequesterPages | undefined, answer) =>
       withRows(cur, (rows) => (answer.id ? rows.map((r) => (r.id === tmp ? { ...r, id: answer.id as string } : r)) : rows.filter((r) => r.id !== tmp))),
     revert: (cur: RequesterPages | undefined) => withRows(cur, (rows) => rows.filter((r) => r.id !== tmp)),
@@ -1182,7 +1174,7 @@ export async function updateRequester(task: string, id: string, input: Omit<Requ
         }),
       ),
     send: (idempotencyKey) =>
-      api.post(`/api/v2/tasks/${encodeURIComponent(task)}/requesters/${encodeURIComponent(id)}`, input, { idempotencyKey }),
+      operation('POST /api/v2/tasks/{tid}/requesters/{rid}', { path: { tid: task, rid: id }, body: input }, { idempotencyKey }),
     revert: (cur: RequesterPages | undefined) => withRows(cur, (rows) => rows.map((r) => (r.id === id && before ? before : r))),
   });
 }
@@ -1204,7 +1196,7 @@ export async function removeRequester(task: string, id: string): Promise<void> {
         return rows.toSpliced(i, 1);
       }),
     send: (idempotencyKey) =>
-      api.post(`/api/v2/tasks/${encodeURIComponent(task)}/requesters/${encodeURIComponent(id)}/delete`, {}, { idempotencyKey }),
+      operation('POST /api/v2/tasks/{tid}/requesters/{rid}/delete', { path: { tid: task, rid: id }, body: {} }, { idempotencyKey }),
     revert: (cur: RequesterPages | undefined) =>
       gone && !there(cur) ? withRows(cur, (rows, page) => (page === from && gone ? rows.toSpliced(at, 0, gone) : rows)) : cur,
   });
@@ -1226,7 +1218,7 @@ export const tagKeyOf = (name: string) =>
 
 /** A new tag (POST /api/v2/tags). */
 export async function createTag(body: TagCreate): Promise<Tag> {
-  const { tag } = await api.post<TagResult>('/api/v2/tags', body);
+  const { tag } = await operation('POST /api/v2/tags', { body });
   tagsAgain();
   return tag;
 }
@@ -1239,7 +1231,7 @@ export async function saveTag(id: string, fields: Omit<TagUpdate, 'version' | 'o
   const { tag } = await write<TagResult>({
     key: tagQuery(id).queryKey,
     optimistic: (d: TagDetail | undefined) => d && { ...d, tag: { ...d.tag, ...patch } },
-    send: (idempotencyKey) => api.post<TagResult>(`/api/v2/tags/${encodeURIComponent(id)}`, { version, ...patch }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tags/{tag_id}', { path: { tag_id: id }, body: { version, ...patch } }, { idempotencyKey }),
     settle: (d: TagDetail | undefined, answer) => d && { ...d, tag: answer.tag },
   });
   void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey, exact: true });
@@ -1250,7 +1242,7 @@ export async function saveTag(id: string, fields: Omit<TagUpdate, 'version' | 'o
 export async function moreTagTasks(id: string): Promise<void> {
   const cur = queryClient.getQueryData(tagQuery(id).queryKey);
   if (cur?.next_offset == null) return;
-  const next = await api.get<TagDetail>(`/api/v2/tags/${encodeURIComponent(id)}?offset=${cur.next_offset}`);
+  const next = await operation('GET /api/v2/tags/{tag_id}', { path: { tag_id: id }, query: { offset: cur.next_offset } });
   queryClient.setQueryData(tagQuery(id).queryKey, (d: TagDetail | undefined) => {
     if (!d) return d;
     const seen = new Set(d.tasks.map((t) => t.id));
@@ -1281,9 +1273,9 @@ export async function createTaggedTask(id: string, key: string, input: NewTask):
     key: tagQuery(id).queryKey,
     optimistic: (d: TagDetail | undefined) => d && { ...d, tasks: [row, ...d.tasks] },
     send: (idempotencyKey) =>
-      api.post<{ task: TaskItem }>(
-        '/api/v2/tasks',
-        { title: input.title, pipeline: input.pipeline, labels: [key], ...(input.owner ? { owner: input.owner } : {}) },
+      operation(
+        'POST /api/v2/tasks',
+        { body: { title: input.title, pipeline: input.pipeline, labels: [key], ...(input.owner ? { owner: input.owner } : {}) } },
         { idempotencyKey },
       ),
     settle: (d: TagDetail | undefined, answer) => d && { ...d, tasks: d.tasks.map((t) => (t.id === tmp ? (answer.task as unknown as Task) : t)) },

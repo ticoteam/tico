@@ -188,6 +188,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Needs you",
             "getNeedsYouSnoozed",
             "The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`, and `next`, when the first comes back",
+            "NeedsYouSnoozed",
         ),
     )
     def needs_snoozed(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]

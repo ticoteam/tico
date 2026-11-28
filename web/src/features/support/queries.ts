@@ -7,6 +7,7 @@ import { browserFailures } from './failures';
    ticket still open, or starts a new one; the person never sees a ticket. Replies come from Tico support's own server,
    which only a refresh asks, so nothing on the stream carries them: the chat asks while it is open (refreshQuery). */
 quietRoot('support');
+// These routes are outside the v2 contract (no api_v2 mark in backend/support.py or account_routes.py): they stay on `api`.
 
 const enc = encodeURIComponent;
 

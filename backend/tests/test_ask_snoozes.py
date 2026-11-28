@@ -17,6 +17,7 @@ from backend.blobs import Blobs
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post
+from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
@@ -41,6 +42,30 @@ def ids(api, token):
 
 def count(api, token):
     return get(api, "needs-you?count=true", token=token)["count"]
+
+
+def test_the_snoozed_list_is_declared_as_what_it_answers(api):
+    """GET /api/v2/needs-you/snoozed publishes its answer (NeedsYouSnoozed: `items` as Needs you lists them, `count`,
+    `next`), so the web's typed call reads those fields and not a bare object. An item's brief task is declared as
+    the list sends it (views.BRIEF_FIELDS), in the snoozed list and in Needs you itself."""
+    _task, item = ask_ben(api)
+    document = get(api, "openapi.json", token="ben-test")
+    listed = get(api, "needs-you", token="ben-test")
+    assert listed["items"][0]["task"], "an item with its brief task"
+    assert conforms(listed, {"$ref": "#/components/schemas/NeedsYou"}, document) is None
+    until = at(hours=1)
+    post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
+    schema = document["paths"]["/api/v2/needs-you/snoozed"]["get"]["responses"]["200"]["content"]["application/json"]
+    assert schema["schema"] == {"$ref": "#/components/schemas/NeedsYouSnoozed"}
+    declared = document["components"]["schemas"]["NeedsYouSnoozed"]
+    assert sorted(declared["required"]) == ["count", "items", "next"]
+    item_ref, each = declared["properties"]["items"]["items"]["allOf"]
+    assert item_ref == {"$ref": "#/components/schemas/NeedsYouItem"} and each["required"] == ["snoozed_until"]
+    snoozed = get(api, "needs-you/snoozed", token="ben-test")
+    assert [i["snoozed_until"] for i in snoozed["items"]] == [until]
+    assert conforms(snoozed, schema["schema"], document) is None
+    for one in snoozed["items"]:  # conforms reads no allOf: each item against its parts
+        assert conforms(one, item_ref, document) is None and conforms(one, each, document) is None
 
 
 def test_a_snoozed_ask_leaves_only_that_persons_list_and_count_and_undo_brings_it_back(api):

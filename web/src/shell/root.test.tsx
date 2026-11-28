@@ -987,7 +987,10 @@ describe('the desktop app', () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const t = fakeDesktop();
     queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: 60_000 });
-    const read = vi.spyOn(api, 'get').mockResolvedValue({ flow_count: 5, snooze_refresh_in_ms: null });
+    // The count is a typed operation (features/tasks/queries.ts), which goes to fetch without `api.get`.
+    const counts = { actor: 'human:maya', count: 5, flow_count: 5, snooze_refresh_in_ms: null };
+    const read = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(counts), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', read);
     try {
       show('/');
       await vi.waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(4));
@@ -998,7 +1001,7 @@ describe('the desktop app', () => {
       expect(read).toHaveBeenCalledWith('/api/v2/needs-you?count=true', expect.anything());
     } finally {
       cleanup();
-      read.mockRestore();
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });

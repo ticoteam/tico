@@ -1,0 +1,103 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryClient } from '@/data';
+import {
+  factoryChoicesQuery,
+  flowCountQuery,
+  flowOriginQuery,
+  moveMany,
+  pipelineSettingsQuery,
+  pipelineTasksQuery,
+  removeRequester,
+  requestersQuery,
+  tagsQuery,
+  taskHitsQuery,
+  unsnoozeFlowAsk,
+} from './queries';
+
+/* What the typed calls (operation, src/api/client.ts) put on the wire: the same method, URL, body and
+   Idempotency-Key the hand-built `api` calls sent before them, path parts encoded once. */
+
+const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+const page = { tasks: [], cursor: 'c' };
+
+let sent: { method: string; url: string; body: unknown; key: string | null }[];
+let answer: (url: string) => unknown;
+
+beforeEach(() => {
+  sent = [];
+  answer = () => ({});
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? null);
+    sent.push({ method: init?.method ?? 'GET', url, body, key: new Headers(init?.headers).get('Idempotency-Key') });
+    return ok(answer(url));
+  });
+});
+afterEach(() => {
+  queryClient.clear();
+  vi.unstubAllGlobals();
+});
+
+const urls = () => sent.map((s) => `${s.method} ${s.url}`);
+
+describe('task reads by operation', () => {
+  it('reads a pipeline list with its params as the query, in their order', async () => {
+    answer = () => page;
+    await queryClient.fetchQuery(pipelineTasksQuery('p 1', { owner: 'human:ana', q: 'a b' }));
+    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&limit=500&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
+  });
+
+  it('searches by words and by the number a board shows', async () => {
+    answer = () => page;
+    await queryClient.fetchQuery(taskHitsQuery('E-12', 5));
+    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true', 'GET /api/v2/tasks?search=12&limit=5&brief=true']);
+  });
+
+  it('reads requesters without an offset on the first page and with it after', async () => {
+    answer = () => ({ requesters: [], next_offset: 100 });
+    const q = requestersQuery('t 1');
+    await queryClient.fetchInfiniteQuery({ ...q, pages: 2, getNextPageParam: (last) => last.next_offset ?? undefined });
+    expect(urls()).toEqual(['GET /api/v2/tasks/t%201/requesters?limit=100', 'GET /api/v2/tasks/t%201/requesters?limit=100&offset=100']);
+  });
+
+  it('reads tags, factories, a pipeline and an origin by their paths and queries', async () => {
+    answer = (url) => (url.startsWith('/api/v2/tags') ? { tags: [] } : url.startsWith('/api/v2/factories') ? { factories: [] } : { pipeline: { stages: [] } });
+    await queryClient.fetchQuery(tagsQuery);
+    await queryClient.fetchQuery(factoryChoicesQuery);
+    await queryClient.fetchQuery(pipelineSettingsQuery('p/1'));
+    await queryClient.fetchQuery(flowOriginQuery('o:1'));
+    expect(urls()).toEqual([
+      'GET /api/v2/tags?is_template=false',
+      'GET /api/v2/factories?period=7d',
+      'GET /api/v2/pipelines/p%2F1',
+      'GET /api/v2/origins/o%3A1',
+    ]);
+    expect(sent.every((s) => s.key === null)).toBe(true);
+  });
+
+  it('reads the Flow count, and refuses an answer that is not the counts', async () => {
+    answer = () => ({ actor: 'human:ana', count: 3, flow_count: 2, snooze_refresh_in_ms: null });
+    await expect(queryClient.fetchQuery(flowCountQuery)).resolves.toEqual({ count: 2, wakeAt: null });
+    expect(urls()).toEqual(['GET /api/v2/needs-you?count=true']);
+    queryClient.clear();
+    answer = () => ({ actor: 'human:ana', items: [] });
+    await expect(queryClient.fetchQuery({ ...flowCountQuery, retry: false })).rejects.toThrow('without its counts');
+  });
+});
+
+describe('task writes by operation', () => {
+  it('moves many with its body and a fresh Idempotency-Key', async () => {
+    answer = () => ({ moved: 1, moved_unseen: 0, skipped: [] });
+    await moveMany(['t1'], 'done');
+    expect(sent).toEqual([{ method: 'POST', url: '/api/v2/tasks/move', body: { ids: ['t1'], to: 'done' }, key: expect.any(String) }]);
+  });
+
+  it('brings a snoozed ask back and removes a requester, path parts encoded', async () => {
+    await unsnoozeFlowAsk('ask:1');
+    await removeRequester('t 1', 'r/1');
+    expect(sent.map(({ key: _key, ...s }) => s)).toEqual([
+      { method: 'POST', url: '/api/v2/needs-you/unsnooze', body: { id: 'ask:1' } },
+      { method: 'POST', url: '/api/v2/tasks/t%201/requesters/r%2F1/delete', body: {} },
+    ]);
+    expect(sent.every((s) => !!s.key)).toBe(true);
+  });
+});
