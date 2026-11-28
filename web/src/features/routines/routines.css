@@ -194,3 +194,8 @@
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
 .pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3)}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
+/* an Ask rule's breaks (RulePanel.tsx Breaks) */
+.rr .rr-breaks{display:grid;gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
+.rr .rr-break{display:grid;gap:var(--s-1)}
+.rr .rr-break-head{display:grid;gap:var(--s-0)}
+.rr .rr-break p{margin:0}

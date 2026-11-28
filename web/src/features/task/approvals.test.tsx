@@ -1184,6 +1184,17 @@ describe('a rule to add', () => {
     expect(sent.at(-1)?.body).toMatchObject({ shown_hash: 'h-rule' });
   });
 
+  it('a Warn rule reads "Ask: block or not" under If broken, never Warn @approvals', async () => {
+    shown = ruleTask();
+    const asks = { ...bound, if_broken: 'warn', reviewer: null, exact_check: null };
+    reply = (url) => (url.endsWith('/api/v2/oks/r1') ? { body: { requirement_id: 'r1', subject: 'rule:o7', content: asks, shown_hash: 'h-rule', standing: 'waiting' } } : null);
+    show(<TaskChat task="12" />, '/tasks/p1/12');
+    const box = await decision();
+    await within(box).findByText('Refunds over $100 go to Ben first.');
+    const facts = [...within(box).getByRole('group', { name: 'The rule' }).querySelectorAll('.fact')].map((f) => [f.firstElementChild?.textContent, f.lastElementChild?.textContent]);
+    expect(facts).toContainEqual(['If broken', 'Ask: block or not']);
+  });
+
   it('shows the names beside Everyone, and each allowed value as its own item @approvals', async () => {
     shown = ruleTask();
     const wide = {

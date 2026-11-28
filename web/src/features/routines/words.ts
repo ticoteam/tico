@@ -338,7 +338,8 @@ export const STAGE_THENS = [
 export const BROKEN = [
   { value: 'block', label: 'Stop' },
   { value: 'escalate', label: 'Ask first' },
-  { value: 'warn', label: 'Warn' },
+  // stored as `warn`: a rule still deciding, so each break asks a person (backend/rule_breaks.py)
+  { value: 'warn', label: 'Ask: block or not' },
 ] as const;
 
 function stageWhen(r: Pick<StageRule, 'event' | 'timer'>, where: string): string {
@@ -394,7 +395,7 @@ export function exactWords(c: ExactCheck): string {
 export function orgParts(r: Pick<OrgRule, 'text' | 'if_broken' | 'reviewer'>): string[] {
   const text = agentWords(r.text.trim());
   if (r.if_broken === 'escalate') return [text, r.reviewer?.name ? `Ask ${r.reviewer.name}` : 'Ask first'];
-  if (r.if_broken === 'warn') return [text, 'Warn'];
+  if (r.if_broken === 'warn') return [text, 'Ask: block or not'];
   return [text, 'Stop'];
 }
 

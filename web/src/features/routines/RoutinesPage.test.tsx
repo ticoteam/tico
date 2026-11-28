@@ -107,7 +107,7 @@ describe('words and the address', () => {
     expect(cronWords('0 9 * * 4')).toBe('every Thursday at 9:00 AM');
     const r = { event: 'enters', timer: null, cond: {}, jev: 'Is the spec approved?', then: 'block', stage_names: ['Review'] } as unknown as StageRule;
     expect(stageParts(r)).toEqual(['Enters Review', 'the decision model decides', 'Block']);
-    expect(orgParts({ text: 'Never share a card number', if_broken: 'warn', reviewer: null })).toEqual(['Never share a card number', 'Warn']);
+    expect(orgParts({ text: 'Never share a card number', if_broken: 'warn', reviewer: null })).toEqual(['Never share a card number', 'Ask: block or not']);
   });
 
   it('links a run to the task or thread it made', () => {
