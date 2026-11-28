@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { ApiError, operation } from '@/api/client';
+import { ApiError, operation, type OperationInput } from '@/api/client';
 import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
   PipelineSettings,
@@ -161,11 +161,14 @@ const PAGE = 500;
  * The list key's params, in the server's words. `pipeline`, `status` and `owner` are what the stream's matcher reads,
  * so a move or a new task lands in place; a search, a tag or Late make it read the list again instead.
  */
-export function listParams(pipeline: string, f: Filters): Record<string, string | number> {
-  const p: Record<string, string | number> = { pipeline, status: 'open', limit: PAGE, counts: 'stage', brief: 'true' };
+/** A task list's query (GET /api/v2/tasks), checked against the spec; the same object is the list's query key. */
+export type TaskListParams = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
+
+export function listParams(pipeline: string, f: Filters): TaskListParams {
+  const p: TaskListParams = { pipeline, status: 'open', limit: PAGE, counts: 'stage', brief: true };
   if (f.owner) p.owner = f.owner;
   if (f.tag) p.label = f.tag;
-  if (f.late) p.late = 'true';
+  if (f.late) p.late = true;
   if (f.q) p.search = f.q;
   if (f.waiting) p.turn = f.waiting;
   if (f.asked) p.requester = f.asked;
@@ -194,7 +197,7 @@ const BY_IDS = 100;
 
 /** Every row a list holds read again by id, and its status (line, turn, Stopped) put back in place: its pages stay as
     loaded, and a row the stream changed while the read was out keeps what the stream said. */
-export async function refreshLoaded(params: Record<string, string | number>): Promise<void> {
+export async function refreshLoaded(params: TaskListParams): Promise<void> {
   const key = keys.tasks.list(params);
   const before = new Map((queryClient.getQueryData<TaskPage>(key)?.tasks ?? []).filter((t) => !t.id.startsWith('tmp:')).map((t) => [t.id, t]));
   const ids = [...before.keys()];
@@ -235,7 +238,7 @@ export const numberIn = (words: string): string | undefined => BOARD_ID.exec(wor
     title words or #N (the server's `search`), and by the id a board shows (the server knows a task by its number, not
     its pipeline's letters), that one first. Under the list root, so the stream's changes reach it. */
 export const taskHitsQuery = (words: string, limit: number) => {
-  const params: Record<string, string | number> = { search: words, limit, brief: 'true' };
+  const params: TaskListParams = { search: words, limit, brief: true };
   return queryOptions({
     queryKey: keys.tasks.list({ ...params, hits: 'true' }),
     queryFn: async ({ signal }) => {
@@ -256,7 +259,7 @@ const loading = new Set<string>();
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
 
 /** The next page of any list read with these params. */
-export async function loadMoreOf(params: Record<string, string | number>): Promise<void> {
+export async function loadMoreOf(params: TaskListParams): Promise<void> {
   const key = keys.tasks.list(params);
   const id = JSON.stringify(key);
   const have = queryClient.getQueryData<TaskPage>(key);
@@ -486,9 +489,9 @@ export type Shelf = 'snoozed' | 'done' | 'closed';
 const SHELF_PAGE = 200;
 
 /** One shelf of a pipeline's archive: snoozed open tasks in queue order; done and closed, the latest first. */
-export function shelfParams(pipeline: string, shelf: Shelf, f: Filters): Record<string, string | number> {
+export function shelfParams(pipeline: string, shelf: Shelf, f: Filters): TaskListParams {
   // `counts` stays: a shelf past one page still says how many it holds (its `total`).
-  const base: Record<string, string | number> = { ...listParams(pipeline, f), limit: SHELF_PAGE };
+  const base: TaskListParams = { ...listParams(pipeline, f), limit: SHELF_PAGE };
   if (shelf === 'snoozed') return { ...base, snoozed: 'only' };
   return { ...base, status: shelf, sort: 'finished' };
 }
@@ -790,13 +793,13 @@ export function flowTask(t: TaskItem): FlowItem {
 }
 
 /** Mine's history is the person's tasks. All uses the same scope on each shelf as on its open list. */
-export const flowListParams = (owner: string | undefined, shelf: 'open' | 'snoozed' | 'done'): Record<string, string | number> => ({
-  ...(owner === undefined ? { claimable: 'true' } : { owner, exact: 'true' }),
+export const flowListParams = (owner: string | undefined, shelf: 'open' | 'snoozed' | 'done'): TaskListParams => ({
+  ...(owner === undefined ? { claimable: true } : { owner, exact: true }),
   status: shelf === 'done' ? 'done' : 'open',
   ...(shelf === 'snoozed' && { snoozed: 'only' }),
   ...(shelf === 'done' && { sort: 'finished' }),
   limit: FLOW_PAGE,
-  brief: 'true',
+  brief: true,
 });
 
 export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infiniteQueryOptions({
@@ -942,7 +945,7 @@ export const stagePriorityKey = (stage: string) => keys.tasks.list({ stage, sort
     More; `truncated` past 500), under `stagePriorityKey`. A live insert or move into it reads it again (live/patch.ts),
     never spliced into the order. */
 export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) => {
-  const params: Record<string, string | number> = { ...listParams(pipeline, f), stage, sort: 'priority' };
+  const params: TaskListParams = { ...listParams(pipeline, f), stage, sort: 'priority' };
   delete params.counts; // the pipeline's read has the counts
   return queryOptions({
     queryKey: keys.tasks.list(params),

@@ -198,4 +198,6 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
         person(who)
         with store.read_transaction() as c:
             items = _needs(c, auth, who, snoozed="only")
-            return {"items": items, "count": len(items), "next": next_end(c, who)}
+            # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
+            # nothing it held comes back.
+            return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}

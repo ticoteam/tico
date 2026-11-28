@@ -319,7 +319,8 @@ def test_a_new_version_of_a_page_the_ask_shows_unpinned_ends_the_snooze(api):
     with store.transaction() as c:
         _page(c, store, "<h1>Approve 100000 dollars</h1>", fid=fid)
     assert item in ids(api, "ben-test"), "the page it shows is not the one snoozed"
-    assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
+    snoozed = get(api, "needs-you/snoozed", token="ben-test")
+    assert (snoozed["items"], snoozed["count"], snoozed["next"]) == ([], 0, None), "nothing listed comes back"
 
 
 def test_an_ok_whose_words_change_ends_the_snooze(api):

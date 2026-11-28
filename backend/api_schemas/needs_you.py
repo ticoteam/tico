@@ -191,7 +191,7 @@ SCHEMAS.update(
                 "count": {"type": "integer", "description": "How many asks the caller has snoozed"},
                 "next": {
                     "type": ["string", "null"],
-                    "description": "When the first of them comes back, or null when none is snoozed",
+                    "description": "When the first ask listed comes back; null when none is listed",
                 },
             }
         ),

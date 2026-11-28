@@ -167,7 +167,7 @@ export const githubQuery = queryOptions({
 const rereadGithub = () =>
   Promise.all([queryClient.invalidateQueries({ queryKey: ['github'] }), queryClient.invalidateQueries({ queryKey: ['tools'] })]);
 
-// The manifest read is outside the v2 contract (no api_v2 mark): it stays on `api`.
+// The manifest read is in the v2 contract but answers JSON or, with html=true, a page, so it is not in ApiOperations: it stays on `api`.
 /** What GitHub makes the App from, with its single-use state. Never cached: the state stays with the press that asked. */
 export function githubSetup(org: string, administration: boolean): Promise<GitHubAppSetup> {
   const q = new URLSearchParams({ administration: String(administration) });

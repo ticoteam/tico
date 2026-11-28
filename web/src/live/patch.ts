@@ -765,7 +765,7 @@ export function installPatchers(): void {
   onRefetch<{ area?: string; stage?: string }>('setup', (e) =>
     e.area === 'stage_order' && e.stage ? [keys.tasks.list({ stage: e.stage, sort: 'priority' })] : [], true);
   onRefetch<{ area?: string }>('setup', (e) =>
-    e.area === 'availability' ? [['tasks', 'flow', { claimable: 'true' }]] : [], true);
+    e.area === 'availability' ? [['tasks', 'flow', { claimable: true }]] : [], true);
   // A letter out changed: Tools' mailing address reads its list again.
   onRefetch('letters', () => [['letters']]);
   // What waits on the person changed: Flow's list and the start page's read again.

@@ -12,6 +12,7 @@ import {
   tagsQuery,
   taskHitsQuery,
   unsnoozeFlowAsk,
+  type TaskListParams,
 } from './queries';
 
 /* What the typed calls (operation, src/api/client.ts) put on the wire: the same method, URL, body and
@@ -84,10 +85,22 @@ describe('task reads by operation', () => {
   });
 });
 
+describe('a task list query', () => {
+  it('is checked against the spec by tsc', () => {
+    // @ts-expect-error: `brief` is a boolean in the spec, not the string the URL carries
+    const asText: TaskListParams = { brief: 'true' };
+    // @ts-expect-error: the spec has no `pipline` parameter
+    const misspelt: TaskListParams = { pipline: 'p1' };
+    // @ts-expect-error: `limit` is a number
+    const textLimit: TaskListParams = { limit: '500' };
+    expect([asText, misspelt, textLimit]).toHaveLength(3);
+  });
+});
+
 describe('task writes by operation', () => {
   it('moves many with its body and a fresh Idempotency-Key', async () => {
-    answer = () => ({ moved: 1, moved_unseen: 0, skipped: [] });
-    await moveMany(['t1'], 'done');
+    answer = () => ({ batch_id: 'b1', moved: ['t1'], moved_unseen: 0, skipped: [] });
+    await expect(moveMany(['t1'], 'done')).resolves.toEqual({ moved: ['t1'], movedUnseen: 0, skipped: { n: 0, why: '' } });
     expect(sent).toEqual([{ method: 'POST', url: '/api/v2/tasks/move', body: { ids: ['t1'], to: 'done' }, key: expect.any(String) }]);
   });
 
