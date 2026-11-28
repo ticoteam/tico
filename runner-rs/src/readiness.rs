@@ -429,6 +429,17 @@ async fn sign_in_state(
         }
     }
     if let Ok(Some(detail)) = result {
+        // A ChatGPT login the status check reads as signed in from its file alone: the app server, which tries the
+        // login, has the last word (T3 Code's `account/read`), so a dead refresh token reads missing, not ready.
+        if caps.account == "app-server" && detail == status.ready_detail {
+            let stored = crate::accounts::without_keys(
+                env.cloned().unwrap_or_else(crate::env::process_environment),
+            );
+            let wait = Duration::from_secs(timeout.max(15));
+            if crate::accounts::app_server_signed_out(path, &stored, wait).await == Some(true) {
+                return ("missing", missing);
+            }
+        }
         return ("ready", detail);
     }
     // A key in the environment, `_shared.env` or the company's file signs the CLI in on a headless box even when the
@@ -2044,6 +2055,59 @@ pub(crate) mod probe_tests {
         assert_eq!(reports[0]["sign_in"], "missing");
         assert_eq!(reports[1]["ready"], true);
         assert_eq!(reports[1]["sign_in"], "ready");
+    }
+
+    /// A ChatGPT login whose refresh token died still reads "Logged in using ChatGPT" in `codex login status`, which
+    /// only reads its file; Codex's own `account/read` (as T3 Code reads it) then has no account and needs a sign-in,
+    /// so the row says missing and Settings offers Reconnect. A Codex that cannot answer it keeps the status's word.
+    #[tokio::test]
+    async fn a_codex_login_its_app_server_finds_signed_out_is_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "codex-cli 0.172.0");
+        let reply = root.join("account.json");
+        std::fs::write(
+            root.join("bin/codex"),
+            format!(
+                concat!(
+                    "#!/bin/sh\n",
+                    "case \"$1 $2\" in\n",
+                    "  \"login status\") echo 'Logged in using ChatGPT'; exit 0 ;;\n",
+                    "  \"--version \") echo 'codex-cli 0.172.0'; exit 0 ;;\n",
+                    "  \"app-server \")\n",
+                    "    read -r init; echo '{{\"id\":1,\"result\":{{}}}}'\n",
+                    "    read -r initialized; read -r account\n",
+                    "    case \"$account\" in *'\"account/read\"'*) cat '{}' ;; esac\n",
+                    "    read -r rest; exit 0 ;;\n",
+                    "esac\n",
+                    "exit 2\n",
+                ),
+                reply.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            root.join("bin/codex"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let mut seen = vec![];
+        for answer in [
+            r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}"#,
+            r#"{"id":2,"result":{"account":{"type":"chatgpt","email":"ops@acme.example","planType":"plus"},"requiresOpenaiAuth":true}}"#,
+            r#"{"id":2,"error":{"code":-32601,"message":"method not found"}}"#,
+        ] {
+            std::fs::write(&reply, format!("{answer}\n")).unwrap();
+            let row = runtime_readiness("codex", &sign, &client, &[], None).await;
+            seen.push(text_of(&row["authenticated"]));
+        }
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(seen, ["missing", "ready", "ready"]);
     }
 
     #[test]
