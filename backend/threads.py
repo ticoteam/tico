@@ -569,7 +569,7 @@ def denial(c, v, row):
     from .task_privacy import actor as principals
 
     index = sources(c)
-    root = root_of(c, row)
+    root = root_of(c, row) or row  # a thread's root is never None
     from . import relationship_runs
 
     if v.actor == relationship_runs.ACTOR:
