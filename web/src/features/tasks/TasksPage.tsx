@@ -21,6 +21,7 @@ import { ValueButton } from '@/kit/ValueButton';
 import { Board, BoardColumn, List, PageMore, Section } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, useShelves } from './Archived';
+import { BoardLog } from './BoardLog';
 import { BoardFit } from './BoardFit';
 import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
@@ -94,6 +95,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   // A phone's head has no room for the search: "⋯" › Search brings its line up under the head.
   const cards = useCards();
   const [finding, setFinding] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   // Select: null while off; the picked task ids while on. Another pipeline starts with it off.
   const [picked, setPicked] = useState<{ pipeline: string; ids: ReadonlySet<string> } | null>(null);
   const picking = picked?.pipeline === pipeline ? picked.ids : null;
@@ -122,6 +124,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         p={p}
         pipes={pipes}
         onSelect={() => setPicked({ pipeline, ids: new Set() })}
+        onLog={() => setLogOpen(true)}
         phone={cards ? { view, search, onNew, onFind: () => setFinding(true) } : undefined}
       />
     ),
@@ -155,6 +158,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
       ) : (
         <List {...page} sections={bare || (body ? <Sections {...body} edit={p?.mayChange} /> : null)} />
       )}
+      {p && <BoardLog p={p} open={logOpen} onOpenChange={setLogOpen} />}
       {composing && (
         <NewTask
           open
@@ -266,10 +270,10 @@ interface PhoneMore {
   onFind: () => void;
 }
 
-/** The page's "⋯" (list.js moreItems): Archived, Select, then Edit pipeline, and New pipeline (not drawn in the mock;
+/** The page's "⋯" (list.js moreItems): Archived, Select, Log (what changed on the board), then Edit pipeline, and New pipeline (not drawn in the mock;
     quiet here) for whoever may make one: the company's owner, or who may change every pipeline (an Admin). On a phone,
     New task, Search, Filter and the other view come first. */
-function MoreMenu({ p, pipes, onSelect, phone }: { p: Pipeline; pipes: readonly Pipeline[]; onSelect: () => void; phone?: PhoneMore }) {
+function MoreMenu({ p, pipes, onSelect, onLog, phone }: { p: Pipeline; pipes: readonly Pipeline[]; onSelect: () => void; onLog: () => void; phone?: PhoneMore }) {
   const setView = useAction('tasks.setView');
   const edit = useAction('tasks.editPipeline');
   const make = useAction('tasks.newPipeline');
@@ -294,6 +298,7 @@ function MoreMenu({ p, pipes, onSelect, phone }: { p: Pipeline; pipes: readonly 
       )}
       <MenuItem icon="archive" label="Archived" onSelect={() => void setView.run({ pipeline: p.id, view: 'archived' })} />
       <MenuItem icon="square" label="Select" onSelect={onSelect} />
+      <MenuItem icon="clock" label="Log" onSelect={onLog} />
       {(p.mayChange || mayMake) && <MenuRule />}
       {p.mayChange && <MenuItem icon="edit" label="Edit pipeline" onSelect={() => void edit.run({ pipeline: p.id })} />}
       {mayMake && <MenuItem icon="plus" label="New pipeline" onSelect={() => void make.run({ pipeline: p.id })} />}

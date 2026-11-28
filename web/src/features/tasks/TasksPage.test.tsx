@@ -1530,6 +1530,51 @@ describe('A board owner on the board (board settings, part 2)', () => {
     expect(posts[0]!.body).toMatchObject({ stages: [{ id: 's1', name: 'Bot ideas' }, { id: 's2', name: 'Doing' }] });
   });
 
+  const LOG = {
+    learned: [],
+    log: [
+      {
+        at: '2026-11-26T14:05:00Z',
+        text: "Dana Ito changed Doing's limit from 5 to 3 and 2 more changes",
+        task_id: null,
+        by: 'human:dana',
+        why: '',
+        version: 21,
+        changes: ["Dana Ito changed Doing's limit from 5 to 3", "changed Doing's goal from none to Ship it", 'renamed the stage Inbox to Bot ideas'],
+      },
+      { at: '2026-11-26T14:02:00Z', text: 'Dana Ito renamed the stage Ideas to Inbox', task_id: null, by: 'human:dana', why: '', version: 20, changes: ['Dana Ito renamed the stage Ideas to Inbox'] },
+      { at: '2026-11-26T13:00:00Z', text: 'Builder moved Fix the export past Doing', task_id: 'a1', by: 'bot:b', why: 'stuck', version: null },
+    ],
+  };
+
+  it("the page's Log lists each change with its version; and N more changes opens the save's full list", async () => {
+    serve((url) => (url === '/api/v2/pipelines/eng/log' ? { status: 200, body: LOG } : { status: 200, body: {} }));
+    seedAs({ mayChange: false });
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Log' }));
+    const log = await screen.findByRole('dialog', { name: 'Log' });
+    expect(await within(log).findByText('Dana Ito renamed the stage Ideas to Inbox')).toBeTruthy();
+    expect(within(log).getByText(/version 20/)).toBeTruthy();
+    expect(within(log).getByText('Builder moved Fix the export past Doing')).toBeTruthy();
+    // The first change reads whole; the rest wait behind "and 2 more changes".
+    expect(within(log).getByText("Dana Ito changed Doing's limit from 5 to 3")).toBeTruthy();
+    expect(within(log).queryByText('renamed the stage Inbox to Bot ideas')).toBeNull();
+    fireEvent.click(within(log).getByRole('button', { name: 'and 2 more changes' }));
+    expect(within(log).getByText("changed Doing's goal from none to Ship it")).toBeTruthy();
+    expect(within(log).getByText('renamed the stage Inbox to Bot ideas')).toBeTruthy();
+  });
+
+  it('a board with nothing in its Log says so', async () => {
+    serve((url) => (url === '/api/v2/pipelines/eng/log' ? { status: 200, body: { log: [], learned: [] } } : { status: 200, body: {} }));
+    seedAs({});
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Log' }));
+    const log = await screen.findByRole('dialog', { name: 'Log' });
+    expect(await within(log).findByText('Nothing has changed on Engineering yet')).toBeTruthy();
+  });
+
   it('someone who may not change the board gets no Rename and no Edit board in a stage menu', async () => {
     serve(() => ({ status: 200, body: {} }));
     seedAs({ mayChange: false });

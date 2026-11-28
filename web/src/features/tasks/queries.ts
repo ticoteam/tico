@@ -4,6 +4,7 @@ import { api } from '@/api/client';
 import type { ContactsNamesResult, NeedsYouItem, NeedsYouSort, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
   FactoryMap,
+  PipelineLog,
   PipelineSettings,
   PipelineSettingsList,
   PipelineSettingsResult,
@@ -616,6 +617,15 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
   queryClient.setQueryData(pipelineSettingsQuery(pipeline).queryKey, out.pipeline as PipelineSettingsRecord);
   return adaptPipeline(out.pipeline as PipelineRecord);
 }
+
+/** A board's Log (GET /api/v2/pipelines/<id>/log), newest first: each save names its first change and carries every
+    change in `changes`, with the version it made. Read each time it opens: no live topic tells of a save. */
+export const pipelineLogQuery = (pipeline: string) =>
+  queryOptions({
+    queryKey: ['pipelines', pipeline, 'log'] as const,
+    queryFn: async ({ signal }) => (await api.get<PipelineLog>(`/api/v2/pipelines/${encodeURIComponent(pipeline)}/log`, { signal })).log,
+    staleTime: 0,
+  });
 
 /** The record as it is on the server now, past the cache (someone saved first): the editor compares it with what it read. */
 export const pipelineSettingsNow = (pipeline: string) => queryClient.fetchQuery({ ...pipelineSettingsQuery(pipeline), staleTime: 0 });

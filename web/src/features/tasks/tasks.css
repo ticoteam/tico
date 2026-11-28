@@ -178,3 +178,11 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .ny-views{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;padding-inline-end:var(--s-2)}
 .ny-views a{color:inherit}
 .ny-views a:hover{color:var(--ink)}
+
+/* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
+.board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }
+.board-log-line { display: grid; gap: var(--s-1); }
+.board-log-more { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; }
+.board-log-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
+.board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
