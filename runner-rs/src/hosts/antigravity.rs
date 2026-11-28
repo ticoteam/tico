@@ -467,9 +467,14 @@ fn effort_option(options: &Value, effort: &str) -> Option<String> {
         .then(|| text_of(&o["id"]))
 }
 
-/// The bot's MCP servers as ACP names them (as hosts/grok.rs passes them), of the transports agy says it takes
-/// (`mcpCapabilities`) only, as T3 Code passes them.
-fn servers(settings: &Settings, init: &Value) -> Value {
+/// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
+/// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
+/// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
+/// (ACP's names, as hosts/grok.rs passes them) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
+/// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
+/// configuration is read or written.
+fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let caps = &init["agentCapabilities"]["mcpCapabilities"];
     let taken: Vec<Value> = settings
         .mcp_servers
@@ -477,7 +482,22 @@ fn servers(settings: &Settings, init: &Value) -> Value {
         .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
         .cloned()
         .collect();
-    json!(crate::mcp::acp_config(&taken, &settings.env))
+    let mut env = env_of(settings);
+    if let (Some(file), true) = (token, env.contains_key("HUB_TOKEN")) {
+        env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
+    }
+    let hub = super::hub_mcp_server(&env).map(|hub| {
+        let vars: Vec<Value> = hub["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect();
+        json!({"name": crate::mcp::TICO_SERVER, "command": hub["command"], "args": hub["args"], "env": vars})
+    });
+    let mut out: Vec<Value> = hub.into_iter().collect();
+    out.extend(crate::mcp::acp_config(&taken, &settings.env));
+    json!(out)
 }
 
 /// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
@@ -2394,7 +2414,7 @@ impl AntigravityHost {
             )),
             Err(why) => return Err(End::Closed(why)),
         }
-        let servers = servers(settings, &init);
+        let servers = servers(settings, &init, Some(&c.agent.tokens.join("lease-token")));
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
@@ -3435,7 +3455,7 @@ if env("ORPHAN"):
     open(log + ".orphan", "w").write(str(tool.pid))
 INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": env("VERSION") or "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
 NO_BROWSER = "@NO_BROWSER@"
-model, level, sid, fresh, hung, steered = "gemini-4-neon", "high", None, False, None, None
+model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
 out = threading.Lock()
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
@@ -3492,6 +3512,8 @@ for line in sys.stdin:
     if method != "initialize":
         open(log + ".calls", "a").write(method + " " + json.dumps(p, sort_keys=True) + "\n")
         open(log + ".order", "a").write("call " + method + "\n")
+    if method in ("session/new", "session/resume", "session/load"):
+        servers = [s for s in p.get("mcpServers", []) if "command" in s]
     if method == "session/cancel":
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
@@ -3532,6 +3554,22 @@ for line in sys.stdin:
         open(log + ".prompts", "a").write(text + "\n")
         if hub.startswith("tico-file:"):
             open(log + ".tokens", "a").write(open(hub[len("tico-file:"):]).read() + "\n")
+        if env("MCP"):
+            # As agy does with a stdio server: start it with the environment the session gave it and nothing else,
+            # list its tools and call one.
+            for server in servers:
+                mcp = subprocess.Popen([server["command"]] + server["args"], env={v["name"]: v["value"] for v in server["env"]},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def rpc(n, name, params):
+                    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": name, "params": params}) + "\n")
+                    mcp.stdin.flush()
+                    return json.loads(mcp.stdout.readline())
+                rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agy"}})
+                listed = [t["name"] for t in rpc(2, "tools/list", {})["result"]["tools"]]
+                called = rpc(3, "tools/call", {"name": env("MCP"), "arguments": {}})["result"]["content"][0]["text"]
+                mcp.stdin.close()
+                mcp.wait()
+                open(log + ".mcp", "a").write(json.dumps({"server": server["name"], "listed": env("MCP") in listed, "called": called}) + "\n")
         if env("STEP"):
             import sqlite3
             home = sys.argv[sys.argv.index("--gemini-dir") + 1]
@@ -4952,17 +4990,135 @@ for line in sys.stdin:
         };
         // agy 1.5.16 says none.
         assert_eq!(
-            servers(&settings, &json!({"agentCapabilities": {}})),
+            servers(&settings, &json!({"agentCapabilities": {}}), None),
             json!([])
         );
         let http = servers(
             &settings,
             &json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}),
+            None,
         );
         assert_eq!(
             http,
             json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}])
         );
+    }
+
+    #[test]
+    fn a_turns_agy_gets_ticos_own_tools_as_a_stdio_server_whatever_transports_it_advertises() {
+        let mut settings = Settings {
+            mcp_servers: vec![
+                json!({"name": "docs", "transport": "http", "url": "https://docs.acme.example/mcp"}),
+            ],
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "https://tico.acme.example"),
+            ("HUB_TOKEN", "run-token-1"),
+            ("HUB_BOT", "builder"),
+            ("PATH", "/usr/bin:/bin"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        let file = Path::new("/run/tico/agy-1/lease-token");
+        let tico = |init: Value| servers(&settings, &init, Some(file));
+        let hub = |got: &Value| got[0].clone();
+        // agy 1.5.16 advertises no transport: Tico's tools still go, as stdio, reading the token from agy's file.
+        let none = tico(json!({"agentCapabilities": {}}));
+        assert_eq!(none.as_array().unwrap().len(), 1, "{none}");
+        let script = crate::env::root().join("clients").join("hubmcp.py");
+        assert_eq!(
+            hub(&none),
+            json!({"name": "tico", "command": crate::env::python().display().to_string(),
+                   "args": [script.display().to_string()],
+                   "env": [{"name": "HUB_API_URL", "value": "https://tico.acme.example"},
+                           {"name": "HUB_TOKEN", "value": "tico-file:/run/tico/agy-1/lease-token"},
+                           {"name": "HUB_BOT", "value": "builder"}]})
+        );
+        assert!(
+            !none.to_string().contains("run-token-1"),
+            "the token itself never goes in the request"
+        );
+        // One that takes http gets the bot's http server too, after Tico's own.
+        let http = tico(json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}));
+        assert_eq!(hub(&http)["name"], "tico");
+        assert_eq!(http[1]["name"], "docs");
+        // Outside a turn (no hub address or token) there is nothing of Tico's to pass.
+        settings.env.remove("HUB_TOKEN");
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
+    }
+
+    /// A hub at a loopback address that answers every request with `body`, and the Authorization header of each.
+    fn fake_hub(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let got = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut auth, mut length) = (String::new(), 0usize);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        auth = line["authorization:".len()..].trim().to_string();
+                    } else if let Some(n) = lower.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut rest = vec![0u8; length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut rest);
+                got.lock().unwrap().push(auth);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_turn_lists_and_calls_a_tico_tool_with_its_own_lease() {
+        let rig = Rig::new();
+        let (url, seen) = fake_hub(r#"{"name": "Acme Team", "members": []}"#);
+        let settings = rig.settings(&[
+            ("HUB_API_URL", url),
+            ("HUB_TOKEN", "attempt-one".into()),
+            ("MCP", "tico_team_show".into()),
+        ]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "one", None).await.unwrap();
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "message", "text": "one", "final": true})));
+        let mcp: Value = serde_json::from_str(rig.read(".mcp").trim()).unwrap();
+        assert_eq!(mcp["server"], "tico");
+        assert_eq!(mcp["listed"], true, "agy sees the tico tools");
+        assert!(
+            mcp["called"].as_str().unwrap().contains("Acme Team"),
+            "the call reached the hub: {mcp}"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|a| a == "Bearer attempt-one"),
+            "{seen:?}"
+        );
+        assert!(
+            !rig.read(".calls").contains("attempt-one"),
+            "the token is not in any request to agy"
+        );
+        host.release(false, None).await;
     }
 
     /// Whether process `pid` has gone (a stop reaps it at once; a kill is reaped by its owner soon after).

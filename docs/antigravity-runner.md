@@ -25,7 +25,8 @@ folder another live runner of the same user holds, and, on Linux, a CA bundle wh
 `initialize`, `authenticate` (a plan turn with the Google account's method; any other with the computer's own: a
 `GEMINI_API_KEY` signs in with the Gemini API key, a `GOOGLE_API_KEY` or Application Default Credentials (`AGY_ADC_AUTH`,
 `GOOGLE_APPLICATION_CREDENTIALS`) with Google Cloud, else the Google account), resumes the thread's conversation (`session/resume`)
-or begins one (`session/new`, given the bot's MCP servers of a transport `agy` offers, none so far), sets the model
+or begins one (`session/new`, given Tico's own tools as a stdio MCP server, as T3 Code passes its own, and the bot's
+MCP servers of a transport `agy` offers, none so far), sets the model
 and thinking level as the session's config options when the session offers them (else `agy`'s own stay), and sends `session/prompt`; tool permissions are given as asked.
 A sign-in `agy` has not got (`Authentication required`, or "No browser is available here") fails the turn as a
 sign-in, and `QUOTA_EXHAUSTED` (or a typed `refusal`) as a usage limit. `agy` streams a failed model call as chat
