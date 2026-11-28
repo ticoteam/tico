@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from backend import cloud_agents, lifecycle, support
+from backend import cloud_agents, lifecycle
+from backend.modules.support import support
 from backend import hubdb as H
 from backend.auth import Identity
 from backend.store import Problem

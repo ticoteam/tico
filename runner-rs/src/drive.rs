@@ -631,7 +631,11 @@ impl Runner {
                         first_text = true;
                         mark("first_text", aid);
                     }
-                    if kind == "message" && (truthy(event.get("final")) || reply.is_empty()) {
+                    // A progress line (Claude 5.1+'s narration before a tool call) is shown, never taken as the reply.
+                    if kind == "message"
+                        && !truthy(event.get("progress"))
+                        && (truthy(event.get("final")) || reply.is_empty())
+                    {
                         reply = text_of(&clean["text"]);
                     }
                     let saved = if kind == "turn_failed" {
@@ -1211,6 +1215,59 @@ mod tests {
             );
             std::fs::remove_dir_all(dir).ok();
         }
+    }
+
+    #[tokio::test]
+    async fn a_progress_line_is_shown_but_never_becomes_the_turns_reply() {
+        // Claude 5.1+'s progress lines (hosts/claude.rs progress_line) go to the thread; a turn that ends before
+        // any reply of its own, completed, failed or interrupted, still has no reply.
+        for (end, status) in [
+            ("turn_completed", "completed"),
+            ("turn_completed", "interrupted"),
+            ("turn_failed", ""),
+        ] {
+            let (url, sent) = lapsed_hub().await;
+            let (runner, dir) = runner_at(&url);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+            tx.send(
+                json!({"kind": "message", "thread_id": "th-1", "turn_id": "turn-1",
+                           "text": "Reading the Acme invoices.", "final": false, "progress": true}),
+            )
+            .unwrap();
+            tx.send(
+                json!({"kind": end, "thread_id": "th-1", "turn_id": "turn-1", "status": status,
+                           "error": "Claude stopped"}),
+            )
+            .unwrap();
+            let drove = drive_turn(&runner, &host, &mut rx, &flags(true), "th-1")
+                .await
+                .unwrap();
+            assert_eq!(drove.reply, "", "{end} {status}");
+            runner.flush("acme-late").await.unwrap();
+            let shown = sent.lock().unwrap().iter().any(|request| {
+                request.contains("/events ") && request.contains("Reading the Acme invoices.")
+            });
+            assert!(shown, "{end} {status}: the progress line was not uploaded");
+            std::fs::remove_dir_all(dir).ok();
+        }
+        // Words the model wrote as text, with no final reply after them, are still the reply, as before.
+        let (url, _sent) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        tx.send(
+            json!({"kind": "message", "thread_id": "th-1", "turn_id": "turn-1",
+                       "text": "Sent the Acme invoice.", "final": false}),
+        )
+        .unwrap();
+        tx.send(json!({"kind": "turn_completed", "thread_id": "th-1", "turn_id": "turn-1", "status": "completed"}))
+            .unwrap();
+        let drove = drive_turn(&runner, &host, &mut rx, &flags(true), "th-1")
+            .await
+            .unwrap();
+        assert_eq!(drove.reply, "Sent the Acme invoice.");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]

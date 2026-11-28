@@ -284,7 +284,7 @@ AUDIENCE = {
     "tico_changelog_mark_read": HUMANS_AND_ASSISTANT,
     "tico_proposal_decide": HUMANS_AND_ASSISTANT,
     "tico_bot_mail": PEOPLE,  # backend/mail_settings.py: a person only
-    # Feedback is a person's own (backend/feedback.py refuses a bot); a rule draft spends on a model, so no bot asks.
+    # Feedback is a person's own (backend/modules/feedback/feedback.py refuses a bot); a rule draft spends on a model, so no bot asks.
     **{
         name: PEOPLE
         for name in ("tico_feedback_give", "tico_feedback_remove", "tico_feedback_rule_draft", "tico_feedback_rule")

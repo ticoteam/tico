@@ -270,12 +270,12 @@ def registry() -> list[Raw | Column | Json | Drop]:
         growth_sync,
         mcp_connect,
         model_subscriptions,
-        support,
         tico_storage,
         triggers,
         web_push,
         webhook_delivery,
     )
+    from .modules.support import support
 
     # The owner modules are not all typed: each context function is used with the type it has.
     webhook_sealed_as = cast("Callable[..., str]", webhook_delivery.sealed_as)

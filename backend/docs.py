@@ -69,6 +69,20 @@ def reserved(c, path, doc_id, actor):
         raise Problem("path_taken", "That path is kept for the constitution", 409)
 
 
+# ------------------------------------------------------------------ docs another module writes
+# A module that keeps its own records as docs (Market's pages, backend/market.py) adds a function here: given a doc id,
+# it answers why the Docs routes may not change that doc (None when it is not theirs). The doc is still listed, read
+# and searched like any other; only its module writes it, so its own permissions and history apply.
+MANAGERS = []
+
+
+def managed(c, doc_id):
+    for manager in MANAGERS:
+        why = manager(c, doc_id)
+        if why:
+            raise Problem("managed", why, 409)
+
+
 # ------------------------------------------------------------------ list cursors
 def list_cursor(row):
     """Where the next page starts: after this row in `ORDER BY path COLLATE NOCASE, id`."""
@@ -794,6 +808,7 @@ class Docs:
 
         def work(c):
             row = self.get_row(c, doc_id)
+            managed(c, row["id"])
             locking = body.locked is not None and bool(body.locked) != bool(row["locked"])
             if locking and not self.locker(who):
                 raise Problem("forbidden", "Only an owner or bot administrator can lock or unlock a doc", 403)
@@ -962,6 +977,7 @@ class Docs:
 
         def work(c):
             row = self.get_row(c, doc_id)
+            managed(c, row["id"])
             if (row["locked"] or row["id"] == constitution_id(c)) and not self.locker(who):
                 raise Problem("locked", "This doc is locked: only an owner or bot administrator can change it", 403)
             old = c.execute(
@@ -1058,15 +1074,16 @@ class Docs:
         with self.store.read_transaction() as c:  # one snapshot: internal, external and linked results
             return {"results": self.find(c, q, limit, source_id)}
 
-    def find(self, c, q, limit=20, source_id=""):
-        """Internal and external sections, followed by linked metadata, each with its `type`."""
+    def find(self, c, q, limit=20, source_id="", skip=frozenset()):
+        """Internal and external sections, followed by linked metadata, each with its `type`. `skip` names internal
+        docs left out before ranking (a caller that lists them another way)."""
         tokens = manual.query_words(q)
         if not tokens:
             raise Problem("query", "Search needs at least one word", 422)
         external = self.app.state.doc_sources.find(c, tokens, limit, source_id) if self.app else []
         if source_id:
             return external
-        internal, linked = self.find_internal(c, tokens, limit), self.find_linked(c, tokens)
+        internal, linked = self.find_internal(c, tokens, limit, skip), self.find_linked(c, tokens)
         if external:
             contents = merge_ranked([internal, external], limit, tokens)
             metadata = [
@@ -1077,7 +1094,7 @@ class Docs:
         results.sort(key=lambda r: (-r["score"], r["type"] != "internal", r["title"].casefold()))
         return results[:limit]
 
-    def find_internal(self, c, tokens, limit):
+    def find_internal(self, c, tokens, limit, skip=frozenset()):
         out = []
         weights = manual.query_weights(tokens)
         # All candidate titles use one glossary snapshot, rather than restatting every manual file per row.
@@ -1091,6 +1108,8 @@ class Docs:
             sql += " AND rowid IN (SELECT rowid FROM docs_fts WHERE docs_fts MATCH ?)"
             params = (expression,)
         for row in c.execute(sql, params):
+            if row["id"] in skip:
+                continue
             page = {**json.loads(row["search_parse"]), "body": row["body"], "folded": row["body"].casefold()}
             best = manual.best_section(page, tokens, weights)
             if not best:

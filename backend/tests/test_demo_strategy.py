@@ -11,7 +11,7 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo
+from backend.modules.demo import demo
 from backend import hubdb as H
 from backend import strategy
 from backend.app import create_app

@@ -8,7 +8,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from . import cloud_access
 from . import company_billing
-from . import demo_billing
+from .modules.demo import demo_billing
 from . import gateway_connection
 from . import invites
 from . import team_rules
@@ -59,7 +59,9 @@ def register(app, admin_only, auth, mutate, settings, store):
         """The company's balance and status, credits, usage by day and the month's statement, from Tico HQ; a Tico
         Cloud company's access (`cloud`) too, kept at once so the app and the page agree (backend/cloud_access.py)."""
         key_base = billing_key(request.state.identity)
-        if settings.demo:  # a sample from the demo's own usage (backend/demo_billing.py); HQ is not reached
+        if (
+            settings.demo
+        ):  # a sample from the demo's own usage (backend/modules/demo/demo_billing.py); HQ is not reached
             with store.read() as c:
                 return demo_billing.read(c, usage_bots(c, auth, request.state.identity), month)
         answer = company_billing.read(*key_base, month)
@@ -91,7 +93,7 @@ def register(app, admin_only, auth, mutate, settings, store):
     def billing_day(request: Request, day: str = ""):
         """One day's usage by hour, from Tico HQ."""
         key_base = billing_key(request.state.identity)
-        if settings.demo:  # the same sample as the page's, hour by hour (backend/demo_billing.py)
+        if settings.demo:  # the same sample as the page's, hour by hour (backend/modules/demo/demo_billing.py)
             with store.read() as c:
                 return demo_billing.day(c, usage_bots(c, auth, request.state.identity), day)
         return company_billing.day(*key_base, day)
@@ -100,7 +102,7 @@ def register(app, admin_only, auth, mutate, settings, store):
     def billing_statement_csv(request: Request, month: str):
         """The month's statement as CSV, the same lines and numbers as on screen."""
         key_base = billing_key(request.state.identity)
-        if settings.demo:  # the same lines as the page's statement (backend/demo_billing.py)
+        if settings.demo:  # the same lines as the page's statement (backend/modules/demo/demo_billing.py)
             with store.read() as c:
                 body = demo_billing.statement_csv(c, usage_bots(c, auth, request.state.identity), month)
         else:

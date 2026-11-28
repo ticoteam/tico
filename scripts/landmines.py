@@ -10,6 +10,7 @@ baselines/ruff (scripts/baseline_files.py), and the count of each (file, rule) m
 
     python3 scripts/landmines.py --check                     compare every count with its baseline, and check LESSONS.md
     python3 scripts/landmines.py --check --base origin/main  also fail when a baseline count is higher than on the ref
+                                                             (a file git sees as renamed keeps its old path's count)
     python3 scripts/landmines.py --write                     record today's counts (ban rules are never recorded)
     python3 scripts/landmines.py --lessons                   check skills/honest-code/LESSONS.md alone
 
@@ -17,9 +18,10 @@ Python files are read with tokenize, so a pattern inside a string or a comment i
 line say so). There is no inline opt-out: a line a rule should not match is fixed in the rule, with a test case.
 A rule the --base ref's copy of this script does not have yet may bring its own baseline: that is how a rule starts.
 
-Three rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
-Non-Core module, backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The import
-rules read import statements token by token (one hit per Non-Core module a statement imports). The new-file rule compares
+Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
+Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home) outside backend/app.py and
+backend/api_routing.py, backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The
+import rules read import statements token by token (one hit per Non-Core module a statement imports). The new-file rule compares
 the tracked paths with the --base ref's tree, so it runs only with --base, as CI runs it. Two bans keep retired things
 out: no-flight-in-hub (the flight recorder's tables are made only in hub.flight.db) and no-tauri (desktop/, Electron, is
 the one desktop app).
@@ -98,6 +100,14 @@ NON_CORE = re.compile(
 CORE_BRIDGE = ("finance", "actions")
 
 
+# backend/modules/: the home of Non-Core modules (backend/modules/__init__.py). Every package under it is Non-Core, and
+# Core imports none of them: a module registers itself with Core instead. backend/app.py and backend/api_routing.py are
+# where that registration happens, and backend/demo/__main__.py is the `python -m backend.demo` command, so those three
+# Core files may import from backend/modules/.
+MODULES = "modules"
+MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
+
+
 def py_prod(path):
     """Shipped Python: not under a tests/ folder and not a conftest.py. A module named test_*.py elsewhere ships
     (backend/test_receipts.py)."""
@@ -111,8 +121,13 @@ def core_backend(path):
         len(parts) >= 2
         and parts[0] == "backend"
         and py_prod(path)
+        and parts[1] != MODULES
         and not NON_CORE.fullmatch(parts[1].removesuffix(".py"))
     )
+
+
+def core_without_registrars(path):
+    return core_backend(path) and path not in MODULE_REGISTRARS
 
 
 def runner_support_source(path):
@@ -210,6 +225,18 @@ def non_core_module(parts):
 
 def core_imports_app(path, text):
     return imports_matching(path, text, non_core_module)
+
+
+def module_package(parts):
+    """The package under backend/modules/ an absolute import target names ("support" for backend.modules.support.x),
+    or "modules" for backend.modules itself."""
+    if len(parts) < 2 or parts[:2] != ["backend", MODULES]:
+        return None
+    return parts[2] if len(parts) > 2 else MODULES
+
+
+def core_imports_module(path, text):
+    return imports_matching(path, text, module_package)
 
 
 def runner_support_imports(path, text):
@@ -764,6 +791,17 @@ RULES = [
         find=core_imports_app,
     ),
     Rule(
+        "core-imports-module",
+        "ratchet",
+        core_without_registrars,
+        [],
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo). Core never imports one: the module "
+        "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
+        "the only Core files that may import from backend/modules/.",
+        "L37",
+        find=core_imports_module,
+    ),
+    Rule(
         "no-flight-in-hub",
         "ban",
         hub_schema,
@@ -1016,16 +1054,30 @@ def rules_at(ref):
     return set(re.findall(r'^\s*Rule\(\s*\n\s*"([a-z0-9-]+)"', text, re.M))
 
 
-def growth(baseline, base_baseline, base_rules):
-    """A baseline count higher than on the base, for a rule the base already has."""
+def renames_since(root, ref):
+    """{old path: new path} for each file git sees as renamed between `ref` and the working tree, so a moved file keeps
+    its base counts (scripts/check_pyright_ratchet.py reads renames the same way)."""
+    done = baseline_files.git(root, "diff", "--name-status", "-M", ref)
+    renames = {}
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[0].startswith("R"):
+            renames[fields[1]] = fields[2]
+    return renames
+
+
+def growth(baseline, base_baseline, base_rules, renames=None):
+    """A baseline count higher than on the base, for a rule the base already has. A file renamed since the base
+    (`renames`, old path to new) is held to its old path's counts."""
     if base_rules is None:
         return []
+    carried = {(renames or {}).get(path, path): rules for path, rules in base_baseline.items()}
     problems = []
     for path, rules in sorted(baseline.items()):
         for rule_id, count in sorted(rules.items()):
             if rule_id not in base_rules:
                 continue
-            before = base_baseline.get(path, {}).get(rule_id, 0)
+            before = carried.get(path, {}).get(rule_id, 0)
             if count > before:
                 problems.append(
                     f"{rule_id}: the baseline for {path} grew from {before} to {count}. A baseline only goes down. "
@@ -1134,7 +1186,7 @@ def check(base):
     baseline = read_baseline()
     problems = compare(found, baseline)
     if base:
-        problems += growth(baseline, baseline_at(base), rules_at(base))
+        problems += growth(baseline, baseline_at(base), rules_at(base), renames_since(ROOT, base))
         problems += new_hubdb_defs(ROOT, base)
     problems += check_lessons()
     return problems

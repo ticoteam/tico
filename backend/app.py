@@ -514,11 +514,11 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("flag_cut", exc)
         # A deploy keeps the API down longer than a lease; do not fail turns for that.
         execution.grace_leases()
-        # A live support session picks its link to HQ back up (backend/support_access.py). Before serving: it also gives
+        # A live support session picks its link to HQ back up (backend/modules/support/support_access.py). Before serving: it also gives
         # the link worker its loop, which a support session started by the first request needs, and it re-mints the
         # token of whichever session is live, so run later it could replace the token of a session started just now.
         try:
-            from . import support_access
+            from .modules.support import support_access
 
             support_access.started(app, asyncio.get_running_loop())
         except Exception as exc:
@@ -752,7 +752,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         if timers:
             workers.thread("file_library", file_library.loop, store, app.state.blobs, library_stop)
         if settings.demo:
-            from . import demo
+            from .modules.demo import demo
 
             workers.task("demo", demo.keep_alive(store, stop, app.state.vault))
         # Sign-in's own threads, one pool per run of the app: an app built and served again and again (a demo build,
@@ -1175,7 +1175,7 @@ def _install_request_guard(
                 if who.support:
                     # Again on the path as sent, still percent-encoded: the gate then reads the address the router
                     # will, not a decoded one that could differ from it.
-                    from . import support_access
+                    from .modules.support import support_access
 
                     raw = request.scope.get("raw_path") or b""
                     support_access.gate(who, raw.decode("latin-1") if raw else request.url.path, request.method)
@@ -2466,9 +2466,9 @@ def _install_features(
 
     page_history.install(app, store, mutate)  # the pages a person opened, kept for Tico (backend/page_history.py)
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
-    from . import feedback
+    from .modules.feedback import feedback
 
-    feedback.install(app, store, auth, mutate)  # 👍/👎 on bot and person work (backend/feedback.py)
+    feedback.install(app, store, auth, mutate)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
     profiles.install(app, store, auth, mutate, settings_admin)
     from . import screening
 
@@ -2663,7 +2663,7 @@ def _install_features(
     from .settings_catalog import install as install_settings_catalog
 
     install_settings_catalog(app, store, auth, settings)
-    from .support import install as install_support
+    from .modules.support.support import install as install_support
 
     install_support(app, store, settings, census)
     from .cloud_agents import install as install_cloud_agents
@@ -2691,7 +2691,7 @@ def _install_features(
 
     compute_pool.install(app, store, auth, mutate)
     company_server.install(app, store, settings, auth)
-    from .support_access import install as install_support_access
+    from .modules.support.support_access import install as install_support_access
 
     install_support_access(app, store, settings, auth)
     from .watchers import install as install_watchers
@@ -2720,7 +2720,7 @@ def _install_features(
     web_routes.register(app, settings)  # /next before anything else could answer it (backend/web_routes.py)
     brand_icons.register(app)
     if settings.demo:
-        from . import demo
+        from .modules.demo import demo
 
         demo.install(app, auth, settings)
     web_routes.register_page(app, settings)  # last: every address nothing above answered is the web app's page

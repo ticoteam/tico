@@ -23,7 +23,8 @@ from clients.manifest import group_of, manifest_path, routines_of
 from . import goals as G
 from . import models as M
 from . import providers, runner_online
-from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions, support_asks
+from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
+from .modules.support import support_asks
 from .config import ASSISTANT_NAME
 from . import strategy_bot, lifecycle, rooms, routines, statuses
 from . import access as Access
@@ -496,7 +497,7 @@ def config_view(c, settings, who=None):
     if who is not None and who.role in ("owner", "human"):
         value["changelog"] = changelog.summary(c, settings, who.actor)
     value["usage_count_notice"] = census.notice_due(c, settings, who)
-    # "How is Tico working for you?", when this person is due to be asked (backend/support_asks.py).
+    # "How is Tico working for you?", when this person is due to be asked (backend/modules/support/support_asks.py).
     value["feedback_question"] = support_asks.feedback_due(c, settings, who)
     value["support_on"] = support_asks.support_on(settings)  # the page hides "Want help setting up?" without it
     value["backup"] = replication.status()

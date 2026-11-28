@@ -251,7 +251,7 @@ ALLOWED["performance"] = {
         }
     ],
 }
-# What a person reports from a screen (Report this) or from Help's Setup check (backend/support.py Report): the kind
+# What a person reports from a screen (Report this) or from Help's Setup check (backend/modules/support/support.py Report): the kind
 # of problem, what the screen said and the check rows. Every string goes through the redactor like the rest.
 ALLOWED["report"] = {
     "kind": None,

@@ -91,7 +91,7 @@ def holds(path, text):
 
 
 def deterministic(settings):
-    """A demo build makes its ids from a counter (backend/demo_seed.py swaps uuid4 and hubdb.new_id while it seeds): a
+    """A demo build makes its ids from a counter (backend/modules/demo/demo_seed.py swaps uuid4 and hubdb.new_id while it seeds): a
     copy of an earlier build's rows would hold the ids it is about to make again."""
     return getattr(settings, "demo", False) or getattr(uuid.uuid4, "__module__", "uuid") != "uuid"
 
