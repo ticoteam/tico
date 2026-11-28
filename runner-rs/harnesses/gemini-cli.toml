@@ -32,8 +32,9 @@ label = "gemini agent"
 default_model = "gemini-3.8-flash"
 mcp_servers = "acp"
 resume = "load"
-# --approval-mode yolo: a tool's permission the agent still asks for is given.
-permission = "allow"
+# --approval-mode yolo: a tool's permission the agent still asks for is given, but only while a turn runs on its
+# session (the old host's process lived for one turn).
+permission = "turn"
 # Gemini's inputTokens is its promptTokenCount, which already holds what it read from the cache.
 usage = "input_holds_cache"
 request_timeout_s = 120

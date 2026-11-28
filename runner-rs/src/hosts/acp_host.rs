@@ -1246,7 +1246,7 @@ impl AcpHost {
             }
             Ok(result) => result,
         };
-        self.tokens(s, t, &result["usage"]);
+        self.tokens(s, t, &result);
         let stop = result
             .get("stopReason")
             .filter(|v| truthy(Some(v)))
@@ -1281,29 +1281,10 @@ impl AcpHost {
 
     /// The turn's `tokens` event from its `session/prompt` answer's `usage`, as `[acp] usage` reads it. A turn that
     /// spent nothing sends none.
-    fn tokens(&self, s: Option<&str>, t: Option<&str>, usage: &Value) {
-        let n = |k: &str| crate::execute::count(&usage[k]);
-        let (input, cached, written, output) = match self.0.spec.usage {
-            Usage::None => return,
-            Usage::Acp => {
-                let (read, written) = (n("cachedReadTokens"), n("cachedWriteTokens"));
-                (
-                    n("inputTokens") + read + written,
-                    read,
-                    written,
-                    n("outputTokens"),
-                )
-            }
-            Usage::InputHoldsCache => (
-                n("inputTokens"),
-                n("cachedReadTokens"),
-                0,
-                n("outputTokens"),
-            ),
-        };
-        if input + output == 0 {
+    fn tokens(&self, s: Option<&str>, t: Option<&str>, result: &Value) {
+        let Some((input, cached, written, output)) = counts(self.0.spec.usage, result) else {
             return;
-        }
+        };
         self.emit(event(
             "tokens",
             s,
@@ -1620,6 +1601,38 @@ fn first_text(values: &[&Value]) -> String {
         .to_string()
 }
 
+/// A `session/prompt` answer's token counts, as `[acp] usage` reads them: input (cache reads and writes included),
+/// cache reads, cache writes and output. None when it is not read, or nothing was spent.
+fn counts(usage: Usage, result: &Value) -> Option<(i64, i64, i64, i64)> {
+    let u = &result["usage"];
+    let n = |k: &str| crate::execute::count(&u[k]);
+    let (input, cached, written, output) = match usage {
+        Usage::None => return None,
+        Usage::Acp => {
+            let (read, written) = (n("cachedReadTokens"), n("cachedWriteTokens"));
+            (
+                n("inputTokens") + read + written,
+                read,
+                written,
+                n("outputTokens"),
+            )
+        }
+        // A Gemini CLI from before ACP's `usage` (0.60) sends only its quota counts, cache reads not split out.
+        Usage::InputHoldsCache if u.is_null() => {
+            let q = &result["_meta"]["quota"]["token_count"];
+            let m = |k: &str| crate::execute::count(&q[k]);
+            (m("input_tokens"), 0, 0, m("output_tokens"))
+        }
+        Usage::InputHoldsCache => (
+            n("inputTokens"),
+            n("cachedReadTokens"),
+            0,
+            n("outputTokens"),
+        ),
+    };
+    (input + output > 0).then_some((input, cached, written, output))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1754,7 +1767,7 @@ mod tests {
             (
                 "gemini agent",
                 Reopen::Load,
-                Permissions::Allow,
+                Permissions::Turn,
                 McpServers::Acp,
                 Usage::InputHoldsCache
             )
@@ -2074,6 +2087,53 @@ ACME_NO_TELEMETRY = "1""#,
                 m["result"]["outcome"].clone()
             }
             other => panic!("expected an answer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_prompts_usage_is_read_as_the_manifest_says() {
+        let acp = json!({"usage": {"inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 4, "cachedWriteTokens": 1}});
+        assert_eq!(counts(Usage::Acp, &acp), Some((15, 4, 1, 2)));
+        assert_eq!(counts(Usage::InputHoldsCache, &acp), Some((10, 4, 0, 2)));
+        assert_eq!(counts(Usage::None, &acp), None);
+        let quota = json!({"stopReason": "end_turn",
+            "_meta": {"quota": {"token_count": {"input_tokens": 9, "output_tokens": 3}, "model_usage": []}}});
+        assert_eq!(
+            counts(Usage::InputHoldsCache, &quota),
+            Some((9, 0, 0, 3)),
+            "an older Gemini CLI's quota counts"
+        );
+        assert_eq!(
+            counts(Usage::Acp, &quota),
+            None,
+            "only Gemini's reading knows its quota counts"
+        );
+        assert_eq!(
+            counts(Usage::InputHoldsCache, &json!({"stopReason": "end_turn"})),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shipped_clis_tools_are_approved_only_while_its_turn_runs() {
+        for runtime in ["gemini", "cursor"] {
+            let spec = crate::harness_tools::acp_spec(runtime).unwrap();
+            let host = AcpHost::new("acme", runtime, runtime, spec, mpsc::unbounded_channel().0);
+            host.0
+                .turns
+                .lock()
+                .unwrap()
+                .insert("in-turn".into(), "turn-1".into());
+            assert_eq!(
+                permission_answer(&host, "in-turn").await,
+                json!({"outcome": "selected", "optionId": "once"}),
+                "{runtime}"
+            );
+            assert_eq!(
+                permission_answer(&host, "idle").await,
+                json!({"outcome": "cancelled"}),
+                "{runtime}: no turn runs on that session"
+            );
         }
     }
 
@@ -2528,7 +2588,7 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             .insert("GEMINI_API_KEY".into(), "gemini-synthetic-key".into());
         s.effort = Some("low".into());
         let thread = host.start_thread("acme", &s).await.unwrap();
-        let low = home.join("settings-low.json");
+        let low = crate::hosts::gemini::settings_path(&home, "acme-1", Some("low"));
         assert_eq!(
             host.0.init.lock().unwrap()["agentInfo"]["seen"],
             json!({"GEMINI_CLI_HOME": home.display().to_string(),
@@ -2564,7 +2624,11 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         );
         assert_eq!(
             host.0.init.lock().unwrap()["agentInfo"]["seen"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"],
-            json!(home.join("settings-medium.json").display().to_string())
+            json!(
+                crate::hosts::gemini::settings_path(&home, "acme-1", Some("medium"))
+                    .display()
+                    .to_string()
+            )
         );
         host.stop().await;
     }

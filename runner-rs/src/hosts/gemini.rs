@@ -59,7 +59,7 @@ pub fn prepare_agent(
         }
     }
     let effort = settings.effort.as_deref();
-    let file = settings_path(home, effort);
+    let file = settings_path(home, model, effort);
     prepare_home(home, &file, &settings_file(model, effort))
         .map_err(|e| format!("could not write the Gemini settings: {e}"))?;
     env.insert("GEMINI_CLI_HOME".into(), home.display().to_string());
@@ -71,10 +71,22 @@ pub fn prepare_agent(
     Ok(())
 }
 
-/// The settings file for an effort, in the bot's Gemini home.
-pub fn settings_path(home: &Path, effort: Option<&str>) -> std::path::PathBuf {
+/// The settings file for a model and effort, in the bot's Gemini home. Its contents follow from its name, so writing
+/// one for another thread never changes the file a running agent reads: a change is a new file, and the host restarts
+/// the agent for it only once no turn runs.
+pub fn settings_path(home: &Path, model: &str, effort: Option<&str>) -> std::path::PathBuf {
+    let model: String = model
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     home.join(format!(
-        "settings-{}.json",
+        "settings-{model}-{}.json",
         effort_for(effort).to_lowercase()
     ))
 }
@@ -295,7 +307,7 @@ mod tests {
         let home = dir.join("gemini/acme");
         let (settings, mut env) = keyed(Some("low"));
         prepare_agent(&home, "gemini-3.8-flash", &settings, &mut env).unwrap();
-        let file = home.join("settings-low.json");
+        let file = home.join("settings-gemini-3.8-flash-low.json");
         assert_eq!(
             (
                 env["GEMINI_CLI_HOME"].as_str(),
@@ -328,6 +340,15 @@ mod tests {
             again["GEMINI_CLI_SYSTEM_SETTINGS_PATH"],
             env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]
         );
+        // So is another model at the same effort: the running agent's file keeps what it was written with.
+        let (settings, mut other) = keyed(Some("low"));
+        prepare_agent(&home, "gemini-4-pro", &settings, &mut other).unwrap();
+        assert_ne!(
+            other["GEMINI_CLI_SYSTEM_SETTINGS_PATH"],
+            env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]
+        );
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(kept, settings_file("gemini-3.8-flash", Some("low")));
 
         let (settings, mut bare) = keyed(None);
         bare.remove("GEMINI_API_KEY");
@@ -409,7 +430,7 @@ mod tests {
         prepare_agent(&home, "gemini-3.8-flash", &settings, &mut env).unwrap();
         f.run(
             command(&env),
-            &[&session, &settings_path(&home, None)],
+            &[&session, &settings_path(&home, "gemini-3.8-flash", None)],
             &[&session],
         )
         .await;

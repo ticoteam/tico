@@ -168,13 +168,12 @@ pub fn answer(id: Value, method: &str, params: &Value, give: Permission) -> Valu
     json!({"jsonrpc": "2.0", "id": id, "result": outcome})
 }
 
-/// The answer to `session/request_permission` when it is given: an allow option, always before once; an unknown
-/// option shape is cancelled rather than guessed.
+/// The answer to `session/request_permission` when it is given: its allow once option. An allow always is never
+/// chosen, even when it is the only allow option: the agent can keep it as a consent rule that outlives the turn it
+/// was given in. A request with no allow once, or an unknown option shape, is cancelled rather than guessed.
 pub fn permission(params: &Value) -> Value {
     let options = params["options"].as_array().cloned().unwrap_or_default();
-    let chosen = ["allow_always", "allow_once"]
-        .iter()
-        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind));
+    let chosen = options.iter().find(|o| o["kind"] == "allow_once");
     match chosen.filter(|o| truthy(o.get("optionId"))) {
         Some(o) => json!({"outcome": {"outcome": "selected", "optionId": o["optionId"]}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
@@ -892,7 +891,15 @@ mod tests {
                 &options,
                 Permission::Give
             ),
-            json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "selected", "optionId": "always"}}})
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "selected", "optionId": "once"}}}),
+            "allow once, never allow always: an always outlives the turn it was given in"
+        );
+        assert_eq!(
+            permission(
+                &json!({"options": [{"kind": "allow_always", "optionId": "always"}, {"kind": "reject_once", "optionId": "no"}]})
+            ),
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "an allow always alone is not taken"
         );
         assert_eq!(
             answer(

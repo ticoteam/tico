@@ -596,7 +596,8 @@ default_effort = "high"        # needed when args use {effort}
 mcp_servers = "acp"            # acp: the bot's servers in ACP's shape | none
 usage = "acp"                  # none (the default) | acp: inputTokens leaves out cachedRead/WriteTokens | input_holds_cache
 resume = "auto"                # auto: session/load, else session/resume, as initialize says | load | resume
-permission = "turn"            # turn: given while a turn runs on that session | allow | refuse
+permission = "turn"            # turn: given while a turn runs on that session | allow | refuse. Given is allow once,
+                               # never allow always (a consent that outlives the turn): a request without once is refused
 request_timeout_s = 90         # one request's answer, and one write to the agent
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
@@ -628,8 +629,9 @@ What stays different per CLI is its sign-in: a login store the runner hands to t
 is a few lines in `runner-rs/src/hosts/<host>.rs` reached from `prepare_login_home` and `file_signed_in` in
 `runner-rs/src/hosts/mod.rs` (Grok's are in `hosts/grok.rs`). A CLI that needs files of its own before it starts adds
 them in `prepare_agent` there: the Gemini CLI's (`hosts/gemini.rs`) gives each bot its own `GEMINI_CLI_HOME` under the
-runner's state and a system settings file per effort (`settings-<level>.json`, its thinking level, API-key sign-in and
-trust), so a thread with another effort restarts the agent, and it refuses to start one without `GEMINI_API_KEY`.
+runner's state and a system settings file per model and effort (`settings-<model>-<level>.json`, its thinking level,
+API-key sign-in and trust), so a thread with another model or effort restarts the agent without rewriting the file the
+running one reads, and it refuses to start one without `GEMINI_API_KEY`.
 Everything else is the manifest.
 
 A new built-in ACP harness needs no Rust host module of its own: add its manifest, its entry in `BUILT_IN`

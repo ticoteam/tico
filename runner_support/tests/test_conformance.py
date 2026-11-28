@@ -254,8 +254,8 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
         assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
         if computer.harness == "grok":
-            # A tool permission Grok asks for is always allowed.
-            assert calls[0]["permission"] == {"outcome": "selected", "optionId": "always"}
+            # A tool permission Grok asks for is allowed once, never always: an always outlives the turn.
+            assert calls[0]["permission"] == {"outcome": "selected", "optionId": "once"}
             # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
             assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
             models = [
