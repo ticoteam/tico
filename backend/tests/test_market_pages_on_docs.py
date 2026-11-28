@@ -151,7 +151,13 @@ def test_an_archived_page_whose_path_another_doc_took_survives_a_restart_and_res
     store = api.app.state.store
     with store.transaction() as c:
         M.seed_pages(c)
+        M.write_page(
+            c, M.CURATOR, "market/theses", "Theses", "# Theses\n\nThe curator's.", "Market / Theses", replace=True
+        )
         c.execute("UPDATE docs SET archived=1 WHERE path='market/theses.md'")
+    with store.transaction() as c:
+        assert "market/theses" not in M.seed_pages(c)  # a start with the path still free
+        assert core_doc(c, "market/theses")["body"] == "# Theses\n\nThe curator's."
     make(api, "Theses", "A person's theses.", path="market/theses.md")
     with store.transaction() as c:
         assert "market/theses" not in M.seed_pages(c)
@@ -224,3 +230,31 @@ def test_the_sql_tool_and_the_setup_check_read_the_pages_market_serves(api):
             (H.now(),),
         )
         assert _one(c, MARKET_PAGE_WRITTEN)  # an old row not yet moved still counts
+
+
+def test_a_page_written_while_a_combined_search_runs_is_listed_at_most_once(api, monkeypatch):
+    """Review finding: the search read Market's doc ids, then Core docs and Market pages, each in its own read; a page
+    committed in between was in both lists. The search reads one snapshot now."""
+    from backend import context_search
+
+    _librarian(api)
+    post(api, "market/pages/theses", {"body": "# Theses\n\nWombat pricing."})
+    real = context_search.market.page_doc_ids
+
+    def page_doc_ids_then_a_write(c):
+        ids = real(c)
+        with api.app.state.store.transaction() as w:
+            M.write_page(
+                w, M.CURATOR, "market/channels", "Channels", "# Channels\n\nWombat resellers.", "Market / Channels"
+            )
+        return ids
+
+    monkeypatch.setattr(context_search.market, "page_doc_ids", page_doc_ids_then_a_write)
+    found = [(r["id"], r["collection"]) for r in get(api, "context/search?q=wombat")["results"]]
+    monkeypatch.undo()
+    assert ("market/theses", "market") in found and len(found) == len(set(r[0] for r in found))
+    with api.app.state.store.read() as c:
+        channels = core_doc(c, "market/channels")["id"]
+    assert all(rid != channels for rid, _ in found)
+    later = [(r["id"], r["collection"]) for r in get(api, "context/search?q=wombat")["results"]]
+    assert sorted(later) == [("market/channels", "market"), ("market/theses", "market")]
