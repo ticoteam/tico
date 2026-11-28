@@ -41,6 +41,24 @@ const MISSING_FOR: Duration = Duration::from_secs(600);
 /// A job done here is not done again for this long, whatever the server hands.
 const REMEMBER: Duration = Duration::from_secs(30 * 60);
 const MAX_JOBS: usize = 4;
+/// The most plans one poll may report (backend/claude_login.py MAX_LIVE): more go in further polls (`bodies`).
+const MAX_LIVE: usize = 50;
+
+/// The poll's bodies for the plans held here (`live`): at most MAX_LIVE each, one even when none is held. A longer list
+/// is refused (422), which reads as a server without the route and stops every refresh here for MISSING_FOR.
+fn bodies(live: &[(String, i64)]) -> Vec<Value> {
+    let plans: Vec<Value> = live
+        .iter()
+        .map(|(id, revision)| json!({"subscription": id, "revision": revision}))
+        .collect();
+    if plans.is_empty() {
+        return vec![json!({"live": []})];
+    }
+    plans
+        .chunks(MAX_LIVE)
+        .map(|chunk| json!({"live": chunk}))
+        .collect()
+}
 
 #[derive(Default)]
 pub struct Logins {
@@ -62,13 +80,11 @@ impl Logins {
         if !(ask || answered) || self.missing.is_some_and(|at| at.elapsed() < MISSING_FOR) {
             return Ok(());
         }
-        let body = json!({"live": live
-            .iter()
-            .map(|(id, revision)| json!({"subscription": id, "revision": revision}))
-            .collect::<Vec<_>>()});
-        let answer = match runner
+        let mut bodies = bodies(&live).into_iter();
+        let first = bodies.next().unwrap_or_else(|| json!({"live": []}));
+        let mut answer = match runner
             .client
-            .post("runner-claude-logins", &body, None)
+            .post("runner-claude-logins", &first, None)
             .await
         {
             Ok(a) => a,
@@ -80,6 +96,16 @@ impl Logins {
         };
         self.missing = None;
         self.done.retain(|_, at| at.elapsed() < REMEMBER);
+        // The rest of the plans held here, for their tokens only: each answer names the same jobs.
+        let mut tokens: Vec<Value> = answer["tokens"].as_array().cloned().unwrap_or_default();
+        for body in bodies {
+            let more = runner
+                .client
+                .post("runner-claude-logins", &body, None)
+                .await?;
+            tokens.extend(more["tokens"].as_array().cloned().unwrap_or_default());
+        }
+        answer["tokens"] = Value::Array(tokens);
         for token in answer["tokens"].as_array().into_iter().flatten() {
             let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
             if let Some(revision) = token["revision"].as_i64() {
@@ -670,6 +696,26 @@ mod tests {
             "claudeAiOauth": {"accessToken": access, "refreshToken": refresh, "expiresAt": 1, "scopes": ["user:inference"]},
             "oauthAccount": {"emailAddress": "ops@acme.example", "organizationUuid": "org-1"}
         })
+    }
+
+    /// More plans than one poll may report go in further polls, each within the server's limit, none left out.
+    #[test]
+    fn fifty_claude_plans_and_a_chatgpt_plan_fit_the_servers_limit() {
+        let mut live: Vec<(String, i64)> = (0..50).map(|n| (format!("claude-{n}"), 3)).collect();
+        live.push(("chatgpt-1".into(), 7));
+        let sent = bodies(&live);
+        assert_eq!(sent.len(), 2);
+        assert!(sent
+            .iter()
+            .all(|b| b["live"].as_array().unwrap().len() <= 50));
+        let named: Vec<&str> = sent
+            .iter()
+            .flat_map(|b| b["live"].as_array().unwrap().iter())
+            .map(|p| p["subscription"].as_str().unwrap())
+            .collect();
+        assert_eq!(named.len(), 51);
+        assert_eq!(named[50], "chatgpt-1");
+        assert_eq!(bodies(&[]), vec![json!({"live": []})]);
     }
 
     #[test]

@@ -2989,15 +2989,27 @@ def _direct_payer(c, runner_id, given, sub):
     return plan_exits.matches(plan_exits.for_turn(c, sub, runner_id), runner_id, given["exit_generation"])
 
 
-def _lease_value(c, vault, given, sub):
+def _lease_value(c, vault, given, sub, delivery="claim"):
     if not (value := open_payer(c, vault.cipher, sub)):
         return None
     payload = delivered(sub["kind"], value)
-    if sub["kind"] == plan_exits.CODEX_KIND and given["exit_generation"] is not None:
-        if not plan_exits.carries(given, sub) or not (access := codex_access(value)):
+    if sub["kind"] == plan_exits.CODEX_KIND:
+        # No turn can rotate a ChatGPT plan's refresh token: it works once, and a second use may revoke the login for
+        # every computer on the plan. One computer at a time refreshes it (claude_login._refreshes); a turn gets the
+        # access token alone, and its Codex asks the runner for the next one (runner-rs codex_plans.rs). A login kept
+        # for `codex` commands in another runtime's turn is the file without its refresh token, marked just refreshed
+        # so the CLI does not try to renew it.
+        if given["exit_generation"] is not None and not plan_exits.carries(given, sub):
             return None
-        # A managed turn can sign in but cannot rotate the plan's refresh token.
-        payload["value"] = json.dumps({"tokens": access, "auth_mode": "chatgptAuthTokens"})
+        if delivery == "shell":
+            login = json.loads(value)
+            login["tokens"] = {**login["tokens"], "refresh_token": ""}
+            login["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            payload["value"] = json.dumps(login, separators=(",", ":"))
+        elif access := codex_access(value):
+            payload["value"] = json.dumps({"tokens": access, "auth_mode": "chatgptAuthTokens"})
+        else:
+            return None
     return {
         "id": sub["id"],
         "runtime": given["runtime"],
@@ -3027,7 +3039,7 @@ def claim_credential(c, vault, runner_id, attempt_id, delivery="claim"):
         or (delivery == "shell" and not for_shell(c, sub, runner_id))
     ):
         return None
-    return _lease_value(c, vault, given, sub)
+    return _lease_value(c, vault, given, sub, delivery)
 
 
 def legacy_credential(c, vault, who):

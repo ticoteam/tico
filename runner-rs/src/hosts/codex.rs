@@ -254,6 +254,18 @@ struct PlanLogin {
     renews: Option<(String, crate::codex_plans::Hold, Mutex<String>)>,
 }
 
+impl PlanLogin {
+    /// What a process signs in with when it starts: the access token held now, which a renewal moved on
+    /// (`CodexHost::renew`), so a restarted process never starts on the one Codex was refused with.
+    fn login_params(&self) -> Value {
+        let mut params = self.params.clone();
+        if let Some((_, _, held)) = &self.renews {
+            params["accessToken"] = json!(*held.lock().unwrap());
+        }
+        params
+    }
+}
+
 /// How long Codex's request for a new plan token waits for the plan poll: Codex gives up after ten seconds.
 const RENEW_WAIT: Duration = Duration::from_secs(8);
 
@@ -961,7 +973,7 @@ impl CodexHost {
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
-                .request("account/login/start", plan.params.clone(), START_TIMEOUT)
+                .request("account/login/start", plan.login_params(), START_TIMEOUT)
                 .await?["type"]
                 != "chatgptAuthTokens"
             {
@@ -3582,11 +3594,15 @@ for line in sys.stdin:
                 json!({"jsonrpc": "2.0", "id": "s0", "result": {"accessToken": "new-access", "chatgptAccountId": "acct-1", "chatgptPlanType": null}})
             ]
         );
+        // Started again (a process that exited), it signs in on the renewed token, not the refused one.
+        host.start().await.unwrap();
+        host.stop().await;
         let login: Vec<Value> = calls(&dir)
             .into_iter()
             .filter(|c| c["method"] == "account/login/start")
+            .map(|c| c["params"]["accessToken"].clone())
             .collect();
-        assert_eq!(login[0]["params"]["accessToken"], json!("old-access"));
+        assert_eq!(login, [json!("old-access"), json!("new-access")]);
         drop(host);
         assert!(
             !crate::codex_plans::rewrite(&plan, 9, &refreshed.to_string()),

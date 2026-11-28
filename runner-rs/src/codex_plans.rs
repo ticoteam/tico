@@ -25,6 +25,8 @@ struct Plan {
     /// The newest revision of its sign-in known here, and its tokens (`access_token`, `account_id`).
     revision: i64,
     tokens: Value,
+    /// Hosts waiting in `newer` now.
+    waiting: usize,
 }
 
 fn plans() -> MutexGuard<'static, HashMap<String, Plan>> {
@@ -68,6 +70,8 @@ pub fn hold(id: &str, revision: i64, tokens: &Value) -> Hold {
     if plan.tokens.is_null() || revision > plan.revision {
         plan.revision = revision;
         plan.tokens = tokens.clone();
+        // A host already waiting on this plan (`newer`) takes it at once.
+        changed().notify_waiters();
     }
     Hold { id: id.to_string() }
 }
@@ -103,8 +107,9 @@ pub fn rewrite(id: &str, revision: i64, value: &str) -> bool {
     if revision > plan.revision {
         plan.revision = revision;
         plan.tokens = tokens.clone();
-        changed().notify_waiters();
     }
+    // Every answer wakes the waiting hosts: each checks again whether what is held now is newer than its own.
+    changed().notify_waiters();
     true
 }
 
@@ -129,10 +134,28 @@ pub async fn newer(id: &str, stale: &str, wait: Duration) -> Option<Value> {
             return Some(tokens);
         }
         ASKED.store(true, Ordering::SeqCst);
-        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+        set_waiting(id, true);
+        let woke = tokio::time::timeout_at(deadline, notified).await.is_ok();
+        set_waiting(id, false);
+        if !woke {
             return None;
         }
     }
+}
+
+fn set_waiting(id: &str, on: bool) {
+    if let Some(plan) = plans().get_mut(id) {
+        plan.waiting = if on {
+            plan.waiting + 1
+        } else {
+            plan.waiting.saturating_sub(1)
+        };
+    }
+}
+
+#[cfg(test)]
+fn waiting(id: &str) -> bool {
+    plans().get(id).is_some_and(|plan| plan.waiting > 0)
 }
 
 #[cfg(test)]
@@ -147,6 +170,36 @@ mod tests {
 
     /// A host that asks before the poll has the plan's new token asks the poll to run, and gets the token as soon as
     /// the poll stores it; one that waits in vain gets nothing.
+    /// A host waiting for its plan's next token takes the one another host here was started on, at a newer revision,
+    /// at once: the poll then reports that revision, so the server sends nothing that would wake it.
+    #[tokio::test]
+    async fn a_waiting_host_takes_the_newer_token_another_host_started_on() {
+        let id = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        let first = hold(
+            &id,
+            7,
+            &json!({"access_token": "old-access", "account_id": "acct-1"}),
+        );
+        let asking = tokio::spawn({
+            let id = id.clone();
+            async move { newer(&id, "old-access", Duration::from_secs(30)).await }
+        });
+        while !waiting(&id) {
+            tokio::task::yield_now().await;
+        }
+        let second = hold(
+            &id,
+            8,
+            &json!({"access_token": "new-access", "account_id": "acct-1"}),
+        );
+        let got = tokio::time::timeout(Duration::from_secs(5), asking)
+            .await
+            .expect("woken by the newer hold, not left to its own wait")
+            .unwrap();
+        assert_eq!(got.unwrap()["access_token"], "new-access");
+        drop((first, second));
+    }
+
     #[tokio::test]
     async fn a_host_asking_for_a_new_token_gets_the_one_the_poll_brings() {
         let id = format!("plan-{}", uuid::Uuid::new_v4().simple());
@@ -160,9 +213,13 @@ mod tests {
             let id = id.clone();
             async move { newer(&id, "old-access", Duration::from_secs(30)).await }
         });
-        while !take_asked() {
+        while !waiting(&id) {
             tokio::task::yield_now().await;
         }
+        assert!(
+            ASKED.load(Ordering::SeqCst),
+            "the plan poll is asked to run now"
+        );
         assert!(!rewrite(&id, 8, "{}"), "not a sign-in");
         assert!(rewrite(&id, 6, &signed_in("older-access")));
         assert!(rewrite(&id, 8, &signed_in("new-access")));
