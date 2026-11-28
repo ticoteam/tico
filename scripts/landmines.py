@@ -1096,8 +1096,9 @@ def moved_imports(root, ref, renames, paths):
     core-imports-app on the base and count as core-imports-module now. Its core-imports-app allowance loses each base
     hit that only those modules made, so the freed slot takes no new Non-Core import. Its core-imports-module
     allowance gains one for each import statement that still imports, at its new path, a module the file imported
-    on the base, and never more than the base had such statements. A file that imported Mail and now imports Calls
-    instead carries nothing: each carried import is matched to its own base module."""
+    on the base, and never more than the base had such statements. Each carried import is matched to its own base
+    module: a file that imported Mail and now imports Calls carries nothing, and nor does a statement that also names
+    a module the file did not import (one hit per statement and package hides it otherwise)."""
     moved = {}
     for old, new in renames.items():
         if (
@@ -1132,11 +1133,16 @@ def moved_imports(root, ref, renames, paths):
         change = {APP_RULE: len(imports_matching(old, text, kept_out)) - len(core_imports_app(old, text))}
         current = root / path
         here = current.read_text(encoding="utf-8") if current.is_file() else ""
-        carried = set()
+        carried, added = set(), set()
         for index, _, target in import_statements(here):
             parts = resolve(path, target).split(".")
+            if (key := module_package(parts)) is None:
+                continue
             if landed.get(named(parts, landed)) in had:
-                carried.add((index, module_package(parts)))
+                carried.add((index, key))
+            else:
+                added.add((index, key))
+        carried -= added  # a statement that also names a module the file did not import is a new import
         change[MODULE_RULE] = min(len(statements), len(carried))
         if changed := {rule: n for rule, n in change.items() if n}:
             found[path] = changed

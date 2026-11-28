@@ -873,6 +873,37 @@ def test_a_moved_import_swapped_for_another_moved_module_is_new(tmp_path):
     assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
 
 
+def test_a_moved_module_added_to_a_carried_import_statement_is_new(tmp_path):
+    """core-imports-module counts one hit per statement and package, so a new channel module added to a statement
+    that carries an old import adds no hit. That statement is not carried: the new import shows as growth."""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend").mkdir()
+    for name in ("mail", "mail_compose"):
+        (tmp_path / f"backend/{name}.py").write_text("".join(f"def f{i}():\n    return {i}\n" for i in range(40)))
+    (tmp_path / "backend/tasks.py").write_text("from . import mail\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/channels/mail").mkdir(parents=True)
+    for name in ("mail", "mail_compose"):
+        git(tmp_path, "mv", f"backend/{name}.py", f"backend/modules/channels/mail/{name}.py")
+    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail\n")
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    paths = ["backend/tasks.py"]
+    kept = {"backend/tasks.py": {"core-imports-app": -1, "core-imports-module": 1}}
+    assert landmines.moved_imports(tmp_path, "base", renames, paths) == kept
+    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail, mail_compose\n")
+    shift = landmines.moved_imports(tmp_path, "base", renames, paths)
+    assert shift == {"backend/tasks.py": {"core-imports-app": -1}}
+    base = {"backend/tasks.py": {"core-imports-app": 1}}
+    head = {"backend/tasks.py": {"core-imports-module": 1}}
+    problems = landmines.growth(head, base, {"core-imports-app", "core-imports-module"}, renames, shift)
+    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
+
+
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():
     source = Path(landmines.__file__).read_text(encoding="utf-8")
     ids = set(__import__("re").findall(r'^\s*Rule\(\s*\n\s*"([a-z0-9-]+)"', source, __import__("re").M))
