@@ -132,7 +132,7 @@ RUN chmod -R go-w,go+rX /opt/tico
 RUN --mount=type=bind,from=venv,source=/opt/tico/.venv,target=/opt/tico/.venv \
     .venv/bin/python -c 'import backend.app, runner_support.close_calls, runner_support.importers.service, runner_support.engine, clients.environments, yaml; yaml.CSafeLoader' \
     && test -f build/web/index.html && test -f build/web/sw.js \
-    && .venv/bin/python -m compileall -q backend runner_support runner clients
+    && .venv/bin/python -m compileall -q backend runner_support clients
 
 # The Rust runner (runner-rs/), built on the same Debian release as the runner image so it
 # links against the same glibc. Only its sources are copied, so a change elsewhere reuses this layer.
@@ -210,7 +210,7 @@ LABEL org.opencontainers.image.version=${TICO_VERSION} \
       org.opencontainers.image.licenses=LicenseRef-PolyForm-Perimeter-1.0.1
 USER 10002:10002
 VOLUME /home/runner
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 CMD pgrep -f '(python -m runner|tico-runner) .* run$' >/dev/null
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 CMD pgrep -f '(python -m runner_support|tico-runner) .* run$' >/dev/null
 ENTRYPOINT ["tico-runner-entrypoint"]
 CMD ["run"]
 
