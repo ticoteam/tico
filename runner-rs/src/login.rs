@@ -389,8 +389,8 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
 fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> Result<(), String> {
     use crate::hosts::antigravity as agy;
     use std::io::{BufRead, Write};
-    let scratch =
-        std::env::temp_dir().join(format!("tico-agy-check-{}", uuid::Uuid::new_v4().simple()));
+    // In the runner's scratch root: what a check killed with the runner left goes at its next start.
+    let scratch = agy::scratch("check")?;
     let (cwd, tmp) = (scratch.join("work"), scratch.join("tmp"));
     let checked = (|| -> Result<(), String> {
         for dir in [&cwd, &tmp] {
