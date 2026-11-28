@@ -2973,7 +2973,7 @@ def _claimed_oks_check(c):
     """How many reports to Tico support a person's OK click claimed (support.ok_given) and Maintenance has not
     delivered yet (support.claimed): a number only, for the owner and Admins. Finance actions commit in the click's own
     transaction, so none of them ever waits here."""
-    from . import support
+    from .modules.support import support
 
     try:
         waiting = len(support.claimed(c))

@@ -15,7 +15,8 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo, demo_seed, screen_binary, usage_limits
+from backend import screen_binary, usage_limits
+from backend.modules.demo import demo, demo_seed
 from backend import server as serving
 from backend.app import create_app
 
@@ -72,7 +73,7 @@ def _saved_demo_reopens_with_edits_and_the_same_owner_session(built):
             task_id = response.json()["task"]["id"]
         before = rows(settings.db_path)
         token = settings.local_owner_token_file.read_bytes()
-        from backend import demo_seed
+        from backend.modules.demo import demo_seed
 
         monkeypatch.setattr(demo_seed, "populate", lambda *args: pytest.fail("saved demo was reseeded"))
         reopened = demo.build(directory, now=NOW)

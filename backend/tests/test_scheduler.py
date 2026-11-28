@@ -22,7 +22,8 @@ def recording(calls, name, real):
 
 
 def test_failed_computer_retirement_records_failure_and_runs_the_remaining_cleanup(api, monkeypatch, caplog):
-    from backend import computers, screening, support_triage
+    from backend import computers, screening
+    from backend.modules.support import support_triage
 
     store = api.app.state.store
     real_retirement = computers.sweep

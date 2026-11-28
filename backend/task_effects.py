@@ -355,7 +355,7 @@ def moved(
         return
     pipeline: Row = after.get("pipeline") or {}
     if new == "done" and pipeline.get("preset") == "engineering":
-        from . import support_hq
+        from .modules.support import support_hq
 
         support_hq.engineering_finished(conn, after["id"])
     from . import delivery, reconnects, rule_due, run_triggers

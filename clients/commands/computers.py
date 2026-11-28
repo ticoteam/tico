@@ -424,7 +424,7 @@ def support_report(api, args):
         body["task_id"] = args["task"]
     row = api.post("support/reports", body, key=_key(args))
     if row.get("sent"):
-        # The team rule let it go at once (backend/support.py Support.report): filed as the install's default person.
+        # The team rule let it go at once (backend/modules/support/support.py Support.report): filed as the install's default person.
         return {
             "ticket": row.get("ticket"),
             "sent": True,
@@ -442,7 +442,7 @@ def support_report(api, args):
 
 
 def support_message(value):
-    """The report as backend/support.py `clean_message` keeps it (line ends as \\n, no blank space round it), so the hash
+    """The report as backend/modules/support/support.py `clean_message` keeps it (line ends as \\n, no blank space round it), so the hash
     a person OKs is the hash of what is sent."""
     return str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 

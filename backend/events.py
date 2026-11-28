@@ -1707,6 +1707,16 @@ SETUP_TRIGGERS = [
     ("changes_setup_market_pages_insert", "INSERT", "market_pages", "NEW.seeded=0", _setup("market")),
     ("changes_setup_market_pages_update", "UPDATE", "market_pages", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
     ("changes_setup_market_pages_delete", "DELETE", "market_pages", "OLD.seeded=0", _setup("market")),
+    ("changes_setup_market_docs_insert", "INSERT", "market_docs", "NEW.seeded=0", _setup("market")),
+    ("changes_setup_market_docs_update", "UPDATE", "market_docs", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
+    ("changes_setup_market_docs_delete", "DELETE", "market_docs", "OLD.seeded=0", _setup("market")),
+    (
+        "changes_setup_market_docs_archive",
+        "UPDATE",
+        "docs",
+        "OLD.archived IS NOT NEW.archived AND NEW.id IN (SELECT doc_id FROM market_docs)",
+        _setup("market"),
+    ),
     ("changes_setup_market_task_insert", "INSERT", "tasks", _MARKET_TASK, _setup("market")),
     (
         "changes_setup_market_task_update",
@@ -1759,6 +1769,7 @@ TRIGGERS += SETUP_TRIGGERS
 # Tables (and `table.column`s) a trigger's body reads besides its own: without them it is skipped,
 # so a write never fails on a table this install does not have.
 NEEDS = {
+    "changes_setup_market_docs_archive": ("market_docs",),
     "changes_tags_update": ("task_tags",),
     "changes_rule_due_dates_insert": ("rule_due_dates.task_id",),
     "changes_rule_due_dates_update": ("rule_due_dates.task_id",),
@@ -2719,11 +2730,7 @@ def _messages(view, rows, shared=None):
                 )
             else:
                 out.append((row, _SameForAll(cid, place, whole, refs)))
-        elif (
-            message.get("deleted_at")
-            and not threads.legacy_hidden(c, view.reader, message)
-            and _readable_before_deletion(view, dict(message))
-        ):
+        elif message.get("deleted_at") and _deleted_shown(view, message):
             out.append((row, {"id": subject, "conversation_id": cid, **place, "deleted": True}))
     return out
 
@@ -2891,10 +2898,16 @@ def _activity_shown(view, thread, message_id):
     if message.get("seq") is None and not H.is_bot(view.who.actor):
         return False  # Tico's notice to a bot is its run's input: it moves no person's row
     if message.get("deleted_at"):
-        return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(
-            view, dict(message)
-        )
+        return _deleted_shown(view, message)
     return threads.message_readable(view.c, view.reader, message, thread_checked=True)
+
+
+def _deleted_shown(view, message):
+    """A deleted message's tombstone goes to whoever read it before it went: past a migrated Home's history gate
+    (threads.legacy_hidden), by its sources and tasks."""
+    from . import threads
+
+    return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(view, dict(message))
 
 
 def _readable_before_deletion(view, message):

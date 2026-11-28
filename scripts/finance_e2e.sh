@@ -7,7 +7,7 @@
 # (ana@acme.example), with the local owner session it writes when it starts: open http://localhost:18766.
 # View as a teammate: the owner reads Finance as anyone. In the app, the Finance "View as" control does it (owner only,
 # read only); in an address, add ?view_as=human:<id> to a #/finance page, for example #/finance/cards?view_as=human:<id>.
-# Each Finance read takes view_as= too. The demo's people are the ones in backend/demo_content.py.
+# Each Finance read takes view_as= too. The demo's people are the ones in backend/modules/demo/demo_content.py.
 # Connect Mercury in Finance > Sources with any token: the fake accepts any Bearer token.
 #
 # Usage: scripts/finance_e2e.sh            (PYTHON=/path/to/python picks the interpreter; Python 3.15 as the Dockerfile)

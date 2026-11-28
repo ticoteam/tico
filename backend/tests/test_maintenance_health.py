@@ -29,10 +29,10 @@ from backend import (
     providers,
     replication,
     routines,
-    support,
     task_asks,
     task_engine as TE,
 )
+from backend.modules.support import support
 from backend.enqueue import enqueue_stored
 from backend.maintenance_steps import check_health
 from backend.store import H, Problem
@@ -1615,7 +1615,7 @@ def _part_claimed_on_click(api, runner, monkeypatch, hq=None, comments=None, clo
     """The lead's rule on Codex's upkeep review, item 2: a background job never claims an OK. The owner's click claims
     a report's OK and queues it in the same transaction; Maintenance only delivers what a click claimed, rechecking
     who gave the OK before the first send, and a retry goes under the same Idempotency-Key, delivered once."""
-    from backend import support as support_queue
+    from backend.modules.support import support as support_queue
 
     code_findings = _code_findings(monkeypatch)
     store, support, auth, settings = (

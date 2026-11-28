@@ -1,5 +1,6 @@
 {
   "backend/auth.py": {
-    "core-imports-app": 2
+    "core-imports-app": 2,
+    "core-imports-module": 3
   }
 }

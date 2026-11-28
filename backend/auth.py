@@ -127,7 +127,7 @@ class Identity:
     # A service key's scope (backend/service_keys.py ROUTES): "tasks" or "update"; "skills-device" for a person's skills
     # helper token (backend/skill_devices.py ROUTES), its device id in token_id; empty for everyone else.
     scope: str = ""
-    # Tico support in a session a person opened (backend/support_access.py): "app" or "full". Its actor is
+    # Tico support in a session a person opened (backend/modules/support/support_access.py): "app" or "full". Its actor is
     # human:tico-support, its session id in token_id, and `support_access.gate` decides what it reaches.
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
@@ -204,7 +204,7 @@ def validate_identity(c, who):
         app_view.check_live(c, who)
     if who.support:
         # No roster row: the session it came in with must still be live.
-        from . import support_access
+        from .modules.support import support_access
 
         support_access.check_live(c, who)
         return
@@ -740,7 +740,7 @@ class Auth:
                 if path:  # a stream's re-check passes no path; it was gated when it opened
                     app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
-                from . import support_access
+                from .modules.support import support_access
 
                 who = support_access.identity(c, token, self.settings)
             elif token:
@@ -812,7 +812,7 @@ class Auth:
             if who.actor == relationship_runs.ACTOR:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
-                from . import support_access
+                from .modules.support import support_access
 
                 support_access.gate(who, path, method)
             action = headers.get("x-tico-assistant-action", "")
@@ -1237,7 +1237,7 @@ class Auth:
 
     def bot_admin(self, who):
         """Whether a person may administer bots assigned to their own operator identity. Tico support with app access
-        reads as an admin does (backend/support_access.py limits what it writes)."""
+        reads as an admin does (backend/modules/support/support_access.py limits what it writes)."""
         return who.role == "owner" or (
             who.role == "human" and (who.support == "app" or who.email.lower() in self.bot_admins)
         )

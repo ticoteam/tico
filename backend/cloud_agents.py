@@ -3,7 +3,7 @@
 Tico connects the agents marked supported: a person adds one and it becomes a Tico bot on the harness it runs on, placed
 under the line the person picks, or in the seat's place. Any other agent is a request. Requesting one adds a Recruiting
 seat for it (backend/lifecycle.py) that holds its place on the chart, and files the request with Tico's team through the
-support path (backend/support.py), so the team builds the connection. The first task a person gives the agent waits on
+support path (backend/modules/support/support.py), so the team builds the connection. The first task a person gives the agent waits on
 the seat, as a task they own, until the agent connects. Canceling a request tells Tico, closes that task when the
 person may update it, and closes the seat.
 
@@ -31,7 +31,7 @@ from .providers import MODEL_CATALOG
 from . import recruiting
 from .recruiting import end_draft
 from .store import Problem, digest, encode
-from .support import CONTROL, SupportTicket, require_on, require_person
+from .modules.support.support import CONTROL, SupportTicket, require_on, require_person
 from .api_contract import api_v2
 
 AGENTS = (
