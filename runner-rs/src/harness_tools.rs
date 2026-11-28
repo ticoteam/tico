@@ -3161,7 +3161,7 @@ default_model = "acme-1"
         // Shipped manifests: every entry parses, and a bad one is refused naming the file.
         let all = built_in();
         assert_eq!(all["claude-code"].compat.minimum, "2.1.74");
-        assert_eq!(all["codex"].compat.minimum, "0.136.0");
+        assert_eq!(all["codex"].compat.minimum, "0.140.0");
         let bad = BUILT_IN[0]
             .1
             .replace("broken = []", "broken = [\"~2.1.0\"]");
