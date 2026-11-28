@@ -188,6 +188,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Needs you",
             "getNeedsYouSnoozed",
             "The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`, and `next`, when the first comes back",
+            "NeedsYouSnoozed",
         ),
     )
     def needs_snoozed(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
@@ -197,4 +198,6 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
         person(who)
         with store.read_transaction() as c:
             items = _needs(c, auth, who, snoozed="only")
-            return {"items": items, "count": len(items), "next": next_end(c, who)}
+            # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
+            # nothing it held comes back.
+            return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}

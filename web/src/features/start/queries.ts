@@ -1,14 +1,6 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { ApiError, api } from '@/api/client';
-import type {
-  GetConfigResponse,
-  GitHubApp,
-  GitHubAppDisconnected,
-  GitHubAppFinished,
-  GitHubAppSetup,
-  GitHubAuthorizeLink,
-  GitHubLostKeyReplaced,
-} from '@/api/schema';
+import { ApiError, api, operation } from '@/api/client';
+import type { GetConfigResponse, GitHubApp, GitHubAppFinished, GitHubAppSetup } from '@/api/schema';
 import { configQuery, keys, meQuery, queryClient, quietRoot, write } from '@/data';
 import { ticoRoomQuery } from '@/conversation';
 import { addSubscription, subscriptionsQuery } from '@/features/settings/routing';
@@ -49,6 +41,7 @@ export function retryStart(): void {
 }
 
 /* ---------------------------------------------------------------- first run (GET/PUT /api/v2/setup) */
+// /api/v2/setup and its writes are outside the v2 contract (no api_v2 mark in backend/account_routes.py): they stay on `api`.
 
 export interface SetupNames {
   company_name: string;
@@ -140,7 +133,7 @@ export async function finishSetup(): Promise<{ fromFile: boolean }> {
   // lost answer cannot leave it live with no one asked.
   await api.post('/api/v2/setup/complete', fromFile ? {} : { hand_off: true });
   // A ping that fails leaves the bots to ask on their own.
-  if (fromFile) await api.post('/api/v2/flow/ping', { scope: 'setup' }).catch(() => undefined);
+  if (fromFile) await operation('POST /api/v2/flow/ping', { body: { scope: 'setup' } }).catch(() => undefined);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: SETUP }),
     queryClient.invalidateQueries({ queryKey: configQuery.queryKey }),
@@ -168,12 +161,13 @@ quietRoot('github');
 /** The company's GitHub App: connected or not, which account, what it may do. The owner only. */
 export const githubQuery = queryOptions({
   queryKey: ['github', 'app'] as const,
-  queryFn: ({ signal }) => api.get<GitHubApp>('/api/v2/github/app', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/github/app', {}, { signal }),
 });
 
 const rereadGithub = () =>
   Promise.all([queryClient.invalidateQueries({ queryKey: ['github'] }), queryClient.invalidateQueries({ queryKey: ['tools'] })]);
 
+// The manifest read is in the v2 contract but answers JSON or, with html=true, a page, so it is not in ApiOperations: it stays on `api`.
 /** What GitHub makes the App from, with its single-use state. Never cached: the state stays with the press that asked. */
 export function githubSetup(org: string, administration: boolean): Promise<GitHubAppSetup> {
   const q = new URLSearchParams({ administration: String(administration) });
@@ -182,28 +176,28 @@ export function githubSetup(org: string, administration: boolean): Promise<GitHu
 }
 
 /** The key that seals the App's secrets is lost: drop what it sealed (the App and directory sync keys). */
-export const replaceGithubKey = () => api.post<GitHubLostKeyReplaced>('/api/v2/github/app/replace-lost-key', {});
+export const replaceGithubKey = () => operation('POST /api/v2/github/app/replace-lost-key');
 
 /** GitHub came back with no session and its code waits on the server: exchange it. Answers GitHub's install page. */
 export async function finishGithub(state: string): Promise<GitHubAppFinished> {
-  const done = await api.post<GitHubAppFinished>('/api/v2/github/app/finish', { state });
+  const done = await operation('POST /api/v2/github/app/finish', { body: { state } });
   await rereadGithub();
   return done;
 }
 
 /** After accepting a permission on GitHub: GitHub is asked again, and the answer replaces the state held. */
 export async function checkGithub(): Promise<GitHubApp> {
-  const app = await api.post<GitHubApp>('/api/v2/github/app/check-permissions', {});
+  const app = await operation('POST /api/v2/github/app/check-permissions');
   queryClient.setQueryData(githubQuery.queryKey, app);
   return app;
 }
 
 /** GitHub's page where the owner lets Tico create repositories in a personal account. */
-export const githubAuthorizeLink = () => api.get<GitHubAuthorizeLink>('/api/v2/github/app/authorize-link');
+export const githubAuthorizeLink = () => operation('GET /api/v2/github/app/authorize-link');
 
 /** Forget the App here; it stays on GitHub until deleted there. */
-export async function disconnectGithub(): Promise<GitHubAppDisconnected> {
-  const done = await api.post<GitHubAppDisconnected>('/api/v2/github/app/disconnect', {});
+export async function disconnectGithub() {
+  const done = await operation('POST /api/v2/github/app/disconnect');
   await rereadGithub();
   return done;
 }

@@ -41,6 +41,7 @@ import {
   type Filters,
   type Pipeline,
   type Stage,
+  type TaskListParams,
   type TaskItem,
 } from './queries';
 import { filtersOf, LAST_PREF, VIEW_PREF, type TasksSearch, type View } from './search';
@@ -337,10 +338,10 @@ function HeadActions({ pipeline, view, search, onNew }: { pipeline: string; view
 
 /** While the board is on screen, its loaded rows are read again every few minutes in place (`refreshLoaded`): the
     stream sends each status line as it changes, and this heals one it missed. */
-function useBackstop(params: Record<string, string | number>) {
+function useBackstop(params: TaskListParams) {
   const key = JSON.stringify(params);
   useEffect(() => {
-    const at = JSON.parse(key) as Record<string, string | number>;
+    const at = JSON.parse(key) as TaskListParams;
     const timer = setInterval(() => {
       if (!document.hidden) void refreshLoaded(at).catch(() => undefined);
     }, STATUS_BACKSTOP_MS);
