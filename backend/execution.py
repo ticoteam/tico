@@ -7805,7 +7805,7 @@ class Execution:
         if woke:
             refs = {"task": task["id"]} if task else {}
             bot = "bot:" + row["bot_id"]
-            conversation_id = task["conversation_id"] if task else origin["conversation_id"]
+            conversation_id = task["conversation_id"] if task else (origin or {})["conversation_id"]
             if bare is not None:
                 try:
                     who = Identity(bot, "bot", attempt_id=aid)
