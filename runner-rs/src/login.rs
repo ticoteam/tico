@@ -1474,8 +1474,9 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     };
     let plan_home = crate::model_subscriptions::turn_home(&s.runtime).filter(|_| connect);
     if let Some(t) = plan_home {
-        // Signed in as a turn on the plan runs (hosts/antigravity.rs): told it runs over SSH, so the sign-in is the file
-        // in its side home and never the computer's keyring, and with no display, so it prints its link.
+        // Signed in as a turn on the plan runs (hosts/antigravity.rs): told it runs over SSH and to store files, so the
+        // sign-in is the file in its side home and never the computer's keyring (macOS's keychain included), and with no
+        // display, so it prints its link.
         for key in t.strip.iter().chain(&["DISPLAY", "WAYLAND_DISPLAY"]) {
             env.remove(*key);
         }

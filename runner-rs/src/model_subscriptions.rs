@@ -72,6 +72,8 @@ const FILES: &[&str] = &["auth.json", CREDENTIALS];
 pub const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
 /// What `agy` is told so it reads and writes AGY_TOKEN, never the system keyring.
 pub const OVER_SSH: (&str, &str) = ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
+/// What `agy` is told so it keeps a sign-in in AGY_TOKEN on macOS too, where SSH alone still picks the keychain.
+pub const FILE_STORAGE: (&str, &str) = ("AGY_ACP_FORCE_FILE_STORAGE", "1");
 /// This runner can sign in, install and run Antigravity plans; the hub gives such work to no other runner.
 pub const AGY_PLAN_CAPABILITY: &str = "antigravity_plan_v1";
 /// This runner runs Antigravity over ACP (hosts/antigravity.rs): 0.6.250 to 0.6.253 report AGY_PLAN_CAPABILITY but
@@ -128,7 +130,7 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
         // Signs agy in with the computer's Application Default Credentials.
         "AGY_ADC_AUTH",
     ],
-    env: &[OVER_SSH],
+    env: &[OVER_SSH, FILE_STORAGE],
 }];
 
 pub fn turn_home(runtime: &str) -> Option<&'static TurnHome> {
