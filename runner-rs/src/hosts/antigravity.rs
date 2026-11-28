@@ -112,18 +112,69 @@ fn own_scratch(base: &Path) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `check`) in the scratch root, 0700 and, where
-/// turns are isolated, the bot user's.
-pub fn scratch(what: &str) -> Result<PathBuf, String> {
+/// One `agy` start's folder in the scratch root, held while it is in use: a lock file beside it (`<name>.lock`) is
+/// locked for as long as this lives, so a sweep (`clear_scratch`, by this runner or another of the same user) never
+/// takes a folder a live process still holds. Dropped, the folder and its lock go; a killed process's lock is free, so
+/// the next sweep takes what it left.
+pub struct Scratch {
+    dir: PathBuf,
+    lock: PathBuf,
+    _held: std::fs::File,
+}
+
+impl Scratch {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Lock `file` for this open file only, without waiting: false when another holds it.
+fn lock_now(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `login` or `check`) in the scratch root, 0700
+/// and, where turns are isolated, the bot user's.
+pub fn scratch(what: &str) -> Result<Scratch, String> {
     scratch_in(&std::env::temp_dir(), what)
 }
 
-fn scratch_in(base: &Path, what: &str) -> Result<PathBuf, String> {
-    let dir = own_scratch(base)?.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
-    crate::isolation::mkdir(&dir, 0o700).map_err(|e| e.to_string())
+fn scratch_in(base: &Path, what: &str) -> Result<Scratch, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = own_scratch(base)?;
+    let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
+    // The lock first: a folder with no lock beside it is a leftover to any sweep.
+    let lock = root.join(format!("{name}.lock"));
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&lock)
+        .map_err(|e| e.to_string())?;
+    if !lock_now(&held) {
+        let _ = std::fs::remove_file(&lock);
+        return Err(format!("could not lock {}", lock.display()));
+    }
+    let scratch = Scratch {
+        dir: root.join(&name),
+        lock,
+        _held: held,
+    };
+    crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
+    Ok(scratch)
 }
 
 /// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
+/// A folder another live process holds stays.
 pub fn clear_scratch() {
     let cleared = clear_scratch_in(&std::env::temp_dir());
     if cleared > 0 {
@@ -141,10 +192,30 @@ fn clear_scratch_in(base: &Path) -> usize {
     let mut cleared = 0;
     for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
         let path = entry.path();
-        let gone = match entry.file_type() {
-            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path),
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lock = match name.strip_suffix(".lock") {
+            // A lock whose folder is gone, or not yet made: taken only when free.
+            Some(dir) if root.join(dir).exists() => continue,
+            Some(_) => path.clone(),
+            None => root.join(format!("{name}.lock")),
         };
+        // Held while the folder and its lock go, so no one takes the name meanwhile.
+        let held = match std::fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(f) if lock_now(&f) => Some(f),
+            Ok(_) => continue, // a live process holds it
+            Err(_) => None,    // no lock: a leftover
+        };
+        let gone = if path == lock {
+            std::fs::remove_file(&path)
+        } else {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            }
+        };
+        if held.is_some() && path != lock {
+            let _ = std::fs::remove_file(&lock);
+        }
         cleared += usize::from(gone.is_ok());
     }
     cleared
@@ -1095,7 +1166,7 @@ impl AntigravityHost {
             }
         };
         let started = self
-            .command(settings, home, &tmp, Some(&file))
+            .command(settings, home, tmp.path(), Some(&file))
             .and_then(|mut c| {
                 c.spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
@@ -1103,7 +1174,7 @@ impl AntigravityHost {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&tmp);
+                drop(tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -1146,7 +1217,7 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&tmp)).await;
+            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
@@ -2552,25 +2623,64 @@ for line in sys.stdin:
         base
     }
 
+    /// What a runner killed mid-run leaves: the folder, its runtime unpacked, and a lock no one holds any more.
+    fn left_by_a_killed_runner(base: &Path, what: &str) -> PathBuf {
+        let root = own_scratch(base).unwrap();
+        let dir = root.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
+        std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
+        std::fs::write(
+            root.join(format!(
+                "{}.lock",
+                dir.file_name().unwrap().to_string_lossy()
+            )),
+            b"",
+        )
+        .unwrap();
+        dir
+    }
+
     #[test]
     fn a_killed_runs_unpacked_runtime_goes_at_the_next_runner_start() {
         use std::os::unix::fs::PermissionsExt;
         let base = base();
-        let run = scratch_in(&base, "run").unwrap();
-        let check = scratch_in(&base, "check").unwrap();
-        for dir in [&run, &check] {
-            std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
-            std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
-        }
+        let run = left_by_a_killed_runner(&base, "run");
+        let check = left_by_a_killed_runner(&base, "check");
+        let login = left_by_a_killed_runner(&base, "login");
+        // One from before folders had locks, and a lock whose folder is already gone.
         let root = scratch_root_in(&base);
-        assert_eq!(run.parent(), Some(root.as_path()));
-        assert_eq!(check.parent(), Some(root.as_path()));
-        // The run was killed: nothing removed its folder. The next runner start does.
+        std::fs::create_dir_all(root.join("run-old/runtime")).unwrap();
+        std::fs::write(root.join("run-gone.lock"), b"").unwrap();
         clear_scratch_in(&base);
-        assert!(!run.exists() && !check.exists());
+        assert!(!run.exists() && !check.exists() && !login.exists());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o711);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_runner_starting_beside_a_live_one_leaves_its_running_agy_alone() {
+        let base = base();
+        // Another runner of the same user, with its own state folder, has agy running and a sign-in starting.
+        let live = scratch_in(&base, "run").unwrap();
+        std::fs::create_dir_all(live.path().join("runtime")).unwrap();
+        std::fs::write(live.path().join("runtime/blob"), b"in use").unwrap();
+        let starting = scratch_in(&base, "login").unwrap();
+        let left = left_by_a_killed_runner(&base, "run");
+        // This runner starts: only what the killed one left goes.
+        clear_scratch_in(&base);
+        assert!(!left.exists());
+        assert!(live.path().join("runtime/blob").exists() && starting.path().exists());
+        // Once the live agy has gone, so has its folder, and the next start finds nothing.
+        let (dir, lock) = (live.path().to_path_buf(), live.lock.clone());
+        drop(live);
+        drop(starting);
+        assert!(!dir.exists() && !lock.exists());
+        assert_eq!(
+            std::fs::read_dir(scratch_root_in(&base)).unwrap().count(),
+            0
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 

@@ -2157,16 +2157,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         if !path.exists() {
             return Err(format!("the install did not produce {}", m.bin_relative()));
         }
-        let found = run(path.as_os_str(), &m.version_args, &[], VERSION_TIMEOUT_S)
-            .ok()
-            .filter(|(c, _)| *c == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let found = answered_version(m, &path);
         if found.is_empty() {
             return Err(format!(
                 "{} does not answer {}",
@@ -2180,6 +2171,21 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         remove_install(&dest);
     }
     result
+}
+
+/// The version the copy at `path` answers, asked with the harness's own `[env]` (agy's no-self-update setting among
+/// them): its first start comes before it is made read-only, and must not update it. Empty when it does not answer.
+fn answered_version(m: &Manifest, path: &Path) -> String {
+    run(path.as_os_str(), &m.version_args, &m.env, VERSION_TIMEOUT_S)
+        .ok()
+        .filter(|(c, _)| *c == 0)
+        .and_then(|(_, out)| {
+            Regex::new(&m.version_pattern)
+                .ok()?
+                .captures(&out)
+                .map(|c| c[1].to_string())
+        })
+        .unwrap_or_default()
 }
 
 /// Make the copy at `dir` read-only (`install.read_only`): no write bit on any of its folders or files. Symbolic links
@@ -3158,6 +3164,25 @@ default_model = "acme-1"
         // Turned off: the read-only copy goes too.
         m.h.remove(&m.h.manifests[&id].clone());
         assert!(!m.h.tools.join("claude-code").exists());
+    }
+
+    #[test]
+    fn a_new_copys_version_check_runs_with_the_harness_env() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-version-env-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let exe = dir.join("bin/agy");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        // An agy that would update itself on this start unless told not to.
+        place_download(
+            &exe,
+            b"#!/bin/sh\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(answered_version(&built_in()["antigravity"], &exe), "1.5.16");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

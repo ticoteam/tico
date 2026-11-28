@@ -391,7 +391,7 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
     use std::io::{BufRead, Write};
     // In the runner's scratch root: what a check killed with the runner left goes at its next start.
     let scratch = agy::scratch("check")?;
-    let (cwd, tmp) = (scratch.join("work"), scratch.join("tmp"));
+    let (cwd, tmp) = (scratch.path().join("work"), scratch.path().join("tmp"));
     let checked = (|| -> Result<(), String> {
         for dir in [&cwd, &tmp] {
             crate::isolation::mkdir(dir, 0o700).map_err(|e| e.to_string())?;
@@ -482,7 +482,7 @@ fn agy_session(exe: &str, home: &std::path::Path, env: &Env, most: Duration) -> 
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(scratch);
     checked
 }
 
@@ -1501,6 +1501,22 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     } else {
         String::new()
     };
+    // agy unpacks its runtime on every start, a sign-in's too: in a scratch folder of the runner's own, which goes
+    // when this returns, or at the next runner start if the runner is killed first.
+    let _agy_tmp = (s.runtime == "antigravity")
+        .then(|| crate::hosts::antigravity::scratch("login"))
+        .and_then(|made| match made {
+            Ok(tmp) => {
+                env.insert("TMPDIR".into(), tmp.path().display().to_string());
+                Some(tmp)
+            }
+            Err(e) => {
+                log(&format!(
+                    "Tico runner: Antigravity sign-in has no scratch folder ({e})"
+                ));
+                None
+            }
+        });
     let (mut child, read_fd, writer) = match spawn(&exe, command, &env, login.terminal) {
         Ok(x) => x,
         Err(e) => {
