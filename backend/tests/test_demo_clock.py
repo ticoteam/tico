@@ -12,7 +12,7 @@ from backend.modules.demo import demo_clock
 
 ROOT = Path(__file__).resolve().parents[2]
 FROZEN = "2026-11-06T18:00:00+00:00"
-PRINT_NOW = "import datetime as dt; from backend import demo_clock; print(dt.datetime.now(dt.timezone.utc).isoformat())"
+PRINT_NOW = "import datetime as dt; from backend.modules.demo import demo_clock; print(dt.datetime.now(dt.timezone.utc).isoformat())"
 
 
 def run_python(env: dict[str, str]) -> str:
