@@ -166,6 +166,24 @@ def test_moved_schedule_and_turn_writers_read_hubdb_now_and_new_id(conn, monkeyp
     assert (started["started_at"], done["finished_at"]) == ("2026-11-28T06:00:00.000000Z",) * 2
 
 
+def test_moved_schedule_reads_and_fired_round_trip(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-28T06:00:00.000000Z")
+    entries = [
+        {"bot": "cmo", "cron": "0 6 * * *", "title": "Daily"},
+        {"bot": "seo", "cron": "0 7 * * 1", "title": "Weekly"},
+    ]
+    cmo, seo = H.schedule_sync(conn, H.TICO_ACTOR, entries)
+    fired = H.schedule_fired(conn, H.TICO_ACTOR, cmo["id"], next_due="2026-11-29T06:00:00.000000Z")
+    assert (fired["last_fired_at"], fired["next_due_at"]) == (
+        "2026-11-28T06:00:00.000000Z",
+        "2026-11-29T06:00:00.000000Z",
+    )
+    assert [r["id"] for r in H.schedules(conn, "cmo")] == [cmo["id"]]
+    assert [r["id"] for r in H.schedules(conn)] == [cmo["id"], seo["id"]]
+    unfired = H.schedule_fired(conn, H.TICO_ACTOR, seo["id"])
+    assert (unfired["last_fired_at"], unfired["next_due_at"]) == ("2026-11-28T06:00:00.000000Z", None)
+
+
 def test_moved_status_writer_still_refuses_through_hubdb(conn):
     with pytest.raises(H.Refused) as got:
         H.status_set(conn, H.TICO_ACTOR, "nobody-here", state="idle")
