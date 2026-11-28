@@ -373,7 +373,7 @@ for line in sys.stdin:
     );
     // Each sign-in unpacked its runtime in the runner's scratch root, and none of it stays.
     let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
-    assert_eq!(used.lines().count(), 4, "{used}");
+    assert_eq!(used.lines().count(), 7, "one per sign-in above: {used}");
     for tmp in used.lines().map(std::path::Path::new) {
         assert_eq!(
             tmp.parent(),
@@ -391,7 +391,7 @@ for line in sys.stdin:
     std::fs::remove_dir(&scratch).unwrap();
     std::fs::create_dir_all(root.join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(root.join("elsewhere"), &scratch).unwrap();
-    let login = Session::new(&json!({"id": "g5", "runtime": "antigravity", "kind": "connect"}));
+    let login = Session::new(&json!({"id": "g8", "runtime": "antigravity", "kind": "connect"}));
     run_session(
         login.clone(),
         runner.clone(),
@@ -406,7 +406,7 @@ for line in sys.stdin:
         );
     }
     let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
-    assert_eq!(used.lines().count(), 4, "agy never started: {used}");
+    assert_eq!(used.lines().count(), 7, "agy never started: {used}");
     assert_eq!(
         std::fs::read_dir(&sides).map_or(0, |d| d.count()),
         0,
