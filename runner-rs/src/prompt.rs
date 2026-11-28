@@ -129,8 +129,8 @@ pub(crate) fn speaker(msg: &Value) -> String {
 
 /// What a prompt line is: the same every turn of a thread (Standing), the assigned task (Task), the task's pipeline
 /// notes and its stage's (each sent once per session, `Seen`), or this turn's own. StandingData is standing too, but
-/// data people edit (what the Assistant learned, the brand, the Finance brief), never given as instructions of their own
-/// (`Built::standing_lines`).
+/// data people edit (the strategy with its live KPI names, what the Assistant learned, the brand, the Finance brief),
+/// never given as instructions of their own (`Built::standing_lines`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
     Standing,
@@ -587,7 +587,7 @@ fn parts(
         if !text.trim().is_empty() {
             put(
                 &mut lines,
-                Part::Standing,
+                Part::StandingData,
                 format!("{STRATEGY_HEADER}\n{text}"),
             );
         }
@@ -1273,9 +1273,10 @@ mod tests {
         assert!(!prompt(&attempt, &names, None, true).contains("Where this task stood"));
     }
 
-    /// Only the runner's own standing rules and the owner-confirmed strategy are instructions a host may give with
-    /// developer authority (`standing_lines`): data people edit (what the Assistant learned, the published brand, the
-    /// Finance brief) stays in the turn's text, in its place, though a resumed thread still holds it as standing.
+    /// Only the runner's own standing rules are instructions a host may give with developer authority
+    /// (`standing_lines`): data people edit (the strategy, whose wrong-ifs name live KPIs that anyone who may rename a
+    /// KPI changes, what the Assistant learned, the published brand, the Finance brief) stays in the turn's text, in its
+    /// place, though a resumed thread still holds it as standing.
     #[test]
     fn standing_lines_leave_editable_data_in_the_turn_text() {
         let names = Names {
@@ -1290,11 +1291,10 @@ mod tests {
             "message": {"id": "m9", "from_actor": "human:ben", "body": "Where is Meta?", "refs": {}}, "history": []});
         let built = build(&attempt, &names, None, false, "", &Seen::default(), "");
         let rules = built.standing_lines.join("\n\n");
-        assert!(
-            rules.contains("an AI teammate at") && rules.contains(STRATEGY_HEADER),
-            "{rules}"
-        );
+        assert!(rules.contains("an AI teammate at"), "{rules}");
         for data in [
+            STRATEGY_HEADER,
+            "Bet: teams of bots.",
             LEARNED_HEADER,
             FINANCE_HEADER,
             BRAND_HEADER,
@@ -1308,10 +1308,7 @@ mod tests {
             );
             assert!(built.text.contains(data));
         }
-        assert!(
-            !built.turn_text.contains("an AI teammate at")
-                && !built.turn_text.contains(STRATEGY_HEADER)
-        );
+        assert!(!built.turn_text.contains("an AI teammate at"));
         let mut edited = attempt.clone();
         edited["finance"]["lines"] = json!(["Budget: Meta Ads · $4,000."]);
         let again = build(&edited, &names, None, false, "", &Seen::default(), "");
