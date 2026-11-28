@@ -44,6 +44,9 @@ resume = "load"
 permission = "allow"
 request_timeout_s = 120
 stop_wait_s = 5
+# xAI's own JSON-RPC code for a rate limit (T3 Code, packages/provider-grok xaiAcpExtension.ts): a limit whatever the
+# message says.
+limit_codes = [-32003]
 
 # The operator's own MCP servers Grok would pick up from other tools' files (~/.claude.json, ~/.cursor/mcp.json) and
 # from the xAI account: off, so a bot gets its declared servers. Grok has no switch for servers in its own

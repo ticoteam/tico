@@ -103,6 +103,8 @@ def classify(c, aid, body, now=None):
     now = now or H.now()
     if body.limited:
         return USAGE_LIMIT if body.limited else None  # the runner already read its limits (and any fallback's) itself
+    if terminal(body):
+        return None  # the harness's own fields said this request fails the same way again: no words make it a limit
     candidates = texts(c, aid, body)
     if body.fallback:
         rows = []
@@ -141,6 +143,13 @@ def classify(c, aid, body, now=None):
     if any(TOO_LONG_RE.search(t) for t in texts(c, aid, body)):
         return PROMPT_TOO_LONG
     return None
+
+
+def terminal(body):
+    """Whether the runner's typed failure (`failure`, runner-rs/src/hosts/failure.rs) says the same request fails the
+    same way again: an HTTP 413, an unsupported CLI version. Neither a wait nor a retry helps, whatever its words say."""
+    failure = getattr(body, "failure", None)
+    return failure is not None and failure.retryable is False and failure.kind == "validation_error"
 
 
 AFTER_COMPACT = "prompt_too_long_after_compact"

@@ -310,19 +310,31 @@ def believable(reset, hit):
 
 
 def record(
-    c, runner_id, profile, runtime, hit, reset=None, attempt_id=None, bot=None, error="", until=None, named=False
+    c,
+    runner_id,
+    profile,
+    runtime,
+    hit,
+    reset=None,
+    attempt_id=None,
+    bot=None,
+    error="",
+    until=None,
+    named=False,
+    busy=None,
 ):
     """Save a hold on the login after a turn ended on its usage limit at `hit`, and return it. A hold still saved
     means no turn has worked on the login since, so this limit is the next in a row. A hold keeps every turn off the
     login, even when the bot's work went on to finish on a fallback: the next turn goes straight there. A capacity
     notice holds for CAPACITY_WAIT and keeps the quota streak as it was: a busy provider says nothing of the plan.
     `until`: the end the caller worked out itself (the Gateway's waits, `gateway_until`), in place of a reset or the
-    backoff; `named` when that end is one the provider gave, as a reset is."""
+    backoff; `named` when that end is one the provider gave, as a reset is. `busy`: whether the harness's own fields
+    said a busy model (True) or the login's quota (False); None reads it from `error`'s words."""
     old = get(c, runner_id, profile, runtime)
     if payment(error) and until is None:
         # Not the usage backoff: the plan works again the moment it is paid, so it is tried again soon.
         until = H.shift(hit, seconds=PAYMENT_WAIT)
-    busy = capacity(error) and until is None
+    busy = (capacity(error) if busy is None else busy) and until is None
     if busy:
         reset = H.shift(hit, seconds=CAPACITY_WAIT)
     at = believable(reset, hit) if until is None else None
@@ -853,8 +865,15 @@ def after_turn(
                     c, runner_id, login, rt, hit, None, attempt_id, bot, error=notice or "", until=until, named=True
                 )
             else:
-                reset = reset_from_text(notice, hit) or (body.limit_resets_at if last else None)
-                hold = record(c, runner_id, login, rt, hit, reset, attempt_id, bot, error=notice or "")
+                # The turn's typed failure (`failure`) is the last step's: its kind and its reset decide over words.
+                typed = getattr(body, "failure", None) if last else None
+                if typed is not None and typed.kind == "usage_limit":
+                    reset = body.limit_resets_at or reset_from_text(notice, hit)
+                    busy = typed.capacity
+                else:
+                    reset = reset_from_text(notice, hit) or (body.limit_resets_at if last else None)
+                    busy = None
+                hold = record(c, runner_id, login, rt, hit, reset, attempt_id, bot, error=notice or "", busy=busy)
                 if given and payment(notice) and not hold.get("item"):
                     # A plan refused for its billing: its owner gets one Needs-you item, however many bots wait on it.
                     from .model_subscriptions import payment_item

@@ -1073,6 +1073,9 @@ pub(crate) struct Drove {
     /// When the limit that failed the turn lifts, from the harness's own failure (a gateway's "reset after"); None
     /// leaves it to the login's remembered windows (profiles::limit_reset).
     pub(crate) resets_at: Option<String>,
+    /// The typed failure that ended the turn (hosts::failure): `kind`, `code`, `retryable`, `capacity` for the server's
+    /// holds and retries; None when the harness classified nothing.
+    pub(crate) failure: Option<Value>,
     /// The turn running when the drive ended (a goal's continuation, a carried input's turn).
     pub(crate) turn: String,
     /// The turn gave its place up and its job goes back in the queue to continue.
@@ -1092,6 +1095,7 @@ impl Drove {
             continues: false,
             retryable: false,
             resets_at: None,
+            failure: None,
             turn: String::new(),
             yielded: false,
         }
@@ -4530,6 +4534,14 @@ impl Runner {
         if drove.retryable && !drove.limited {
             completion.insert("retryable".into(), json!(true));
         }
+        if let Some(f) = drove
+            .failure
+            .as_ref()
+            .filter(|_| drove.outcome == "failed" && crate::follow::feature("run_failure"))
+        {
+            // The server holds and retries on this over its error's words (backend/models.py RunFailure).
+            completion.insert("failure".into(), f.clone());
+        }
         if continues {
             completion.insert("continues".into(), json!(true));
         }
@@ -4921,6 +4933,7 @@ impl Runner {
             continues: false,
             retryable: true,
             resets_at: None,
+            failure: None,
             turn: drove.turn.clone(),
             yielded: false,
         };

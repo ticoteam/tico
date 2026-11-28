@@ -569,6 +569,7 @@ permission = "turn"            # turn: given while a turn runs on that session |
 request_timeout_s = 120        # one request's answer, and one write to the agent
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
+limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
 
 [acp.env]                      # set on the agent's process only; [env] also covers logins and version probes
 ACME_TELEMETRY = "off"

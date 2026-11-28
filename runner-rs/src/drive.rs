@@ -181,6 +181,7 @@ impl Runner {
         let (mut continues, mut tool_ran) = (false, false);
         // When the limit that failed the turn lifts, as the harness's own failure named it (hosts::failure).
         let mut resets_at: Option<String> = None;
+        let mut failure: Option<Value> = None;
         let mut earlier = String::new();
         let mut earlier_tokens: Option<Value> = None;
         let mut last_flush: Option<Instant> = None;
@@ -361,6 +362,7 @@ impl Runner {
                     continues: false,
                     retryable: false,
                     resets_at: None,
+                    failure: None,
                     turn,
                     yielded: false,
                 });
@@ -383,6 +385,7 @@ impl Runner {
                     continues: false,
                     retryable: false,
                     resets_at: None,
+                    failure: None,
                     turn,
                     yielded: true,
                 });
@@ -690,6 +693,11 @@ impl Runner {
                         } else {
                             hosts::is_capacity(&error)
                         };
+                    // The typed failure for the server, in its own words (`kind` for the host's `class`).
+                    failure = event["class"].as_str().map(|kind| {
+                        json!({"kind": kind, "code": event["code"], "retryable": event["retryable"],
+                               "capacity": capacity})
+                    });
                     resets_at = event["resets_at"]
                         .as_str()
                         .filter(|_| limited)
@@ -904,6 +912,7 @@ impl Runner {
             continues,
             retryable,
             resets_at,
+            failure,
             turn,
             yielded: false,
         })

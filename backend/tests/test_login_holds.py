@@ -1093,6 +1093,46 @@ def test_a_model_at_capacity_holds_the_login_minutes_and_a_later_real_quota_is_s
         assert "API quota or billing limit" in H.status(c, "ops")["focus"]
 
 
+def test_a_typed_failure_decides_quota_or_busy_model_and_keeps_the_runners_reset_over_its_words(api, monkeypatch):
+    # The runner read Claude's own status (runner-rs/src/hosts/failure.rs): a 429 whose error says "at capacity" is the
+    # login's quota until the reset it carries; a 529 in plain words is a busy model.
+    at(monkeypatch, "2026-10-23T03:04:45.000000Z")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
+    post(api, "tasks", {"owner": "ops", "title": "More work", "body": "Please do it."})
+    limit(
+        api,
+        machine,
+        claim(api, machine),
+        errors=("Selected model is at capacity. Please try a different model.",),
+        limit_resets_at="2026-10-23T04:34:45Z",
+        failure={"kind": "usage_limit", "code": "api_error_429", "retryable": True, "capacity": False},
+    )
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold["until"].startswith("2026-10-23T04:34:45") and not hold["capacity"]
+    login_holds_clear(api, machine)
+    at(monkeypatch, "2026-10-23T05:00:00.000000Z", api)
+    ready(api, machine, ["ops"])
+    limit(
+        api,
+        machine,
+        claim(api, machine),
+        errors=("API Error: Repeated server errors",),
+        failure={"kind": "usage_limit", "code": "api_error_529", "retryable": True, "capacity": True},
+    )
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold["until"].startswith("2026-10-23T05:02:00") and hold["capacity"]
+
+
+def login_holds_clear(api, machine):
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, machine["runner_id"], "", "fake")
+
+
 def test_a_capacity_notice_during_a_quota_hold_leaves_the_providers_reset_where_it_was(api):
     with api.app.state.store.transaction() as c:
         quota = login_holds.record(

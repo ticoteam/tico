@@ -184,11 +184,8 @@ pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) 
             class: USAGE_LIMIT,
             code: Some("api_error_429".into()),
             retryable: Some(true),
-            resets_at: text
-                .trim_start()
-                .starts_with("API Error:")
-                .then(|| reset_after(text, now))
-                .flatten(),
+            // The status already says it is a limit: its cooldown may be in the result or only in `errors`.
+            resets_at: reset_after(text, now).or_else(|| reset_after(error, now)),
             ..Default::default()
         };
     }
@@ -288,6 +285,29 @@ mod tests {
         assert_eq!(
             f.resets_at.as_deref(),
             Some("2027-01-01T00:10:00+00:00"),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn a_429_finds_its_reset_in_any_wording_and_in_either_text() {
+        let text = "Request rejected (429) (reset after 1h30m)";
+        let f = claude(Some(&result(429, text)), false, text, NOW);
+        assert_eq!(
+            f.resets_at.as_deref(),
+            Some("2027-01-01T01:30:00+00:00"),
+            "{f:?}"
+        );
+        // The result names no reset; the `errors` text (the turn's error) does.
+        let f = claude(
+            Some(&result(429, "API Error: Request rejected (429)")),
+            false,
+            "Rate limited (reset after 5m)",
+            NOW,
+        );
+        assert_eq!(
+            f.resets_at.as_deref(),
+            Some("2027-01-01T00:05:00+00:00"),
             "{f:?}"
         );
     }
