@@ -2777,10 +2777,20 @@ def _threads(view, rows, threads_scope=()):
     H.prime_messages(view.c, [ref for refs in activity.values() for ref in refs])
     # The threads whose members lost the viewer: once they can no longer read one, its id alone, so its row leaves.
     dropped = {row["subject_id"] for row in rows if row["kind"] == "members" and row["ref"] == view.who.actor}
+    left = set()  # deleted threads this reader was told left
     for (tid, kind, ref), row in last.items():
         if not view.conversation(tid):
             if kind == "members" and tid in dropped:
                 out.append((row, {"thread_id": tid, "kind": "members", "gone": True}))
+            elif (
+                kind in ("renamed", "archived")
+                and tid not in left
+                and threads.read_before_deletion(view.c, view.reader, tid)
+            ):
+                # A deleted thread reads as not found: who read it before hears only that it left, so its row goes.
+                left.add(tid)
+                gone = threads.thread_row(view.c, tid)
+                out.append((row, {"thread_id": tid, "root_id": gone.get("root_id") or tid, "kind": "archived"}))
             continue
         found = threads.thread_row(view.c, tid)
         if found is None:
@@ -2913,6 +2923,8 @@ def _deleted_shown(view, message):
 def _readable_before_deletion(view, message):
     from .live_privacy import sources
 
+    if not view.privacy.pages_readable(view.c, view.principal, message):
+        return False
     try:
         return sources(view.c).message_readable(view.principal, message) and view.privacy.readable(
             view.c, view.principal, view.privacy.message_tasks(view.c, message)

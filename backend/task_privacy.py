@@ -629,11 +629,7 @@ def message_readable(c, actor, message, current=False):
     if not threads.legacy_gate(c, actor, message):
         return False
     carried = H._json(message.get("refs"), {}) or {}
-    if (
-        not page_message_readable(c, actor, carried)
-        or not reply_pages_readable(c, actor, message)
-        or not run_pages_readable(c, actor, carried)
-    ):
+    if not pages_readable(c, actor, message):
         return False
     if isinstance(carried, dict) and carried.get("carries") and message.get("sender_id") == H.TICO_ACTOR:
         # A carrier (threads._carrier) copies the words of the message it carries: it is read as that message.
@@ -654,6 +650,17 @@ def message_readable(c, actor, message, current=False):
         )
     except Problem:
         return False
+
+
+def pages_readable(c, actor, message):
+    """The message's file refusals: the pages its refs name, those its reply chain names and those its run's output
+    names. Asked of a deleted message too, whose refs stay: its tombstone goes only to one who could open it."""
+    carried = H._json(message.get("refs"), {}) or {}
+    return (
+        page_message_readable(c, actor, carried)
+        and reply_pages_readable(c, actor, message)
+        and run_pages_readable(c, actor, carried)
+    )
 
 
 def readable_messages(c, actor, messages):

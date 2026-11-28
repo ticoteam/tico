@@ -846,12 +846,21 @@ def readable_before_deletion(c, v, message):
     from . import task_privacy
 
     principals = task_privacy.actor(v.who)
+    if not task_privacy.pages_readable(c, principals, message):
+        return False
     try:
         return task_privacy.meeting_sources(c).message_readable(principals, message) and task_privacy.readable(
             c, principals, task_privacy.message_tasks(c, message, current=True)
         )
     except Problem:
         return False
+
+
+def read_before_deletion(c, v, thread):
+    """Whether the viewer read a deleted thread before it went (C1 on its row as it stood): only they are told it
+    left, by its id alone."""
+    row = thread_row(c, thread)
+    return bool(row) and bool(row.get("deleted_at")) and denial(c, v, {**row, "deleted_at": None}) is None
 
 
 def _message_reader(c, v, message):
@@ -1105,7 +1114,8 @@ def readable_sql(
     me = _q(v.actor)
     root_id = f"COALESCE({x}root_id,{x}id)"
     names = _qlist(v.member_names(c))
-    fence = f"({x}task_id IS NULL OR {x}task_id IN ({tasks}))"
+    # A deleted thread is not found (denial): its row, and so its tree, which a delete marks whole.
+    fence = f"{x}deleted_at IS NULL AND ({x}task_id IS NULL OR {x}task_id IN ({tasks}))"
     entity = only is None or "entity" in only
     non_entity = "1"
 
@@ -1115,11 +1125,15 @@ def readable_sql(
 
     if entity and (v.is_bot or meeting):
         non_entity = f"{root_id} NOT IN (SELECT er.id FROM {t('conversations')} er WHERE er.audience='entity')"
-        fence += f" AND {non_entity}" if v.is_bot else f" AND ({non_entity} OR {x}deleted_at IS NULL)"
+        fence += f" AND {non_entity}"
     if v.is_bot:
         internal = v.runner_turn
         grant = _grant_sql(v, x + "id", x + "root_id", t) if internal else "0"
-        terms = f"({grant} OR ({x}kind='task' AND {x}task_id IS NOT NULL))"
+        # A task room is the root's: its stored audience 'task', or one from before threads of kind 'task' (denial).
+        task_room = (
+            f"(r.task_id IS NOT NULL AND r.task_id IN ({tasks}) AND "
+            f"(r.audience='task' OR (r.audience IS NULL AND r.kind='task')))"
+        )
         slug = _q(H.actor_id(v.actor))
         hidden = v.hidden_read(c)
         home_bot = (
@@ -1137,8 +1151,8 @@ def readable_sql(
             # A legacy root reads as _legacy_denial: a participant, or the room's bot.
             standing = f"{participant} OR (r.audience IS NULL AND {_LEGACY_ROOM_BOT.format(r='r')}={slug})"
         terms = (
-            f"({terms} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
-            f"{standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
+            f"({grant} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
+            f"{task_room} OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
             f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)})))"
         )
         return scoped(f"({terms}) AND {fence}")
@@ -1193,7 +1207,7 @@ def readable_sql(
     if per_row:
         return (
             f"(EXISTS (SELECT 1 FROM conversations rd WHERE rd.id={root_id} AND ({root})){bound}) "
-            f"AND ({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
+            f"AND {x}deleted_at IS NULL AND ({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
         )
     return scoped(f"({root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE {root}){bound}) AND {fence}")
 

@@ -580,21 +580,35 @@ def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api,
             assert labels == expected, (reader, door, sorted(labels ^ expected))
 
 
-def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(api, world):
-    """Deleting the company message that names the task, once the task is private: its tombstone goes live to Ben and
-    ops, who read it, and to no one else who reads the company thread (the owner and Cara do not read the message). The
+# A company message, deleted once the task is private: {label: who read it before, the tombstone's readers}.
+TOMBSTONES = {
+    "names_task": {"ben", "ops"},  # names the private task: the owner and Cara do not read it
+    # The page's review and the reply to it: Cara reads the company thread but not the page, so neither tombstone
+    # reaches her (task_privacy's page checks, as the message itself was refused her).
+    "review": {"ana", "ben", "ops"},
+    "reply": {"ana", "ben", "ops"},
+}
+
+
+@pytest.mark.parametrize("label", sorted(TOMBSTONES))
+def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(api, world, label):
+    """Deleting a company message once the task is private: its tombstone goes live and in the timeline to those who
+    read it, and to no one else who reads the company thread (the others get the timeline's quiet hidden row). The
     thread activity the deletion moves (events._activity_shown) names it to the same readers alone, so no other reader's
     thread row moves."""
     w = world
     auth, store = api.app.state.auth, api.app.state.store
-    mid = w["messages"]["names_task"]
+    mid = w["messages"][label]
     with store.transaction() as c:
         H.task_update(c, "human:ben", w["task"], private=True)
         since = E.latest(c)
-        threads.delete_message(c, "human:ana", mid)
-    tombstones, activity, python = set(), set(), set()
+        threads.delete_message(c, H.message(c, mid)["sender_id"], mid)  # by its author
+    tombstones, activity, python, timeline = set(), set(), set(), set()
     for reader in READERS:
         who = _identity(api, w, reader)
+        shown = call(api, "GET", f"threads/{w['threads']['company']}/timeline", _token(w, reader))
+        if shown.status_code == 200 and any(r.get("id") == mid and r.get("deleted") for r in shown.json()["messages"]):
+            timeline.add(reader)
         with store.read() as c:
             sent, _, reset, _ = E.read(
                 c, auth, who, since, topics=("messages", "threads"), task_views=lambda *_, **__: [], task_view=None
@@ -610,4 +624,94 @@ def test_a_deleted_message_s_tombstone_reaches_exactly_those_who_read_it_before(
             topic == "threads" and d.get("kind") == "activity" and d.get("message_id") == mid for _, topic, d in sent
         ):
             activity.add(reader)
-    assert tombstones == activity == python == {"ben", "ops"}
+    assert tombstones == activity == python == timeline == TOMBSTONES[label], (tombstones, activity, python, timeline)
+
+
+# ----------------------------------------------------------------------------- a task-kind root, by its stored audience
+# Rooms of kind 'task' on the public task, made as test rows: {label: (stored audience or None, participants)}. A stored
+# audience decides, as for any root; only a root from before threads (None) is a task room by its kind.
+TASK_KIND_ROOMS = {
+    "task_kind_participants": ("participants", ["human:cara"]),
+    "task_kind_legacy": (None, ["human:cara"]),
+}
+TASK_KIND_WORDS = {label: "zqkind" + str(i) for i, label in enumerate(TASK_KIND_ROOMS)}
+TASK_KIND_READ = {
+    # A participants room: its participant and the owner seat. No bot is on its list.
+    "ana": {"task_kind_participants", "task_kind_legacy"},
+    "ben": {"task_kind_legacy"},
+    "cara": {"task_kind_participants", "task_kind_legacy"},
+    "ops": {"task_kind_legacy"},
+    "finance": {"task_kind_legacy"},
+}
+
+
+def test_a_task_kind_root_reads_by_its_stored_audience_at_every_door(api, world):
+    """A root of kind 'task' with a task id whose stored audience is not 'task' reads by that audience, for a bot as
+    for a person: tico sql and the stream do not read it as the task's room. One from before threads still does."""
+    w = world
+    store = api.app.state.store
+    rooms, said = {}, {}
+    with store.transaction() as c:
+        for label, (audience, people) in TASK_KIND_ROOMS.items():
+            made = H.open_conversation(
+                c, people[0], [people[0]], kind="chat", subject=label, scope="direct", announce=False
+            )
+            c.execute(
+                "UPDATE conversations SET kind='task', task_id=?, audience=?, owner_id=?, participants=? WHERE id=?",
+                (w["task"], audience, people[0], json.dumps(people), made["id"]),
+            )
+            rooms[label] = made["id"]
+        since = E.latest(c)
+        marks = ",".join("?" * len(rooms))
+        c.execute(f"UPDATE conversations SET subject='renamed' WHERE id IN ({marks})", list(rooms.values()))
+        for label, (_, people) in TASK_KIND_ROOMS.items():
+            row = H.conversation(c, rooms[label])
+            written = H._write_message(
+                c, people[0], None, TASK_KIND_WORDS[label] + " a line", row, "say", {}, None, None
+            )
+            said[label + "_said"] = written["id"]
+    w = {**w, "threads": rooms, "messages": said, "since": since}
+    for reader in READERS:
+        found = _reads(api, w, reader, words=TASK_KIND_WORDS.values())
+        expected = TASK_KIND_READ[reader] | {label + "_said" for label in TASK_KIND_READ[reader]}
+        for door, labels in found.items():
+            assert labels == expected, (reader, door, sorted(labels ^ expected))
+
+
+# ----------------------------------------------------------------------------- a deleted thread
+def test_a_deleted_thread_is_not_found_at_every_door_and_leaves_the_lists_of_those_who_read_it(api, world):
+    """A company thread deleted by its owner: no door reads it any more, for any reader (Python answers not found, so
+    tico sql and the stream carry none of its row). The stream tells each reader who read it before only that it left
+    (an `archived` event with its id and nothing else), so their lists drop it; an agent that never read it hears
+    nothing."""
+    w = world
+    auth, store = api.app.state.auth, api.app.state.store
+    tid = create_thread(api, title="zqgone plans", audience="company")["id"]
+    first = say(api, "ana-test", tid, "zqgone the plans")
+    assert call(api, "DELETE", "messages/" + first["id"], "ana-test").status_code == 200
+    with store.read() as c:
+        since = E.latest(c)
+    assert call(api, "DELETE", "threads/" + tid, "ana-test").status_code == 200
+    gone = {**w, "threads": {"gone": tid}, "messages": {}, "since": since}
+    left = set()
+    for reader in READERS:
+        found = _reads(api, gone, reader, words=("zqgone",))
+        for door, labels in found.items():
+            assert labels == set(), (reader, door, sorted(labels))
+        (row,) = query(api, "SELECT count(*) FROM conversations WHERE id='%s'" % tid, _token(gone, reader))["rows"]
+        assert row[0] == 0, reader
+        who = _identity(api, gone, reader)
+        with store.read() as c:
+            sent, _, _, _ = E.read(
+                c, auth, who, since, topics=("threads",), task_views=lambda *_, **__: [], task_view=None
+            )
+        envelope = ("seq", "actor", "at")  # what the stream adds to every event
+        named = [
+            {k: v for k, v in d.items() if k not in envelope}
+            for _, topic, d in sent
+            if d.get("thread_id") == tid or d.get("root_id") == tid
+        ]
+        if named:
+            assert named == [{"thread_id": tid, "root_id": tid, "kind": "archived"}], (reader, named)
+            left.add(reader)
+    assert left == {"ana", "ben", "cara", "ops"}
