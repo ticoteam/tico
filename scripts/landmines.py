@@ -18,7 +18,8 @@ line say so). There is no inline opt-out: a line a rule should not match is fixe
 A rule the --base ref's copy of this script does not have yet may bring its own baseline: that is how a rule starts.
 
 Three rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
-Non-Core module, backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The import
+Non-Core module (a package under backend/modules/ is one too, and only the feature wiring in app.py, scheduler.py and
+api_routing.py imports it), backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The import
 rules read import statements token by token (one hit per Non-Core module a statement imports). The new-file rule compares
 the tracked paths with the --base ref's tree, so it runs only with --base, as CI runs it. Two bans keep retired things
 out: no-flight-in-hub (the flight recorder's tables are made only in hub.flight.db) and no-tauri (desktop/, Electron, is
@@ -89,13 +90,27 @@ def big_t(match):
 
 
 # Product areas outside Tico's Core. Core backend code may not import them; they may import Core and each other. Matched
-# against the first name under backend/ (a module or a package). finance.actions is the one bridge Core may import: the
-# agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
+# against the area a path is in: the first name under backend/ (a module or a package), or under backend/modules/ (each
+# package there is an area of its own, Core or not by this same name). finance.actions is the one bridge Core may import:
+# the agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
     r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp"
 )
 CORE_BRIDGE = ("finance", "actions")
+MODULES = "modules"
+# Where a module under backend/modules/ registers with Core (its routes, jobs and router): these may import it.
+FEATURE_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
+
+
+def area(parts):
+    """The names of the area a backend/ path or dotted name is in: ["growth_sync"] for backend.growth_sync,
+    ["modules", "growth"] for anything under backend/modules/growth/, [] outside backend/ (or backend/modules itself)."""
+    if len(parts) < 2 or parts[0] != "backend":
+        return []
+    if parts[1] == MODULES:
+        return [MODULES, parts[2].removesuffix(".py")] if len(parts) > 2 else []
+    return [parts[1].removesuffix(".py")]
 
 
 def py_prod(path):
@@ -106,13 +121,8 @@ def py_prod(path):
 
 def core_backend(path):
     """Core's own backend code: a backend/ Python file, not a test, outside every Non-Core module and package."""
-    parts = path.split("/")
-    return (
-        len(parts) >= 2
-        and parts[0] == "backend"
-        and py_prod(path)
-        and not NON_CORE.fullmatch(parts[1].removesuffix(".py"))
-    )
+    names = area(path.split("/"))
+    return bool(names) and py_prod(path) and not NON_CORE.fullmatch(names[-1])
 
 
 def runner_support_source(path):
@@ -201,15 +211,21 @@ def imports_matching(path, text, wanted):
 
 
 def non_core_module(parts):
-    if len(parts) < 2 or parts[0] != "backend" or not NON_CORE.fullmatch(parts[1]):
+    """The Non-Core module a dotted name imports (one hit per module a statement names), or None for Core and the
+    bridge. Under backend/modules/ that is the area's package and the module in it."""
+    names = area(parts)
+    if not names or not NON_CORE.fullmatch(names[-1]) or tuple(parts[1:3]) == CORE_BRIDGE:
         return None
-    if tuple(parts[1:3]) == CORE_BRIDGE:
-        return None
-    return parts[1]
+    return ".".join(parts[1:4] if names[0] == MODULES else parts[1:2])
 
 
 def core_imports_app(path, text):
-    return imports_matching(path, text, non_core_module)
+    def wanted(parts):
+        if path in FEATURE_WIRING and area(parts)[:1] == [MODULES]:
+            return None
+        return non_core_module(parts)
+
+    return imports_matching(path, text, wanted)
 
 
 def runner_support_imports(path, text):
@@ -1034,6 +1050,27 @@ def growth(baseline, base_baseline, base_rules):
     return problems
 
 
+def renamed(root, base):
+    """{old path: new path} for each file git sees as moved since the merge base of HEAD and `base`, the working tree
+    included, so a moved file's baseline counts are read against its own base counts (a move is no growth)."""
+    fork = baseline_files.git(root, "merge-base", "HEAD", base)
+    since = fork.stdout.strip() if fork.returncode == 0 and fork.stdout.strip() else base
+    listed = baseline_files.git(root, "diff", "--name-status", "-M", since)
+    if listed.returncode != 0:
+        raise SystemExit(f"landmines: cannot diff against {base}: {listed.stderr.strip()}")
+    moves = {}
+    for line in listed.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[0].startswith("R"):
+            moves[fields[1]] = fields[2]
+    return moves
+
+
+def carried(base_baseline, moves):
+    """The base's counts with each moved file's under its new path."""
+    return {moves.get(path, path): rules for path, rules in base_baseline.items()}
+
+
 # LESSONS.md
 
 INCIDENT = re.compile(r"^\d{4}-\d{2}-\d{2} (#\d+|[0-9a-f]{10})\b")
@@ -1134,7 +1171,7 @@ def check(base):
     baseline = read_baseline()
     problems = compare(found, baseline)
     if base:
-        problems += growth(baseline, baseline_at(base), rules_at(base))
+        problems += growth(baseline, carried(baseline_at(base), renamed(ROOT, base)), rules_at(base))
         problems += new_hubdb_defs(ROOT, base)
     problems += check_lessons()
     return problems

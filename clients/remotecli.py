@@ -1017,7 +1017,7 @@ GROWTH_STEPS = {"settings": "Settings", "channel": "First channel", "source": "I
 
 
 def growth_next(setup):
-    """The next Growth setup step under a command's output (backend/growth_setup.py): what it is and its command, or
+    """The next Growth setup step under a command's output (backend/modules/growth/growth_setup.py): what it is and its command, or
     who may do it when the caller may not. Nothing once setup is done."""
     nxt = (setup or {}).get("next") if not (setup or {}).get("done", True) else None
     if not nxt:
@@ -1032,7 +1032,7 @@ def growth_next(setup):
         who = "the owner, an admin or a bot" if nxt.get("bots_may") else "the owner or an admin"
         lines.append(f"  Only {who} can" + (f": {names}." if names else "."))
         propose = nxt.get("you_may_propose")
-        if propose:  # a bot may propose it instead (backend/growth_proposals.py)
+        if propose:  # a bot may propose it instead (backend/modules/growth/growth_proposals.py)
             oks = ", ".join(str(p.get("name")) for p in propose.get("oks") or [])
             lines.append("  You may propose it: " + str(propose.get("says")))
             lines.append("  " + str(propose.get("command")))
@@ -1243,7 +1243,7 @@ def _change_lines(figures):
 
 def channel_brief_text(r):
     """`tico growth channel show <slug>`: its KPI against target, 6 months, what changed and what lines up with it, its
-    tests, and how fresh its sources are (backend/growth_brief.py)."""
+    tests, and how fresh its sources are (backend/modules/growth/growth_brief.py)."""
     owner = r.get("owner_ref") or "no owner"
     budget = f" · budget {_num(r['budget_month'], money=True)}/mo" if r.get("budget_month") is not None else ""
     lines = [f"{r.get('name')} · {r.get('stage')} · owner {owner}{budget}", ""]

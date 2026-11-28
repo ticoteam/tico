@@ -175,7 +175,7 @@ team with no segments reads its labels as before. The owner and admins add, chan
 
 ### The core: cohort rows, costs, one read
 
-Every Growth number is a sum over two kinds of rows (backend/growth_core.py), read through one read.
+Every Growth number is a sum over two kinds of rows (backend/modules/growth/growth_core.py), read through one read.
 
 - **Cohort rows** (`tico growth rows push --source LABEL --file rows.csv`, MCP `tico_growth_rows_push`). One row is the
   people in one cohort cell: `anchor` (`signup`: signed up that month; `customer`: reached the segment's customer step
@@ -373,7 +373,7 @@ to Growth Experiments or Monitoring reads as that pipeline's first stage. Succes
 Success Monitoring are not read here.
 
 The older form, an idea as a General task with a stage label (`growth:ideas` or `idea:on-deck`, `idea:in-development`,
-`growth:running` or `idea:live`, `idea:working`, `growth:measuring`, `idea:paused`; backend/marketing_tasks.py), is still
+`growth:running` or `idea:live`, `idea:working`, `growth:measuring`, `idea:paused`; backend/modules/growth/marketing_tasks.py), is still
 read the same way: taking a running label starts a test, and Done or Closed finishes it. A task in a Growth pipeline
 that also carries a stage label shows once, where its pipeline stage says, and starts by its moves alone. The Growth Manager and the segment Marketing
 Owners still file ideas that way.

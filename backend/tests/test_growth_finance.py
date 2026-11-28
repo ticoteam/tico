@@ -1,4 +1,4 @@
-"""Growth's Finance ad spend source (backend/growth_finance.py, spec "Growth fills its own numbers" part 3): Finance's
+"""Growth's Finance ad spend source (backend/modules/growth/growth_finance.py, spec "Growth fills its own numbers" part 3): Finance's
 imported daily spend added up per channel and month in the book's currency, Unknown for an unmapped campaign, a restated
 day followed after the next import, an account in another currency failing the run, totals only, and connecting only
 for someone who sees every connected ad account in Finance. Fake platforms, never the network."""
@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from backend import growth_finance as GF
+from backend.modules.growth import growth_finance as GF
 from backend.credentials import Vault
 from backend.finance import ad_import as AI
 from backend.finance.store import ads as SA
@@ -241,7 +241,7 @@ def test_a_connected_source_fills_spend_per_channel_follows_a_restated_day_and_r
     after Finance's import; typing that spend is refused naming the source."""
     from datetime import datetime, timezone
 
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import get, post, put
 
     store: Store = api.app.state.store
@@ -282,7 +282,7 @@ def test_a_connected_source_fills_spend_per_channel_follows_a_restated_day_and_r
 
 
 def test_an_account_in_another_currency_makes_the_source_failing_and_nothing_changes(api: Any):
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import get, post
 
     store: Store = api.app.state.store
@@ -329,7 +329,7 @@ def test_a_remap_moves_spend_so_growth_still_equals_finance(api: Any):
     """Review 1: after every campaign is remapped to another channel, the channels they left (search-ads, Unknown) go to
     0 on the next run instead of keeping their old spend, so Growth's month total still equals Finance's; switching
     Finance's import off empties them the same way."""
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import get, post
 
     store: Store = api.app.state.store
@@ -382,7 +382,7 @@ def test_a_retired_channel_goes_to_zero_and_a_new_channel_with_its_name_still_sy
     """Review 2: a campaign moved off a channel that is then retired leaves that channel at 0, not its old spend, and
     the run stays ok; a new channel named like the retired one then fills normally. Growth's month total equals
     Finance's at each step."""
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import get, headers, post
 
     store: Store = api.app.state.store
@@ -451,8 +451,8 @@ def _weekly_setup(
     September spend typed as actual before the source connects. `campaigns`: another campaign map."""
     from datetime import datetime, timezone
 
-    from backend import growth_computed as GX
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_computed as GX
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import post, put
     from backend.tests.helpers.growth_computed import HEADER, TODAY, as_csv, september
 
@@ -608,7 +608,7 @@ def test_one_channel_mapped_by_its_slug_and_its_name_sums_into_one_month(api: An
     """#469: brand mapped by the channel's name and retarget by its slug reach the engine as one row, so the run
     succeeds and the month holds both campaigns' spend. A value that names no live channel is still listed as not
     written, and its spend counts nowhere."""
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
     from backend.tests.helpers.api import get, post
 
     store: Store = api.app.state.store

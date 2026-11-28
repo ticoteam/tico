@@ -1,0 +1,5 @@
+{
+  "backend/modules/growth/growth_computed.py": {
+    "no-install-closure": 1
+  }
+}

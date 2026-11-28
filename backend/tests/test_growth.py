@@ -1,9 +1,9 @@
-"""Growth (backend/growth.py): channels, sources, monthly cohorts and the unit economics they add up to, and the KPI tree.
+"""Growth (backend/modules/growth/growth.py): channels, sources, monthly cohorts and the unit economics they add up to, and the KPI tree.
 Examples use Acme, a home-cleaning company."""
 
 import pytest
 
-from backend import growth as G
+from backend.modules.growth import growth as G
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 from backend.tests.helpers.company import bot
 

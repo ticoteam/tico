@@ -17,7 +17,7 @@ REPO = str(Path(__file__).resolve().parents[3])  # printed as <repo>: a path in 
 RECORD = os.environ.get("TICO_CLI_FIXTURES_RECORD") == "1"
 ROOT_HELP = hubcli.parser().description
 
-# Growth's setup block (backend/growth_setup.py) for a bot: settings done, a channel next, which only people may add.
+# Growth's setup block (backend/modules/growth/growth_setup.py) for a bot: settings done, a channel next, which only people may add.
 _GROWTH_MAY = {"settings": False, "channels": False, "sources": False, "months": True}
 _GROWTH_SETUP = {
     "done": False,

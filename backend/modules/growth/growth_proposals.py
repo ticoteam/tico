@@ -17,10 +17,10 @@ stored ad keys, so a person connects it (POST /api/v2/growth/sources); a bot nev
 from typing import Any
 
 from . import growth_finance as _gf_mod
-from . import hubdb as _hubdb_mod
-from . import models as _models_mod
-from . import task_asks
-from .store import Problem
+from ... import hubdb as _hubdb_mod
+from ... import models as _models_mod
+from ... import task_asks
+from ...store import Problem
 
 H: Any = _hubdb_mod
 M: Any = _models_mod
@@ -129,7 +129,7 @@ def _approver(c: Any, ask: str | None) -> str:
         if not person or not task_asks.owner_or_admin(c, person):
             raise Problem("validation", "A Growth proposal is asked of the owner or an admin", 422)
         return person
-    from . import automations
+    from ... import automations
 
     found: Any = automations
     pid = str(found.top_person(c) or "")

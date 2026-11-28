@@ -267,7 +267,6 @@ def registry() -> list[Raw | Column | Json | Drop]:
         github_app,
         google_tokens,
         google_workspace,
-        growth_sync,
         mcp_connect,
         model_subscriptions,
         support,
@@ -275,6 +274,9 @@ def registry() -> list[Raw | Column | Json | Drop]:
         triggers,
         web_push,
         webhook_delivery,
+    )
+    from .modules.growth import (
+        growth_sync,
     )
 
     # The owner modules are not all typed: each context function is used with the type it has.

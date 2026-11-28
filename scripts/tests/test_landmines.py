@@ -556,6 +556,40 @@ def test_core_imports_app_reads_only_core_backend_code():
         assert "core-imports-app" not in hits(path, text), path
 
 
+def test_core_imports_app_counts_a_non_core_package_under_backend_modules():
+    text = (
+        "from .modules.growth import growth_sync as GS\n"
+        "from .modules.growth.growth_setup import attach\n"
+        "from .modules.growth import growth, growth_core\n"
+        "from backend.modules.growth import growth_numbers\n"
+        "import backend.modules.growth.growth_line\n"
+        "from .modules import growth\n"
+    )
+    assert hits(CORE, text) == {"core-imports-app": 7}
+    assert hits("backend/demo_sections/growth.py", "from ..modules.growth import growth\n") == {"core-imports-app": 1}
+
+
+def test_core_imports_app_reads_a_core_package_under_backend_modules_as_core():
+    assert hits("backend/modules/support/tickets.py", "from ...modules.growth import growth\n") == {
+        "core-imports-app": 1
+    }
+    assert hits(CORE, "from .modules.support import tickets\nfrom .modules import support\n") == {}
+
+
+def test_core_imports_app_does_not_read_a_non_core_package_under_backend_modules():
+    text = "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n"
+    for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
+        assert "core-imports-app" not in hits(path, text), path
+
+
+def test_feature_wiring_may_import_a_module_under_backend_modules_and_nothing_else_non_core():
+    text = "from .modules.growth.growth import install\nfrom .modules.growth import growth_numbers\n"
+    for path in ("backend/app.py", "backend/scheduler.py", "backend/api_routing.py"):
+        assert "core-imports-app" not in hits(path, text), path
+        assert hits(path, "from .finance_routes import install\n") == {"core-imports-app": 1}, path
+    assert hits("backend/cards.py", text) == {"core-imports-app": 2}
+
+
 def test_a_production_module_named_like_a_test_is_read_and_a_test_folder_is_not():
     text = "from .mail import send\nimport runner_support.op\n"
     assert hits("backend/test_receipts.py", text) == {"core-imports-app": 1, "no-runner-support-import": 1}
@@ -688,6 +722,28 @@ def test_a_baseline_that_grew_against_the_base_fails():
 def test_a_rule_the_base_does_not_have_brings_its_own_baseline():
     assert landmines.growth({PY: {"no-fixed-sleep-py": 3}}, {}, {"no-retry"}) == []
     assert landmines.growth({PY: {"no-fixed-sleep-py": 3}}, {}, None) == []
+
+
+def test_a_moved_file_keeps_its_base_count_and_still_may_not_grow(tmp_path):
+    old, new = "backend/growth.py", "backend/modules/growth/growth.py"
+    git(tmp_path, "init", "-q", "-b", "base")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / old).write_text("def install(app, store):\n    pass\n" * 20)
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "branch point")
+    git(tmp_path, "checkout", "-qb", "work")
+    (tmp_path / "backend/modules/growth").mkdir(parents=True)
+    git(tmp_path, "mv", old, new)
+    git(tmp_path, "commit", "-qm", "move")
+    moved = landmines.renamed(tmp_path, "base")
+    assert moved == {old: new}
+    base = landmines.carried({old: {"no-install-closure": 1}, PY: {"no-retry": 2}}, moved)
+    assert base == {new: {"no-install-closure": 1}, PY: {"no-retry": 2}}
+    assert landmines.growth({new: {"no-install-closure": 1}}, base, {"no-install-closure"}) == []
+    grew = landmines.growth({new: {"no-install-closure": 2}}, base, {"no-install-closure"})
+    assert len(grew) == 1 and f"the baseline for {new} grew from 1 to 2" in grew[0]
 
 
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():

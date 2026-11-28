@@ -77,7 +77,7 @@ def marketing(api, title, channel, stage="idea:on-deck", owner="ops", **more):
 def test_the_growth_page_starts_with_its_cards_and_admins_and_bots_arrange_it(api):
     view = growth(api)
     assert view["saved"] is False and view["can_edit"] is True and view["kind"] == "growth"
-    # The month numbers and channels are the Growth line's (backend/growth_line.py) and the rest is asked for by chat,
+    # The month numbers and channels are the Growth line's (backend/modules/growth/growth_line.py) and the rest is asked for by chat,
     # so only the board by default.
     assert [p["card"]["template"] for p in view["pins"]] == ["growth_board"]
     assert view["months"] == []
@@ -107,7 +107,7 @@ def test_growth_cards_read_the_month_picked_and_carry_a_figure_back_to_the_last_
     growth(api, "?month=2026-13", expected=422)
     growth(api, "?month=October", expected=422)
     with api.app.state.store.read() as c:
-        from backend import growth as G
+        from backend.modules.growth import growth as G
 
         eco = {m: G.economics(c, m)["total"] for m in ("2026-09", "2026-10")}
     cac = next(p["card"] for p in view["pins"] if p["card"]["settings"].get("metric") == "cac")
@@ -138,7 +138,7 @@ def test_the_growth_templates_read_the_seeded_install_for_what_the_reader_may_se
         if p["card"]["template"] != "growth_number"
     }
     with api.app.state.store.read() as c:
-        from backend import growth as G
+        from backend.modules.growth import growth as G
 
         eco = G.economics(c, "2026-10")
     # Funnel: Visits, then Sign-ups at 20% of them; the North Star on its own.
