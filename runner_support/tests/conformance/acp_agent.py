@@ -3,13 +3,13 @@ conformance suite. It speaks ACP (JSON-RPC 2.0, one message per line) the way ru
 it: `initialize`, `session/new` and `session/load` (of a session this home made; another fails with `missing`), and
 `session/prompt`, which streams two message chunks and answers with its stopReason and the fake's usage. Every session
 call and turn is appended to $FAKE_LOG as one JSON line (argv, the prompt, the granted variables). A prompt
-containing HANG streams one chunk and then waits, once per $FAKE_LOG, until its parent goes away; one containing
+containing HANG streams one chunk and then waits, once per $FAKE_LOG, until its stdin closes (the runner went away),
+answering nothing more; one containing
 PUBLISH writes reports/acme.md in the session's working directory."""
 
 import json
 import os
 import sys
-import time
 import uuid
 
 
@@ -39,7 +39,6 @@ def serve(harness, granted, sessions, missing, usage=None):
         with open(os.environ["FAKE_LOG"], "a") as log:
             log.write(json.dumps({"harness": harness, "argv": sys.argv[1:], **entry}) + "\n")
 
-    parent = os.getppid()
     cwd = {}
     for line in sys.stdin:
         if not line.strip():
@@ -80,8 +79,8 @@ def serve(harness, granted, sessions, missing, usage=None):
             if "HANG" in text and not os.path.exists(marker):
                 open(marker, "w").close()
                 chunk(session, "Working on it")
-                while os.getppid() == parent:
-                    time.sleep(0.1)
+                for _ in sys.stdin:  # a cancel, or anything else, goes unanswered until the runner closes the pipe
+                    pass
                 return
             if "PUBLISH" in text and cwd.get(session):  # a deliverable the runner publishes as a Tico file
                 os.makedirs(os.path.join(cwd[session], "reports"), exist_ok=True)
