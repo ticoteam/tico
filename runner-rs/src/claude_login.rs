@@ -57,7 +57,8 @@ impl Logins {
         recover(&dir);
         // An answer may name a newer login than the turns here hold: asked for now, not on the next tick.
         let answered = flush(runner, &dir).await?;
-        let live = crate::model_subscriptions::live_logins();
+        let mut live = crate::model_subscriptions::live_logins();
+        live.extend(crate::codex_plans::live());
         if !(ask || answered) || self.missing.is_some_and(|at| at.elapsed() < MISSING_FOR) {
             return Ok(());
         }
@@ -82,7 +83,9 @@ impl Logins {
         for token in answer["tokens"].as_array().into_iter().flatten() {
             let (id, value) = (text_of(&token["subscription"]), text_of(&token["value"]));
             if let Some(revision) = token["revision"].as_i64() {
-                crate::model_subscriptions::rewrite(&id, revision, &value);
+                if !crate::codex_plans::rewrite(&id, revision, &value) {
+                    crate::model_subscriptions::rewrite(&id, revision, &value);
+                }
             }
         }
         for job in answer["refreshes"]
