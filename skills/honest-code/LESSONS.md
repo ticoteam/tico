@@ -106,6 +106,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L42 | Only `backend/api_routing.py` builds an `APIRouter` or calls `include_router`: every route is a `TicoRoute`, added with `api_routing.include`. | 2026-11-26 #5390 (on FastAPI 0.163 `app.include_router` adds one lazy entry, so the router's routes were missing from `app.routes`, the v2 document and the route lists) | script | 1 | encoded no-bare-apirouter | `backend/api_routing.py` |
 | L43 | A new database helper goes in its domain module (`backend/hubdb_<domain>.py`, re-exported from `hubdb.py` when callers read it as `H.<name>`), never as a new top-level function in `backend/hubdb.py`. | 2026-11-06 9b75e18a07 (`hubdb.py` had grown to 13.6k lines and most main commits touched it; the split moved cold helpers out, with nothing to stop new ones landing back) | script | 1 | encoded no-new-hubdb-def | `backend/hubdb.py` |
 | L44 | Exercise real shutdown when a lifespan test starts real workers so teardown joins them before the store closes. | 2026-11-28 22fdcb18b4 (a recorder replaced background shutdown and left a Finance worker with a pooled connection open) | judgment | 1 | open | `backend/tests/test_lifespan_workers.py` |
+| L45 | A throttle test advances its clock across the boundary and settles unanswered commands on their own event loop before that loop closes. | 2026-11-28 79a314dbd4 (a second screenshot leaked into the next test's app startup) | judgment | 1 | example | `backend/tests/test_browser_commands.py` |
 
 ## Ids not used
 
