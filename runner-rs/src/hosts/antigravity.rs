@@ -768,8 +768,9 @@ struct Stream {
     tools: Vec<Value>,
     /// The tool calls still running (by `toolCallId`): while any is, a silent prompt is waited for.
     running: Vec<Value>,
-    /// A child agent was launched: agy reports no end for one (it outlives its launch), so the prompt is waited for.
-    child: bool,
+    /// The child agent launches (by `toolCallId`) that did not fail: agy reports no end for a child (it outlives its
+    /// launch), so while any is here the prompt is waited for.
+    children: Vec<Value>,
 }
 
 /// How a turn's stream ended.
@@ -1763,7 +1764,7 @@ impl AntigravityHost {
         let watched = method == "session/prompt";
         let mut heard = tokio::time::Instant::now();
         loop {
-            let quiet = (watched && c.stream.running.is_empty() && !c.stream.child)
+            let quiet = (watched && c.stream.running.is_empty() && c.stream.children.is_empty())
                 .then(|| heard + PROMPT_SILENCE);
             let next = match by.into_iter().chain(quiet).min() {
                 Some(by) => match tokio::time::timeout_at(by, c.agent.io.stdout.next()).await {
@@ -1901,8 +1902,13 @@ impl AntigravityHost {
                     stream.new_message = true;
                 }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
-                // A child agent works on after its launch completes, and agy says nothing of its end.
-                stream.child |= launches_child(u);
+                // A child agent works on after its launch completes, and agy says nothing of its end; a launch that
+                // failed started none (T3 Code's subagent status).
+                if u["status"] == "failed" {
+                    stream.children.retain(|t| *t != id);
+                } else if launches_child(u) && !stream.children.contains(&id) {
+                    stream.children.push(id.clone());
+                }
                 // Running until it says it completed or failed; a call that names no status is pending (ACP's).
                 match u["status"].as_str() {
                     Some("completed" | "failed") => stream.running.retain(|t| *t != id),
@@ -2249,7 +2255,8 @@ mod tests {
     /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
     /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
     /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
-    /// which works on in its own session for `$TOOL_SECONDS`. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
+    /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
+    /// then says nothing. A resume waits `$SLOW_RESUME` seconds first. With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2383,6 +2390,11 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
             chunk("done")
             answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+        elif text == "failed child":
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
         elif text == "child":
             # agy 1.5: invoke_subagent completes at once, its child works on in a session of its own.
             launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
@@ -2977,6 +2989,24 @@ for line in sys.stdin:
         let events = turn_events(&mut rx).await;
         assert!(
             events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_launch_that_failed_leaves_a_silent_prompt_watched() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "failed child", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
             "{events:?}"
         );
         host.stop().await;
