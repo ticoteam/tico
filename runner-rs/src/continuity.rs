@@ -186,11 +186,13 @@ pub fn missing(error: &str) -> bool {
 }
 
 /// Whether a turn's error says the provider refused a resumed session's transcript itself (a thinking block signature
-/// it does not accept, as one written under another account could be): that session can never continue here, so the
-/// next turn starts a new one (`refused_key`).
+/// it does not accept, as one written under another account could be, or Codex's `invalid_encrypted_content` after a
+/// plan move or a fork): that session can never continue here, so the next turn starts a new one (`refused_key`),
+/// told what was said since (T3 Code ProviderTurnStartService "Rejected native history").
 pub fn transcript_refused(error: &str) -> bool {
     let e = error.to_lowercase();
-    e.contains("signature") && (e.contains("thinking") || e.contains("invalid_request"))
+    (e.contains("signature") && (e.contains("thinking") || e.contains("invalid_request")))
+        || e.contains("invalid_encrypted_content")
 }
 
 /// What a session the provider refused is recorded as when the next turn starts a new one in its place.
@@ -373,6 +375,11 @@ mod tests {
             "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.1.content.0: Invalid `signature` in `thinking` block\"}}"
         ));
         assert!(!transcript_refused("API Error: 500 Internal server error"));
+        // Codex after a move to another plan or a fork (T3 Code CodexManagedErrors.ts): the encrypted reasoning it
+        // resends cannot be verified under the new account, so every resumed turn fails the same way.
+        assert!(transcript_refused(
+            "unexpected status 400 Bad Request: {\"error\": {\"message\": \"The encrypted content for item rs_1 could not be verified.\", \"type\": \"invalid_request_error\", \"param\": null, \"code\": \"invalid_encrypted_content\"}}"
+        ));
         assert!(!transcript_refused("You've hit your limit · resets 5pm"));
     }
 
