@@ -47,6 +47,9 @@ def move(conn, cipher):
             # A plaintext row opens without the vault's key, but keeping it needs the key: both stay in the try.
             value = cipher.unseal(conn, CONTEXT + sid, stored)
             keep_service(conn, cipher, ROW + sid, NAME, value, "tico", "growth", reference=False)
+            if not conn.execute("SELECT 1 FROM credentials WHERE id=? AND kind='service'", (ROW + sid,)).fetchone():
+                # keep_service writes nothing over a row of another kind: the only copy stays where it is.
+                raise Problem("conflict", "another vault entry holds this id", 409)
         except Problem as exc:
             log.warning(
                 "secret not moved into the vault: category=%s id=growth_source_secrets:%s detail=%s",

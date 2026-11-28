@@ -257,6 +257,36 @@ def test_an_address_made_before_the_vault_held_it_works_and_moves_into_the_vault
     send(api, broken["id"], body, sign("x", body), expected=401)
 
 
+def test_a_credential_already_holding_the_vault_rows_id_keeps_the_old_secret_where_it_is(api, caplog):
+    import sqlite3
+    from contextlib import closing
+
+    from backend import migrations
+
+    src = setup(api)
+    store, cipher = api.app.state.store, api.app.state.vault.cipher
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO credentials (id,name,kind,created_at,updated_at,updated_by) VALUES (?,?,?,?,?,?)",
+            ("growth-source-" + src["id"], "Someone's key", "api_key", "2026-11-01", "2026-11-01", "human:ana"),
+        )
+        c.execute(
+            "INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES (?,?)",
+            (src["id"], cipher.seal(c, "growth_sources:" + src["id"], "old-sealed")),
+        )
+        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
+    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
+        migrations.apply(conn)
+    assert set(_legacy(api)) == {src["id"]}  # the vault wrote nothing, so the only copy stays
+    assert _vault_rows(api) == {"growth-source-" + src["id"]: "api_key"}
+    assert f"id=growth_source_secrets:{src['id']}" in caplog.text
+    body = CSV.encode()
+    assert send(api, src["id"], body, sign("old-sealed", body))["ok"]
+    post(api, f"growth/sources/{src['id']}/address", {}, token="ana-test", expected=409)
+    assert set(_legacy(api)) == {src["id"]}  # a refused new address keeps the old one working
+    assert send(api, src["id"], body, sign("old-sealed", body))["ok"]
+
+
 def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_start(tmp_path, monkeypatch, caplog):
     import importlib
     import sqlite3

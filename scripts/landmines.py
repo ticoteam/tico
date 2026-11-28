@@ -106,6 +106,9 @@ CORE_BRIDGE = ("finance", "actions")
 # Core files may import from backend/modules/.
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
+# Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
+# and the scheduler runs its sync. The scheduler's other module imports stay on core-imports-module.
+GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
 
 
 def py_prod(path):
@@ -232,10 +235,10 @@ def non_core_module(parts):
 
 
 def core_imports_app(path, text):
-    """A registrar (MODULE_REGISTRARS) may import a package under backend/modules/, as core-imports-module allows."""
-    registrar = path in MODULE_REGISTRARS
+    """Growth's wiring (GROWTH_WIRING) may import backend/modules/growth/; every other Core file counts it here."""
+    wiring = path in GROWTH_WIRING
     return imports_matching(
-        path, text, lambda parts: None if registrar and non_core_package(parts) else non_core_module(parts)
+        path, text, lambda parts: None if wiring and non_core_package(parts) else non_core_module(parts)
     )
 
 

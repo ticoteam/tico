@@ -114,6 +114,9 @@ def keep_secret(c: Any, cipher: Any, sid: str, secret: str, actor: str) -> None:
     CRED.keep_service(
         c, cipher, VAULT_ROW + sid, "Growth file source signing secret", secret, actor, "growth", None, False
     )
+    if not c.execute("SELECT 1 FROM credentials WHERE id=? AND kind=?", (VAULT_ROW + sid, CRED.SERVICE)).fetchone():
+        # keep_service writes nothing over a row of another kind: the earlier secret stays, still working.
+        raise Problem("conflict", "Another vault entry holds this source's signing secret name", 409)
     c.execute("DELETE FROM growth_source_secrets WHERE source_id=?", (sid,))
 
 
