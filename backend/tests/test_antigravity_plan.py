@@ -385,10 +385,14 @@ def test_the_api_schema_names_every_plan_kind_and_runtime():
     assert schema._RUNTIME["enum"] == list(RUNTIMES)
 
 
-def test_plan_exit_owners_name_every_plan_kind():
+def test_plan_exit_owners_and_routed_kinds_name_every_plan_kind():
     import re
 
     from backend import plan_exits
     from backend.model_subscriptions import POOL_KINDS
 
     assert re.findall(r"'([a-z_]+)'", plan_exits.PLAN_OWNERS) == list(POOL_KINDS)
+    # Every plan routes through its owner's exit (Antigravity too, from model_exit_antigravity_v1).
+    assert plan_exits.PLAN_KINDS == POOL_KINDS
+    assert re.findall(r"'([a-z_]+)'", plan_exits.PLAN_KINDS_SQL) == list(POOL_KINDS)
+    assert {plan_exits.provider({"kind": kind}) for kind in POOL_KINDS} == {"claude", "codex", "antigravity"}

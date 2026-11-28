@@ -102,6 +102,7 @@ async fn exit_peer(http: &reqwest::Client, provider: Provider) -> (Peer, JoinHan
         Provider::Codex => {
             r#"{"provider":"codex","access_token":"SYNTHETIC-ONLY-ON-THE-EXIT","account_id":"synthetic-saved-account"}"#
         }
+        Provider::Antigravity => r#"{"provider":"antigravity"}"#,
     };
     let (hub, seen) = crate::client::tests::serve(vec![(200, credential)]).await;
     let client = Client::new(&hub, "exit-runner-token", 3, 0).unwrap();
@@ -639,4 +640,188 @@ fn codex_exit_tracks_inference_and_compaction_but_refuses_all_other_requests() {
         .unwrap();
     let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
     assert_eq!(claims["nonce"], "relay-only-nonce");
+}
+
+fn proxy_auth(local: &Local) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    format!(
+        "Proxy-Authorization: Basic {}\r\n",
+        STANDARD.encode(format!("tico:{}", local.token))
+    )
+}
+
+async fn proxy_request(local: &Local, head: &str) -> TcpStream {
+    let mut tcp = TcpStream::connect(local.url.strip_prefix("http://").unwrap())
+        .await
+        .unwrap();
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    tcp
+}
+
+async fn established(tcp: &mut TcpStream) {
+    let mut read = Vec::new();
+    while !read.ends_with(b"\r\n\r\n") {
+        read.push(tcp.read_u8().await.unwrap());
+    }
+    assert_eq!(read, b"HTTP/1.1 200 Connection established\r\n\r\n");
+}
+
+/// A stand-in for a Google host the exit dials (agy::TEST_DIAL): it says what it was sent first, then echoes.
+async fn fake_google() -> (std::net::SocketAddr, oneshot::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (sent, seen) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut first = [0; 11];
+        tcp.read_exact(&mut first).await.unwrap();
+        tcp.write_all(b"server-hello").await.unwrap();
+        let _ = sent.send(first.to_vec());
+    });
+    (addr, seen)
+}
+
+#[tokio::test]
+async fn antigravity_connections_to_google_leave_from_the_exit_with_no_credential() {
+    let (google, seen) = fake_google().await;
+    *agy::TEST_DIAL.lock().unwrap() = Some(google);
+    let (http, _) = fake_provider().await;
+    let (local, relay) = route(&http, Provider::Antigravity).await;
+    assert!(local.proxy_url().starts_with("http://tico:tico-relay-"));
+    let mut tcp = proxy_request(
+        &local,
+        &format!(
+            "CONNECT daily-cloudcode-pa.googleapis.com:443 HTTP/1.1\r\nHost: daily-cloudcode-pa.googleapis.com:443\r\n{}\r\n",
+            proxy_auth(&local)
+        ),
+    )
+    .await;
+    established(&mut tcp).await;
+    tcp.write_all(b"client-tls!").await.unwrap();
+    let mut answer = [0; 12];
+    tcp.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"server-hello");
+    // The exit dialled the host the turn named and moved agy's bytes untouched: no proxy header, no token.
+    assert_eq!(seen.await.unwrap(), b"client-tls!");
+    drop(tcp);
+    let captured = String::from_utf8_lossy(&relay.await.unwrap()).into_owned();
+    assert!(captured.contains("daily-cloudcode-pa.googleapis.com:443"));
+    assert!(!captured.contains(&local.token));
+    assert!(!captured
+        .to_ascii_lowercase()
+        .contains("proxy-authorization"));
+    assert!(!local.transport_failed());
+}
+
+#[tokio::test]
+async fn an_antigravity_exit_dials_only_google_on_443() {
+    let (http, _) = fake_provider().await;
+    for target in [
+        "hub.tico.example:443",
+        "oauth2.googleapis.com:80",
+        "142.250.0.1:443",
+    ] {
+        let (mut exit, task) = exit_peer(&http, Provider::Antigravity).await;
+        assert_eq!(
+            exit.next().await.unwrap().unwrap(),
+            Message::Text(r#"{"ok":true}"#.into())
+        );
+        exit.send(Message::Binary(target.as_bytes().to_vec().into()))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Text(text))) = exit.next().await else {
+            panic!("{target}: no refusal");
+        };
+        assert_eq!(refusal(&text), BAD_REQUEST, "{target}");
+        drop(exit);
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_antigravity_proxy_asks_the_hub_only_for_google_and_only_for_its_turn() {
+    // A hub that must never be asked: nothing here goes through the exit.
+    let hub = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", hub.local_addr().unwrap());
+    let local = start(
+        Client::new(&url, "turn-runner-token", 3, 0).unwrap(),
+        "attempt".into(),
+        7,
+        Provider::Antigravity,
+        None,
+    )
+    .await
+    .unwrap();
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site_addr = site.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut tcp, _) = site.accept().await.unwrap();
+        let mut ping = [0; 4];
+        tcp.read_exact(&mut ping).await.unwrap();
+        tcp.write_all(b"pong").await.unwrap();
+    });
+    // Another host (an MCP server, a page a tool reads) is dialled from this computer, as without the proxy.
+    let mut tcp = proxy_request(
+        &local,
+        &format!(
+            "CONNECT {site_addr} HTTP/1.1\r\nHost: {site_addr}\r\n{}\r\n",
+            proxy_auth(&local)
+        ),
+    )
+    .await;
+    established(&mut tcp).await;
+    tcp.write_all(b"ping").await.unwrap();
+    let mut pong = [0; 4];
+    tcp.read_exact(&mut pong).await.unwrap();
+    assert_eq!(&pong, b"pong");
+    // Without the turn's token, or for Google anywhere but its TLS port, the proxy refuses at once.
+    for (head, status) in [
+        ("CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\nHost: oauth2.googleapis.com:443\r\n\r\n".to_string(), "407"),
+        (
+            format!("CONNECT oauth2.googleapis.com:80 HTTP/1.1\r\nHost: oauth2.googleapis.com:80\r\n{}\r\n", proxy_auth(&local)),
+            "403",
+        ),
+        (
+            format!("GET http://www.googleapis.com/ HTTP/1.1\r\nHost: www.googleapis.com\r\n{}\r\n", proxy_auth(&local)),
+            "403",
+        ),
+    ] {
+        let mut tcp = proxy_request(&local, &head).await;
+        let answer = reply(&mut tcp).await;
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{head}: {answer}");
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), hub.accept())
+            .await
+            .is_err()
+    );
+    assert!(!local.transport_failed());
+}
+
+#[tokio::test]
+async fn an_antigravity_connection_the_exit_refuses_fails_the_transport() {
+    // A hub that refuses the tunnel: agy is told 502 and the turn knows its exit failed (execute.rs).
+    let (hub, _) = crate::client::tests::serve(vec![(
+        409,
+        r#"{"error":{"code":"model_exit_offline","detail":"offline"}}"#,
+    )])
+    .await;
+    let local = start(
+        Client::new(&hub, "turn-runner-token", 3, 0).unwrap(),
+        "attempt".into(),
+        7,
+        Provider::Antigravity,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tcp = proxy_request(
+        &local,
+        &format!("CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\nHost: oauth2.googleapis.com:443\r\n{}\r\n", proxy_auth(&local)),
+    )
+    .await;
+    let answer = reply(&mut tcp).await;
+    assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+    assert!(answer.contains("model_exit_offline"), "{answer}");
+    assert!(local.transport_failed());
 }

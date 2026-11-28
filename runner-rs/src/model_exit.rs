@@ -1,4 +1,5 @@
-//! One provider request per model tunnel. Only the exit runner handles the plan credential.
+//! One provider request per model tunnel. Only the exit runner handles the plan credential. An Antigravity turn's
+//! tunnel is one of agy's connections instead, its TLS end to end (agy.rs).
 use crate::{
     browser_exit::{
         connect, read_head, valid_ticket, valid_tunnel_id, Socket, HEAD_BYTES, TUNNELS,
@@ -26,6 +27,7 @@ use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 pub const CAPABILITY: &str = "model_exit_v1";
 pub const CLAUDE_CAPABILITY: &str = "model_exit_claude_v1";
 pub const CODEX_CAPABILITY: &str = "model_exit_codex_v1";
+pub const ANTIGRAVITY_CAPABILITY: &str = "model_exit_antigravity_v1";
 const TIME: Duration = Duration::from_secs(25);
 const BODY: usize = 32 * 1024 * 1024;
 const BUDGET_WAIT: Duration = Duration::from_millis(250);
@@ -56,6 +58,8 @@ async fn reserve_body(
 pub enum Provider {
     Claude,
     Codex,
+    /// agy's connections to Google, through HTTPS_PROXY (agy.rs): no request of its own is read.
+    Antigravity,
 }
 
 impl Provider {
@@ -63,6 +67,7 @@ impl Provider {
         match self {
             Self::Claude => CLAUDE,
             Self::Codex => CODEX,
+            Self::Antigravity => "",
         }
     }
 
@@ -110,6 +115,12 @@ pub struct Local {
 }
 
 impl Local {
+    /// The proxy agy is pointed at (HTTPS_PROXY), the turn's token its password.
+    pub fn proxy_url(&self) -> String {
+        let authority = self.url.strip_prefix("http://").unwrap_or(&self.url);
+        format!("http://{}:{}@{authority}", agy::USER, self.token)
+    }
+
     pub fn transport_failed(&self) -> bool {
         self.transport.0.lock().unwrap().failed
     }
@@ -219,6 +230,16 @@ struct ModelTransportState {
 }
 
 impl ModelTransport {
+    /// One of agy's connections through the exit: its result counts like a model request's.
+    fn connection(&self) -> ModelRequest<'_> {
+        let mut state = self.0.lock().unwrap();
+        state.requested += 1;
+        ModelRequest {
+            transport: self,
+            id: state.requested,
+        }
+    }
+
     fn request(&self, path: &str) -> Option<ModelRequest<'_>> {
         if !matches!(
             path,
@@ -331,6 +352,7 @@ impl<'a> Request<'a> {
                 "conversation_id",
                 "x-codex-turn-state",
             ],
+            Provider::Antigravity => &[],
         };
         ["content-type", "accept"]
             .into_iter()
@@ -365,6 +387,9 @@ impl<'a> Request<'a> {
 }
 
 async fn serve_local(mut tcp: TcpStream, turn: &Turn) -> io::Result<()> {
+    if turn.provider == Provider::Antigravity {
+        return agy::serve_local(tcp, turn).await;
+    }
     let mut model_request = None;
     let request = tokio::time::timeout(TIME, async {
         let (head, body) = read_head(&mut tcp).await.ok_or(BAD_REQUEST)?;
@@ -582,6 +607,8 @@ async fn next_data(
 #[derive(Deserialize)]
 struct Credential {
     provider: String,
+    // None for Antigravity: agy's sign-in stays the turn's.
+    #[serde(default)]
     access_token: String,
     account_id: Option<String>,
 }
@@ -591,6 +618,7 @@ impl Credential {
         match self.provider.as_str() {
             "claude" => Ok(Provider::Claude),
             "codex" => Ok(Provider::Codex),
+            "antigravity" => Ok(Provider::Antigravity),
             _ => Err(UNAVAILABLE),
         }
     }
@@ -635,25 +663,29 @@ async fn serve_exit_with(
             .await
             .map_err(|e| error_code(&e.code))?;
         let credential: Credential = serde_json::from_value(value).map_err(|_| UNAVAILABLE)?;
+        let provider = credential.provider()?;
         ws.send(Message::Text(r#"{"ok":true}"#.into()))
             .await
             .map_err(|_| UNAVAILABLE)?;
-        let wire = tokio::time::timeout(
-            TIME,
-            read_wire(&mut ws, credential.provider()?, &EXIT_BODY_BUDGET),
-        )
-        .await
-        .map_err(|_| BAD_REQUEST)??;
+        if provider == Provider::Antigravity {
+            return agy::serve_exit(&mut ws).await.map(Some);
+        }
+        let wire = tokio::time::timeout(TIME, read_wire(&mut ws, provider, &EXIT_BODY_BUDGET))
+            .await
+            .map_err(|_| BAD_REQUEST)??;
         let (mut send, mut receive) = (&mut ws).split();
         tokio::select! {
             biased;
             _ = async {
                 while let Some(Ok(Message::Ping(_) | Message::Pong(_))) = receive.next().await {}
-            } => Ok(()),
-            result = forward(&mut send, http, &credential, wire) => result,
+            } => Ok(None),
+            result = forward(&mut send, http, &credential, wire) => result.map(|()| None),
         }
     }
     .await;
+    if let Ok(Some(tcp)) = result {
+        return crate::browser_exit::pump(tcp, ws).await;
+    }
     if let Err(code) = result {
         let _ = ws
             .send(Message::Text(
@@ -823,5 +855,6 @@ fn response_head(status: reqwest::StatusCode, headers: &HeaderMap) -> String {
     head
 }
 
+mod agy;
 #[cfg(test)]
 mod tests;

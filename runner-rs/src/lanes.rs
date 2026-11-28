@@ -79,6 +79,9 @@ pub const CAPABILITIES: &[&str] = &[
     BURST_PREPARATION,
     // Antigravity turns and Connect's check over ACP (hosts/antigravity.rs): plans go only to a runner with this.
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
+    // Antigravity plan turns whose connections go through the plan's exit, and an exit that dials Google for them
+    // (model_exit.rs Provider::Antigravity).
+    crate::model_exit::ANTIGRAVITY_CAPABILITY,
 ];
 const DROP_FOR: Duration = Duration::from_secs(600);
 // A 0.6.0 hub that reports only a list refusal can need several posts while the runner drops capabilities.
@@ -159,6 +162,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    crate::model_exit::ANTIGRAVITY_CAPABILITY,
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
     BURST_PREPARATION,
     crate::model_exit::CODEX_CAPABILITY,
@@ -764,6 +768,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    crate::model_exit::ANTIGRAVITY_CAPABILITY,
                     crate::model_subscriptions::AGY_ACP_CAPABILITY,
                     BURST_PREPARATION,
                     crate::model_exit::CODEX_CAPABILITY,
@@ -809,11 +814,19 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+            Some(crate::model_exit::ANTIGRAVITY_CAPABILITY)
         );
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != crate::model_exit::ANTIGRAVITY_CAPABILITY)
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != crate::model_subscriptions::AGY_ACP_CAPABILITY)
             .collect();
         assert_eq!(
