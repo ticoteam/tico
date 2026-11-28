@@ -368,6 +368,40 @@ Delete or rewrite:
   sending is disabled.").
 - A banner: `backend/access.py:198` (`# ------... per-bot access`).
 
+## A throttle test and the commands it leaves
+
+L45. #5535: the frame test read wall time across the one-second throttle. In the merge queue the second read
+crossed the boundary, the frame issued a second screenshot, nothing answered it, and it settled during the next
+test's app startup (`test_health_says_when_chrome_is_missing_and_a_removed_host_is_forgotten` failed).
+
+Bad: the throttle decides on the wall clock, and the test closes its app with a command still pending.
+`backend/tests/test_browser_commands.py`, before #5535
+
+```python
+report(s, s.host, cmds[0], image=base64.b64encode(JPEG).decode(), url="https://acme.example/home")
+again = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers())
+assert again.status_code == 200 and again.content == JPEG
+assert collect(s, s.host, wait=0) == []  # within the second: the picture it has
+```
+
+Good: the test owns the throttle's clock (the module's own `time`, never the process's), checks both sides of the
+boundary, answers the one command the boundary issues, and settles anything left on the loop that owns it.
+`backend/tests/test_browser_commands.py::test_the_frame_takes_at_most_one_screenshot_a_second`
+
+```python
+monkeypatch.setattr(bc, "time", types.SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
+...
+now = issued_at + 0.999
+assert_cached_frame()
+now = issued_at + 1
+refreshed = start_watcher()
+...
+finally:
+    for w in watchers:
+        w.join(20)
+    s.api.portal.call(bc.MAILBOX.reset)
+```
+
 ## A deletion record
 
 #3255 (`d1ca9968a2`) deleted a test that waited up to 10 s on a file watcher. Its commit body gave the run and what
