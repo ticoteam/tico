@@ -25,6 +25,7 @@ import { Viewer } from '@/kit/Viewer';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
+import { unwarned, useRuleBreaks } from './RuleBreaks';
 import { fromSlack, proposalQuery, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, type ApiPath } from '@/api/client';
@@ -354,10 +355,14 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
   const known = useActor(m.sender_name ? undefined : m.sender_id)?.name;
-  const text = m.deleted ? 'Deleted' : (m.body ?? '');
+  // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
+  const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
+  const body = m.body ?? '';
+  const text = m.deleted ? 'Deleted' : ruled.breaks.length ? unwarned(body) : body;
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
-  const words = m.deleted || m.pending || shown ? '' : text.trim();
+  // folded by a "Yes, block", nothing copies or reads the words until Show message
+  const words = m.deleted || m.pending || shown || ruled.folded ? '' : text.trim();
   const pics = usePictures(m);
   const place = reading ? slackPlaceOf(m) : null;
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
@@ -429,13 +434,19 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
               </div>
             )}
             {quoted}
-            {shown ?? (text && md)}
-            {!m.deleted && below?.(m)}
-            <Steps run={m.run} />
-            <Shelf m={m} onPicture={pics.openAt} />
-            {aid && <Proposal aid={aid} />}
-            <Browsers m={m} me={me} />
-            {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+            {ruled.node}
+            {/* a "Yes, block" folds all the message holds, its files and asks too, until Show message */}
+            {!ruled.folded && (
+              <>
+                {shown ?? (text && md)}
+                {!m.deleted && below?.(m)}
+                <Steps run={m.run} />
+                <Shelf m={m} onPicture={pics.openAt} />
+                {aid && <Proposal aid={aid} />}
+                <Browsers m={m} me={me} />
+                {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+              </>
+            )}
           </div>
         </div>
       </Held>

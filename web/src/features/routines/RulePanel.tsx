@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useActors } from '@/data';
+import { answerLine, jumpTo, RuleCheck } from '@/conversation';
+import { queryClient, useActors } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -21,7 +22,8 @@ import { RULES, type RuleTab } from './actions';
 import { PartyPick, useNamer } from './CompanyRules';
 import { DuePanel } from './DuePanel';
 import { Face, press, RemoveItem, useConfirmRemove, useName, Verb, Word } from './parts';
-import { orgRulesQuery, partiesOf, ruleHistoryMore, ruleHistoryQuery, ruleSourcesQuery, stageRulesQuery, teamsQuery } from './queries';
+import { orgRulesQuery, partiesOf, ruleBreaksQuery, ruleHistoryMore, ruleHistoryQuery, ruleSourcesQuery, stageRulesQuery, teamsQuery, type RuleBreaks } from './queries';
+import type { RuleBreak } from '@/conversation';
 import type { OrgRule, RuleHold, RuleVersion, StageRule } from './types';
 import { agentWords, BROKEN, cap, dayWords, exactWords, STAGE_EVENTS, STAGE_THENS, STAGE_TIMERS, stageParts } from './words';
 
@@ -58,7 +60,7 @@ function Head({ onEdit, onRemove, can, tmp }: { onEdit: () => void; onRemove: ()
 
 // ---------------------------------------------------------------- a company rule
 
-const brokenWords = (r: Pick<OrgRule, 'if_broken'>) => BROKEN.find((b) => b.value === (r.if_broken ?? 'block'))?.label ?? 'Stop';
+const brokenWords = (r: Pick<OrgRule, 'if_broken'>) => BROKEN.find((b) => b.value === (r.if_broken ?? 'block'))?.label ?? 'Block';
 
 function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
   const active = useQuery(orgRulesQuery('active'));
@@ -128,9 +130,71 @@ function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
           {!!r.due_more && <p className="row-sub">{`${r.due_more} more`}</p>}
         </section>
       )}
+      {!tmp && r.if_broken === 'warn' && r.can_edit && <Breaks id={r.id} />}
       {!tmp && <History id={r.id} />}
       {remove.node}
     </SidePanel>
+  );
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Where a break's message is: its task, else its chat; nowhere for a reader who may not read it now. */
+const breakHref = (b: { task_id: string | null; conversation_id: string | null }) =>
+  b.task_id ? `/task/${encodeURIComponent(b.task_id)}` : b.conversation_id ? `/threads/${encodeURIComponent(b.conversation_id)}` : undefined;
+
+/** Its chat, once open, goes to the message itself, paging back to an older one (Outline jumpTo waits for the chat). */
+const toMessage = (b: RuleBreak) => () => {
+  if (b.conversation_id && b.message_id) jumpTo(b.conversation_id, b.message_id);
+};
+
+/** An Ask rule's breaks of the last 30 days and their tally (Spec "Rule warning asks Block or Don't block", AC 6, 7):
+    the date, the bot, the message's first line going to it, the answer, who gave it and the note. An open one has the
+    same two buttons as on the message, for its Admins and editors (`may_answer`), and is acted on the same way. */
+function Breaks({ id }: { id: string }) {
+  const q = useQuery(ruleBreaksQuery(id));
+  if (!q.data) return null;
+  const { tally, breaks } = q.data;
+  const keep = (b: RuleBreak) =>
+    queryClient.setQueryData<RuleBreaks>(ruleBreaksQuery(id).queryKey, (d) => d && { ...d, breaks: d.breaks.map((x) => (x.id === b.id ? b : x)) });
+  return (
+    <section className="rail-sec rr-breaks-sec" aria-label="Breaks">
+      <h3>Breaks</h3>
+      <p className="row-sub">
+        {`Last 30 days: ${count(tally.breaks, 'break', 'breaks')} \u00b7 ${tally.block} Yes, block \u00b7 ${tally.pass} Don't block \u00b7 ${tally.open} not answered`}
+      </p>
+      {breaks.length > 0 && (
+        <ul className="rr-breaks">
+          {breaks.map((b) => {
+            const to = breakHref(b);
+            return (
+              <li key={b.id} className="rr-break" data-target={`rule-break:${b.id}`}>
+                <div className="rr-break-head">
+                  <span className="row-sub">{`${fmtDate(b.created_at)} \u00b7 ${b.bot_name}`}</span>
+                  {to && b.first_line ? (
+                    <Link className="verb" href={to} onClick={toMessage(b)}>
+                      {b.first_line}
+                    </Link>
+                  ) : (
+                    <span className="row-sub">A message you can't read</span>
+                  )}
+                </div>
+                {b.answer ? (
+                  <>
+                    <p className="row-sub">{answerLine(b)}</p>
+                    {b.note && <p className="row-sub">{`Note: ${b.note}`}</p>}
+                  </>
+                ) : b.may_answer ? (
+                  <RuleCheck b={b} onChange={keep} />
+                ) : (
+                  <p className="row-sub">Not answered</p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

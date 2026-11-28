@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import { pageOwnersQuery, queryClient } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/exports';
+import { onJump } from '@/conversation/Outline';
 import { validateRulesSearch } from './load';
 import {
   constitutionQuery,
@@ -15,6 +16,7 @@ import {
   reachQuery,
   routinesQuery,
   ruleGroupsQuery,
+  ruleBreaksQuery,
   ruleHistoryQuery,
   ruleSourcesQuery,
   stageRulesQuery,
@@ -175,7 +177,7 @@ describe('Rules: the page and Company', () => {
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Rule' }), { target: { value: 'Ask before a refund' } });
     await pick('Who', 'Engineering', panel);
     await pick('Who', 'Ann Lee', panel);
-    fireEvent.click(within(within(panel).getByRole('group', { name: 'If broken' })).getByRole('button', { name: 'Ask first' }));
+    fireEvent.click(within(within(panel).getByRole('group', { name: 'If broken' })).getByRole('button', { name: 'Escalate' }));
     expect(within(panel).getByRole('combobox', { name: 'Ask' }).textContent).toContain('Manager');
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -608,5 +610,91 @@ describe('A stage’s rules', () => {
     expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'timer', then: 'tell_owner' });
     await waitFor(() => expect(within(here).queryByRole('textbox', { name: 'Why' })).toBeNull());
     expect(screen.getByRole('region', { name: 'While here' })).toBeTruthy();
+  });
+});
+
+describe('Rules: an Ask rule, Block or not (Spec "Rule warning asks Block or Don\u2019t block", AC 6, 7, 11)', () => {
+  const ASKS = "A bot's ask to a person is in plain words";
+  const brk = (over: Record<string, unknown>) => ({
+    id: 'b1',
+    rule_id: 'o5',
+    rule_text: ASKS,
+    bot: 'bot:rel',
+    bot_name: 'Release',
+    first_line: 'Should QA retest the fix?',
+    message_id: 'm1',
+    task_id: 't7',
+    conversation_id: 'c7',
+    created_at: '2026-11-25T10:00:00Z',
+    answer: null,
+    answered_by: null,
+    answered_by_name: null,
+    answered_at: null,
+    note: null,
+    bot_told: null,
+    may_answer: true,
+    may_undo: false,
+    ...over,
+  });
+
+  it('If broken reads "Ask: block or not" for a Warn rule, and the editor offers Block, Escalate and Ask: block or not, never Warn', async () => {
+    record();
+    company([org({ id: 'o5', text: ASKS, if_broken: 'warn' })]);
+    queryClient.setQueryData(ruleBreaksQuery('o5').queryKey, { tally: { breaks: 0, block: 0, pass: 0, open: 0 }, breaks: [] });
+    show('/company/rules?panel=org:o5');
+    const panel = await screen.findByRole('complementary', { name: 'Rule' });
+    expect(within(panel).getByText('Ask: block or not')).toBeTruthy();
+    expect(within(panel).queryByText('Warn')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
+    const editor = await screen.findByRole('complementary', { name: 'Rule' });
+    const choice = within(editor).getByRole('group', { name: 'If broken' });
+    expect(within(choice).getAllByRole('button').map((b) => b.textContent)).toEqual(['Block', 'Escalate', 'Ask: block or not']);
+    expect(within(choice).getByRole('button', { name: 'Ask: block or not' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it("lists the rule's breaks of the last 30 days with their tally, and an Admin answers an open one there", async () => {
+    const sent = record((url, method) =>
+      method === 'POST' && url.endsWith('/rule-breaks/b3/answer') ? ok({ break: brk({ id: 'b3', answer: 'block', answered_by: 'human:me', answered_by_name: 'Me', answered_at: '2026-11-26T09:00:00Z', may_answer: false, may_undo: true }) }) : nothing(),
+    );
+    company([org({ id: 'o5', text: ASKS, if_broken: 'warn' })]);
+    queryClient.setQueryData(ruleBreaksQuery('o5').queryKey, {
+      tally: { breaks: 3, block: 1, pass: 1, open: 1 },
+      breaks: [
+        brk({ id: 'b3', task_id: null, conversation_id: 'c9', first_line: 'Sent only to bots: ship it?' }),
+        brk({ id: 'b2', answer: 'pass', answered_by: 'human:ann', answered_by_name: 'Ann Lee', answered_at: '2026-11-25T12:00:00Z', may_answer: false, first_line: 'Is the build green?' }),
+        brk({ id: 'b1', answer: 'block', answered_by: 'human:ann', answered_by_name: 'Ann Lee', answered_at: '2026-11-25T11:00:00Z', note: 'No Markdown', may_answer: false }),
+      ],
+    });
+    show('/company/rules?panel=org:o5');
+    const breaks = await screen.findByRole('region', { name: 'Breaks' });
+    expect(within(breaks).getByText("Last 30 days: 3 breaks \u00b7 1 Yes, block \u00b7 1 Don't block \u00b7 1 not answered")).toBeTruthy();
+    expect(href(within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }))).toBe('/task/t7');
+    expect(href(within(breaks).getByRole('link', { name: 'Sent only to bots: ship it?' }))).toBe('/threads/c9');
+    // the link lands on the message itself, not only its task's chat
+    const jumped: string[] = [];
+    const stop = onJump('c7', (m) => jumped.push(m));
+    fireEvent.click(within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }));
+    stop();
+    expect(jumped).toEqual(['m1']);
+    const blockedRow = within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }).closest('li') as HTMLElement;
+    expect(blockedRow.textContent).toContain('Release');
+    expect(blockedRow.textContent).toContain('Blocked by your rule');
+    expect(blockedRow.textContent).toContain('Ann Lee');
+    expect(blockedRow.textContent).toContain('No Markdown');
+    // only the open one has the two buttons
+    expect(within(breaks).getAllByRole('button', { name: 'Yes, block' })).toHaveLength(1);
+    fireEvent.click(within(breaks).getByRole('button', { name: 'Yes, block' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'POST', url: '/api/v2/rule-breaks/b3/answer', body: { answer: 'block' } });
+    await waitFor(() => expect(within(breaks).queryByRole('button', { name: 'Yes, block' })).toBeNull());
+  });
+
+  it('a Warn rule the reader may not change reads no breaks; a Stop rule has none to read', async () => {
+    const sent = record();
+    company([org({ id: 'o5', text: ASKS, if_broken: 'warn', can_edit: false }), org({ id: 'o6', text: 'Never merge on red' })]);
+    show('/company/rules?panel=org:o5');
+    await screen.findByRole('complementary', { name: 'Rule' });
+    expect(screen.queryByRole('region', { name: 'Breaks' })).toBeNull();
+    expect(sent.reads.some((u) => u.includes('/breaks'))).toBe(false);
   });
 });

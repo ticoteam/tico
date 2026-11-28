@@ -355,7 +355,7 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
 
 const names = (s: { groups?: { id: string; name?: string }[]; bots?: { id: string; name?: string }[]; people?: { id: string; name?: string }[] }) =>
   [...(s.groups ?? []), ...(s.bots ?? []), ...(s.people ?? [])].map((x) => x.name || x.id);
-const BROKEN_WORDS = { block: 'Stop', escalate: 'Ask first', warn: 'Warn' } as const;
+const BROKEN_WORDS = { block: 'Stop', escalate: 'Ask first', warn: 'Ask: block or not' } as const;
 
 /** The rule a rule's OK adds, exactly as it was asked: its words and every field that decides what it stops. */
 function RuleShown({ rule }: { rule: BoundRule }) {

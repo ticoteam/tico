@@ -232,3 +232,12 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
   box-shadow:0 0 0 2px var(--raised);pointer-events:none}
 /* A line that says why an agent can't reply, with its one fix (and Wait, for a usage limit) under the words. */
 .reply-fix{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0 0 calc(22px + var(--s-3))}
+
+/* a Warn rule's question on a bot's message, or its answer (RuleBreaks.tsx) */
+.rule-checks{display:grid;gap:var(--s-2);margin:var(--s-1) 0 var(--s-2)}
+.rule-check{display:grid;gap:var(--s-1h);padding:var(--s-2) var(--s-3);border:1px solid var(--line);border-radius:var(--r-card)}
+.rule-check.is-block,.rule-check.is-pass{padding:0;border:0}
+.rule-check-line{margin:0;font-size:var(--t-sm)}
+.rule-check.is-block .rule-check-line,.rule-check.is-pass .rule-check-line{font-size:var(--t-xs);color:var(--muted)}
+.rule-check-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
+.rule-check-error{margin:0;font-size:var(--t-xs);color:var(--ink-2)}

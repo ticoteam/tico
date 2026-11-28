@@ -10,7 +10,7 @@ import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
 import type { FromPage } from '@/shell/pageOwner';
-import type { BotWait, ChatMessage, LiveRun, ReplyQuote, TimelinePage, Variant } from './types';
+import type { BotWait, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
 
 const PAGE = 50;
 const enc = encodeURIComponent;
@@ -254,6 +254,43 @@ export async function sendToDm(agent: string, text: string, from: FromPage): Pro
   void queryClient.invalidateQueries({ queryKey: keys.threads.chat(chatAddress(agent, 'agent')) });
   if (thread) void queryClient.invalidateQueries({ queryKey: timelineKey(thread) });
   return sent;
+}
+
+/** A rule's break as the server keeps it now, put in every chat read that shows its message (its task's chat, the
+    chat itself, any view of them), so the message reads the same wherever it is drawn again. */
+async function keepBreak(b: RuleBreak): Promise<void> {
+  // a read begun before the answer would land after it with the break as it was: it is dropped, never shown
+  // only the chats whose read holds this break: another chat's read, still loading, is left to finish
+  const holds = (d: unknown) => !!(d as Timeline | undefined)?.pages?.some((p) => p.messages?.some((m) => m.rule_breaks?.some((x) => x.id === b.id)));
+  const timelines = {
+    predicate: (q: { queryKey: readonly unknown[]; state: { data: unknown } }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && holds(q.state.data),
+  };
+  await queryClient.cancelQueries(timelines);
+  const swap = (m: ChatMessage) => (m.rule_breaks?.some((x) => x.id === b.id) ? { ...m, rule_breaks: m.rule_breaks.map((x) => (x.id === b.id ? b : x)) } : m);
+  queryClient.setQueriesData<Timeline>(timelines, (d) =>
+    d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
+  );
+  // the rule's tally and list on the Rules page, and, for a block, the ❓ it took off Needs you and its task
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'breaks', b.rule_id] });
+  void queryClient.invalidateQueries({ queryKey: ['flow'] });
+  if (b.task_id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(b.task_id) });
+}
+
+/** "Yes, block" (`block`) or "Don't block" (`pass`) a Warn rule's break, with an optional note (POST
+    /api/v2/rule-breaks/{id}/answer). Resolves with the break as it is now; a refusal (not yours, already answered,
+    switched off) rejects with the server's words. */
+export async function answerRuleBreak(id: string, answer: 'block' | 'pass', note?: string): Promise<RuleBreak> {
+  const text = note?.trim();
+  const r = await api.post<{ break: RuleBreak }>(`/api/v2/rule-breaks/${enc(id)}/answer`, { answer, ...(text ? { note: text } : {}) }, { idempotencyKey: newId() });
+  await keepBreak(r.break);
+  return r.break;
+}
+
+/** Take back your answer to a break, within 24 hours (POST /api/v2/rule-breaks/{id}/undo): the question shows again. */
+export async function undoRuleBreak(id: string): Promise<RuleBreak> {
+  const r = await api.post<{ break: RuleBreak }>(`/api/v2/rule-breaks/${enc(id)}/undo`, {}, { idempotencyKey: newId() });
+  await keepBreak(r.break);
+  return r.break;
 }
 
 const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMessage[]): Timeline | undefined => {

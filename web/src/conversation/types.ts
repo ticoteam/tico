@@ -72,6 +72,32 @@ export interface ChatMessage {
   pending?: 'sending' | 'failed' | 'held';
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
+  /** Each Warn rule this bot's message broke, as its reader reads it (backend/rule_breaks.py view): the question
+      "Yes, block" or "Don't block" on the message, or its answer. */
+  rule_breaks?: RuleBreak[];
+}
+
+/** A Warn rule's break, saved on the rule (backend/rule_breaks.py view). The first line, note and where it was are
+    empty for a reader who may not read that message now. */
+export interface RuleBreak {
+  id: string;
+  rule_id: string;
+  rule_text: string;
+  bot: string;
+  bot_name: string;
+  first_line: string;
+  message_id: string | null;
+  task_id: string | null;
+  conversation_id: string | null;
+  created_at: string;
+  answer: 'block' | 'pass' | null;
+  answered_by: string | null;
+  answered_by_name: string | null;
+  answered_at: string | null;
+  note: string | null;
+  bot_told: boolean | null;
+  may_answer: boolean;
+  may_undo: boolean;
 }
 
 export interface TimelinePage {

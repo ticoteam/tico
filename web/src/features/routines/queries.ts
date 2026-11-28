@@ -2,6 +2,7 @@ import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api } from '@/api/client';
 import type { AutomationOverviewRuns, AutomationTemplate, AutomationTemplates } from '@/api/schema';
+import type { RuleBreak } from '@/conversation';
 import type { Dest } from './board';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
@@ -490,6 +491,18 @@ export const ruleHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ['rules', 'history', id],
     queryFn: ({ signal }) => api.get<RuleHistory>(`/api/v2/rules/${enc(id)}/history`, { signal }),
+  });
+
+/** A Warn ("Ask: block or not") rule's breaks of the last 30 days, newest first, with their tally (backend/rule_breaks.py
+    of_rule). For an Admin or an editor of the rule only. */
+export interface RuleBreaks {
+  tally: { breaks: number; block: number; pass: number; open: number };
+  breaks: RuleBreak[];
+}
+export const ruleBreaksQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['rules', 'breaks', id],
+    queryFn: ({ signal }) => api.get<RuleBreaks>(`/api/v2/rules/${enc(id)}/breaks`, { signal }),
   });
 
 /** The next page of a rule's versions or holds, from its cursor. */
