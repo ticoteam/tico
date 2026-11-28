@@ -681,9 +681,15 @@ impl Runner {
                         scrub(&error)
                     });
                     limited = truthy(event.get("limit"));
-                    // The harness's own fields first (hosts::failure): a 529, a sign-in failure, a reset; then words.
-                    capacity =
-                        limited && (truthy(event.get("capacity")) || hosts::is_capacity(&error));
+                    // A host that classified the failure (hosts::failure, `class`) has said whether it is a busy model:
+                    // its fields decide, so a structured 429 that mentions capacity stays the login's quota with its
+                    // reset. Only an unclassified failure is read for capacity words.
+                    capacity = limited
+                        && if event.get("class").is_some() {
+                            truthy(event.get("capacity"))
+                        } else {
+                            hosts::is_capacity(&error)
+                        };
                     resets_at = event["resets_at"]
                         .as_str()
                         .filter(|_| limited)
@@ -1370,6 +1376,31 @@ mod tests {
                 "claude".into(),
                 "Your Claude session could not be verified.".into()
             ))
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_classified_quota_limit_worded_like_a_busy_model_keeps_its_hold_and_reset() {
+        let (url, _seen) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        tx.send(json!({"kind": "message", "thread_id": "th-q", "turn_id": "turn-1", "text": "Sent the Acme invoice", "final": false})).unwrap();
+        tx.send(json!({"kind": "turn_failed", "thread_id": "th-q", "turn_id": "turn-1", "limit": true,
+                       "class": "usage_limit", "code": "api_error_429", "resets_at": "2027-01-01T01:30:00+00:00",
+                       "error": "API Error: 429 Selected model is at capacity"})).unwrap();
+        let drove = drive_turn(&runner, &host, &mut rx, &flags(false), "th-q")
+            .await
+            .unwrap_or_else(|e| panic!("refused: {}", e.text));
+        assert_eq!(
+            (
+                drove.limited,
+                drove.capacity,
+                drove.continues,
+                drove.resets_at.as_deref()
+            ),
+            (true, false, false, Some("2027-01-01T01:30:00+00:00"))
         );
         std::fs::remove_dir_all(dir).ok();
     }

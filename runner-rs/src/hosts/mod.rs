@@ -150,8 +150,10 @@ fn secretish_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"\b(?:sk|pk|xai|gsk|key|ghp|github_pat)[-_][A-Za-z0-9_-]{6,}|Bearer\s+\S+|[A-Za-z0-9_-]{32,}").unwrap())
 }
 
+/// A request too large to send (HTTP 413, hosts::failure::too_large) is never a limit, whatever its body says: the
+/// same request fails the same way after any wait.
 pub fn is_limit(text: &str) -> bool {
-    limit_re().is_match(text) && !is_edge_outage(text)
+    limit_re().is_match(text) && !is_edge_outage(text) && !failure::too_large(text)
 }
 
 /// Whether a limit notice is the provider's temporary model capacity: quota or billing words in it win.

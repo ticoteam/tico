@@ -147,7 +147,11 @@ pub fn from_text(runtime: &str, text: &str) -> Failure {
 /// `error: "authentication_failed"` (Claude's own sign-in failure, in any words); `error` is the text the turn fails with and `now` is when the result came.
 /// Structured fields decide, the text rules fill in what they leave unsaid.
 pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) -> Failure {
-    let text = result.and_then(|r| r["result"].as_str()).unwrap_or(error);
+    // An empty `result` leaves the words to `error` (error_text reads `errors` then): the cooldown may be there.
+    let text = result
+        .and_then(|r| r["result"].as_str())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(error);
     let status = result.and_then(|r| r["api_error_status"].as_i64());
     let terminal = result
         .and_then(|r| r["terminal_reason"].as_str())
@@ -275,6 +279,24 @@ mod tests {
             assert_eq!(from_text("codex", text).retryable, Some(false), "{text}");
         }
         assert!(!too_large("Changed 1413 lines"));
+    }
+
+    #[test]
+    fn an_empty_result_leaves_the_reset_to_the_error_text() {
+        let error = "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 10m)";
+        let f = claude(Some(&result(429, "")), false, error, NOW);
+        assert_eq!(
+            f.resets_at.as_deref(),
+            Some("2027-01-01T00:10:00+00:00"),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn a_413_is_no_usage_limit_on_any_runtime() {
+        let text = "HTTP 413 Payload Too Large (rate_limit_error)";
+        assert!(!super::super::is_limit(text));
+        assert!(super::super::is_limit("API Error: 429 (rate_limit_error)"));
     }
 
     #[test]
