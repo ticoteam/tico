@@ -2376,10 +2376,11 @@ impl CodexHost {
 
     /// Gives `thread_id`'s turns `lines`, the prompt's standing lines, in turn/start's additionalContext, as T3 Code
     /// gives Codex its instructions: there Codex keeps them through a compaction, where the turn's text lives on only
-    /// in its summary. False, and nothing kept, on a Codex that does not keep them (older than 0.171, or one that does
+    /// in its summary. False, and the thread's earlier ones dropped, on a Codex that does not keep them (older than 0.171, or one that does
     /// not say), or with no lines: the turn's text carries them then.
     pub fn instructions(&self, thread_id: &str, lines: &[String]) -> bool {
         if lines.is_empty() || !self.0.keeps_context.load(Ordering::SeqCst) {
+            self.0.context.lock().unwrap().remove(thread_id);
             return false;
         }
         self.0
@@ -2437,7 +2438,15 @@ impl CodexHost {
             params["model"] = json!(model);
             params["collaborationMode"] = json!({"mode": "default", "settings": mode});
         }
-        if let Some(context) = self.0.context.lock().unwrap().get(thread_id) {
+        // Only while this app server keeps them: one started again may be an older Codex.
+        if let Some(context) = self
+            .0
+            .context
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .filter(|_| self.0.keeps_context.load(Ordering::SeqCst))
+        {
             params["additionalContext"] = Value::Object(context.clone());
         }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
@@ -4606,7 +4615,8 @@ for line in sys.stdin:
     /// turn ends at once. A turn's `ERR:` text goes to its stderr first; `CLOSE` closes its output and `DIE` ends it,
     /// with no answer. `BUSY<n>` and the n-1 turns after it end on a busy model, as Codex does when it will not retry,
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
-    /// `FAKE_CALLS`; `initialize` answers with `FAKE_UA` as its userAgent when set.
+    /// `FAKE_CALLS`; `initialize` answers with `FAKE_UA` as its userAgent when set
+    /// (`@<file>`: that file's text, read at each start).
     const FAKE_KEPT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
@@ -4630,7 +4640,9 @@ for line in sys.stdin:
     if method == "turn/start" and text == "DIE":
         os._exit(1)
     if method == "initialize":
-        say({"id": i, "result": {"userAgent": os.environ["FAKE_UA"]} if os.environ.get("FAKE_UA") else {}})
+        ua = os.environ.get("FAKE_UA", "")
+        ua = open(ua[1:]).read() if ua.startswith("@") else ua
+        say({"id": i, "result": {"userAgent": ua} if ua else {}})
     elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-1"}}})
     elif method == "turn/start":
@@ -5115,6 +5127,43 @@ for line in sys.stdin:
             host.stop().await;
             std::fs::remove_dir_all(dir).ok();
         }
+    }
+
+    /// A host whose app server is started again and now reports a Codex that does not keep additionalContext sends
+    /// none, even for a thread it gave instructions before; so does a thread whose instructions a later turn declined.
+    #[tokio::test]
+    async fn cached_instructions_go_only_to_a_codex_that_takes_them_now() {
+        let (dir, mut env) = kept_rig("codex-context-again");
+        let ua = dir.join("ua");
+        std::fs::write(&ua, "tico-keeper/0.172.0 (Linux)").unwrap();
+        env.insert("FAKE_UA".into(), format!("@{}", ua.display()));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &Settings::default())
+            .await
+            .unwrap();
+        let lines = vec!["You are ops.".to_string()];
+        assert!(host.instructions(&th, &lines));
+        ended(&host, &host.start_turn(&th, "One", None).await.unwrap()).await;
+        assert!(
+            !host.instructions(&th, &[]),
+            "a turn with no standing lines declines"
+        );
+        ended(&host, &host.start_turn(&th, "Two", None).await.unwrap()).await;
+        assert!(host.instructions(&th, &lines));
+        host.stop().await;
+        std::fs::write(&ua, "tico-keeper/0.170.0 (Linux)").unwrap();
+        host.start().await.unwrap();
+        ended(&host, &host.start_turn(&th, "Three", None).await.unwrap()).await;
+        let sent: Vec<bool> = calls(&dir)
+            .iter()
+            .filter(|c| c["method"] == "turn/start")
+            .map(|c| c["params"].get("additionalContext").is_some())
+            .collect();
+        assert_eq!(sent, [true, false, false]);
+        host.stop().await;
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Each call the fake app server got.
