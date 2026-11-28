@@ -184,13 +184,16 @@ these small things, and differs on purpose in one:
   because a command line can be read by any user on the computer and a task title can be private. A resumed session
   keeps the name it has. Started the way Tico starts it (`claude -p`, no Agent SDK), Claude Code 2.1.332 made no title
   request either way when checked against a stand-in API; that rests on a switch Anthropic can change, so the name is
-  passed anyway.
+  passed anyway. The flags gated by version (`--name`, `--effort`, `--thinking-display`, steering) are read once per
+  file: a Claude Code updated or rolled back at the same path is a different file (path, inode, size and times), so
+  its version is read again before the next turn rather than taken from the last probe.
 - **Version check.** `claude --version` gets 20 seconds to answer, in the readiness probe and at a turn's first start
   (`VERSION_WAIT` in `hosts/claude.rs`), as T3 Code gives it. A slow start read as no version would turn steering,
   `--effort` and `--name` off.
 - **MCP tool-call limit.** The `tico` server in `--mcp-config` has a `timeout` of 65 minutes, as T3 Code gives its own
-  server, so a long tico call is not cut at Claude Code's default. A bot's declared servers and the repository's
-  `.mcp.json` keep their own.
+  server. For this stdio server that does two things on Claude Code 2.1.332: a quiet call (no answer, no progress) may
+  wait 65 minutes instead of the 30-minute idle limit, and any call is cut at 65 minutes instead of the default
+  wall-clock limit of about 28 hours. A bot's declared servers and the repository's `.mcp.json` keep their own.
 - **Kept on purpose: another model or effort starts Claude again.** T3 Code changes them on the running query
   (`setModel`, `applyFlagSettings`). Tico stops the kept process and starts Claude with `--resume`, so the
   conversation is kept and only the start is lost. A bot's model and effort rarely change between two turns of one

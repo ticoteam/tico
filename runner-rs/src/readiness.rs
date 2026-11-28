@@ -121,6 +121,7 @@ async fn runtime_readiness_from(
         Some(profile.map_or_else(|| process.clone(), |p| p.environment(runtime, &process)));
     let env = env.as_ref();
     let mut version = String::new();
+    let mut stamp = None;
     let (authenticated, detail) = match &exe {
         None => ("missing", "Runtime executable is not on PATH".to_string()),
         Some(path) => {
@@ -146,6 +147,8 @@ async fn runtime_readiness_from(
             } else {
                 5
             };
+            // The file is stamped before it answers, so one replaced meanwhile is read again at the turn's start.
+            stamp = crate::hosts::version_stamp(runtime);
             if let Ok((true, out, err)) = run_env(&[&p, "--version"], wait, Some(&quiet)).await {
                 let text = if out.trim().is_empty() { err } else { out };
                 version = text
@@ -163,7 +166,7 @@ async fn runtime_readiness_from(
     // A host's per-version facts (Claude Code's features) are read here, when its version is new, so a turn starts no
     // process for them.
     if exe.is_some() {
-        crate::hosts::note_version(runtime, &version).await;
+        crate::hosts::note_version(runtime, &version, stamp).await;
     }
     // Signed in but unable to save a session (Muse Code's data folder): no turn could run, so not ready, and no
     // fallback hop picks it. `data_problem` tells it from a sign-in that could not be checked, so the Computers page

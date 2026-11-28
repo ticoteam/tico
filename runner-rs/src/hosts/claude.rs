@@ -103,8 +103,9 @@ const NAME_MIN_VERSION: (u64, u64, u64) = (2, 1, 76);
 /// How long `claude --version` may take, in the readiness probe and at a turn's first start: T3 Code's 20 s
 /// (ClaudeProvider.ts `CLAUDE_VERSION_CHECK_TIMEOUT_MS`). A slow start read as no version turns its features off.
 pub const VERSION_WAIT: Duration = Duration::from_secs(20);
-/// The tool-call limit of the `tico` MCP server, T3 Code's for its own server (`CLAUDE_T3_MCP_TOOL_TIMEOUT_MS`): a
-/// long tico call is not cut at Claude Code's default.
+/// The tool-call limit of the `tico` MCP server, T3 Code's for its own server (`CLAUDE_T3_MCP_TOOL_TIMEOUT_MS`). For
+/// this stdio server it raises Claude Code's 30-minute idle limit to 65 minutes and lowers its wall-clock limit (about
+/// 28 hours when unset) to the same.
 const TICO_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 /// The tools that start a subagent: `Agent`, called `Task` by older Claude Code.
 const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
@@ -1349,6 +1350,8 @@ struct Features {
     thinking_display: bool,
     /// `--name` (NAME_MIN_VERSION), read the same way.
     name: bool,
+    /// The file the command ran when its version was read (`stamp`): the features hold only while it is the same.
+    stamp: Option<String>,
 }
 
 fn features() -> &'static Mutex<HashMap<Vec<String>, Features>> {
@@ -1366,25 +1369,58 @@ fn read_features(version: &str) -> Features {
         effort: own.is_some_and(|v| v >= EFFORT_MIN_VERSION),
         thinking_display: own.is_some_and(|v| v >= THINKING_DISPLAY_MIN_VERSION),
         name: own.is_some_and(|v| v >= NAME_MIN_VERSION),
+        stamp: None,
     }
+}
+
+/// The file `cmd` runs, as it is now: its real path, device, inode, size and modification and change times. A Claude
+/// Code updated or rolled back at the same path is another file, so the features read for the old one are not used
+/// for it. None for a command not on PATH. A launcher in front of Claude Code (`npx`) is stamped as itself.
+pub fn stamp(cmd: &[String]) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let path = crate::env::which(cmd.first()?, &std::env::var("PATH").unwrap_or_default())?;
+    let real = std::fs::canonicalize(path).ok()?;
+    let m = std::fs::metadata(&real).ok()?;
+    Some(format!(
+        "{} {}:{} {} {}.{} {}.{}",
+        real.display(),
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
 }
 
 /// The readiness probe's version of the Claude Code at `cmd` (readiness::runtime_readiness): its features are read again
 /// only when that version differs from the one they were read at, so a turn never runs them itself.
+#[cfg(test)]
 pub async fn note_version(cmd: &[String], version: &str) {
-    if version.is_empty()
-        || features()
-            .lock()
-            .unwrap()
-            .get(cmd)
-            .is_some_and(|f| f.version == version)
+    note_version_of(cmd, version, stamp(cmd));
+}
+
+/// `note_version` for the file `stamp` names, taken before its version was read, so a file replaced meanwhile is never
+/// recorded with the old one's version.
+pub fn note_version_of(cmd: &[String], version: &str, stamp: Option<String>) {
+    if version.is_empty() {
+        return;
+    }
+    let mut cache = features().lock().unwrap();
+    if cache
+        .get(cmd)
+        .is_some_and(|f| f.version == version && f.stamp == stamp)
     {
         return;
     }
-    features()
-        .lock()
-        .unwrap()
-        .insert(cmd.to_vec(), read_features(version));
+    cache.insert(
+        cmd.to_vec(),
+        Features {
+            stamp,
+            ..read_features(version)
+        },
+    );
 }
 
 impl ClaudeHost {
@@ -1467,12 +1503,22 @@ impl ClaudeHost {
     /// the probe has not read (none on a computer where it is installed) is read once for this turn.
     pub async fn start(&self) -> Result<(), HostError> {
         let key = self.0.cmd.clone();
-        let known = features().lock().unwrap().get(&key).cloned();
+        let now = stamp(&key);
+        let known = features()
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|f| f.stamp == now)
+            .cloned();
         let known = match known {
             Some(f) => f,
             None => {
-                // Before the first probe has read this command: read it once here, and keep it under its version.
-                let read = read_features(&installed_version(&key, "--version").await);
+                // Before the first probe has read this command, or once the file it runs has changed (an update or a
+                // rollback in place): read it here, and keep it under its version and that file.
+                let read = Features {
+                    stamp: now,
+                    ..read_features(&installed_version(&key, "--version").await)
+                };
                 features().lock().unwrap().insert(key.clone(), read.clone());
                 read
             }
@@ -7158,6 +7204,34 @@ cat >/dev/null"#;
             [None, None, None]
         );
         assert_eq!(session_names("2.1.999").await, [None, None, None]);
+    }
+
+    /// A Claude Code rolled back in place (2.1.332 to 2.1.75 at the same path) after the probe read it is read again
+    /// before the next turn: the cached 2.1.332 features would pass `--name`, which 2.1.75 refuses before the session
+    /// starts.
+    #[tokio::test]
+    async fn a_claude_code_rolled_back_at_the_same_path_is_read_again_before_a_turn() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-rollback-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude");
+        let cmd = vec![exe.display().to_string()];
+        let named = |cmd: Vec<String>| async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let host = ClaudeHost::new("acme", cmd, tx);
+            host.start().await.unwrap();
+            let thread = host.start_thread(&Settings::default());
+            let argv = host
+                .argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap();
+            argv.iter().any(|a| a == "--name")
+        };
+        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.332 (Claude Code)'\n");
+        note_version(&cmd, &installed_version(&cmd, "--version").await).await;
+        assert!(named(cmd.clone()).await, "2.1.332 is named");
+        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.75 (Claude Code)'\n");
+        assert!(!named(cmd.clone()).await, "the rolled-back 2.1.75 is not");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A long tico call is not cut at Claude Code's default tool-call limit: the tico server gets 65 minutes, as T3 Code

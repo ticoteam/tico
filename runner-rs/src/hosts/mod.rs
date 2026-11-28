@@ -2443,13 +2443,25 @@ pub fn use_own_config_home(
 
 /// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features, whether
 /// Muse Code takes an optional MCP server): read here, when the version is new, so a turn starts no process for them.
-pub async fn note_version(runtime: &str, version: &str) {
+pub async fn note_version(runtime: &str, version: &str, stamp: Option<String>) {
     if runtime == "claude" {
-        claude::note_version(&[crate::harness_tools::executable_for(runtime)], version).await;
+        claude::note_version_of(
+            &[crate::harness_tools::executable_for(runtime)],
+            version,
+            stamp,
+        );
     }
     if runtime == "musecode" {
         musecode::note_version(&[crate::harness_tools::executable_for(runtime)], version);
     }
+}
+
+/// The file a host's command runs, taken before the probe reads its version (claude::stamp); None for a host that
+/// keeps no per-version features.
+pub fn version_stamp(runtime: &str) -> Option<String> {
+    (runtime == "claude")
+        .then(|| claude::stamp(&[crate::harness_tools::executable_for(runtime)]))
+        .flatten()
 }
 
 /// A folder the host's turns write that the bot user cannot (Muse Code's data home), as a readiness problem.
