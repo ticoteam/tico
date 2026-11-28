@@ -1937,7 +1937,7 @@ mod tests {
             ["--acp", "--model", "claude-sonnet-5"],
             "a model not listed passes through"
         );
-        assert_eq!(crate::hosts::models("copilot", None), ["copilot-auto"]);
+        assert_eq!(crate::hosts::models("copilot", None, ""), ["copilot-auto"]);
         assert_eq!(
             (
                 copilot.label.as_str(),
