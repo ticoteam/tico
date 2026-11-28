@@ -84,8 +84,14 @@ process is kept, is emptied and cloned afresh in the same folder for the room's 
 kept, its `.git` included), and is removed once the process has gone (or at the runner's next start, from the
 runner's own record of the copies it made, if it stopped meanwhile). Relationship turns, fresh stateless chats and
 one-off threads keep none. While kept, its
-`HUB_TOKEN` file is blank (a `tico-file:` reference, rewritten with each turn's token), what it asks is refused and what
-it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
+`HUB_TOKEN` file is blank (a `tico-file:` reference, rewritten with each turn's token). When `agy` goes on by itself
+in the thread's conversation (a command, schedule or child agent it left running finished, as T3 Code's post-settle
+continuation), its reply, up to 6,000 characters and ended by its usage update or 20 seconds quiet, goes to the hub
+once (`POST attempts/{aid}/late-reply`, scrubbed of the turn's secrets), which wakes the bot in the turn's task
+conversation with that text; the process is then kept up to 30 minutes for that turn, which goes on in the same
+conversation. A permission `agy` asks for then is held unanswered and named in the same wake, and the next turn gives
+it before anything else; when the hub wakes no one (the task has ended), it is refused. Anything else it asks is
+refused and the rest of what it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
 though handed a home of its own, goes on there. Stopping a turn sends
 `session/cancel`: when `agy` ends the prompt as cancelled within 15 seconds, its process stays; otherwise it is stopped.
 The runner keeps each thread's conversation ID locally (`state/agy/<bot>/`, readable by

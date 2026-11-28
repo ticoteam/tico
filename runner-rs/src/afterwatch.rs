@@ -288,6 +288,56 @@ async fn tick(runner: &Runner) {
     }
 }
 
+/// How many times a late reply's wake is tried, `EVERY` apart, while the hub cannot be reached.
+const LATE_TRIES: u32 = 6;
+
+/// The wake for a reply a kept Antigravity process gives after attempt `aid`'s turn ended (hosts::antigravity
+/// `between`): `POST attempts/{aid}/late-reply` with its text scrubbed by the turn's redactor, answering whether the bot
+/// was woken (None: the hub could not be reached or refused it). Kept processes do not outlive the runner, so it is
+/// not stored across a restart as kept commands are.
+pub fn late_reply(
+    client: crate::client::Client,
+    aid: &str,
+    bot: &str,
+    redactor: Option<Arc<Redactor>>,
+) -> crate::hosts::antigravity::Wake {
+    let (aid, bot) = (aid.to_string(), bot.to_string());
+    Arc::new(move |mut body: Value| {
+        let (client, aid, bot) = (client.clone(), aid.clone(), bot.clone());
+        if let Some(r) = &redactor {
+            body["text"] = json!(r.scrub_text(&text_of(&body["text"])));
+            if let Some(asked) = body["asked"].as_array_mut() {
+                for a in asked {
+                    *a = json!(r.scrub_text(&text_of(a)));
+                }
+            }
+        }
+        Box::pin(async move {
+            for _ in 0..LATE_TRIES {
+                match client
+                    .post(
+                        &format!("attempts/{aid}/late-reply"),
+                        &body,
+                        Some(&format!("late-reply:{aid}")),
+                    )
+                    .await
+                {
+                    Ok(answer) => return answer["woke"].as_bool(),
+                    Err(e) if e.retryable => tokio::time::sleep(EVERY).await,
+                    Err(e) => {
+                        log(&format!(
+                            "Tico runner: {bot}: the wake for Antigravity's late reply of {aid} was refused: {}",
+                            e.detail
+                        ));
+                        return None;
+                    }
+                }
+            }
+            None
+        })
+    })
+}
+
 /// Said in place of a description that was stored before descriptions were stored scrubbed.
 const UNNAMED: &str = "A background command";
 
@@ -563,6 +613,27 @@ mod tests {
         seen.into_iter()
             .filter(|r| r.starts_with(&format!("POST /api/v2/attempts/{aid}/background-done")))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_goes_to_its_attempts_wake_scrubbed_and_says_whether_the_bot_woke() {
+        let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"woke": true}"#)]).await;
+        let mut client = crate::client::Client::new(&url, "t", 5, 0).unwrap();
+        client.backoff_scale = 0.0;
+        let redactor = Arc::new(Redactor::new(&[MARKER.to_string()]));
+        let wake = late_reply(client, "a-late", "acme-agy", Some(redactor));
+        let woke = wake(json!({"text": format!("Pushed with {MARKER}."), "asked": [format!("Run deploy {MARKER}")]})).await;
+        assert_eq!(woke, Some(true));
+        let seen = seen.lock().unwrap().clone();
+        let sent: Vec<&String> = seen
+            .iter()
+            .filter(|r| r.starts_with("POST /api/v2/attempts/a-late/late-reply"))
+            .collect();
+        assert_eq!(sent.len(), 1, "{seen:?}");
+        let body = body_of(sent[0]);
+        assert!(!body.to_string().contains(MARKER), "{body}");
+        assert!(body["text"].as_str().unwrap().starts_with("Pushed with"));
+        assert_eq!(body["asked"].as_array().unwrap().len(), 1);
     }
 
     fn body_of(request: &str) -> Value {

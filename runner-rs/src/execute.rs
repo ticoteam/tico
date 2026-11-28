@@ -4252,7 +4252,17 @@ impl Runner {
                 self.stop_host(h, &aid).await;
             }
             match h {
-                Host::Antigravity(agy) => agy.release(kept, hold).await,
+                Host::Antigravity(agy) => {
+                    if kept {
+                        agy.on_late(crate::afterwatch::late_reply(
+                            self.client.clone(),
+                            &aid,
+                            &bot,
+                            redactor.clone(),
+                        ));
+                    }
+                    agy.release(kept, hold).await
+                }
                 Host::Claude(claude) => claude.release(kept, hold).await,
                 _ => {}
             }

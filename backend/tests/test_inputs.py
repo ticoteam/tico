@@ -718,3 +718,38 @@ def test_a_wake_restored_after_a_runner_restart_stores_only_what_the_runner_sent
         logged = c.execute("SELECT detail FROM events WHERE action='attempt.background-done'").fetchall()
     assert len(rows) == 1 and withheld in rows[0]["body"] and "Deploy with ••••: exit 0" in rows[0]["body"]
     assert "SYNTH_SECRET" not in rows[0]["body"] and all("SYNTH_SECRET" not in e[0] for e in logged)
+
+
+def test_a_reply_antigravity_gives_after_its_turn_ended_wakes_the_bot_once_in_the_same_thread(api):
+    r, origin, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(
+        api,
+        f"attempts/{a['id']}/complete",
+        {"outcome": "completed", "text": "Tests running.", "last_seq": 0},
+        r["token"],
+    )
+    late = {"text": "Tests passed: 12 of 12.", "asked": ["Push the branch"]}
+    assert post(api, f"attempts/{a['id']}/late-reply", late, r["token"]) == {"woke": True}
+    # The runner retries a report it is not sure landed: the bot is woken once.
+    assert post(api, f"attempts/{a['id']}/late-reply", late, r["token"]) == {"woke": False}
+    with api.app.state.store.read() as c:
+        rows = c.execute(
+            "SELECT id,body,refs,conversation_id FROM messages WHERE recipient_id='bot:ops' AND kind='notice'"
+        ).fetchall()
+        assert len(rows) == 1
+        job = c.execute("SELECT state FROM jobs WHERE message_id=?", (rows[0]["id"],)).fetchone()
+        logged = c.execute("SELECT detail FROM events WHERE action='attempt.late-reply'").fetchall()
+    assert job["state"] == "queued"
+    assert rows[0]["conversation_id"] == origin["conversation_id"]
+    refs = json.loads(rows[0]["refs"])
+    # Woken as for its other background work (rules.WAKE_ALIASES), so every profile hears it (rules.OWN_WORK).
+    assert refs["trigger"] == "background_done" and refs["wake"] == "late-reply"
+    assert "Tests passed: 12 of 12." in rows[0]["body"] and "Push the branch" in rows[0]["body"]
+    assert len(logged) == 1 and "Tests passed" not in logged[0][0]
+
+
+def test_a_late_reply_needs_its_text_or_what_it_asks(api):
+    r, _, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/late-reply", {"text": " ", "asked": []}, r["token"], expected=422)

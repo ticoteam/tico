@@ -7710,15 +7710,9 @@ class Execution:
         """The commands a turn left running when it ended on its wait have all ended: one wake for the bot, in the
         turn's task and conversation, with each command's exit and the end of its output. A second report of the same
         turn changes nothing."""
-        from . import run_triggers
-        from .watchers import defang, live
-
         row = self.attempt(c, who, aid, active=False)
         if c.execute("SELECT 1 FROM events WHERE action='attempt.background-done' AND target=?", (aid,)).fetchone():
             return {"woke": False}
-        job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        origin = H.message(c, job["message_id"]) if job else None
-        task = H.task(c, work_task_id(origin) or "") if origin else None
         lines = []
         for cmd in body.commands:
             ended = (
@@ -7737,6 +7731,70 @@ class Execution:
             "The background commands your earlier turn left running have ended. The runner kept them when that "
             "turn ended on its wait (Claude may have said they did not finish; they did).\n" + "\n".join(lines)
         )
+        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done")
+        H.event(
+            c,
+            H.TICO_ACTOR,
+            "attempt.background-done",
+            aid,
+            {
+                "bot": row["bot_id"],
+                "task": woke["task"],
+                "woke": woke["woke"],
+                "commands": [{"exit": cmd.exit, "killed": cmd.killed} for cmd in body.commands],
+            },
+        )
+        return {"woke": woke["woke"]}
+
+    def late_reply(self, c, who, aid, body):
+        """A kept Antigravity process replied, or asked for a permission, after the attempt's turn ended (a command,
+        schedule or child agent it left running finished): one wake for the bot, in the turn's task and conversation,
+        carrying the reply. The runner keeps the process for that turn, which goes on in the same Antigravity
+        conversation and gives what it asked. A second report of the same turn changes nothing."""
+        row = self.attempt(c, who, aid, active=False)
+        if c.execute("SELECT 1 FROM events WHERE action='attempt.late-reply' AND target=?", (aid,)).fetchone():
+            return {"woke": False}
+        reply = body.text.strip()
+        asked = [a.strip() for a in body.asked if a.strip()]
+        text = (
+            "Antigravity went on after your earlier turn had ended (a command, schedule or child agent it left running "
+            "finished). The runner kept its process, so this turn goes on in the same Antigravity conversation."
+        )
+        if reply:
+            text += f"\nWhat it said then, which no one has seen yet:\n```\n{reply}\n```"
+        if asked:
+            text += (
+                "\nIt asked permission for: "
+                + "; ".join(asked)
+                + ". This turn gives it, as a turn gives every permission."
+            )
+        woke = self._wake_after_turn(c, row, aid, text, "late-reply", "background_done")
+        H.event(
+            c,
+            H.TICO_ACTOR,
+            "attempt.late-reply",
+            aid,
+            {
+                "bot": row["bot_id"],
+                "task": woke["task"],
+                "woke": woke["woke"],
+                "chars": len(reply),
+                "asked": len(asked),
+            },
+        )
+        return {"woke": woke["woke"]}
+
+    @staticmethod
+    def _wake_after_turn(c, row, aid, text, wake, trigger):
+        """One notice to the bot of attempt `row` in its turn's task conversation (else the conversation its message
+        came in), which wakes it under `wake`: unless the task has ended or the message is gone. Returns
+        `{woke, task}`."""
+        from . import run_triggers
+        from .watchers import defang, live
+
+        job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+        origin = H.message(c, job["message_id"]) if job else None
+        task = H.task(c, work_task_id(origin) or "") if origin else None
         woke = bool(origin) and (task is None or live(task))
         if woke:
             refs = {"task": task["id"]} if task else {}
@@ -7748,21 +7806,9 @@ class Execution:
                     defang(text, c),
                     kind="notice",
                     conversation_id=task["conversation_id"] if task else (origin or {})["conversation_id"],
-                    refs=run_triggers.stamp({**refs, "wake": "background-done"}, "background_done", aid),
+                    refs=run_triggers.stamp({**refs, "wake": wake}, trigger, aid),
                 )
-        H.event(
-            c,
-            H.TICO_ACTOR,
-            "attempt.background-done",
-            aid,
-            {
-                "bot": row["bot_id"],
-                "task": task["id"] if task else None,
-                "woke": woke,
-                "commands": [{"exit": cmd.exit, "killed": cmd.killed} for cmd in body.commands],
-            },
-        )
-        return {"woke": woke}
+        return {"woke": woke, "task": task["id"] if task else None}
 
     @staticmethod
     def forget_held_reply(c, row, aid, conversation_id, note):

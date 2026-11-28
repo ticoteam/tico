@@ -759,6 +759,11 @@ def register(
         body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
         return mutate(request, body, lambda c: execution.background_done(c, request.state.identity, aid, body))
 
+    @app.post("/api/v2/attempts/{aid}/late-reply")
+    def late_reply(request: Request, aid: str, body: M.LateReply):
+        body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
+        return mutate(request, body, lambda c: execution.late_reply(c, request.state.identity, aid, body))
+
 
 def register_placement(
     admin_only,

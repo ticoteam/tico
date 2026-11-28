@@ -167,6 +167,8 @@ EVENTS = {
 WAKE_ALIASES = {
     "occurrence": "routine",
     "background-done": "background_done",
+    # A kept Antigravity process that went on after its turn (execution.late_reply): its own background work ended.
+    "late-reply": "background_done",
     "watcher-done": "watcher",
     "held-messages": "backlog",
 }
