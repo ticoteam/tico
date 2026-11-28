@@ -1078,6 +1078,28 @@ fn last_cost_state(path: &std::path::Path, limit: u64) -> Result<Option<Spent>, 
     Ok(None)
 }
 
+/// A thinking block, for `ClaudeHost::progress_line`.
+struct Thinking {
+    message: Value,
+    text: String,
+    /// It came right after another thinking block of the same message.
+    follows_thinking: bool,
+}
+
+/// Whether the model writes what it says before a tool call as a thinking block: Claude 5.1 and later (as T3 Code's
+/// `claudeWritesUpdatesAsThinking`). A dated id (`claude-opus-5-20251101`) is 5.0.
+fn writes_updates_as_thinking(model: &str) -> bool {
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    let r =
+        R.get_or_init(|| regex::Regex::new(r"claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?:\D|$)").unwrap());
+    let Some(c) = r.captures(model) else {
+        return false;
+    };
+    let number = |i| c.get(i).and_then(|m| m.as_str().parse::<u64>().ok());
+    let major = number(1).unwrap_or_default();
+    major > 5 || (major == 5 && number(2).unwrap_or_default() >= 1)
+}
+
 #[derive(Default)]
 struct Inner {
     up: bool,
@@ -1086,6 +1108,8 @@ struct Inner {
     pipe: Option<Pipe>,
     reply: HashMap<String, String>,
     last_message: HashMap<String, (Value, String)>,
+    /// Each turn's last thinking block of the bot's own messages (Claude 5.1+ writes its progress lines as thinking).
+    thinking: HashMap<String, Thinking>,
     limited: HashSet<String>,
     usage: HashMap<String, Usage>,
     interrupted: HashSet<String>,
@@ -1666,6 +1690,9 @@ impl ClaudeHost {
         // kept in the bot's repository (Settings::memory_dir), as a flag setting the bot's own settings cannot move,
         // and the bot's output style goes in the same one `--settings` (a second would replace the first).
         let mut flag = serde_json::Map::new();
+        // Thinking comes back summarized, not empty: on Claude 5.1+ the summary before a tool call is the bot's
+        // progress line (progress_line). A setting, not `--thinking-display`, so an older Claude Code still starts.
+        flag.insert("showThinkingSummaries".into(), json!(true));
         if let Some(dir) = t.settings.memory_dir.as_deref() {
             flag.insert("autoMemoryDirectory".into(), json!(dir));
         }
@@ -2730,6 +2757,8 @@ impl ClaudeHost {
     /// One stream-json line to host events; true when it is the turn's result.
     fn on_message(&self, msg: &Value, tid: &str, turn: &str) -> bool {
         if msg.is_object() {
+            // Before the call's own `tool` event, so the thread reads the line and then the call it introduces.
+            self.progress_line(msg, tid, turn);
             self.on_tools(msg, tid, turn);
         }
         if let Some((id, tokens)) = request_usage(msg) {
@@ -2898,6 +2927,56 @@ impl ClaudeHost {
             _ => {}
         }
         false
+    }
+
+    /// On Claude 5.1+ what the model says before a tool call comes as a second thinking block of the message, right
+    /// before the `tool_use`: that block is shown as a `message`, as T3 Code does (ClaudeAdapterV2.ts, MIT, (c) 2026
+    /// T3 Tools Inc.). It is a progress line, never the turn's reply. Subagents' messages are not the bot's.
+    fn progress_line(&self, msg: &Value, tid: &str, turn: &str) {
+        if msg["type"] != "assistant" || crate::util::truthy(msg.get("parent_tool_use_id")) {
+            return;
+        }
+        let m = &msg["message"];
+        let id = m.get("id").cloned().unwrap_or(Value::Null);
+        let model = m["model"].as_str().unwrap_or_default();
+        let mut lines = vec![];
+        {
+            let mut inner = self.inner();
+            for b in m["content"].as_array().into_iter().flatten() {
+                if b["type"] == "thinking" {
+                    let follows_thinking =
+                        inner.thinking.get(turn).is_some_and(|t| t.message == id);
+                    let text = b["thinking"].as_str().unwrap_or_default().to_string();
+                    inner.thinking.insert(
+                        turn.into(),
+                        Thinking {
+                            message: id.clone(),
+                            text,
+                            follows_thinking,
+                        },
+                    );
+                    continue;
+                }
+                if let Some(t) = inner.thinking.remove(turn).filter(|t| {
+                    b["type"] == "tool_use"
+                        && t.follows_thinking
+                        && t.message == id
+                        && !t.text.trim().is_empty()
+                        && writes_updates_as_thinking(model)
+                }) {
+                    lines.push(t.text);
+                }
+            }
+        }
+        for text in lines {
+            let item = format!("{}:thinking", id.as_str().unwrap_or_default());
+            self.emit(event(
+                "message",
+                Some(tid),
+                Some(turn),
+                json!({"text": text, "final": false, "item_id": item}),
+            ));
+        }
     }
 
     /// `tool` events from one stream-json line: a call starting (`tool_use`), moving to the background
@@ -3111,6 +3190,7 @@ impl ClaudeHost {
             }
             let reply = inner.reply.remove(turn).unwrap_or_default();
             inner.last_message.remove(turn);
+            inner.thinking.remove(turn);
             let limited = inner.limited.remove(turn);
             if !inner.done_turns.insert(turn.into()) {
                 return;
@@ -3921,6 +4001,7 @@ mod tests {
             json!({
                 "autoMemoryDirectory": "/w/bot-acme/memory/claude",
                 "outputStyle": "Concise",
+                "showThinkingSummaries": true,
             })
         );
 
@@ -3998,7 +4079,7 @@ mod tests {
         let given: Value = serde_json::from_str(&argv[at + 1]).unwrap();
         assert_eq!(
             given,
-            json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude"})
+            json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude", "showThinkingSummaries": true})
         );
         assert!(!argv.contains(&"--autocompact".to_string()), "{argv:?}");
         let env = turn_env(&settings);
@@ -4030,19 +4111,123 @@ mod tests {
         assert_eq!(
             given(&settings),
             vec![
-                json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude", "outputStyle": "Concise"})
+                json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude", "outputStyle": "Concise", "showThinkingSummaries": true})
             ]
         );
         settings.memory_dir = None;
-        assert_eq!(given(&settings), vec![json!({"outputStyle": "Concise"})]);
-        // Default (none saved, or an older server) passes no outputStyle, and with no memory folder no --settings.
+        assert_eq!(
+            given(&settings),
+            vec![json!({"outputStyle": "Concise", "showThinkingSummaries": true})]
+        );
+        // Default (none saved, or an older server) passes no outputStyle; thinking summaries are always asked for.
         settings.output_style = None;
-        assert!(given(&settings).is_empty());
+        assert_eq!(
+            given(&settings),
+            vec![json!({"showThinkingSummaries": true})]
+        );
         settings.memory_dir = Some("/w/bot-acme/memory/claude".into());
         assert_eq!(
             given(&settings),
-            vec![json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude"})]
+            vec![
+                json!({"autoMemoryDirectory": "/w/bot-acme/memory/claude", "showThinkingSummaries": true})
+            ]
         );
+    }
+
+    /// One stream-json `assistant` line: Claude Code writes each content block of a message on its own line.
+    fn block_line(model: &str, id: &str, block: Value) -> Value {
+        json!({"type": "assistant", "parent_tool_use_id": null,
+               "message": {"id": id, "model": model, "role": "assistant", "content": [block]}})
+    }
+
+    /// The `message` and `tool` events the lines make, in order, as (kind, text or tool name, final).
+    fn shown(model: &str, blocks: &[Value]) -> (Vec<(String, String, bool)>, Option<String>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        for b in blocks {
+            host.on_message(&block_line(model, "msg_1", b.clone()), "th", "tu");
+        }
+        let mut got = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            match ev["kind"].as_str() {
+                Some("message") => {
+                    got.push(("message".into(), text_of(&ev["text"]), ev["final"] == true))
+                }
+                Some("tool") => got.push(("tool".into(), text_of(&ev["name"]), false)),
+                _ => {}
+            }
+        }
+        let reply = host.inner().reply.get("tu").cloned();
+        (got, reply)
+    }
+
+    #[test]
+    fn on_claude_5_1_and_later_the_thinking_before_a_tool_call_shows_as_a_progress_line() {
+        let thinking = |t: &str| json!({"type": "thinking", "thinking": t, "signature": "s"});
+        let tool = json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}});
+        let update = "Reading the runner's Claude host.";
+        let turn = [thinking(""), thinking(update), tool.clone()];
+        for model in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-1",
+            "claude-fable-5-2",
+            "claude-haiku-6",
+        ] {
+            let (got, reply) = shown(model, &turn);
+            assert_eq!(
+                got.first(),
+                Some(&("message".to_string(), update.to_string(), false)),
+                "{model}: {got:?}"
+            );
+            assert_eq!(
+                got.iter().filter(|e| e.0 == "message").count(),
+                1,
+                "{model}: {got:?}"
+            );
+            assert!(got.iter().any(|e| e.0 == "tool"), "{model}: {got:?}");
+            // A progress line is not the turn's reply: the final reply stays what the model last wrote as text.
+            assert_eq!(reply, None, "{model}");
+        }
+        // Before 5.1 thinking is the model's own and stays out of the thread.
+        for model in [
+            "claude-opus-5",
+            "claude-sonnet-4-5",
+            "claude-opus-5-20251101",
+        ] {
+            let (got, _) = shown(model, &turn);
+            assert!(got.iter().all(|e| e.0 != "message"), "{model}: {got:?}");
+        }
+        // Only a second thinking block of the same message, right before a tool call, is the update (as T3 Code).
+        for blocks in [
+            vec![thinking(update), tool.clone()],
+            vec![
+                thinking(""),
+                thinking(update),
+                json!({"type": "text", "text": "Done."}),
+            ],
+            vec![thinking(""), thinking("   "), tool.clone()],
+        ] {
+            let (got, _) = shown("claude-opus-5-5", &blocks);
+            let updates: Vec<_> = got
+                .iter()
+                .filter(|e| e.0 == "message" && (e.1 == update || e.1.trim().is_empty()))
+                .collect();
+            assert!(updates.is_empty(), "{blocks:?}: {got:?}");
+        }
+        // Thinking of another message does not carry over to this one's tool call.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        for (id, b) in [
+            ("msg_1", thinking("")),
+            ("msg_1", thinking(update)),
+            ("msg_2", tool),
+        ] {
+            host.on_message(&block_line("claude-opus-5-5", id, b), "th", "tu");
+        }
+        while let Ok(ev) = rx.try_recv() {
+            assert_ne!(ev["kind"], "message", "{ev}");
+        }
     }
 
     #[test]
