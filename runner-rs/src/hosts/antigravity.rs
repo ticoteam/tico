@@ -2900,11 +2900,14 @@ for line in sys.stdin:
                     until(".more")
                     chunk(env("LATE_AFTER") or " Pushed.")
                     return
-                chunk("Tests passed.")
-                chunk(" All 12.")
                 if env("LATE_HOLD_END"):
-                    # The reply stays open until `.end` is there.
+                    # One chunk, so a test that sees its first words has all of them; the reply stays open until
+                    # `.end` is there.
+                    chunk("Tests passed. All 12.")
                     until(".end")
+                else:
+                    chunk("Tests passed.")
+                    chunk(" All 12.")
                 send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 900, "size": 1000000}}})
                 if env("LATE_ASK"):
                     ask()
