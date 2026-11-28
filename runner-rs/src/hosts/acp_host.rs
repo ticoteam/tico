@@ -80,6 +80,10 @@ pub struct AcpSpec {
     pub stop_wait: Duration,
     /// How long `session/cancel` may wait for the agent's input; None: the keeper's interrupt wait.
     pub cancel_wait: Option<Duration>,
+    /// The agent's own JSON-RPC error codes for a usage limit (`limit_codes`: xAI's -32003): a refused prompt with one
+    /// is a limit whatever its message says. Codes from -32000 to -32099 are each server's own, so only its manifest
+    /// can name them.
+    pub limit_codes: Vec<i64>,
 }
 
 const KEYS: &[&str] = &[
@@ -95,6 +99,7 @@ const KEYS: &[&str] = &[
     "request_timeout_s",
     "stop_wait_s",
     "cancel_wait_s",
+    "limit_codes",
 ];
 
 impl AcpSpec {
@@ -199,8 +204,18 @@ impl AcpSpec {
             Some(_) => return Err(format!("{at}: [acp.env] maps variable names to strings")),
         }
         env.sort();
+        let limit_codes = match t.get("limit_codes") {
+            None => vec![],
+            Some(toml::Value::Array(codes)) => codes
+                .iter()
+                .map(|c| c.as_integer())
+                .collect::<Option<Vec<i64>>>()
+                .ok_or_else(|| format!("{at}: acp.limit_codes is a list of error codes"))?,
+            Some(_) => return Err(format!("{at}: acp.limit_codes is a list of error codes")),
+        };
         let label = text("label")?;
         Ok(AcpSpec {
+            limit_codes,
             label: if label.is_empty() {
                 executable.to_string()
             } else {
@@ -723,12 +738,22 @@ impl AcpHost {
         let result = match reply {
             Err(err) => {
                 let msg = acp::error_text(&err);
-                self.emit(event(
-                    "turn_failed",
-                    s,
-                    t,
-                    json!({"error": msg, "limit": is_limit(&msg)}),
-                ));
+                // The agent's own code first (hosts::failure): its message may say nothing of a limit.
+                let code = err["code"].as_i64();
+                let class = match code.filter(|c| self.0.spec.limit_codes.contains(c)) {
+                    Some(c) => super::failure::Failure {
+                        class: super::failure::USAGE_LIMIT,
+                        code: Some(format!("agent_{c}")),
+                        retryable: Some(true),
+                        ..Default::default()
+                    },
+                    None => super::failure::from_text(&self.0.runtime, &msg),
+                };
+                let mut fields = class.fields();
+                fields["error"] = json!(msg);
+                fields["limit"] =
+                    json!((class.is_limit() || is_limit(&msg)) && class.retryable != Some(false));
+                self.emit(event("turn_failed", s, t, fields));
                 return;
             }
             Ok(result) => result,
@@ -1211,6 +1236,8 @@ for line in sys.stdin:
             time.sleep(1)
             life("exit")
             os._exit(0)
+        elif text == "coded":
+            say({"id": msg["id"], "error": {"code": -32003, "message": "Request failed"}})
         else:
             say({"id": msg["id"], "error": {"code": -32000, "message": "usage limit reached"}})
     else:
@@ -1534,6 +1561,37 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
 
     fn pid_of(thread: &str) -> String {
         thread.split('-').nth(1).unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_agents_own_limit_code_is_a_limit_whatever_its_message_says() {
+        // xAI's -32003 with a neutral message: only a manifest that names the code makes it a limit.
+        for (codes, limited) in [("[-32003]", true), ("[]", false)] {
+            let fake = Fake::new();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let spec = spec(&format!(
+                "args = [\"acp\"]\nlabel = \"acme agent\"\nlimit_codes = {codes}"
+            ))
+            .unwrap();
+            let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+            let s = settings(&fake, fake.env("{}", &[]));
+            let thread = host.start_thread("acme", &s).await.unwrap();
+            host.start_turn(&thread, "coded").await.unwrap();
+            let events = until(&mut rx, &["turn_failed", "turn_completed"]).await;
+            let failed = events.last().unwrap();
+            assert_eq!(
+                (&failed["kind"], &failed["error"], &failed["limit"]),
+                (
+                    &json!("turn_failed"),
+                    &json!("Request failed"),
+                    &json!(limited)
+                ),
+                "{codes}: {failed}"
+            );
+            assert_eq!(failed["class"] == "usage_limit", limited, "{failed}");
+            host.stop().await;
+        }
+        assert!(spec("args = [\"acp\"]\nlimit_codes = [\"-32003\"]").is_err());
     }
 
     #[tokio::test]

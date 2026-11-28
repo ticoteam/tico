@@ -3093,6 +3093,18 @@ class StreamCapture(Contract):
     dropped_bytes: int = Field(default=0, ge=0, le=10**12)
 
 
+class RunFailure(Contract):
+    """What kind of failure ended the turn, as the harness's own fields showed it (runner-rs/src/hosts/failure.rs,
+    feature `run_failure`): it decides over the words of its error. `retryable` false is a request that fails the same
+    way again (an HTTP 413, an unsupported CLI version, a lost sign-in); `capacity` a busy model rather than the login's
+    quota."""
+
+    kind: Literal["usage_limit", "provider_error", "transport_error", "permission_error", "validation_error"]
+    code: str | None = Field(default=None, max_length=80)
+    retryable: bool | None = None
+    capacity: bool = False
+
+
 class AuthRejected(Contract):
     runtime: str = Field(max_length=100)
     reason: str = Field(default="", max_length=300)
@@ -3239,6 +3251,7 @@ class Completion(Contract):
     )
     primary_held: bool = False  # the claim held the bot's own login (config `primary_held`): the runner never tried it
     auth_rejected: AuthRejected | None = None  # the provider refused this computer's key or sign-in
+    failure: RunFailure | None = None  # feature `run_failure`: the typed failure, over its error's words
     usage: RunUsage | None = None  # the run's token counts and the model that ran it
     # Inputs this run took from `attempts/{aid}/inputs` but never gave the runtime (the turn ended between
     # the poll and the steer). They go back to the queue whatever the outcome, not settled with the run.

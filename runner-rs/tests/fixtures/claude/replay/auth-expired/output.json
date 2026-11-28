@@ -16,6 +16,10 @@
         "kind": "turn_failed",
         "auth_retry": false,
         "limit": false,
+        "class": "permission_error",
+        "code": "authentication_failed",
+        "retryable": false,
+        "auth_rejected": true,
         "error": "Failed to authenticate: OAuth session expired and could not be refreshed"
       },
       {

@@ -1,7 +1,8 @@
 //! The runtime hosts: one runtime behind start/thread/turn/steer/interrupt calls and
 //! one event channel. Events are the Python host's dicts, as JSON, so the outbox rows match it field for field:
 //!
-//! delta {text}, message {text, final}, turn_completed {status}, turn_failed {error, limit, auth_retry},
+//! delta {text}, message {text, final}, turn_completed {status},
+//! turn_failed {error, limit, auth_retry, and from hosts::failure: class, code, retryable, resets_at, capacity, auth_rejected},
 //! status {state}, tokens {input, output, total, usage{input, cached, output}}, rate_limits, error, diagnostic.
 
 mod acp;
@@ -10,6 +11,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod failure;
 pub mod gemini;
 pub mod grok;
 mod hub_paths;
@@ -148,8 +150,10 @@ fn secretish_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"\b(?:sk|pk|xai|gsk|key|ghp|github_pat)[-_][A-Za-z0-9_-]{6,}|Bearer\s+\S+|[A-Za-z0-9_-]{32,}").unwrap())
 }
 
+/// A request too large to send (HTTP 413, hosts::failure::too_large) is never a limit, whatever its body says: the
+/// same request fails the same way after any wait.
 pub fn is_limit(text: &str) -> bool {
-    limit_re().is_match(text) && !is_edge_outage(text)
+    limit_re().is_match(text) && !is_edge_outage(text) && !failure::too_large(text)
 }
 
 /// Whether a limit notice is the provider's temporary model capacity: quota or billing words in it win.

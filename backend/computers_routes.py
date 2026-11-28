@@ -96,6 +96,8 @@ def register(app, auth, execution, mutate, settings, store, telemetry):
         # harness confirmed a new session (an older one has no such route).
         # `capacity_continue`: a run the model's capacity stopped after it acted may say its thread was kept
         # (`continues`), and a claim may name that thread (`continue_thread`) for the next turn to continue.
+        # `run_failure`: a failed run's result may carry its typed failure (`failure`: kind, code, retryable, capacity),
+        # which decides over its error's words (an older one refuses it).
         # `run_notes`: a run's result may say what its prompt did with the task's notes lists (`notes`; an older one
         # refuses it).
         # `run_timings`: a run's result may carry where its time went on the computer (`timings`; an older one refuses it).
@@ -109,6 +111,7 @@ def register(app, auth, execution, mutate, settings, store, telemetry):
                 "runner_commit": True,
                 "screen_v1": True,
                 "limit_resets_at": True,
+                "run_failure": True,
                 "usage_requests": True,
                 "usage_request_main": True,
                 "usage_cache_writes": True,
