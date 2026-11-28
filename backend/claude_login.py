@@ -1116,9 +1116,11 @@ def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
     left alone."""
     listed: dict[str, Row] = {}
     for sub in c.execute("SELECT id FROM model_subscriptions WHERE kind='codex_login'").fetchall():
-        for m in _usage_meta(c, sub["id"]).get("codex_models") or []:
-            seen = listed.setdefault(m["slug"], {"efforts": [], "default_effort": m.get("default_effort")})
-            seen["efforts"] += [e for e in m.get("efforts") or [] if e not in seen["efforts"]]
+        kept: list[Row] = _usage_meta(c, sub["id"]).get("codex_models") or []
+        for m in kept:
+            seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
+            efforts: list[str] = m.get("efforts") or []
+            seen["efforts"] += [e for e in efforts if e not in seen["efforts"]]
     if not listed:
         return list(rows)
     out: list[Row] = []
