@@ -442,10 +442,10 @@ def test_the_frame_takes_at_most_one_screenshot_a_second(setup, tools, monkeypat
         r = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers(s.ops["token"]))
         assert r.status_code == 403
     finally:
+        # Settle even an unanswered screenshot while its event loop is still open; its watcher then gets its answer.
+        s.api.portal.call(bc.MAILBOX.reset)
         for w in watchers:
             w.join(20)
-        # Settle even an unanswered screenshot while its event loop is still open.
-        s.api.portal.call(bc.MAILBOX.reset)
 
 
 def test_a_computer_that_is_neither_the_host_nor_running_the_turn_gets_nothing(setup, tools):

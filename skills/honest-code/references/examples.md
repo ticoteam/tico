@@ -397,9 +397,9 @@ now = issued_at + 1
 refreshed = start_watcher()
 ...
 finally:
+    s.api.portal.call(bc.MAILBOX.reset)  # settle first: a watcher waiting on it then returns
     for w in watchers:
         w.join(20)
-    s.api.portal.call(bc.MAILBOX.reset)
 ```
 
 ## A deletion record
