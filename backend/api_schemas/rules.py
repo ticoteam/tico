@@ -63,10 +63,15 @@ SCHEMAS.update(
                 "description": "n",
                 "who": _OBJ_N,
                 "with": _OBJ_N,
-                "source": _OBJ_N,
+                "where": items("s"),
+                # Its From as org_rules._ctx names it; null when it has none, or when that source is gone.
+                "source": {"anyOf": [ref("RuleSource"), {"type": "null"}]},
                 "if_broken": {"enum": ["block", "escalate", "warn", None]},
                 "reviewer": _OBJ_N,
                 "exact_check": _OBJ_N,
+                # A clerk's draft added only by its OK on its task (org_rules._bound_view); the task to its readers.
+                "bound": "b",
+                "clerk_task": "n",
                 "status": "s",
                 "suggested_by": "n",
                 "decided_by": "n",

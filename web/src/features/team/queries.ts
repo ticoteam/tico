@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationInput } from '@/api/client';
+import { api, ApiError, operation, type OperationAnswer, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
   BotToolGuideList,
@@ -171,14 +171,8 @@ export const instructionsQuery = (slug: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/instructions', { path: { bot: slug } }, { signal }),
   });
 
-export interface Rule {
-  id: string;
-  kind: 'internal' | 'external';
-  text: string;
-  status?: string;
-  source?: { name?: string } | null;
-  due?: { due_on?: string }[];
-}
+/** One of its rules as GET /api/v2/bots/{bot}/rules answers it (RuleView): its From is `source`, null when it has none. */
+export type Rule = OperationAnswer<'GET /api/v2/bots/{bot}/rules'>['internal']['rules'][number];
 export interface RuleLine {
   key: string;
   text: string;
@@ -745,12 +739,12 @@ export const agentToolsQuery = (slug: string) =>
   infiniteQueryOptions({
     queryKey: ['team', 'tools', slug] as const,
     queryFn: ({ signal, pageParam }) =>
-      api.get<Partial<BotToolGuideList>>(`/api/v2/bots/${at(slug)}/tool-guides${pageParam ? `?${q({ cursor: pageParam })}` : ''}`, { signal }),
+      operation('GET /api/v2/bots/{bot}/tool-guides', { path: { bot: slug }, query: { cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next || undefined,
   });
 /** Every row of the pages read so far. */
-export const toolRows = (data: { pages: Partial<BotToolGuideList>[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides ?? []) ?? [];
+export const toolRows = (data: { pages: BotToolGuideList[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides ?? []) ?? [];
 
 /** The company's tools matching the words (GET /api/v2/tool-guides?q=), for Add tool: 20 at a time. */
 export type FoundTool = ToolGuideRow;

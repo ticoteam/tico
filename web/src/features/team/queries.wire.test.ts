@@ -4,6 +4,7 @@ import {
   addAgent,
   addCloudAgent,
   agentFilesQuery,
+  agentToolsQuery,
   agentMediaQuery,
   agentQuery,
   agentReposQuery,
@@ -49,6 +50,7 @@ import {
   teammateAccessQuery,
   teamReposQuery,
   tellTico,
+  toolRows,
   unlistTool,
 } from './queries';
 
@@ -184,6 +186,18 @@ describe('teammate reads', () => {
       'GET /api/v2/tasks?owner=bot%3Ascout&status=open&brief=true&limit=200',
       'GET /api/v2/tasks?owner=bot%3Ascout&status=open&brief=true&limit=200&after=c%2F1',
     ]);
+  });
+
+  it("reads an agent's tools a page at a time, by the server's cursor", async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      sent.push({ method: 'GET', url, body: null, key: null });
+      const first = !url.includes('cursor=');
+      return ok({ bot: 'scout', tool_guides: [{ slug: first ? 'mail' : 'drive' }], next: first ? 'c/2' : null });
+    });
+    const tools = agentToolsQuery('scout/1');
+    await queryClient.fetchInfiniteQuery({ ...tools, pages: 2 });
+    expect(toolRows(queryClient.getQueryData(tools.queryKey)).map((t) => t.slug)).toEqual(['mail', 'drive']);
+    expect(urls()).toEqual(['GET /api/v2/bots/scout%2F1/tool-guides', 'GET /api/v2/bots/scout%2F1/tool-guides?cursor=c%2F2']);
   });
 });
 

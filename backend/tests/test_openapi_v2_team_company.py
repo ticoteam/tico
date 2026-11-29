@@ -6,8 +6,9 @@ import pytest
 
 from backend import goals, strategy
 from backend.api_schemas.strategy import SECTION_KEYS
-from backend.tests.helpers.api import headers
+from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.org_rules import builtin_off, org, rule
 
 
 @pytest.fixture
@@ -106,6 +107,37 @@ def test_a_proposal_kind_is_any_the_server_files(document):
     """Every kind backend/goals.py files (brand_draft among them, which Brand reads) is in the contract's list."""
     kind = schema_of(document, "GoalProposalView")["properties"]["kind"]
     assert sorted(kind["enum"]) == sorted(goals.PROPOSALS)
+
+
+def test_a_rule_answers_its_from_named_or_null(api, call, document):
+    """The Rules tab shows an outside rule's From by `source.name`; a rule with none answers null."""
+    builtin_off(api)
+    org(api)
+    source = post(api, "rule-sources", {"name": "Acme Tax Office", "kind": "government"})["source"]
+    # Only an external rule takes a From (org_rules refuses a source_id on an internal one).
+    rule(api, {"kind": "internal", "text": "Ops files the quarterly return.", "who": {"bots": ["ops"]}})
+    rule(
+        api,
+        {
+            "kind": "external",
+            "text": "Keep receipts for seven years.",
+            "who": {"bots": ["ops"]},
+            "source_id": source["id"],
+        },
+    )
+    shown = call(
+        "getBotRules",
+        "get",
+        "/api/v2/bots/ops/rules",
+        ["$.internal.rules[0].source", "$.external.rules[0].source.name", "$.external.rules[0].source.kind"],
+    )
+    [internal], [external] = shown["internal"]["rules"], shown["external"]["rules"]
+    assert internal["source"] is None
+    assert external["source"] == {"id": source["id"], "name": "Acme Tax Office", "kind": "government"}
+    # The rule itself names every field it sends, but its open who, with, reviewer and exact check.
+    named = undeclared(shown, schema_of(document, "BotRules"), document)
+    rows = [f for f in named if f.startswith(("$.internal.rules", "$.external.rules"))]
+    assert [f for f in rows if not any(p in f for p in (".who", ".with", ".reviewer", ".exact_check"))] == []
 
 
 def test_an_agent_page_reads_declared_answers(api, call):

@@ -47,6 +47,17 @@ DOCUMENT = {
                 'responses': {'200': answer(JSON, THING)},
             }
         },
+        '/api/v2/things/{tid}/files': {
+            'post': {
+                'operationId': 'addThingFile',
+                'parameters': [{'in': 'path', 'name': 'tid', 'required': True, 'schema': {'type': 'string'}}],
+                'requestBody': {
+                    'required': True,
+                    'content': {JSON: {'schema': THING}, 'multipart/form-data': {'schema': {}}},
+                },
+                'responses': {'200': answer(JSON, THING)},
+            }
+        },
         '/api/v2/events': {'get': {'operationId': 'events', 'responses': {'200': answer('text/event-stream')}}},
         '/api/v2/files/{fid}': {
             'get': {
@@ -88,3 +99,10 @@ def test_operations_leave_out_what_the_json_client_cannot_carry():
     for name in ('GET /api/v2/events', 'GET /api/v2/files/{fid}', 'POST /api/v2/pages'):
         assert '"%s"' % name not in operations
     assert 'export type EventsResponse = string;' in gen.build(DOCUMENT)  # its own types stay for hand-made calls
+
+
+def test_a_route_that_reads_json_or_a_form_takes_either():
+    """An upload that declares both bodies (backend/media.py upload_body) is called with its form, not only its JSON."""
+    text = gen.build(DOCUMENT)
+    assert 'export type AddThingFileBody = Thing | FormData;' in text
+    assert 'export type CreateThingBody = Thing;' in text  # JSON alone stays JSON
