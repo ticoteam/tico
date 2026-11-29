@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { fmtDate } from '@/lib';
 import { Route as settingsRoute } from '@/routes/settings.$section';
 import { Providers } from './Providers';
 import { run } from '@/actions/run';
@@ -537,6 +538,38 @@ describe('Settings › Providers › a subscription', () => {
     fireEvent.click(save);
     await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/model-subscriptions/s1', method: 'POST', body: { name } }));
     expect((sent[0]?.body as Record<string, unknown>).owner_id).toBeUndefined();
+  });
+
+  it("a Claude plan's reset credits show on its row and in its facts", async () => {
+    serve((url) => (url.startsWith('/api/v2/access') ? ok(ACCESS) : { status: 404, body: { detail: 'not_found' } }));
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, runtime: 'claude' as const, secret_label: '' };
+    const ends = '2031-03-04T10:00:00+00:00';
+    const usage = {
+      window: 'week', used_pct: 40, cost_usd_month: null, resets_at: null,
+      reset_credits: {
+        available: 3,
+        next_expires_at: ends,
+        options: [{ kind: 'session', count: 1, expires_at: null }, { kind: 'weekly', count: 2, expires_at: ends }],
+      },
+    };
+    const plan = { id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', runtime: 'claude', status: 'working', in_use_on: [], owner_id: 'human:p2', owner_name: 'Ben Sample', usage };
+    const bare = { ...plan, id: 's2', name: 'Plan Two', usage: { ...usage, reset_credits: undefined } };
+    // No percentage to show (its week reset since the read): the reason, and still its credits.
+    const unread = { ...plan, id: 's3', name: 'Plan Three', usage: { ...usage, window: null, used_pct: null, reason: 'Waiting for a computer to report' } };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan, bare, unread] } as never);
+    queryClient.setQueryData(computersQuery.queryKey, []);
+    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
+    show(<Providers open="s1" />, '/settings/providers?open=s1');
+    const row = (await screen.findByTitle('Plan One')).closest('.g-provider') as HTMLElement;
+    expect(row.textContent).toContain('3 reset credits');
+    const facts = await screen.findByText('Reset credits');
+    expect(facts.parentElement?.textContent).toBe(`Reset credits5-hour reset, 2 weekly resets (next expires ${fmtDate(ends)})`);
+    // A plan with none says nothing about them and has no facts to open for them.
+    const other = (await screen.findByTitle('Plan Two')).closest('.g-provider') as HTMLElement;
+    expect(other.textContent).not.toContain('reset credit');
+    expect(within(other).queryByRole('link', { name: 'Plan Two' })).toBeNull();
+    const waiting = (await screen.findByTitle('Plan Three')).closest('.g-provider') as HTMLElement;
+    expect(waiting.textContent).toContain('Waiting for a computer to report · 3 reset credits');
   });
 });
 

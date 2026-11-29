@@ -68,6 +68,13 @@ PROVIDERS = (
         "detail": "Cursor's agent CLI, signed in with a Cursor subscription or a CURSOR_API_KEY",
     },
     {
+        "id": "github",
+        "label": "GitHub Copilot",
+        "runtime": "copilot",
+        "harness": "copilot",
+        "detail": "GitHub's Copilot CLI, with each bot's own GitHub token (COPILOT_GITHUB_TOKEN) in its secrets",
+    },
+    {
         "id": "deepseek",
         "label": "DeepSeek",
         "runtime": "pi",
@@ -419,6 +426,16 @@ MODEL_CATALOG = tuple(
             "label": "cursor auto",
             "runtime": "cursor",
             "provider": "cursor",
+            "recommended": True,
+            "efforts": ("as-configured",),
+            "default_effort": "as-configured",
+        },
+        # Copilot picks the model itself on `auto`; any other model the account offers is named in the bot's config.
+        {
+            "id": "copilot-auto",
+            "label": "copilot auto",
+            "runtime": "copilot",
+            "provider": "github",
             "recommended": True,
             "efforts": ("as-configured",),
             "default_effort": "as-configured",

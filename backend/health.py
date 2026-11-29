@@ -65,6 +65,7 @@ QUEUE_WAITS = (
     "lane_held",
     "cooling_off",
     "task_wait",
+    "verify_wait",
     "task_turn_out",
     "draft_wait",
     "draft_needs_plan",
@@ -2100,9 +2101,9 @@ def _github_workflow_edits(c, github):
 
 def _slack(c):
     """Only once the owner has pasted tokens: the gateway reports its own state (backend/modules/channels/slack/slack_app.py)."""
-    from .modules.channels.slack import slack_app
+    from . import channel_hooks
 
-    state = slack_app.status(c)
+    state = channel_hooks.slack().status(c)
     if not state["configured"]:
         return None
     fix = _fix("Open Slack settings", "#/settings", "cloud")
@@ -2969,15 +2970,22 @@ def _never_stuck_check(c, visible_sql=None):
     return check
 
 
+# How many reports to Tico support are OK'd and not sent, and how many OK'd this week could not be sent: (waiting,
+# refused), counted by Support (backend/modules/support/registration.py). Without Support nothing waits.
+CLAIMED_REPORTS = []  # one counter, fn(c) -> (waiting, refused)
+
+
+def register_claimed_reports(count):
+    """Support's counter of its OK'd reports (backend/modules/support/registration.py); a second call replaces it."""
+    CLAIMED_REPORTS[:] = [count]
+
+
 def _claimed_oks_check(c):
     """How many reports to Tico support a person's OK click claimed (support.ok_given) and Maintenance has not
     delivered yet (support.claimed): a number only, for the owner and Admins. Finance actions commit in the click's own
     transaction, so none of them ever waits here."""
-    from .modules.support import support
-
     try:
-        waiting = len(support.claimed(c))
-        refused = support.refused_lately(c)
+        waiting, refused = CLAIMED_REPORTS[0](c) if CLAIMED_REPORTS else (0, 0)
     except sqlite3.OperationalError:  # an install that never made the tables: nothing was claimed
         waiting = refused = 0
     said = []

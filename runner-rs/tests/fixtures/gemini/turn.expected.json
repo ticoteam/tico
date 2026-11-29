@@ -1,10 +1,19 @@
 [
  {
-  "kind": "status",
-  "state": "active"
+  "kind": "delta",
+  "text": "Planning the reply",
+  "delta_kind": "thought"
  },
  {
-  "kind": "thread_confirmed"
+  "kind": "delta",
+  "text": "Checking the files.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "tool",
+  "tool": "execute",
+  "status": "started",
+  "item_id": "run_shell_command-1"
  },
  {
   "kind": "delta",
@@ -12,43 +21,31 @@
   "delta_kind": "text"
  },
  {
-  "kind": "tool",
-  "server": "",
-  "tool": "run_shell_command",
-  "status": "started",
-  "item_id": "run_shell_command-1"
- },
- {
-  "kind": "tool",
-  "server": "",
-  "tool": "tool",
-  "status": "completed",
-  "item_id": "run_shell_command-1"
- },
- {
   "kind": "delta",
-  "text": "\n\nreply.",
+  "text": "reply.",
   "delta_kind": "text"
  },
  {
   "kind": "tokens",
-  "input": 12,
-  "output": 3,
-  "total": 15,
+  "input": 120,
+  "output": 30,
+  "total": 150,
   "usage": {
-   "input": 12,
-   "cached": 4,
-   "output": 3
+   "input": 120,
+   "cached": 100,
+   "cache_write": 0,
+   "output": 30
   }
  },
  {
   "kind": "message",
-  "text": "Acme\n\nreply.",
+  "text": "Acme reply.",
   "final": true
  },
  {
   "kind": "turn_completed",
-  "status": "completed"
+  "status": "completed",
+  "stop_reason": "end_turn"
  },
  {
   "kind": "status",

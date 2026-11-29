@@ -195,6 +195,14 @@ def reply_key(ticket: str, body: str) -> str:
     return f"closeout:help-reply:{origin_ref()}:{ticket}:{hashlib.sha256(body.encode()).hexdigest()}"
 
 
+def keyed(destination: str, payload: Row) -> tuple[str, Row, str]:
+    """A Help reply's own key (the outbound gate's Adapter.keyed): the ticket, its clean body and the body's hash, so the
+    same reply on the same ticket is one action."""
+    ticket = destination.strip()
+    body = reply_body(payload.get("body"))
+    return ticket, {**payload, "body": body}, reply_key(ticket, body)
+
+
 def _observed_message(c: Connection, actor: str, key: str) -> int:
     return int(
         c.execute(

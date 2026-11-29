@@ -176,6 +176,9 @@ pub fn unrepeatable(harness: &str, frame: &Value) -> Value {
             f["params"]["cwd"] = json!("<any>");
             f["params"]["config"] = json!("<any>");
         }
+        "codex" if f["method"] == "turn/start" && f["params"].get("cwd").is_some() => {
+            f["params"]["cwd"] = json!("<any>");
+        }
         _ => {}
     }
     f

@@ -88,6 +88,13 @@ pub fn kind() -> &'static str {
     }
 }
 
+/// `kind=<kind>` for `runners/desired` and the event stream: a runner asks for its release before its first report,
+/// and the server holds a Mac or Linux checkout on its transitional release, never a Docker one
+/// (backend/runner_versions.py `through`). A server from before this ignores it.
+pub fn kind_query() -> String {
+    format!("kind={}", kind())
+}
+
 /// The machine's /etc: a cloud machine has `tico/cloud-machine.json` (runner_support/cloud_machine.py MARKER), its boot
 /// writes `tico/boot-entry` ("runner" or "runner_support", ENTRY_FILE) and its root boot unit is
 /// `systemd/system/tico-cloud-machine.service` (UNIT).
@@ -107,8 +114,8 @@ fn etc() -> PathBuf {
 }
 
 /// Which package starts this runner, sent beside the release so Computers shows which computers still start through
-/// the legacy `runner/` package before it is deleted. "runner" when this start came through it (runner_support/__main__.py
-/// sets TICO_RUNNER_ENTRY from runner/__main__.py's word), when this cloud machine's boot record says so, or when its
+/// the legacy `runner/` package. "runner" when TICO_RUNNER_ENTRY says so (the deleted
+/// runner/__main__.py set it through runner_support/__main__.py), when this cloud machine's boot record says so, or when its
 /// boot unit still names the old module (its next boot needs it). The record is written by each boot and, once the unit
 /// names runner_support, by the runner's start (runner_support/cloud_machine.py move_at_start). On a cloud machine with
 /// no clear "runner_support" record (a failed write or move), or whose boot unit is missing, unreadable or names neither
@@ -825,6 +832,9 @@ struct Inner {
     revision: String,
     checkout: Option<Value>,
     checkout_at: Option<Instant>,
+    /// A check of main (follow_main) or a Restart's take_main is under way, preparation and rollback included: the
+    /// other waits for none and starts nothing (MainTurn). A preparation can outlast CHECKOUT_EVERY (PREPARE_LIMIT_S).
+    main_busy: bool,
     update_note: String,
     /// A main whose runner could not be prepared was backed out; main is not taken again before this.
     prepare_after: Option<Instant>,
@@ -858,6 +868,15 @@ pub struct Follower {
     /// When this process started (epoch seconds): an update refused before it is tried again once.
     born: f64,
     inner: Mutex<Inner>,
+}
+
+/// Clears `Inner::main_busy` when the check or take_main holding it ends, a cancelled or panicking one included.
+struct MainTurn<'a>(&'a Follower);
+
+impl Drop for MainTurn<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().main_busy = false;
+    }
 }
 
 static SHARED: OnceLock<Follower> = OnceLock::new();
@@ -930,7 +949,10 @@ impl Follower {
     pub async fn poll(&self, client: &Client, desired: Option<String>) {
         let desired = match desired {
             Some(d) => d,
-            None => match client.get("runners/desired").await {
+            None => match client
+                .get(&format!("runners/desired?{}", kind_query()))
+                .await
+            {
                 Ok(answer) => {
                     self.inner.lock().unwrap().features = answer["features"].clone();
                     text_of(&answer["version"])
@@ -1322,6 +1344,10 @@ impl Follower {
             }
         };
         if !active {
+            // A check of main may be preparing or rolling back this checkout: the release update starts after it.
+            if self.main_busy() {
+                return true;
+            }
             self.launch(&pending).await;
             return self.draining();
         }
@@ -1566,17 +1592,54 @@ impl Follower {
             .is_some_and(|d| !d.is_empty())
     }
 
+    /// `follow_main` off the caller's path. Its `git fetch` of origin/main may take until its own timeout when GitHub is
+    /// slow or unreachable, and the heartbeat that starts it must not wait for it: a runner's first heartbeat came 30 s
+    /// late, past the conformance test's wait (#4704). `looked` runs once a check has finished, so the next heartbeat
+    /// carries what it found; a pass that was not due (or a check still running) does not call it.
+    pub fn follow_main_soon(
+        &'static self,
+        restarting: bool,
+        looked: impl FnOnce() + Send + 'static,
+    ) {
+        tokio::spawn(async move {
+            if self.follow_main(restarting).await {
+                looked();
+            }
+        });
+    }
+
+    /// A check of main or a Restart's take_main is under way, preparation and rollback included. The loop does not exit
+    /// for a restart meanwhile, and a release update does not start: both would cut it off mid-checkout.
+    pub fn main_busy(&self) -> bool {
+        self.inner.lock().unwrap().main_busy
+    }
+
+    /// The one check-and-update of main allowed at a time, or None while another runs.
+    fn main_turn(&self) -> Option<MainTurn<'_>> {
+        let mut s = self.inner.lock().unwrap();
+        if s.main_busy {
+            return None;
+        }
+        s.main_busy = true;
+        Some(MainTurn(self))
+    }
+
     /// On a server that names no release, every CHECKOUT_EVERY: how the checkout stands against origin/main, and,
     /// when supervised and only behind, fast-forward it and restart onto it once no turn runs; a pull that changes
-    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due.
-    pub async fn follow_main(&self, restarting: bool) {
+    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due. True when
+    /// it looked, false when it was not due.
+    pub async fn follow_main(&self, restarting: bool) -> bool {
         if self.kind == "docker" || self.following() {
-            return;
+            return false;
         }
+        // Held to the end, through any update's preparation and rollback: a pass due again meanwhile skips.
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
         let running = {
             let mut s = self.inner.lock().unwrap();
             if s.checkout_at.is_some_and(|t| t.elapsed() < CHECKOUT_EVERY) {
-                return;
+                return false;
             }
             s.checkout_at = Some(Instant::now());
             s.revision.clone()
@@ -1586,7 +1649,13 @@ impl Follower {
         let stands = checkout.clone().unwrap_or(json!({}));
         let stale =
             stands["behind"].as_u64().unwrap_or(0) > 0 || stands["head"] != stands["running"];
-        if !restarting && self.self_update && stands["ahead"].as_u64().unwrap_or(0) == 0 && stale {
+        // The server may have named a release while the fetch ran: that release's update takes the checkout, not main.
+        if !restarting
+            && !self.following()
+            && self.self_update
+            && stands["ahead"].as_u64().unwrap_or(0) == 0
+            && stale
+        {
             let note = match self.advance(&running).await {
                 Moved::Adopted(head) => {
                     if let Some(c) = checkout.as_mut() {
@@ -1616,14 +1685,22 @@ impl Follower {
             c["blocked"] = json!(s.update_note.chars().take(300).collect::<String>());
         }
         s.checkout = checkout;
+        true
     }
 
     /// The Restart button on a server that names no release: take main first when that is safe (service.py maintain).
-    pub async fn take_main(&self) {
-        if self.kind != "docker" && !self.following() {
-            let running = self.inner.lock().unwrap().revision.clone();
-            self.advance(&running).await;
+    /// False when it did not try: on a release, or while a check of main runs (that check takes main itself, and the
+    /// Restart does not wait out its preparation).
+    pub async fn take_main(&self) -> bool {
+        if self.kind == "docker" || self.following() {
+            return false;
         }
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
+        let running = self.inner.lock().unwrap().revision.clone();
+        self.advance(&running).await;
+        true
     }
 
     /// Fast-forward to main and say what that means for this process. New runner code is only restarted onto once
@@ -2054,6 +2131,112 @@ scope['main'](sys.argv[1:])
             }
         }
         std::fs::remove_dir_all(f.directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_release_update_waits_for_a_check_of_main_to_end_before_it_starts() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing listens on the discard port: a launch that happens fails at once and clears `pending`.
+        let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.47");
+        let pending = |f: &Follower| f.inner.lock().unwrap().pending.clone();
+        f.inner.lock().unwrap().pending = Some("0.3.47".into());
+        let turn = f.main_turn().unwrap();
+        assert!(f.blocks_claims(false).await);
+        assert_eq!(
+            pending(&f).as_deref(),
+            Some("0.3.47"),
+            "launched during a check of main"
+        );
+        drop(turn);
+        f.blocks_claims(false).await;
+        assert_eq!(pending(&f), None, "never launched once the check ended");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_of_main_waiting_on_its_fetch_holds_no_heartbeat_and_says_when_it_has_looked() {
+        // #4704: GitHub was slow, the heartbeat awaited this check's `git fetch origin main`, and a runner's first
+        // heartbeat came after the conformance test's 30 s. Here origin's upload-pack waits for a file the test writes.
+        let mut f = checkout_follower();
+        f.root = f.directory.join("checkout");
+        f.inner.lock().unwrap().desired = Some(String::new()); // the server names no release: follow main
+        let (origin, asked, release) = (
+            f.directory.join("origin.git"),
+            f.directory.join("asked"),
+            f.directory.join("release"),
+        );
+        let slow = f.directory.join("slow-upload-pack.sh");
+        std::fs::write(
+            &slow,
+            format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git-upload-pack \"$1\"\n",
+                asked.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir(&f.root).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&f.root)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@acme.example",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
+        git(&["remote", "add", "origin", &origin.to_string_lossy()]);
+        git(&[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("sh '{}'", slow.display()),
+        ]);
+        let f: &'static Follower = Box::leak(Box::new(f));
+        let (looked, mut told) = tokio::sync::oneshot::channel();
+        f.follow_main_soon(false, move || {
+            let _ = looked.send(());
+        });
+        // The caller (the heartbeat) is back at once while the fetch waits on origin; nothing is reported yet.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(asked.exists(), "the check never fetched from origin");
+        assert!(told.try_recv().is_err() && f.inner.lock().unwrap().checkout.is_none());
+        // A second pass while it runs starts no second check and never says it looked, even once the check is due again
+        // (a preparation can outlast CHECKOUT_EVERY); a Restart's take_main does not start an update beside it either.
+        assert!(!f.follow_main(false).await);
+        f.inner.lock().unwrap().checkout_at = Some(Instant::now() - CHECKOUT_EVERY);
+        assert!(!f.follow_main(false).await);
+        assert!(!f.take_main().await);
+        assert!(f.main_busy()); // the loop does not exit for a restart meanwhile
+        std::fs::write(&release, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), &mut told)
+            .await
+            .expect("told once the check has looked")
+            .unwrap();
+        let checkout = f.inner.lock().unwrap().checkout.clone().unwrap();
+        assert_eq!(
+            (checkout["ahead"].clone(), checkout["behind"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(!f.main_busy(), "the check's turn ends with it");
+        std::fs::remove_dir_all(&f.directory).unwrap();
     }
 
     #[tokio::test]

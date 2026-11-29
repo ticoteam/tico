@@ -1,14 +1,14 @@
-"""The two legacy `runner` entry points, forwarded to runner_support/ until this package is deleted.
+"""The one legacy `runner` entry point left, forwarded to runner_support/.
 
-- `python -m runner ...` (runner/__main__.py): launchd plists and systemd units older installs wrote, which run `run`,
-  `connectors`, `close-calls` and `importers`. New ones say `python -m runner_support`, and the runner's start moves old
-  ones over (runner_support/release_update.py `move_at_start`).
-- `python -m runner.cloud_machine boot` (runner/cloud_machine.py): cloud machine images saved before the boot unit said
-  `python -m runner_support.cloud_machine boot`.
+`python -m runner.cloud_machine boot` (runner/cloud_machine.py): cloud machine images saved before the boot unit said
+`python -m runner_support.cloud_machine boot` (v0.6.315). Such an image's first boot moves its checkout to the hub's
+release before it enrolls, on the image's old code, and boots again through this module when enrolling fails; a boot
+that gets here moves the unit to runner_support (cloud_machine.py move_boot_unit). Nothing counts saved images, so this
+stays until a person decides they are gone.
 
-Each start through one of these says so: the runner reports `entry` beside its release, and Settings > Computers and
-`tico computer versions` count the computers that start through the old package, through runner_support, or have not
-reported it. Delete this package only once the first and last counts are both 0.
+`python -m runner ...` (runner/__main__.py, for launchd plists and systemd units older installs wrote) is deleted: every
+in-service computer started through runner_support, and the server holds a Mac or Linux computer that does not on its
+release (backend/runner_versions.py held).
 
 Every other module of runner_support/ is imported by its own name. The other `runner.<module>` forwarders were removed
 because no supported release predates the move to runner_support/ (first shipped in v0.5.94).

@@ -1,6 +1,6 @@
 # Harnesses: the model CLIs a runner uses
 
-A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, Muse Code, pi, or Antigravity (`agy`).
+A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, GitHub Copilot, Muse Code, pi, or Antigravity (`agy`).
 Tico does not ship them. Model CLIs release every few days and Tico has to work with many providers, so each runner
 installs the harnesses its own bots need, keeps them current, and lets the owner pin one when a release misbehaves.
 
@@ -17,6 +17,7 @@ and holds no harness.
 | Antigravity | `antigravity.toml` | Google | Its script from Google's updater manifest (sha512 checked) | The computer's Google account in `agy`, or an Antigravity plan through Connect, signed in per turn ([Antigravity](antigravity-runner.md)). Readiness checks the computer's sign-in with `agy models`; turns and Connect's check run `agy acp`. No MCP servers |
 | Grok Build | `grok.toml` | xAI | npm `@xai-official/grok` (xAI's own package) | Grok subscription (device code, from Settings) or `XAI_API_KEY` |
 | Cursor Agent | `cursor-agent.toml` | Cursor | Cursor's install script, run with `HOME` inside the tools directory | Cursor subscription (browser link, from Settings) or `CURSOR_API_KEY` |
+| GitHub Copilot | `copilot.toml` | GitHub | npm `@github/copilot` (GitHub's own package) | Each bot's own GitHub token in `COPILOT_GITHUB_TOKEN` |
 | Muse Code | `muse-code.toml` | Meta | Meta's install script (`dev.meta.ai/install.sh`), run with `HOME` inside the tools directory | Meta account (device code, from Settings) or `META_API_KEY` |
 | pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
 
@@ -25,11 +26,27 @@ not go through the catch-all. Tico uses the npm package because it installs into
 checks the tarball's integrity hash; the script installs into `~/.grok`.
 
 `runtime: cursor` was retired in v0.1.0. It is back as an
-ordinary harness: `runner-rs/src/hosts/cursor.rs` runs `cursor-agent -p --output-format stream-json --force --trust` once per
-run, with the prompt on stdin and the chat made by `cursor-agent create-chat`, so a restart resumes it. Cursor picks
-the model itself on `auto` (`cursor-auto` in the model list); a bot's config may name any other model Cursor offers.
+ordinary harness on the generic ACP host: `cursor-agent --model <model> --force --trust acp`, one process per bot, with
+each thread an ACP session the next turn loads, so a restart resumes it. Cursor picks the model itself on `auto`
+(`cursor-auto` in the model list, mapped by `[acp.models]`); a bot's config may name any other model Cursor offers.
+Its ACP answers carry no token usage, so a Cursor turn reports none.
 Cursor's installer only ever installs the newest release, so this harness follows `latest` and cannot be pinned to an
 older version (Pin to this version pins the one installed).
+
+GitHub Copilot is the first harness taken from the public ACP registry
+(`cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, entry `github-copilot-cli`), the list T3 Code drives
+through one ACP driver. The registry gives the package and its command line, `copilot --acp`; the manifest adds
+`--model` (`copilot-auto` is Copilot's own `auto`, mapped by `[acp.models]`; any other model the account offers passes
+through) and `--no-auto-update` with `COPILOT_AUTO_UPDATE=false`, since the runner updates it. It runs on the generic
+ACP host, one process per bot, each thread a session the next turn loads. Its ACP answers carry no token usage.
+Each bot runs it in a Copilot home of its own (`COPILOT_HOME`, `copilot/<bot>` in the runner's state), so its sessions,
+history, settings and MCP config are never another bot's or the operator's `~/.copilot`; `--disable-builtin-mcps` and
+`--sync-session=off` keep GitHub's built-in MCP servers and the account's history out, and
+`COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the runner user's login-shell exports out of its shell commands. It signs
+in only with the bot's own GitHub token, a Credential granted to it as `COPILOT_GITHUB_TOKEN`, which Copilot reads
+ahead of the `GH_TOKEN` and `GITHUB_TOKEN` a turn's GitHub grant sets and ahead of any stored login; there is no
+shared `copilot login`, and readiness wants each Copilot bot's grant (`bot-key`). Other registry agents (Kimi Code, and the registry's own install of any
+entry) are not wired yet.
 
 Grok Build and Cursor Agent sign in from **Settings > Computers**, using **Add connection** for the
 computer's login. Both offer **Sign out** and **Switch account**. Grok uses
@@ -40,7 +57,7 @@ Grok has no status command. Cursor uses
 [`cursor-agent login`](https://cursor.com/docs/cli/reference/authentication) with `NO_OPEN_BROWSER=1`, and checks
 `cursor-agent status`. Neither flow asks for a code to paste into Tico.
 
-Cursor commands in Tico use `AGENT_CLI_CREDENTIAL_STORE=file`, its supported
+Cursor commands in Tico, its ACP agent included, use `AGENT_CLI_CREDENTIAL_STORE=file`, its supported
 [file credential mode](https://cursor.com/docs/release-notes), so the computer's default login home and switches have separate
 credentials on macOS too. The CLI stores these in `~/.config/cursor/auth.json` on Linux or `~/.cursor/auth.json`
 on macOS. An existing macOS Keychain login needs a fresh sign-in from Tico; its Keychain entry is untouched.
@@ -114,7 +131,7 @@ leaves Claude Code its own default.
 
 One `claude -p` process serves a conversation's turns (`persistent_session`), as T3 Code keeps its Claude query: the
 next message is the next stream-json user message on the same stdin, so the turn skips Claude's start and session load.
-After a turn that completed, or one a person's Stop or a drain ended on Claude's interrupt, the runner's session keeper
+After a turn that completed, the runner's session keeper
 (`keeper.rs`) holds the process, with stdin open, `HUB_TOKEN` read from a token file of its own (`tico-file:`, blanked
 between attempts and before it is stopped), and nothing reading what it says. It stops it after 2 minutes unused, when
 the runner stops, or when the thread's next turn would start it differently: another model or effort, a changed
@@ -124,11 +141,17 @@ Claude again (`fingerprint` in `hosts/claude.rs`); that one has stopped before t
 as the turn takes the process and before it is lent a token (`reuse`): a process that has gone, whose login home's
 sign-in file is no longer the one Claude started on (read as a plain, bounded file, never through a link or a pipe), or
 that runs anything beyond what it ran when it said it was up is stopped then, and the turn starts Claude with
-`--resume`. Once the message is queued, a kept process that dies is a crash: the turn fails and nothing is sent again.
+`--resume`. So is one whose session's transcript gained messages after the last one it emitted that it never emitted
+(a person's `claude --resume` of the bot's session in a terminal, which the bot's next turn would otherwise fork or
+write over), and one whose `claude` now resolves to another program (an update swapped it), as T3 Code's adapter
+checks both before it reuses a live process. Unlike T3 Code, a transcript check that cannot tell also stops it: no
+transcript found or read, or none of the process's own messages in the transcript's last 32 MiB (a terminal may have
+added more than that). Once the message is queued, a kept process that dies is a crash: the
+turn fails and nothing is sent again.
 A kept Claude that names another session than the thread's before or in its echo of the message fails the turn and is
 stopped. A turn routed through a plan exit, one with a credential file, one that leaves any process under Claude beyond
-what it ran when it said it was up (or whose process table cannot be read whole), one stopped while Claude had not
-answered the stop, one whose Claude did not echo the prompt by the id it was written with, and one whose Claude said
+what it ran when it said it was up (or whose process table cannot be read whole), one a person's Stop or a drain
+ended, one whose Claude did not echo the prompt by the id it was written with, and one whose Claude said
 something before that echo are never kept. The process check is best effort: a job one of Claude's own helpers starts
 after it runs as the same bot on the same thread. Nor is a turn with a
 granted tool reached through the hub's tool proxy: its token is each attempt's own, so every turn starts Claude cold
@@ -137,6 +160,18 @@ running: it ends only once that work has, or on its wait with Claude killed, so 
 work does not apply to Claude. A full Claude login's turn home stays while its process runs and gets each new token, as
 every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the keeper a turn's stdin closes once it is over and
 Claude exits.
+
+A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers, so
+nothing the stopped turn left half done, such as queued input or a subagent, reaches the next turn. If the turn has not
+ended 10 seconds after the stop (`INTERRUPT_GRACE`), Claude's stdin is closed and its process group gets SIGTERM, then
+SIGKILL 10 seconds later (`STOP_TIMEOUT`); at once when its token could not be blanked. Each cold `--resume` of a
+thread's own session reads the end of its transcript first (`resume_from`): when it ends on the "[Request interrupted
+by user]" rows a stop leaves and the message before them is a finished answer (assistant text, no tool call), Claude
+is started with `--resume-session-at` that answer, as T3 Code's `claudeResumeSessionAt`. Otherwise the stop rows stay:
+cut back to the stopped prompt, a tool result or a tool call, Claude Code sends that as pending work with the next
+message. Unlike T3 Code, a turn never gets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` or `CLAUDE_CODE_RESUME_REASON` (they
+are removed from what it inherits): Claude would re-run the cut-off turn by itself before the new message, and the
+runner would take that answer for the new message's.
 
 **Compact at** applies to a pi turn: the turn's `settings.json` (in the same agent folder) sets pi's
 `compaction.reserveTokens` to the model's context window less the bot's Compact at (`reserve_tokens` in `hosts/pi.rs`,
@@ -430,7 +465,9 @@ fetched (`runner-rs/src/cli_compat.rs`). The daily update skips a broken release
 runner logs why once and the harness's status says it (`Claude Code 2.1.301 is a known-broken release (...); staying on
 2.1.299`), with no update offered. An install or **Update** whose newest release is broken takes the newest earlier
 one that is not. An installed release below the minimum or on the list, the runner's or a person's own, is named in
-the status the same way. A flag or feature only newer releases have is passed or used only with one that has it, read
+the status the same way. Codex also refuses a broken release as each app server opens, read from `initialize`'s user
+agent (`tico-keeper/0.172.0 (...)`): the turn fails naming the release and the process goes, so a bad auto-update
+stops at its first turn rather than at the next readiness check. A flag or feature only newer releases have is passed or used only with one that has it, read
 from the CLI's own version line (`2.1.326 (Claude Code)`), so a wrapper's number never decides: `--effort` needs Claude
 Code 2.1.38, steering 2.1.296 and native goals 2.1.212. An unreadable version leaves each one off.
 
@@ -483,8 +520,8 @@ names what the CLI changed.
 A harness is a manifest plus a host adapter. A CLI that speaks ACP (Agent Client Protocol: JSON-RPC over its stdin and
 stdout) needs no adapter: its manifest says `protocol = "acp"` and how to run it (see **A CLI that speaks ACP** below).
 Claude Code, Codex and Antigravity keep hosts of their own; the other harnesses move to ACP as their CLIs gain it. Grok
-Build is the first; pi, Gemini CLI, Muse Code and Cursor still run on their own hosts until their ACP adapters are
-turned on.
+Build, Gemini CLI (`gemini --acp`), Cursor Agent (`cursor-agent acp`) and GitHub Copilot (`copilot --acp`) run on it; pi and Muse Code still run on their
+own hosts until their ACP adapters are turned on.
 
 1. **Host adapter**: `runner-rs/src/hosts/<host>.rs` (`start_thread`, `start_turn`, `interrupt`, and events on the
    host's channel). Add it to the `Host` enum in `runner-rs/src/hosts/mod.rs` and to `make_host` in
@@ -573,30 +610,48 @@ default_model = "acme-1"       # {model} when the bot names none (needed when ar
 efforts = ["low", "high"]      # the efforts the CLI takes; another is default_effort. Empty: any the bot names
 default_effort = "high"        # needed when args use {effort}
 mcp_servers = "acp"            # acp: the bot's servers in ACP's shape | none
-resume = "auto"                # auto: session/resume or session/load, as initialize says | load | resume
-permission = "turn"            # turn: given while a turn runs on that session | allow | refuse
-request_timeout_s = 120        # one request's answer, and one write to the agent
+usage = "acp"                  # none (the default) | acp: inputTokens leaves out cachedRead/WriteTokens | input_holds_cache
+resume = "auto"                # auto: session/load, else session/resume, as initialize says | load | resume
+permission = "turn"            # turn: given while a turn runs on that session | allow | refuse. Given is allow once,
+                               # never allow always (a consent that outlives the turn): a request without once is refused
+request_timeout_s = 90         # one request's answer, and one write to the agent
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
 limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
 session_model = false          # true: model and effort set by session/set_model, never in args (needs default_model)
 load_idle_s = 2                # session/load is open once its replay is this quiet, answered or not (default: wait)
+load_minimum = "0.68.0"        # session/load only on this release or newer, read with [version] args as the agent
+                               # starts; older or unreadable refuses the load before sending it (Gemini CLI: before
+                               # 0.68 its unmarked history could arrive after the answer, into the next reply)
 auth_method = "cached_token"   # asked with `authenticate` (at most 15 s) when opening a session says -32000, listed
                                # in initialize's authMethods or not (default: never)
 api_key_auth_method = "key"    # asked instead when one of auth.api_key_env is set for the turn or in [acp.env]
 steer_method = "_x.ai/interject"  # a message mid-turn ({sessionId, text}, answered result.status "queued"); also set
                                # capabilities.steer. Default: none, so the message waits for the next turn
+cancel_timeout_s = 15          # how long a cancelled turn waits for the agent to end it
 
 [acp.initialize_meta]          # initialize's _meta (Grok: clientType = "extension")
 clientType = "extension"
 
-[acp.env]                      # set on the agent's process only; [env] also covers logins and version probes
+[acp.models]                   # Tico's model name -> the CLI's, also the models the host offers; another passes through
+"acme-auto" = "auto"
+
+[acp.env]                      # set on the agent's process only; [env] is set on it too, and on logins and version probes
 ACME_TELEMETRY = "off"
 ```
 
+`usage` reads the token usage a `session/prompt` answer carries (`inputTokens`, `outputTokens`, `cachedReadTokens`,
+`cachedWriteTokens`) into the turn's usage; a CLI whose answer has none says `none`. `input_holds_cache` is for a CLI
+whose `inputTokens` already counts its cached tokens, as the Gemini CLI's does.
+
 What stays different per CLI is its sign-in: a login store the runner hands to the bot user, or a `file` sign-in check,
 is a few lines in `runner-rs/src/hosts/<host>.rs` reached from `prepare_login_home` and `file_signed_in` in
-`runner-rs/src/hosts/mod.rs` (Grok's are in `hosts/grok.rs`). Everything else is the manifest.
+`runner-rs/src/hosts/mod.rs` (Grok's are in `hosts/grok.rs`). A CLI that needs files of its own before it starts adds
+them in `prepare_agent` there: the Gemini CLI's (`hosts/gemini.rs`) gives each bot its own `GEMINI_CLI_HOME` under the
+runner's state and a system settings file per model and effort (`settings-<model>-<level>.json`, its thinking level,
+API-key sign-in and trust), so a thread with another model or effort restarts the agent without rewriting the file the
+running one reads, and it refuses to start one without `GEMINI_API_KEY`.
+Everything else is the manifest.
 
 A new built-in ACP harness needs no Rust host module of its own: add its manifest, its entry in `BUILT_IN`
 (`runner-rs/src/harness_tools.rs`) and its provider in the backend catalog (`backend/providers.py`). The generic host
@@ -608,7 +663,10 @@ yet.
 The host keeps a process only once it has answered `initialize`; one that refuses is stopped and reaped, never reused.
 A restart waits for the old process to be reaped, not just for its output to close, so two never run side by side.
 A session runs one turn at a time: a second `start_turn` on it is refused. Once a turn is cancelled, every permission
-it asks for is answered `cancelled`, whatever `permission` says.
+it asks for is answered `cancelled`, whatever `permission` says. A cancelled turn the agent has not ended within
+`cancel_timeout_s` ends as interrupted and the process is stopped with its process group, so one stuck thread does not
+hold the bot's others; the next thread starts it again. The timeouts and the `session/load`-first order follow T3 Code
+(`packages/provider-acp/src/server/AcpSessionRuntime.ts`).
 
 ## Capabilities
 

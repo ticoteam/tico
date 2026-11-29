@@ -38,12 +38,19 @@ use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
+/// The app server, unloading a thread as soon as it has no subscriber rather than after its default delay (T3 Code's
+/// codexLaunchArgs.ts): Tico runs one thread per process, so nothing else is ever waiting to resume it there.
+const LAUNCH_ARGS: [&str; 3] = ["app-server", "-c", "thread_unload_delay_secs=0"];
 /// How long a compaction may take (it summarises the whole transcript with the model).
 const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(540);
 /// How long the turn-end read of a thread's background terminals may take (`settle_commands`, T3 Code's 10 seconds).
 const SETTLE_TIMEOUT: u64 = 10;
 /// How long a goal's pause may take before its unattended turn is interrupted anyway (`stop_unrun_goal_turn`).
 const GOAL_PAUSE_TIMEOUT: u64 = if cfg!(test) { 1 } else { 5 };
+/// How long a run of Codex retry notices may go on, from its first, before the turn is failed (T3 Code
+/// PROVIDER_RETRY_BUDGET_MS): Codex can reconnect for ever, and nothing else would end the turn before the runner's
+/// own time limit.
+const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const ENV_SKIP: &[&str] = &[
     "PWD",
     "OLDPWD",
@@ -382,6 +389,23 @@ struct Shared {
     /// The snapshot as last delivered in this turn: a parked host drops its events (`Kept::park`), so what changed is
     /// measured from what was sent, not from what came in; cleared at each turn's start.
     rate_limits_sent: Mutex<Option<Value>>,
+    /// The releases codex.toml lists as broken, refused when the app server says its version (`start`).
+    compat: crate::cli_compat::Compat,
+    /// The folder and model of the thread this attempt started or resumed, which each `turn/start` names again.
+    turn_fields: Mutex<(String, Option<String>)>,
+    /// Turns Codex is retrying (`error` with `willRetry`), by turn: the run of notices that began with the first one.
+    /// Model output ends it; one still going `RETRY_BUDGET` after its first notice fails the turn (`retry_stalled`).
+    retrying: Mutex<HashMap<String, Retrying>>,
+    retry_runs: AtomicI64,
+}
+
+/// A run of retry notices on one turn: which run it is, its thread, and the last notice's error and text, read as
+/// the turn's end only if the run stalls (`retry_stalled`).
+struct Retrying {
+    run: i64,
+    thread: String,
+    err: Value,
+    text: String,
 }
 
 /// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
@@ -444,7 +468,17 @@ impl CodexHost {
             skill_roots: Mutex::new(Vec::new()),
             rate_limits: Mutex::new(None),
             rate_limits_sent: Mutex::new(None),
+            compat: crate::harness_tools::compat_for("codex"),
+            turn_fields: Mutex::default(),
+            retrying: Mutex::new(HashMap::new()),
+            retry_runs: AtomicI64::new(0),
         }))
+    }
+
+    #[cfg(test)]
+    fn with_compat(mut self, compat: crate::cli_compat::Compat) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().compat = compat;
+        self
     }
 
     /// Sign the app-server in with a plan's access token (`tokens`, of the plan and revision `login`), or through the
@@ -550,7 +584,7 @@ impl CodexHost {
         let plan = self.0.plan.as_ref().map(|p| {
             json!({"cwd": p.cwd.display().to_string(), "config": p.config, "provider": p.provider})
         });
-        inputs.add("argv", &json!(["codex", "app-server", plan]).to_string());
+        inputs.add("argv", &json!(["codex", LAUNCH_ARGS, plan]).to_string());
         let turn_home = self
             .codex_home()
             .filter(|home| crate::model_subscriptions::turn_only(home));
@@ -847,11 +881,16 @@ impl CodexHost {
         }
         let mut command = super::harness_command(None, "codex");
         command
-            .arg("app-server")
+            .args(LAUNCH_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear()
+            // Before the thread's own environment, which may name another (codex_models::ORIGINATOR_ENV).
+            .env(
+                super::codex_models::ORIGINATOR_ENV,
+                super::codex_models::CLIENT_NAME,
+            )
             .envs(&self.0.env);
         if let Some(plan) = &self.0.plan {
             command
@@ -978,13 +1017,25 @@ impl CodexHost {
                 let _ = reaped_tx.send(true);
             }
         });
-        let info = json!({"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"});
-        self.request(
-            "initialize",
-            json!({"clientInfo": info, "capabilities": {"experimentalApi": true}}),
-            START_TIMEOUT,
-        )
-        .await?;
+        let info = json!({"name": super::codex_models::CLIENT_NAME, "title": "Tico keeper", "version": "0.1"});
+        // No `turn/diff/updated`: the runner reads file changes from their items, and a turn's whole diff, sent again
+        // after each edit, is the largest message the app server sends.
+        let caps =
+            json!({"experimentalApi": true, "optOutNotificationMethods": ["turn/diff/updated"]});
+        let init = self
+            .request(
+                "initialize",
+                json!({"clientInfo": info, "capabilities": caps}),
+                START_TIMEOUT,
+            )
+            .await?;
+        // A release codex.toml lists as broken is refused as its session opens (T3 Code's CodexAdapterV2.ts), not
+        // only at the next readiness check: the process goes, so the next turn starts whatever is installed then.
+        if let Some(refused) = refused_version(&self.0.compat, &init["userAgent"]) {
+            log(&format!("codex: {refused}"));
+            let _ = self.stop_and_reap().await;
+            return Err(failed(refused));
+        }
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
@@ -1281,6 +1332,26 @@ impl CodexHost {
         let tid = p["threadId"].as_str().map(String::from);
         let turn = p["turnId"].as_str().map(String::from);
         let (t, u) = (tid.as_deref(), turn.as_deref());
+        // Only new model output proves a retrying turn recovered (T3 Code completeProviderRetry). A subagent's activity
+        // (Codex starts one on the parent's turn when a child ends), a compaction or the user's own message is not.
+        let model_item = method == "item/started"
+            && !matches!(
+                p["item"]["type"].as_str(),
+                Some("subAgentActivity" | "contextCompaction" | "userMessage")
+            );
+        if model_item
+            || matches!(
+                method,
+                "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                    | "item/plan/delta"
+            )
+        {
+            if let Some(u) = u {
+                self.0.retrying.lock().unwrap().remove(u);
+            }
+        }
         match method {
             "thread/started" => {
                 // A subagent's thread starts before any of its items, so its calls are known to be the parent's
@@ -1421,6 +1492,7 @@ impl CodexHost {
                     self.0.active_turn.lock().unwrap().remove(tid);
                 }
                 let key = finished.clone().unwrap_or_default();
+                self.0.retrying.lock().unwrap().remove(&key);
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
@@ -1442,11 +1514,7 @@ impl CodexHost {
                 if done["status"] == "failed" {
                     let msg = with_kind(
                         &done["error"],
-                        done["error"]["message"]
-                            .as_str()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or("the turn failed")
-                            .to_string(),
+                        error_text(&done["error"]).unwrap_or_else(|| "the turn failed".into()),
                         true,
                     );
                     self.end_turn(
@@ -1479,19 +1547,22 @@ impl CodexHost {
             "error" => {
                 let err = &p["error"];
                 let will_retry = crate::util::truthy(p.get("willRetry"));
-                let msg = with_kind(
-                    err,
-                    err["message"]
-                        .as_str()
-                        .filter(|m| !m.is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| py_dumps(err).chars().take(500).collect()),
-                    !will_retry,
-                );
+                let text =
+                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()
                     .is_some_and(|x| !self.0.done_turns.lock().unwrap().contains(x));
+                // A subagent's turn too, as in T3 Code: its stalled retries end it, and its parent goes on.
+                if let (Some(tid), Some(u), true, true) = (t, u, will_retry, fresh) {
+                    self.retry_notice(tid, u, err, &text);
+                }
                 if turn.is_some() && !will_retry && fresh {
+                    self.0
+                        .retrying
+                        .lock()
+                        .unwrap()
+                        .remove(u.unwrap_or_default());
                     self.0
                         .done_turns
                         .lock()
@@ -1557,6 +1628,83 @@ impl CodexHost {
             }
             "thread/compacted" => self.compaction_ended(t, Ok(())),
             _ => {} // hook/*, mcpServer/*, turn/plan, warnings: nothing to do
+        }
+    }
+
+    /// A retry notice: the first of a run sets its deadline, `RETRY_BUDGET` on, and a later one only changes the text
+    /// the turn would fail with, so repeated notices cannot put the deadline off.
+    fn retry_notice(&self, thread: &str, turn: &str, err: &Value, text: &str) {
+        let run = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            if let Some(r) = retrying.get_mut(turn) {
+                r.err = err.clone();
+                r.text = text.to_string();
+                return;
+            }
+            let run = self.0.retry_runs.fetch_add(1, Ordering::SeqCst);
+            retrying.insert(
+                turn.to_string(),
+                Retrying {
+                    run,
+                    thread: thread.to_string(),
+                    err: err.clone(),
+                    text: text.to_string(),
+                },
+            );
+            run
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // Weak, so a deadline does not keep a finished host (and its process) alive.
+        let host = Arc::downgrade(&self.0);
+        let turn = turn.to_string();
+        rt.spawn(async move {
+            tokio::time::sleep(RETRY_BUDGET).await;
+            if let Some(shared) = host.upgrade() {
+                CodexHost(shared).retry_stalled(&turn, run).await;
+            }
+        });
+    }
+
+    /// A retry run's deadline: if that run is still going, the turn fails with the last notice's text and Codex is
+    /// told to stop it (T3 Code failStalledProviderRetry).
+    async fn retry_stalled(&self, turn: &str, run: i64) {
+        let stalled = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            match retrying.get(turn) {
+                Some(r) if r.run == run => retrying.remove(turn),
+                _ => None,
+            }
+        };
+        let Some(r) = stalled else {
+            return;
+        };
+        if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
+            return;
+        }
+        // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
+        // process is not kept or handed on while the expired turn may still run there.
+        // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
+        let msg = with_kind(&r.err, r.text, true);
+        let error = format!(
+            "{msg} (Codex was still retrying {} minutes after its first retry notice, so the turn was ended)",
+            RETRY_BUDGET.as_secs() / 60
+        );
+        self.end_turn(
+            Some(&r.thread),
+            Some(turn),
+            event(
+                "turn_failed",
+                Some(&r.thread),
+                Some(turn),
+                json!({"error": error, "limit": is_limit(&msg)}),
+            ),
+        );
+        if let Err(e) = self.interrupt(&r.thread, turn).await {
+            log(&format!(
+                "codex: a stalled retry's turn/interrupt failed: {e}"
+            ));
         }
     }
 
@@ -2038,7 +2186,14 @@ impl CodexHost {
         }
     }
 
+    /// Keeps the folder and model `settings` give the thread for its turns (`start_turn`).
+    fn keep_turn_fields(&self, settings: &Settings) {
+        let model = settings.model.clone().filter(|m| !m.is_empty());
+        *self.0.turn_fields.lock().unwrap() = (settings.cwd.clone(), model);
+    }
+
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         let res = self
             .request("thread/start", self.thread_params(settings), START_TIMEOUT)
@@ -2058,6 +2213,7 @@ impl CodexHost {
         // A kept process (`take_kept`) has the thread loaded, started as this turn would start it: its next turn goes
         // straight in, told only this turn's company skills. One gone since is never started again: the turn ends as a
         // crash would.
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         if self.warm() && self.0.confirmed.lock().unwrap().contains(thread_id) {
             return Ok(thread_id.to_string());
@@ -2086,8 +2242,24 @@ impl CodexHost {
                 "The previous Codex thread uses another model provider",
             ))
         } else {
-            self.request("thread/resume", params.clone(), START_TIMEOUT)
+            match self
+                .request("thread/resume", params.clone(), START_TIMEOUT)
                 .await
+            {
+                // Codex resumes a thread archived elsewhere only once it is unarchived (T3 Code's CodexAdapterV2.ts).
+                Err(HostError::Failed(m)) if archived(&m) => {
+                    log("codex: unarchiving the thread to resume it");
+                    self.request(
+                        "thread/unarchive",
+                        json!({"threadId": thread_id}),
+                        START_TIMEOUT,
+                    )
+                    .await?;
+                    self.request("thread/resume", params.clone(), START_TIMEOUT)
+                        .await
+                }
+                other => other,
+            }
         };
         let mismatch = match &result {
             Ok(res) => res["thread"]["modelProvider"]
@@ -2149,8 +2321,26 @@ impl CodexHost {
         // turn/start overrides the thread's policy, so each turn carries it too (as T3 Code's does).
         let mut params = json!({"threadId": thread_id, "input": input,
             "approvalPolicy": approval_policy(), "approvalsReviewer": "user"});
-        if let Some(e) = effort.filter(|e| !e.is_empty()) {
+        let effort = effort.filter(|e| !e.is_empty());
+        if let Some(e) = effort {
             params["effort"] = json!(e);
+        }
+        // As T3 Code's turns do (CodexAdapterV2.ts): a model's catalogue can default summaries to "none" and turn/start
+        // overrides the config, so each turn asks for "auto". The folder, model, sandbox and mode go with each turn
+        // too, the mode with the model it needs, so a thread never keeps one an earlier turn or client set.
+        let (cwd, model) = self.0.turn_fields.lock().unwrap().clone();
+        params["summary"] = json!("auto");
+        params["sandboxPolicy"] = json!({"type": "dangerFullAccess"});
+        if !cwd.is_empty() {
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(model) = model {
+            let mut mode = json!({"model": model});
+            if let Some(e) = effort {
+                mode["reasoning_effort"] = json!(e);
+            }
+            params["model"] = json!(model);
+            params["collaborationMode"] = json!({"mode": "default", "settings": mode});
         }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
         let turn = res["turn"]["id"]
@@ -2521,6 +2711,30 @@ const DECLINED: &str = "Tico runs this bot unattended, so no one can approve thi
 /// before the runner sees them. Under this policy Codex asks before any MCP tool not marked read-only (codex-cli
 /// 0.172.0), and the runner approves it for that call (`elicitation_reply`). Commands, sandbox escapes, rules and
 /// skills are still never asked.
+/// Codex's refusal to resume an archived thread: "session <id> is archived. Run `codex unarchive <id>` to unarchive it
+/// first." (codex-cli 0.172.0).
+fn archived(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    (m.contains("session ") && m.contains(" is archived")) || m.contains("codex unarchive")
+}
+
+/// Why the app server whose `initialize` answered with `user_agent` (`tico-keeper/0.172.0 (Ubuntu ...) ...`) is not
+/// used: its release is on `compat`'s broken list. None for any other release, or a user agent with no version.
+fn refused_version(compat: &crate::cli_compat::Compat, user_agent: &Value) -> Option<String> {
+    let version = user_agent
+        .as_str()?
+        .split_once('/')?
+        .1
+        .split_whitespace()
+        .next()?;
+    compat.broken(version).map(|range| {
+        format!(
+            "Codex {version} is a known-broken release ({}); Tico will not run turns on it. Update Codex on this computer.",
+            range.text
+        )
+    })
+}
+
 fn approval_policy() -> Value {
     json!({"granular": {
         "mcp_elicitations": true,
@@ -2683,6 +2897,17 @@ fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, b
     }
 }
 
+/// A Codex error's text: its `additionalDetails`, the provider's own words, where `message` is Codex's generic one
+/// ("stream error"), as T3 Code reads it; else `message`.
+fn error_text(err: &Value) -> Option<String> {
+    err["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| err["message"].as_str().filter(|m| !m.is_empty()))
+        .map(String::from)
+}
+
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
 // reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
@@ -2716,7 +2941,11 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
         "authentication_error"
     } else if kind.contains("overloaded") {
         "overloaded"
-    } else if kind.contains("usagelimit") || kind.contains("usage_limit") {
+    } else if ["usagelimit", "usage_limit", "ratelimit", "rate_limit"]
+        .iter()
+        .any(|k| kind.contains(k))
+    {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
         "usage limit"
     } else if status == Some(429) {
         "status 429"
@@ -2725,7 +2954,9 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
     } else {
         return msg;
     };
-    if is_limit(&msg) {
+    // A usage limit whose words read as a busy model ("Rate limit reached. Try again in 5 seconds.") is tagged anyway,
+    // so it holds the plan rather than being retried as capacity.
+    if is_limit(&msg) && !(tag == "usage limit" && super::is_capacity(&msg)) {
         msg
     } else {
         format!("{msg} ({tag})")
@@ -3211,6 +3442,9 @@ pub(crate) mod tests {
 import json, os, sys
 def say(m): print(json.dumps(m), flush=True)
 threads = 0
+unarchived = False
+if os.environ.get("FAKE_ARGV"):
+    open(os.environ["FAKE_ARGV"], "w").write(json.dumps(sys.argv[1:]))
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -3235,8 +3469,19 @@ for line in sys.stdin:
     elif method == "thread/start":
         threads += 1
         say({"id": msg["id"], "result": {"thread": {"id": "th-%d" % threads}}})
+    elif method == "thread/resume" and os.environ.get("FAKE_ARCHIVED") and not unarchived:
+        t = p["threadId"]
+        say({"id": msg["id"], "error": {"code": -32600, "message": "session %s is archived. Run `codex unarchive %s` to unarchive it first." % (t, t)}})
+    elif method == "thread/unarchive":
+        unarchived = True
+        say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
     elif method == "thread/resume":
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
+    elif method == "initialize":
+        version = os.environ.get("FAKE_VERSION") or "0.172.0"
+        say({"id": msg["id"], "result": {"userAgent": "tico-keeper/%s (Ubuntu 24.4.0; x86_64) unknown (tico-keeper; 0.1)" % version}})
+    elif method == "turn/start":
+        say({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})
     elif method == "turn/steer" and os.environ.get("FAKE_STEER_ERROR"):
         say({"id": msg["id"], "error": {"code": -32600, "message": os.environ["FAKE_STEER_ERROR"]}})
     else:
@@ -3373,6 +3618,142 @@ for line in sys.stdin:
             methods,
             ["initialize", "skills/extraRoots/set", "thread/start"]
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A fake app server in a folder of its own, its requests recorded in `calls.jsonl` there, with `extra` set.
+    fn fake_host(name: &str, extra: &[(&str, &str)]) -> (CodexHost, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("codex-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: Env = [
+            ("PATH".to_string(), path),
+            (
+                "FAKE_CALLS".to_string(),
+                dir.join("calls.jsonl").display().to_string(),
+            ),
+            (
+                "FAKE_ARGV".to_string(),
+                dir.join("argv.json").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        (host, dir)
+    }
+
+    fn fake_calls(dir: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// T3 Code's launch and turn fields (CodexAdapterV2.ts at b3b67b31860d): the app server unloads a thread at
+    /// once, sends no `turn/diff/updated`, and every turn names the thread's folder, model, sandbox and mode and asks
+    /// for reasoning summaries, which a model's catalogue default ("none") would otherwise leave out.
+    #[tokio::test]
+    async fn a_turn_carries_the_threads_folder_model_and_mode_and_asks_for_reasoning_summaries() {
+        let (host, dir) = fake_host("turn", &[]);
+        let settings = Settings {
+            cwd: "/work/acme".into(),
+            model: Some("gpt-5.5".into()),
+            ..Settings::default()
+        };
+        host.start().await.unwrap();
+        let thread = host.start_thread("ops", &settings).await.unwrap();
+        assert_eq!(
+            host.start_turn(&thread, "hi", Some("high")).await.unwrap(),
+            "turn-1"
+        );
+        host.stop().await;
+        let argv: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("argv.json")).unwrap()).unwrap();
+        assert_eq!(
+            argv,
+            json!(["app-server", "-c", "thread_unload_delay_secs=0"])
+        );
+        let calls = fake_calls(&dir);
+        assert_eq!(
+            calls[0]["params"]["capabilities"]["optOutNotificationMethods"],
+            json!(["turn/diff/updated"])
+        );
+        let turn = calls.iter().find(|c| c["method"] == "turn/start").unwrap();
+        assert_eq!(
+            turn["params"],
+            json!({
+                "threadId": "th-1",
+                "input": [{"type": "text", "text": "hi"}],
+                "approvalPolicy": approval_policy(),
+                "approvalsReviewer": "user",
+                "effort": "high",
+                "summary": "auto",
+                "cwd": "/work/acme",
+                "model": "gpt-5.5",
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+                "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high"}},
+            })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Codex release listed as broken in codex.toml is refused when its app server opens, read from `initialize`'s
+    /// user agent, so a bad auto-update stops running turns at once instead of at the next readiness check.
+    #[tokio::test]
+    async fn a_known_broken_codex_is_refused_when_its_session_opens() {
+        let compat = crate::cli_compat::Compat::parse("0.136.0", &["0.170.0".into()]).unwrap();
+        let (host, dir) = fake_host("broken", &[("FAKE_VERSION", "0.170.0")]);
+        let host = host.with_compat(compat.clone());
+        let err = host.start().await.unwrap_err().to_string();
+        assert!(
+            err.contains("Codex 0.170.0 is a known-broken release (0.170.0)"),
+            "{err}"
+        );
+        assert!(!host.alive(), "the refused app server is stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (host, dir) = fake_host("fine", &[("FAKE_VERSION", "0.171.0")]);
+        let host = host.with_compat(compat);
+        host.start().await.unwrap();
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex will not resume a thread archived elsewhere (`codex archive`, another app) until it is unarchived.
+    #[tokio::test]
+    async fn an_archived_thread_is_unarchived_and_resumed() {
+        let (host, dir) = fake_host("archived", &[("FAKE_ARCHIVED", "1")]);
+        host.start().await.unwrap();
+        assert_eq!(
+            host.resume_thread("th-7", &Settings::default())
+                .await
+                .unwrap(),
+            "th-7"
+        );
+        host.stop().await;
+        let methods: Vec<String> = fake_calls(&dir)
+            .iter()
+            .map(|c| text_of(&c["method"]))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "thread/resume",
+                "thread/unarchive",
+                "thread/resume"
+            ]
+        );
+        assert_eq!(fake_calls(&dir)[2]["params"], json!({"threadId": "th-7"}));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3818,6 +4199,174 @@ for line in sys.stdin:
             failed[1]["limit"] == true && !crate::hosts::is_capacity(quota),
             "{quota}"
         );
+    }
+
+    /// The events a host sent so far, of one kind.
+    fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, kind: &str) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == kind)
+            .collect()
+    }
+
+    async fn notice(host: &CodexHost, line: Value) {
+        host.on_message(line).await;
+    }
+
+    fn retrying(turn: &str, message: &str) -> Value {
+        json!({"method": "error", "params": {"threadId": "thr_r", "turnId": turn, "willRetry": true,
+               "error": {"message": message, "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_loop_that_never_recovers_fails_the_turn_ten_minutes_after_its_first_notice() {
+        // T3 Code (CodexAdapterV2 PROVIDER_RETRY_BUDGET_MS): every retry notice aims at the deadline the first one
+        // set, so Codex reconnecting for ever cannot hold the turn until the runner's own time limit.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(99)).await;
+        assert!(
+            sent(&mut rx, "turn_failed").is_empty(),
+            "failed before the deadline"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["turn_id"], "turn_1");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(
+            error.contains("Reconnecting... 2/5") && error.contains("10 minutes"),
+            "{error}"
+        );
+        // Still the thread's running turn until Codex says the interrupt ended it, so the process is not kept.
+        assert_eq!(host.active_turn("thr_r").as_deref(), Some("turn_1"));
+        // The app server's own end of the turn later is not a second failure.
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_r", "turn": {"id": "turn_1", "status": "failed", "error": {"message": "x"}}}})).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        assert_eq!(host.active_turn("thr_r"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_ending_on_a_retrying_turn_does_not_put_its_deadline_off() {
+        // Codex starts a subAgentActivity item on the parent's turn when a child ends (agent/control/completion.rs):
+        // that is not the parent's model recovering.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(
+            &host,
+            json!({"method": "item/started", "params": {"threadId": "thr_r", "turnId": "turn_1",
+               "item": {"type": "subAgentActivity", "id": "sa-1"}}}),
+        )
+        .await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(101)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_turn_that_keeps_retrying_is_ended_too() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "thread/started", "params": {"thread": {"id": "thr_c", "parentThreadId": "thr_r"}}})).await;
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_c", "turn": {"id": "turn_c"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_c", "turnId": "turn_c", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5"}}})).await;
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(
+            (
+                failed[0]["thread_id"].as_str(),
+                failed[0]["turn_id"].as_str()
+            ),
+            (Some("thr_c"), Some("turn_c"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_output_after_a_retry_notice_ends_its_deadline() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        notice(&host, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr_r", "turnId": "turn_1", "delta": "Back"}})).await;
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        // A new retry run after the recovery gets a deadline of its own, from its own first notice.
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(599)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_is_a_usage_limit_that_holds_the_plan() {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // The second reads as a busy model on its own ("try again in 5 seconds"): it is still the plan's limit.
+        for (turn, text) in [
+            ("turn_1", "Too many requests"),
+            ("turn_2", "Rate limit reached. Try again in 5 seconds."),
+        ] {
+            notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_l", "turn": {"id": turn}}})).await;
+            notice(&host, json!({"method": "error", "params": {"threadId": "thr_l", "turnId": turn, "willRetry": false,
+                   "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
+            let failed = sent(&mut rx, "turn_failed");
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            let error = failed[0]["error"].as_str().unwrap();
+            assert!(
+                failed[0]["limit"] == true && !crate::hosts::is_capacity(error),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_401_codex_kept_retrying_ends_as_a_refused_sign_in() {
+        // A retry notice's 401 is not yet a refusal; the turn its stalled run ends is, as a final 401 is.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        let unauthorized = json!({"method": "error", "params": {"threadId": "thr_r", "turnId": "turn_1", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5", "additionalDetails": "unexpected status 401 Unauthorized",
+                         "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}});
+        notice(&host, unauthorized).await;
+        let errors = sent(&mut rx, "error");
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", errors[0]["error"].as_str().unwrap()),
+            "{errors:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(crate::hosts::is_auth_rejected_on("codex", error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_errors_additional_details_are_its_text() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_d", "turnId": "turn_1", "willRetry": false,
+               "error": {"message": "stream error", "additionalDetails": "  The model `gpt-9` does not exist  "}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
+        // A failed turn/completed with no `error` notice before it reads the same way.
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_2"}}})).await;
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_d", "turn": {"id": "turn_2", "status": "failed",
+               "error": {"message": "stream error", "additionalDetails": "The model `gpt-9` does not exist"}}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
     }
 
     /// An app server whose `LONG` turn runs until `turn/interrupt`, which it answers and then ends the turn; any other

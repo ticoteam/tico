@@ -11,11 +11,15 @@ import pytest
 from backend import hubdb as H
 from backend import task_calls
 from backend import (
+    hubdb_audit,
     hubdb_history,
+    hubdb_identity,
     hubdb_message_refs,
     hubdb_quiet_notes,
     hubdb_schedules,
+    hubdb_severity,
     hubdb_status,
+    hubdb_tags,
     hubdb_task_calls,
     hubdb_task_rooms,
     hubdb_task_wakes,
@@ -106,6 +110,108 @@ MOVED = {
         "delta_append",
         "deltas",
         "prune_deltas",
+    ),
+    hubdb_audit: (
+        "VIA",
+        "DELEGATION",
+        "BY_TOKEN",
+        "PRIVATE_WRITE",
+        "CLOSE_PROBE",
+        "RUN",
+        "SESSION",
+        "REFUSAL_TASK",
+        "BULK_CALL",
+        "NO_TRIGGERS",
+        "refusal_task",
+        "private_write",
+        "private_task_write",
+        "event",
+        "_building",
+        "hook",
+        "_automation_hears",
+        "_task_facts",
+        "writing_refusal",
+        "refuse",
+        "require_person_ask",
+        "style_problems",
+        "_clip",
+    ),
+    hubdb_severity: (
+        "SECRETS_PATH",
+        "OTHER_REPO",
+        "known_repos",
+        "own_repos",
+        "names_other_repo",
+        "other_repo_named",
+        "SENSITIVE_WORDS",
+        "classify",
+        "path_mentioned",
+        "escape_found",
+        "ESCAPE_PREVIEW_MAX",
+        "escape_preview",
+        "QUARANTINE_SCOPES_SQL",
+        "_escalate",
+        "_review_exists",
+        "_review_task",
+        "QUARANTINE_COOLDOWN_S",
+        "COUNT_QUARANTINE",
+        "quarantine_hold",
+        "quarantine_reason",
+        "quarantine_is_escape",
+        "released_how",
+        "LEGACY_ESCAPE",
+        "quarantine_review",
+        "quarantine_resumes",
+        "quarantine_words",
+        "builder_notice",
+        "COOLED_BOTS_SQL",
+        "lift_cooled_quarantines",
+        "quarantine",
+        "QUARANTINE_LIFTED",
+        "quarantine_lifted_note",
+    ),
+    hubdb_identity: (
+        "_actor_exists",
+        "_writer",
+        "_message_writer",
+        "resolve_actor",
+        "_template_owner",
+        "HELD_STATES",
+        "INACTIVE_STATES",
+        "back_when",
+        "target_inactive",
+        "held_note",
+        "held_for",
+        "_reach",
+        "task_taking_refusal",
+        "_takes_tasks",
+        "recruiting",
+        "_recruiting",
+        "_onboarding",
+        "_learning",
+        "_learner",
+        "HEALTH_MONITOR",
+        "_agent_ops_only",
+        "default_human",
+        "sync_registry",
+    ),
+    hubdb_tags: (
+        "tag",
+        "tag_by_key",
+        "TAG_KINDS",
+        "_tag_view",
+        "tags",
+        "tag_can_edit",
+        "tag_create",
+        "tag_update",
+        "_tag_bot_writers",
+        "_granted_labels",
+        "TASK_TAGS_SQL",
+        "hydrate_task_tags",
+        "_set_task_tags",
+        "_label_writer",
+        "_held_labels",
+        "_create_labels",
     ),
 }
 
@@ -249,3 +355,63 @@ def test_run_now_keeps_its_private_task_guard(conn):
     with pytest.raises(H.Refused) as got:
         H.task_run_now(conn, ana, row["id"])
     assert (got.value.rule, got.value.private) == ("run-now", True)
+
+
+def test_a_patch_of_hubdb_event_reaches_the_moved_refusal(conn, monkeypatch):
+    # The moved modules call even their own names through hubdb (`H.event`), so a patch of H.event reaches refuse.
+    seen = []
+    monkeypatch.setattr(H, "event", lambda conn, actor, action, target="", detail=None: seen.append((action, target)))
+    with pytest.raises(H.Refused) as got:
+        H.refuse(conn, H.bot_actor("cmo"), "lint", "the title is empty")
+    assert got.value.rule == "lint"
+    assert ("refused", "lint") in seen
+
+
+def test_a_moved_hook_still_logs_under_hubdbs_logger(conn, monkeypatch, caplog):
+    from backend import webhooks
+
+    def broken(conn):
+        raise RuntimeError("webhooks down")
+
+    monkeypatch.setattr(webhooks, "listening", broken)
+    with caplog.at_level("WARNING", logger=H.__name__):
+        H.hook(conn, "task.updated", "t-1", lambda: {}, H.TICO_ACTOR)
+    assert [(r.name, r.getMessage()) for r in caplog.records if "not queued" in r.getMessage()] == [
+        (H.__name__, "webhook event task.updated was not queued")
+    ]
+
+
+def test_moved_tag_writers_and_reads_round_trip(conn):
+    ana = H.human_actor("ana")
+    made = H.tag_create(conn, ana, "renewals", owner=ana)
+    assert H.tag_by_key(conn, "renewals")["id"] == made["id"]
+    assert H.tag(conn, made["id"])["key"] == "renewals"
+    assert "renewals" in [t["key"] for t in H.tags(conn)]
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, labels=["renewals", "pricing"])
+    [read] = [dict(H.task(conn, row["id"]))]
+    H.hydrate_task_tags(conn, [read])
+    assert [t["key"] for t in read["tags"]] == ["renewals", "pricing"]
+
+
+def test_moved_severity_reads_classify_and_mask(conn):
+    assert H.escape_found("read secrets/api.txt", H.bot_actor("cmo"), conn) == "secrets/"
+    assert "sk-live-0123456789abcdef0123" not in H.escape_preview("key sk-live-0123456789abcdef0123")
+    assert H.quarantine_hold(conn, "cmo") is None
+    assert H.quarantine_reason(conn, "cmo") == ""
+
+
+def test_moved_identity_reads_resolve_and_reach(conn):
+    assert H.resolve_actor(conn, "cmo") == H.bot_actor("cmo")
+    assert H.default_human(conn)
+    assert H._actor_exists(conn, H.bot_actor("cmo")) and not H._actor_exists(conn, H.bot_actor("nobody-here"))
+    assert H.recruiting(conn, H.bot_actor("cmo")) is None
+
+
+@pytest.mark.parametrize("module", [hubdb_audit, hubdb_severity, hubdb_identity, hubdb_tags], ids=lambda m: m.__name__)
+def test_every_hubdb_name_a_moved_module_reads_is_on_hubdb(module):
+    # The moved code reaches hubdb's names at call time (`H.isolated`, `H.LINT_CODES`): an import hubdb no longer
+    # uses itself must stay, or the moved code fails only when it runs.
+    import re
+
+    read = set(re.findall(r"\bH\.(\w+)", Path(module.__file__).read_text()))
+    assert sorted(name for name in read if not hasattr(H, name)) == []

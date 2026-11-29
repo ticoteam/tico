@@ -75,6 +75,7 @@ from . import slack_app
 from . import slack_channels as SC
 from backend import outbound_actions as OA
 from backend import outbound_slack as OS
+from backend.outbound_slack import permalink
 from . import slack_errors as SE
 from . import slack_unfurl as SU
 from backend.config import Settings, slack_credentials
@@ -441,14 +442,6 @@ def slack_escape(text):
     """Text as Slack's parser must see it: `&`, `<` and `>` escaped, so a bot's `<!channel>` is
     shown as text rather than paging the channel and "x < y" survives."""
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def permalink(team_url, channel, ts, thread_ts=None):
-    base = (team_url or "https://slack.com/").rstrip("/")
-    link = f"{base}/archives/{channel}/p{str(ts).replace('.', '')}"
-    if thread_ts and thread_ts != ts:
-        link += f"?thread_ts={thread_ts}&cid={channel}"
-    return link
 
 
 def admitted(acl, email):
@@ -2362,6 +2355,11 @@ def main(argv=None, make_slack=None):
     parser.add_argument("--check", action="store_true", help="verify the app and the scopes, then exit")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stdout)
+    from backend import api_routing
+
+    # This process runs without create_app: fill Core's channel hooks (backend/channel_hooks.py) before any message is
+    # read, or an automation's check of a Slack channel raises and the message is marked processed unanswered.
+    api_routing.register_modules()
     settings = Settings.from_env()
     if not settings.slack_gateway_enabled and not args.check:
         LOG.info("TICO_SLACK_GATEWAY_ENABLED is not 1; the Slack gateway stays off")

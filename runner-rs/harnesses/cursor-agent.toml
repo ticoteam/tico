@@ -7,6 +7,8 @@ host = "cursor"
 runtime = "cursor"
 executable = "cursor-agent"
 providers = ["cursor"]
+# Runs on the generic ACP host (runner-rs/src/hosts/acp_host.rs), set up by [acp] below.
+protocol = "acp"
 
 [install]
 method = "script"
@@ -36,7 +38,29 @@ logout = ["logout"]
 # File storage uses ~/.config/cursor on Linux and ~/.cursor on macOS.
 files = [".config/cursor/auth.json", ".cursor/auth.json"]
 
-# File credentials let the computer default home and a switch keep their own login on macOS too.
+# `cursor-agent --model <model> --force --trust acp`, one process per bot. Its options go before `acp`, which takes
+# none of its own. It signs in from its login or CURSOR_API_KEY when it starts: the ACP `authenticate` would open a
+# browser login, so it is never sent.
+[acp]
+args = ["--model", "{model}", "--force", "--trust", "acp"]
+label = "cursor agent"
+default_model = "auto"
+# It reads MCP servers only from ~/.cursor/mcp.json or the bot's .cursor/mcp.json (capabilities.mcp_unsupported).
+mcp_servers = "none"
+resume = "load"
+# --force runs tools unless denied; a permission it still asks for is given during a turn only.
+permission = "turn"
+# Its session/prompt answer carries no usage.
+usage = "none"
+request_timeout_s = 120
+stop_wait_s = 5
+
+# The models Tico offers on it (model_list = "host"), by the name the CLI takes; another passes through.
+[acp.models]
+"cursor-auto" = "auto"
+
+# File credentials let the computer default home and a switch keep their own login on macOS too. Set on the agent
+# as well as its logins and version probes.
 [env]
 AGENT_CLI_CREDENTIAL_STORE = "file"
 NO_OPEN_BROWSER = "1"

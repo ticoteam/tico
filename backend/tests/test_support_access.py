@@ -83,6 +83,25 @@ def bearer(session):
     return {"Authorization": "Bearer " + support_access._tokens[session["id"]], "Idempotency-Key": "k-" + session["id"]}
 
 
+def test_a_support_token_signs_in_only_through_supports_registration(environment, hq, monkeypatch):
+    """Sign-in reaches Support's sessions through the hook Support registers (backend/modules/support/registration.py):
+    with nothing registered, a live session's token is no credential at all."""
+    from backend import auth
+
+    api = environment()
+    r = start(api, tier="app", hours=1)
+    assert r.status_code == 200, r.text
+    token = bearer(r.json())
+    assert auth._support_sessions is support_access
+    assert api.get("/api/v2/health", headers=token).status_code == 200
+    monkeypatch.setattr(auth, "_support_sessions", auth._NoSupportSessions())
+    refused = api.get("/api/v2/health", headers=token)
+    assert refused.status_code == 401, refused.text
+    with api.app.state.store.read() as c, pytest.raises(Problem) as live:
+        auth.validate_identity(c, Identity(support_access.SUPPORT_ACTOR, "human", support="app"))
+    assert live.value.status == 401
+
+
 def test_default_and_maximum_duration_reach_hq_without_a_cap(environment, hq):
     api = environment()
     for hours in (None, 8760):

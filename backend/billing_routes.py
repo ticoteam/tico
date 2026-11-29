@@ -8,7 +8,6 @@ from fastapi import Request
 from fastapi.responses import Response
 from . import cloud_access
 from . import company_billing
-from .modules.demo import demo_billing
 from . import gateway_connection
 from . import invites
 from . import team_rules
@@ -16,7 +15,10 @@ from .usage import own_bots as usage_bots
 from . import views
 
 
-def register(app, admin_only, auth, mutate, settings, store):
+def register(app, admin_only, auth, mutate, settings, store, demo_billing):
+    """`demo_billing` is the demo's sample usage (backend/modules/demo/demo_billing.py), handed in by backend/app.py:
+    Core does not import a module."""
+
     @app.get('/api/v2/settings/turn-levels')
     def turn_levels(request: Request):
         admin_only(request.state.identity, 'sees company turn settings')

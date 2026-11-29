@@ -945,9 +945,9 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
             merged.append({**link, "no_ship": wake_once})
             wake_once = False
             if match and f"{match.group(1)}/{match.group(2)}".lower() == "ticoteam/tico":
-                from .modules.support import support_hq
+                from . import task_effects
 
-                support_hq.engineering_finished(c, task["id"])
+                task_effects.engineering_finished(c, task["id"])
         current = c.execute("SELECT * FROM task_links WHERE id=?", (link["id"],)).fetchone()
         changed = [
             field for field in ("state", "repo", "number", "branch", "checks") if current[field] != link.get(field)

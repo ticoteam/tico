@@ -29,6 +29,7 @@ MODELS = {
     "pi": "kimi-k3",
     "cursor": "cursor-auto",
     "grok": "grok-4.6",
+    "copilot": "copilot-auto",
 }
 
 
@@ -42,6 +43,7 @@ FAKE_PROGRAMS = {
     "pi": "pi",
     "cursor-agent": "cursor",
     "grok": "grok",
+    "copilot": "copilot",
 }
 
 
@@ -49,6 +51,7 @@ FAKE_PROGRAMS = {
 GRANTED_KEYS = {
     "gemini": ("Gemini", "GEMINI_API_KEY", "gemini-synthetic-fixture-key-5531"),
     "pi": ("OpenRouter", "OPENROUTER_API_KEY", "openrouter-synthetic-fixture-key-7702"),
+    "copilot": ("GitHub Copilot", "COPILOT_GITHUB_TOKEN", "copilot-synthetic-fixture-token-3307"),
 }
 
 
@@ -113,7 +116,7 @@ class Computer:
                 },
             )
         if harness in GRANTED_KEYS:
-            # The Gemini CLI and Pi sign in with the bot's own key; readiness wants it granted.
+            # The Gemini CLI, Pi and Copilot sign in with the bot's own key; readiness wants it granted.
             from backend.tests.helpers.credentials import create, setup
 
             setup(api)
@@ -200,7 +203,7 @@ class Computer:
 
     def start(self):
         command = (
-            [sys.executable, "-m", "runner", "--config", str(self.config), "run"]
+            [sys.executable, "-m", "runner_support", "--config", str(self.config), "run"]
             if self.shim
             else [str(self.binary), "--config", str(self.config), "run"]
         )
@@ -283,7 +286,7 @@ class Computer:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
 
-@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok"])
+@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok", "copilot"])
 def harness(request):
     return request.param
 

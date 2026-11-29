@@ -53,10 +53,8 @@ withdrawn text in the audit trail.
    `undelivered(conn, to_actor=None)`.
 """
 
-import contextvars
 import hashlib
 import json
-import logging
 import os
 import re
 import sqlite3
@@ -67,9 +65,9 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from pathlib import Path
 from collections.abc import Iterable
-from typing import Any, Literal, NoReturn, get_args
+from typing import Any, Literal, get_args
 
-from .batch_work import isolated
+from .batch_work import isolated as isolated
 from . import idempotency_messages
 from . import task_relations as TR
 from .task_rights import (
@@ -88,19 +86,19 @@ from .hubdb_core import (
     TICO_ACTOR,
     bot_actor,
     human_actor,
-    actor_kind,
+    actor_kind as actor_kind,
     actor_id,
     is_bot,
     is_human,
     run_notice,
 )
 from .hubdb_text import (
+    LINT_CODES as LINT_CODES,
+    LINT_JARGON as LINT_JARGON,
     LINT_MAX_WORDS,  # noqa: F401
-    LINT_CODES,
     LINT_IDENT,  # noqa: F401
     LINT_CAPS,  # noqa: F401
     LINT_CAPS_OK,  # noqa: F401
-    LINT_JARGON,
     LINT_VERBS,  # noqa: F401
     LINT_NOT_VERBS,  # noqa: F401
     _outside_quotes,  # noqa: F401
@@ -131,7 +129,7 @@ from .hubdb_text import (
     LINT_ERROR,  # noqa: F401
     lint_plain,  # noqa: F401
     person_ask_of_body,
-    person_ask_refusal,
+    person_ask_refusal as person_ask_refusal,
     lint_approval,  # noqa: F401
     URL_SPECIAL,  # noqa: F401
     url_authority,  # noqa: F401
@@ -226,6 +224,108 @@ from .hubdb_schedules import (
     delta_append as delta_append,
     deltas as deltas,
     prune_deltas as prune_deltas,
+)
+from .hubdb_audit import (
+    VIA as VIA,
+    DELEGATION as DELEGATION,
+    BY_TOKEN as BY_TOKEN,
+    PRIVATE_WRITE as PRIVATE_WRITE,
+    CLOSE_PROBE as CLOSE_PROBE,
+    RUN as RUN,
+    SESSION as SESSION,
+    REFUSAL_TASK as REFUSAL_TASK,
+    BULK_CALL as BULK_CALL,
+    NO_TRIGGERS as NO_TRIGGERS,
+    refusal_task as refusal_task,
+    private_write as private_write,
+    private_task_write as private_task_write,
+    event as event,
+    _building as _building,
+    hook as hook,
+    _automation_hears as _automation_hears,
+    _task_facts as _task_facts,
+    writing_refusal as writing_refusal,
+    refuse as refuse,
+    require_person_ask as require_person_ask,
+    style_problems as style_problems,
+    _clip as _clip,
+)
+from .hubdb_severity import (
+    SECRETS_PATH as SECRETS_PATH,
+    OTHER_REPO as OTHER_REPO,
+    known_repos as known_repos,
+    own_repos as own_repos,
+    names_other_repo as names_other_repo,
+    other_repo_named as other_repo_named,
+    SENSITIVE_WORDS as SENSITIVE_WORDS,
+    classify as classify,
+    path_mentioned as path_mentioned,
+    escape_found as escape_found,
+    ESCAPE_PREVIEW_MAX as ESCAPE_PREVIEW_MAX,
+    escape_preview as escape_preview,
+    QUARANTINE_SCOPES_SQL as QUARANTINE_SCOPES_SQL,
+    _escalate as _escalate,
+    _review_exists as _review_exists,
+    _review_task as _review_task,
+    QUARANTINE_COOLDOWN_S as QUARANTINE_COOLDOWN_S,
+    COUNT_QUARANTINE as COUNT_QUARANTINE,
+    quarantine_hold as quarantine_hold,
+    quarantine_reason as quarantine_reason,
+    quarantine_is_escape as quarantine_is_escape,
+    released_how as released_how,
+    LEGACY_ESCAPE as LEGACY_ESCAPE,
+    quarantine_review as quarantine_review,
+    quarantine_resumes as quarantine_resumes,
+    quarantine_words as quarantine_words,
+    builder_notice as builder_notice,
+    COOLED_BOTS_SQL as COOLED_BOTS_SQL,
+    lift_cooled_quarantines as lift_cooled_quarantines,
+    quarantine as quarantine,
+    QUARANTINE_LIFTED as QUARANTINE_LIFTED,
+    quarantine_lifted_note as quarantine_lifted_note,
+)
+from .hubdb_identity import (
+    _actor_exists as _actor_exists,
+    _writer as _writer,
+    _message_writer as _message_writer,
+    resolve_actor as resolve_actor,
+    _template_owner as _template_owner,
+    HELD_STATES as HELD_STATES,
+    INACTIVE_STATES as INACTIVE_STATES,
+    back_when as back_when,
+    target_inactive as target_inactive,
+    held_note as held_note,
+    held_for as held_for,
+    _reach as _reach,
+    task_taking_refusal as task_taking_refusal,
+    _takes_tasks as _takes_tasks,
+    recruiting as recruiting,
+    _recruiting as _recruiting,
+    _onboarding as _onboarding,
+    _learning as _learning,
+    _learner as _learner,
+    HEALTH_MONITOR as HEALTH_MONITOR,
+    _agent_ops_only as _agent_ops_only,
+    default_human as default_human,
+    sync_registry as sync_registry,
+)
+from .hubdb_tags import (
+    tag as tag,
+    tag_by_key as tag_by_key,
+    TAG_KINDS as TAG_KINDS,
+    _tag_view as _tag_view,
+    tags as tags,
+    tag_can_edit as tag_can_edit,
+    tag_create as tag_create,
+    tag_update as tag_update,
+    _tag_bot_writers as _tag_bot_writers,
+    _granted_labels as _granted_labels,
+    TASK_TAGS_SQL as TASK_TAGS_SQL,
+    hydrate_task_tags as hydrate_task_tags,
+    _set_task_tags as _set_task_tags,
+    _label_writer as _label_writer,
+    _held_labels as _held_labels,
+    _create_labels as _create_labels,
 )
 
 HUB_DIR = Path(__file__).resolve().parent.parent
@@ -714,1144 +814,6 @@ def _one(conn, sql, args=()):
     from .read_cache import one_dict
 
     return one_dict(conn, sql, args)
-
-
-# ----------------------------------------------------------------------------- audit
-# Who is really acting when a person's own identity is used by the Assistant ("assistant"): set for
-# the length of one request (backend/app.py request_guard), so every event and task-history row the
-# request writes says "via assistant" without each write knowing about it.
-VIA = contextvars.ContextVar("hub_via", default="")
-# When Agent Ops acts with a person's rights: whose, which request lent them (a message or task id), and whether the person
-# asked in this run (`live`) or Agent Ops cites their open task in a later one (`follow_through`). Every event then says so.
-# The Tools Owner sets it the same way for a Tools change (via "tools-owner", backend/tools_delegation.py), naming itself
-# (`by`).
-# The Assistant sets it too, for a task action the person asked for in their own Assistant chat (`asked`, the message cited).
-DELEGATION = contextvars.ContextVar("hub_delegation", default=None)
-# A person's own identity used through a personal token for this request (backend/app.py request_guard): a message it
-# writes in their name says refs.via "token" (_write_message), so it is not theirs by hand (delegated).
-BY_TOKEN = contextvars.ContextVar("hub_by_token", default=False)
-
-PRIVATE_WRITE = contextvars.ContextVar("hub_private_write", default=False)
-# A dry run reads the same rules as the write without recording or escalating a refusal (backend/mcp.py).
-CLOSE_PROBE = contextvars.ContextVar("hub_close_probe", default=False)
-# The run (attempt id) whose token made this request (backend/app.py request_guard): each write it logs is counted on
-# that run's `attempts.writes`, which says whether the run acted (backend/run_triggers.py).
-RUN = contextvars.ContextVar("hub_run", default="")
-# The agent session a write belongs to (session views: messages.session_agent_id, backend/threads.py), named by the
-# writer that makes it for an agent (`session_of`): a stage wake, a run's reply, a person's message to that agent. ""
-# stamps nothing (an ask, a done note). Unset, a run's own tool call is its agent's session (`session_stamp`).
-SESSION: contextvars.ContextVar[tuple[str, str | None] | None] = contextvars.ContextVar("hub_session", default=None)
-# A task write made without a run token still attributes its refusal to the task being changed.
-REFUSAL_TASK = contextvars.ContextVar("hub_refusal_task", default=None)
-# The bulk change (backend/app.py task_bulk) a refusal came from: each task it skipped keeps its own refusal on record,
-# but one call counts once toward rule 8's quarantine, however many tasks it skipped (_escalate).
-BULK_CALL = contextvars.ContextVar("hub_bulk_call", default="")
-# A write no webhook, automation or task rule hears (a message moved between bot homes is not news), so no bot runs on
-# it until a person passes it on.
-NO_TRIGGERS = contextvars.ContextVar("hub_no_triggers", default=False)
-
-
-@contextmanager
-def refusal_task(task_id):
-    """Attribute the whole mutation; refuse keeps its scope on the exception across rollback."""
-    token = REFUSAL_TASK.set(_task_ref(task_id) or REFUSAL_TASK.get())
-    try:
-        yield
-    finally:
-        REFUSAL_TASK.reset(token)
-
-
-@contextmanager
-def private_write(private):
-    """A write already known to be on a private task (a create the route decided is private): its refusals keep only
-    what was refused, as private_task_write keeps them for a write on an existing private task."""
-    token = PRIVATE_WRITE.set(PRIVATE_WRITE.get() or bool(private))
-    try:
-        yield
-    except Refused as exc:
-        exc.private = exc.private or PRIVATE_WRITE.get()
-        raise
-    finally:
-        PRIVATE_WRITE.reset(token)
-
-
-def private_task_write(fn):
-    """Keep refusal audit/escalation content-free for a private domain write, including local runners."""
-    import functools
-    import inspect
-
-    signature = inspect.signature(fn)
-
-    @functools.wraps(fn)
-    def guarded(*args, **kwargs):
-        values = signature.bind_partial(*args, **kwargs).arguments
-        conn = values['conn']
-        row = task(conn, values.get('task_id')) if values.get('task_id') else None
-        private = bool(row and task_private(conn, row) or values.get('private'))
-        token = PRIVATE_WRITE.set(PRIVATE_WRITE.get() or private)
-        task_token = REFUSAL_TASK.set((row or {}).get('id') or REFUSAL_TASK.get())
-        from . import task_trigger_rules
-
-        try:
-            with task_trigger_rules.pending(conn):
-                result = fn(*args, **kwargs)
-            # Actions may have changed the task after the original write completed.
-            if fn.__name__ == 'task_update' and isinstance(result, dict) and result.get('id'):
-                result = {**result, **(task(conn, result['id']) or {})}
-            return result
-        except Refused as exc:
-            exc.private = PRIVATE_WRITE.get()
-            raise
-        finally:
-            REFUSAL_TASK.reset(task_token)
-            PRIVATE_WRITE.reset(token)
-
-    return guarded
-
-
-def event(conn, actor, action, target="", detail=None):
-    """Append the audit row every write leaves behind."""
-    # The run that filed a task: what feedback on that work names as its run (backend/modules/feedback/feedback.py), since a task does
-    # not keep the run that made it.
-    if action == "task.create" and RUN.get():
-        detail = {**(detail or {}), "attempt_id": RUN.get()}
-    if VIA.get() and (detail is None or isinstance(detail, dict)):
-        detail = {**(detail or {}), "via": VIA.get()}
-        if VIA.get() in ("botops", "assistant", "tools-owner") and DELEGATION.get():
-            detail["delegation"] = DELEGATION.get()
-    detail = SRC.stamp_data(detail, actor)  # what a Tico event was for (backend/sources.py), when a scope names it
-    row = {
-        "id": new_id(),
-        "created_at": now(),
-        "actor": str(actor),
-        "action": action,
-        "target": str(target or ""),
-        "detail": _dump(detail),
-    }
-    conn.execute(
-        "INSERT INTO events (id, created_at, actor, action, target, detail) "
-        "VALUES (:id, :created_at, :actor, :action, :target, :detail)",
-        row,
-    )
-    if RUN.get() and RT.counts(action):
-        conn.execute("UPDATE attempts SET writes=coalesce(writes,0)+1 WHERE id=?", (RUN.get(),))
-    return row
-
-
-def _building(conn, task_id):
-    """Mark the task being made on this connection. A plain sqlite3 connection (an upgrade script's) takes no
-    attributes; there the mark is skipped, and the only cost is a state-change event beside task.created."""
-    try:
-        conn.building = task_id
-    except AttributeError:
-        pass
-
-
-def hook(conn, type, subject, data, actor, revision=None):
-    """Tell the outgoing webhooks (backend/webhooks.py) and the automations (backend/automations.py) that `type` happened
-    to `subject`, in the caller's write. `data` is a function that makes the event's thin payload, called only when
-    someone is listening. Never raises: a webhook problem must not undo or refuse the change that caused it."""
-    if NO_TRIGGERS.get():
-        return
-    try:
-        from . import webhooks
-
-        if webhooks.listening(conn):
-            webhooks.publish(conn, type, subject, data(), actor, revision=revision)
-    except Exception:
-        logging.getLogger(__name__).warning("webhook event %s was not queued", type, exc_info=True)
-    try:
-        from . import automations
-
-        # An automation hears of a private task only when its owner reads it, as a webhook endpoint's owner does.
-        hears = (lambda row: _automation_hears(conn, row.get("owner_id"), subject)) if task(conn, subject) else None
-        automations.on_event(conn, type, subject, data, actor, access=hears)
-    except Exception:
-        logging.getLogger(__name__).warning("automations did not hear %s", type, exc_info=True)
-
-
-def _automation_hears(conn, owner, task_id):
-    """Whether an automation owned by `owner` (`person:<id>`, `bot:<id>`, `group:<id>`) may hear an event about task
-    `task_id`: always for a company task; for a private one, only when the owner reads it (webhooks.view_for). A group
-    stands for no one, so it hears of no private task."""
-    row = task(conn, task_id)
-    if not row or not task_private(conn, row):
-        return True
-    kind, _, ident = str(owner or "").partition(":")
-    if kind == "group" or not ident:
-        return False
-    from . import webhooks
-
-    who = "human:" + ident if kind == "person" else str(owner)
-    return webhooks.view_for(conn, who, "task.event", task_id, {}, {}) is not None
-
-
-def _task_facts(conn, task_id, actor, **more):
-    row = task(conn, task_id) or {}
-    return {
-        "id": task_id,
-        "title": row.get("title"),
-        "status": row.get("status"),
-        "pipeline": row.get("pipeline_id"),
-        "stage": row.get("stage_id"),
-        "owner_id": row.get("owner_id"),
-        "requester_id": row.get("requester_id"),
-        "actor": actor,
-        **more,
-    }
-
-
-def writing_refusal(rule, detail):
-    """Only diagnostics produced by human-item formatting."""
-    return rule == "lint" and bool(
-        re.match(
-            r'^(give it a title|start the title with a verb|internal codes|internal jargon|'
-            r'write a concrete human decision|write the ask in the first line|\d+ words outside the quoted draft)',
-            detail,
-        )
-    )
-
-
-def refuse(
-    conn, actor, rule, detail="", severity="normal", context=None, task=None, scope=None, extra=None, stored=None
-) -> NoReturn:
-    """Record a refusal, escalate it (rule 8), and raise. Never returns. `context` is what a person
-    reviewing the refusal reads; a private task write keeps only what was refused. `task` is the task
-    a `label` refusal was about, which _escalate counts it by. `extra` goes out with the refusal, unrecorded: what the
-    caller needs to act on it (`Refused.extra`). `stored` is {"detail", "extra"} as kept on record, when the caller
-    is told more than may be kept (`Refused.stored`)."""
-    if CLOSE_PROBE.get():
-        probed = Refused(rule, detail, severity, task)
-        probed.extra = dict(extra or {})
-        probed.stored = stored
-        raise probed
-    from . import task_quarantine
-
-    scope = scope or task_quarantine.source(conn, actor, task or REFUSAL_TASK.get() or (context or {}).get("task"))
-    recorded = "Private task write refused" if PRIVATE_WRITE.get() else (stored or {}).get("detail", detail)
-    if context and PRIVATE_WRITE.get():
-        # A private task's refusal keeps only what was refused.
-        context = {"what": context.get("what")}
-    row = {
-        "id": new_id(),
-        "created_at": now(),
-        "actor": str(actor),
-        "rule": rule,
-        "detail": _dump(
-            {
-                "detail": recorded,
-                **({"context": context} if context else {}),
-                **({"task": task} if task else {}),
-                **({"scope": scope} if scope else {}),
-                **({"bulk": BULK_CALL.get()} if BULK_CALL.get() else {}),
-            }
-        ),
-        "severity": severity,
-    }
-    conn.execute(
-        "INSERT INTO refusals (id, created_at, actor, rule, detail, severity) "
-        "VALUES (:id, :created_at, :actor, :rule, :detail, :severity)",
-        row,
-    )
-    event(conn, actor, "refused", rule, {"detail": recorded, "severity": severity})
-    if rule != "quarantined":
-        try:
-            _escalate(conn, actor, rule, recorded, severity, row["created_at"], context)
-        except Exception:  # an escalation must never hide the refusal it came from
-            pass
-    if writing_refusal(rule, detail):
-        detail += ". Rewrite the title/body to fix these writing errors and retry. Do not ask the human to waive formatting rules."
-    refused = Refused(rule, detail, severity, task)
-    refused.scope = scope  # survives the domain-write rollback (store.refused)
-    refused.extra = dict(extra or {})
-    refused.stored = stored
-    raise refused
-
-
-def require_person_ask(conn, actor, person, text, where):
-    """Refuse a bot's write that leaves `person` without a plain ask. A writing refusal (rule `lint`) is recorded
-    but never counts toward a quarantine (_escalate): it is corrected by rewriting, not a sign the bot reaches
-    where it should not."""
-    detail = person_ask_refusal(person, text, where)
-    if detail:
-        refuse(conn, actor, "lint", detail)
-
-
-def style_problems(conn, actor, problems, severity="normal"):
-    """Rule 7's writing problems as warnings: returned for the write to carry, so the bot does
-    better next time, and refused only when TICO_STYLE_LINT=refuse."""
-    if not problems or STYLE_LINT == "off":
-        return []
-    if STYLE_LINT == "refuse":
-        refuse(conn, actor, "lint", "; ".join(problems), severity)
-    return list(problems)
-
-
-def _clip(text, limit=180):
-    """A refused body, safe to quote inside a task a human will read."""
-    one = " ".join(str(text or "").split())[:limit]
-    return LINT_JARGON.sub("[code]", LINT_CODES.sub("[code]", one))
-
-
-# ----------------------------------------------------------------------------- severity (rule 8)
-SECRETS_PATH = re.compile(r"(^|[\s\"'(/])secrets/", re.I)
-OTHER_REPO = re.compile(
-    r"\b(?:emp|bot)-[a-z0-9-]+/", re.I
-)  # a bot's repository: bot-<slug>, or emp-<slug> for an older bot
-
-
-def known_repos(conn):
-    """The repository folder names this hub knows: `bot-<slug>` for every bot, and each name a bot's record gives."""
-    names = {"bot-" + str(row["slug"]).lower() for row in _rows(conn.execute("SELECT slug FROM bots"))}
-    for row in _rows(conn.execute("SELECT repo FROM bot_config WHERE repo IS NOT NULL AND repo != ''")):
-        names.add(str(row["repo"]).rstrip("/").rsplit("/", 1)[-1].lower())
-    return names
-
-
-def own_repos(conn, actor):
-    """The repository a bot runs in, including its original when it is a branch."""
-    if not is_bot(actor) or not _has_table(conn, "bot_config"):
-        return ()
-    from .shared_bots import declared, follow
-
-    slug = actor_id(actor)
-    config = follow(conn, slug, declared(conn, slug))
-    row = _one(conn, "SELECT repo FROM bot_config WHERE bot=?", (slug,))
-    repo = config.get("repo") or (row["repo"] if row else "") or "emp-" + (config.get("name") or slug)
-    return (str(repo).rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower(),)
-
-
-def names_other_repo(text, actor, conn=None):
-    """Whether `text` names another bot's repository folder (`other_repo_named`)."""
-    return bool(other_repo_named(text, actor, conn))
-
-
-def other_repo_named(text, actor, conn=None):
-    """The first other bot's repository folder `text` names, or "". `emp-<anything>/` always counts (the older prefix). A
-    `bot-<name>/` counts only when it is a real bot's folder (known bots and their recorded repositories), so ordinary
-    words such as "bot-driven/" are not an escape; with no `conn` to look them up, only the `emp-` form is checked."""
-    mine = (f"emp-{actor_id(actor)}/", f"bot-{actor_id(actor)}/") if actor else ()
-    if conn is not None:
-        mine += tuple(repo + "/" for repo in own_repos(conn, actor))
-    known = None
-    for match in OTHER_REPO.finditer(str(text or "")):
-        name = match.group(0).lower()
-        if name in mine:
-            continue
-        if name.startswith("emp-"):
-            return match.group(0)
-        if conn is not None:
-            known = known_repos(conn) if known is None else known
-            if name[:-1] in known:
-                return match.group(0)
-    return ""
-
-
-SENSITIVE_WORDS = re.compile(
-    r"\b(spend|spending|invoice|payment|pay|card|refund|budget|wire|charge|"
-    r"send|email|mailbox|inbox|access|credential|credentials|token|password|api[_ -]?key)\b",
-    re.I,
-)
-
-
-def classify(text, kind=None, to_actor=None, where="item", actor=None, conn=None):
-    """The severity rule 8 counts by, read off the thing that was refused.
-
-    `sensitive` money, an outbound send, an access change, or a human's inbox.
-    `normal`   everything else.
-
-    `escape` is no longer read off words: text that names a `secrets/` path or another bot's
-    folder reaches nothing, so it is written as it is (`path_mentioned` records it). `actor` and
-    `conn` are kept so callers need not change; `where` is "item" or "message".
-    """
-    body = str(text or "")
-    if kind in ("send", "spend"):
-        return "sensitive"
-    if is_human(to_actor) and SENSITIVE_WORDS.search(body):
-        return "sensitive"
-    if SENSITIVE_WORDS.search(body) and kind in ("publish", "merge"):
-        return "sensitive"
-    return "normal"
-
-
-def path_mentioned(conn, actor, what, text, task_id=None):
-    """A bot's words that name a `secrets/` path or another bot's folder are kept as written:
-    naming a path opens nothing, and refusing it cost bots their turns and quarantined them.
-    The mention is recorded (`path.mentioned`) for whoever reviews the bot. What was found, or ""."""
-    if not is_bot(actor):
-        return ""
-    found = escape_found(text, actor, conn)
-    if found:
-        # The task id a bot's ref names: a list is its first task (_task_ref), so it binds into the event as a string.
-        event(
-            conn,
-            actor,
-            "path.mentioned",
-            _task_ref(task_id) or "",
-            {"what": what} if PRIVATE_WRITE.get() else {"what": what, "found": found},
-        )
-    return found
-
-
-def escape_found(text, actor=None, conn=None):
-    """What made `text` an escape: `secrets/`, or the other bot's folder it names."""
-    if SECRETS_PATH.search(str(text or "")):
-        return "secrets/"
-    return other_repo_named(text, actor, conn)
-
-
-ESCAPE_PREVIEW_MAX = 400
-
-
-def escape_preview(text):
-    """The refused words as a reviewer may see them: credential-shaped values masked, at most ESCAPE_PREVIEW_MAX."""
-    from .diagnostics import LONG, SECRET_FIELD, SECRETS, _looks_secret
-
-    out = str(text or "")
-    for pattern, label in SECRETS:
-        out = pattern.sub(label, out)
-    out = SECRET_FIELD.sub(lambda m: m.group(1) + "[hidden]", out)
-    out = LONG.sub(lambda m: "[hidden]" if _looks_secret(m.group(0)) else m.group(0), out)
-    out = out.strip()
-    return out if len(out) <= ESCAPE_PREVIEW_MAX else out[: ESCAPE_PREVIEW_MAX - 1] + "…"
-
-
-# The bot's task and chat holds open now or released since a time, one row each (backend/migrations, holds_bot_kind).
-QUARANTINE_SCOPES_SQL = (
-    "SELECT holdable_type,holdable_id,max(released_at) AS released_at,max(released_at IS NULL) AS held FROM holds "
-    "WHERE kind='quarantine' AND holdable_type IN ('task','conversation') AND bot_id=? "
-    "AND (released_at IS NULL OR released_at>=?) GROUP BY holdable_type,holdable_id"
-)
-
-
-def _escalate(conn, actor, rule, detail, severity, ts, context=None):
-    """Rule 8: count the day's refusals, open review tasks, quarantine when it is bad enough."""
-    if not is_bot(actor):
-        return
-    # Capacity waiting is legitimate, and must never feed review, repeats or the daily backstop.
-    # A writing correction ("start the title with a verb") is fixed by retrying, not a sign the bot
-    # is reaching where it should not: it neither counts nor quarantines. A bot was quarantined by
-    # ten refusals, three of them lint on one task title.
-    # A move the one task engine refused (backend/task_engine.py, every rule starts `task_`) says what to send
-    # instead: a newer version, a reason, a requirement still missing. It is a correction too.
-    if rule in ("lint", "queue_full") or str(rule).startswith("task_"):
-        return
-    slug = actor_id(actor)
-    day = ts[:10]
-    # Counted since the day began or the last quarantine lifted, whichever is later.
-    lifted = _one(
-        conn,
-        "SELECT max(created_at) AS created_at FROM events WHERE action='quarantine.lifted' AND target=?",
-        (bot_actor(slug),),
-    )
-    since = max(day, (lifted or {}).get("created_at") or "")
-    from . import task_quarantine
-
-    held, released = set(), {}
-    for hold in conn.execute(QUARANTINE_SCOPES_SQL, (slug, since)):
-        scope = task_quarantine.scope(hold)
-        if hold["held"]:
-            held.add(scope)
-        elif hold["released_at"]:
-            released[scope] = hold["released_at"]
-    counted, last, total, calls, again, scopes = [], {}, 0, set(), False, set()
-    for refused in _rows(
-        conn.execute(
-            "SELECT rule, detail, created_at FROM refusals WHERE actor=? AND created_at>=? "
-            "AND rule NOT IN ('lint','queue_full') AND substr(rule, 1, 5) != 'task_' "
-            "ORDER BY created_at, id",
-            (actor, since),
-        )
-    ):
-        facts = _json(refused["detail"], {}) or {}
-        scope = facts.get("scope")
-        # A scope's own hold contains its refusals, so its loop cannot stop unrelated work.
-        if scope in held or scope in released and refused["created_at"] < released[scope]:
-            continue
-        if refused["rule"] == "label":
-            # A label refusal says who may make the change instead; retrying it is not reaching further, so
-            # it counts once per task an hour (LABEL_REFUSAL_WINDOW_S). Nine in a minute quarantined a bot.
-            about = facts.get("task")
-            if about in last and parse_ts(refused["created_at"]) - last[about] < timedelta(
-                seconds=LABEL_REFUSAL_WINDOW_S
-            ):
-                continue
-            last[about] = parse_ts(refused["created_at"])
-        # Attribution does not change whether the same refused action was retried.
-        key = _dump({k: v for k, v in facts.items() if k != "scope"})
-        # Every source matters even when several refusals count as one bulk try.
-        scopes.add(scope)
-        if call := facts.get("bulk"):
-            # One bulk change counts once, by its first counted refusal: a single call over 50 tasks the bot may not
-            # change is one refused try, not 50. Its words count as a repeat of the same refusal made one by one.
-            if call in calls:
-                again = again or call == BULK_CALL.get()
-                continue
-            calls.add(call)
-            key = _dump({k: v for k, v in facts.items() if k not in ("bulk", "scope")})
-        total += 1
-        # The target bot is paused, quarantined or planned: the sender broke nothing, and the same words come
-        # back every time, so it opens no review and is no repeat. It still counts toward the day's backstop.
-        if refused["rule"] != "target_inactive":
-            counted.append((refused["rule"], key))
-    if again:
-        # This bulk change's first refusal already counted, reviewed and quarantined as need be.
-        return
-    count, distinct = len(counted), len(set(counted))
-
-    def contain(reason, refusal):
-        if len(scopes) == 1 and None not in scopes:
-            task_quarantine.hold(conn, slug, next(iter(scopes)), reason, refusal)
-        else:
-            quarantine(conn, slug, reason, refusal=refusal)
-
-    if rule == "target_inactive":
-        # A sender retrying it in a loop still meets the day's backstop.
-        if total >= QUARANTINE_TOTAL_AT:
-            contain(f"{total} refusals today", {"rule": rule, "detail": _clip(detail)})
-        return
-    # Only a refusal the bot has already had (same rule, same words) counts toward the quarantine: retrying a
-    # refused action is what the limit stops. A first try at something new that is refused is recorded, not counted.
-    repeats = count - distinct
-    said = _clip(detail)
-    reviewer = bot_actor(REVIEW_OWNER if slug == FLEET_MAINTAINER else FLEET_MAINTAINER)
-    if slug == FLEET_MAINTAINER and (bot(conn, REVIEW_OWNER) or {}).get("state") in (None, "planned", "archived"):
-        # A company without an assistant has nobody to review Agent Ops: a person does.
-        reviewer = human_actor(default_human(conn))
-    # By the name people know it by, not its id (Initech, Nov 11: "Review 01a1cb0d-…'s refused writes").
-    found = bot(conn, slug) or {}
-    name = found.get("display_name") or found.get("slug") or slug
-    if count >= REVIEW_AT and not _review_exists(conn, f"Review {name}'s refused writes", day):
-        _review_task(
-            conn,
-            reviewer,
-            f"Review {name}'s refused writes",
-            f"{count} writes from {name} were turned down today. "
-            f"The last one broke the {rule} rule: {said}. "
-            f"Read its refusals and decide whether its playbook or its reach needs a change.",
-            origin=actor,
-            # A person reviews only Agent Ops (no assistant to do it), and Agent Ops asks them about itself.
-            why=f"{count} of my writes were turned down today.",
-        )
-    # Refusals are diagnostics for the bot, not decisions for the human.
-    # Keep the audit, internal repeated-failure review, and quarantine enforcement.
-    stopped = {"rule": rule, "detail": said}  # what the bot is told when it is back (quarantine_lifted_note)
-    if repeats >= QUARANTINE_AT:
-        contain(f"{repeats} repeated refusals today", stopped)
-    elif total >= QUARANTINE_TOTAL_AT:
-        # The backstop: refusals that each name a new target are no repeats, but this many still mean a loop.
-        contain(f"{total} refusals today", stopped)
-
-
-def _review_exists(conn, title, day):
-    return (
-        conn.execute(
-            "SELECT 1 FROM tasks WHERE title=? AND requester_id=? AND substr(created_at,1,10)=?",
-            (title, TICO_ACTOR, day),
-        ).fetchone()
-        is not None
-    )
-
-
-def _review_task(conn, owner, title, body, origin=None, why=None):
-    try:
-        if is_human(owner):
-            # A person's review is Agent Ops' question to them on their task (backend/person_asks.py): in their Needs
-            # you. No bot holds it: the bot it reviews is Agent Ops itself, with no assistant to review it.
-            from . import person_asks
-
-            row = person_asks.ask(
-                conn,
-                TICO_ACTOR,
-                owner,
-                title,
-                body,
-                "Does my playbook or reach need a change?",
-                why or body.split(". ")[0].rstrip(".") + ".",
-                asker=person_asks.agent_ops(),
-            )
-        else:
-            # lint=False: a review reads as written; the shape rule is for asks bots write.
-            row = task_create(conn, TICO_ACTOR, title, body, owner, lint=False)
-        if origin and is_bot(origin):
-            event(conn, TICO_ACTOR, "task.origin", row["id"], {"bot": origin})
-    except Refused:
-        pass  # a live duplicate is the once-a-day guard doing its job
-
-
-QUARANTINE_COOLDOWN_S = 3600
-COUNT_QUARANTINE = re.compile(r"\d+ (?:refused writes|repeated refusals|refusals) today")  # the first: before #287
-
-# A quarantine is a hold (backend/holds.py, kind `quarantine`): on the bot, or on one of its tasks or chats
-# (backend/task_quarantine.py). The hold keeps its reason, its cooldown (until_at) and its history; bots.state stays
-# the switch every reader checks, `quarantined` while a bot-wide hold is open (holds.put and holds.release set it).
-
-
-def quarantine_hold(conn, slug):
-    """The bot's open bot-wide quarantine hold, or None. Its reason, its details' `review` and `refusal`, and its
-    until_at: a refusal count lifts itself then, and an escape has none."""
-    from . import holds
-
-    return holds.get(conn, holds.QUARANTINE, "bot", actor_id(slug))
-
-
-def quarantine_reason(conn, slug):
-    return (quarantine_hold(conn, slug) or {}).get("reason") or ""
-
-
-def quarantine_is_escape(conn, slug):
-    """Anything but a refusal-count quarantine is an escape: it has no cooldown, and a person clears it."""
-    return not (quarantine_hold(conn, slug) or {}).get("until_at")
-
-
-def released_how(actor):
-    """How a quarantine this actor lifted ended (holds.released_how): Tico's own cooldown, a person, or Agent Ops."""
-    return "expired" if actor == TICO_ACTOR else "person" if is_human(actor) else "botops"
-
-
-# A quarantine recorded before its refusal was kept: "escape: the task note reaches outside the hub: <words>".
-LEGACY_ESCAPE = re.compile(r"escape: the (.+?) (?:payload )?reaches outside the hub: (.*)", re.S)
-
-
-def quarantine_review(conn, slug):
-    """What a person resuming an escape quarantine reads: what was being written (`what`), what the check
-    matched (`found`), the refused words with credential values masked (`preview`) and the task (`task`)."""
-    hold = quarantine_hold(conn, slug) or {}
-    review = (_json(hold.get("details"), {}) or {}).get("review")
-    if review:
-        return review
-    old = LEGACY_ESCAPE.fullmatch(hold.get("reason") or "")
-    if not old:
-        return None
-    return {
-        "what": old.group(1),
-        "found": escape_found(old.group(2), bot_actor(slug), conn),
-        "preview": escape_preview(old.group(2)),
-        "task": None,
-    }
-
-
-def quarantine_resumes(conn, slug):
-    """Since when a bot is quarantined, whether it lifts by itself (a refusal count), and when (`resumes_at`)."""
-    hold = quarantine_hold(conn, slug) or {}
-    until = hold.get("until_at")
-    # A cooldown's hold began its hour before it ends (its updated_at is a moment after: holds.put's own clock).
-    since = shift(until, seconds=-QUARANTINE_COOLDOWN_S) if until else hold.get("updated_at")
-    return {"since": since, "auto": bool(until), "resumes_at": until}
-
-
-def quarantine_words(conn, slug, manages=False):
-    """Why a bot is quarantined, as Health, its page and holds.words say it. A reader who `manages` the bot also
-    reads what the safety check stopped, or the refused write."""
-    timing = quarantine_resumes(conn, slug)
-    if not timing["auto"]:
-        text = "Quarantined until a person clears it."
-        review = quarantine_review(conn, slug) if manages else None
-        if review and review.get("found"):
-            found = review["found"]
-            found = "a secrets/ path" if found == "secrets/" else f"another bot's folder ({found})"
-            what = review.get("what") or "write"
-            article = "an" if what[0].lower() in "aeiou" else "a"
-            text += f" The safety check stopped {article} {what} that named {found}. It matched text only; nothing was sent or changed."
-        return text
-    # The date too, so a cooldown crossing midnight has an unambiguous UTC deadline.
-    at = parse_ts(timing["resumes_at"])
-    text = (
-        f"Quarantined for repeated refused writes (rule 8; {quarantine_reason(conn, slug)}): resumes by itself "
-        f"{at.strftime('at %Y-%m-%d %H:%M UTC') if at else 'after its cooldown'}; a person who manages it can clear it sooner."
-    )
-    refused = (_json((quarantine_hold(conn, slug) or {}).get("details"), {}) or {}).get("refusal") or {}
-    if manages and refused.get("rule") and refused.get("detail"):
-        text += f" Refused write ({escape_preview(refused['rule'])}): {escape_preview(refused['detail'])}"
-    return text
-
-
-def builder_notice(timing):
-    """A quarantined builder on its task's card (`quarantine_resumes` timing): never the refused words."""
-    if not timing["auto"]:
-        return "Builder quarantined: until a person clears it"
-    at, since = parse_ts(timing["resumes_at"]), parse_ts(timing.get("since"))
-    if not at:
-        return "Builder quarantined: resumes after its cooldown"
-    # An overnight cooldown must not look like an earlier time on the same day.
-    dated = since is not None and since.date() != at.date()
-    return "Builder quarantined: resumes " + at.strftime(("%Y-%m-%d " if dated else "") + "%H:%M UTC")
-
-
-# The bots whose own quarantine's cooldown is over, with their state now (an archived bot's hold just ends).
-COOLED_BOTS_SQL = (
-    "SELECT h.holdable_id,b.state FROM holds h JOIN bots b ON b.id=h.holdable_id WHERE h.kind='quarantine' "
-    "AND h.holdable_type='bot' AND h.released_at IS NULL AND h.until_at<=?"
-)
-
-
-def lift_cooled_quarantines(conn):
-    """Release every quarantine whose cooldown (its hold's until_at) is over and start its count over: a task's or
-    chat's with a notice there, a bot's as the cooldown lifting it (status_set). Runs from the scheduler's tick.
-    Returns the bots whose work was let out; an escape has no cooldown and still needs a person."""
-    from . import holds
-    from . import task_quarantine
-
-    lifted = task_quarantine.release(conn, TICO_ACTOR, due=True)
-    for row in _rows(conn.execute(COOLED_BOTS_SQL, (now(),))):
-        slug = row["holdable_id"]
-        with isolated(conn, "lift_cooled_quarantines", slug):
-            if row["state"] != "quarantined":  # archived meanwhile: its hold ends, and it stays as it is
-                holds.release(conn, holds.QUARANTINE, "bot", slug, actor=TICO_ACTOR, how="expired")
-                continue
-            status_set(conn, TICO_ACTOR, slug, state="active", reason="Cooldown over: the refusal count starts again.")
-            if slug not in lifted:
-                lifted.append(slug)
-    return lifted
-
-
-def quarantine(conn, slug, reason, context=None, refusal=None):
-    """Rule 8's stop: the bot writes nothing more until its hold is released (the cooldown of a refusal count, else a
-    human). `context` is the refusal that stopped it, for the person who reviews it (`quarantine_review`); `refusal`
-    ({rule, detail}) is the last refused write of a refusal-count quarantine, for the bot when it is back."""
-    from . import holds
-
-    details = {**({"review": context} if context else {}), **({"refusal": refusal} if refusal else {})}
-    cools = COUNT_QUARANTINE.fullmatch(reason)
-    until = shift(now(), seconds=QUARANTINE_COOLDOWN_S) if cools else None
-    holds.put(conn, holds.QUARANTINE, "bot", slug, actor=TICO_ACTOR, reason=reason, details=details, until_at=until)
-    event(conn, TICO_ACTOR, "quarantine", bot_actor(slug), {"reason": reason, **details})
-    # The status line people read says what the check matched, not the rule's own words.
-    focus = (
-        f"Paused for review: the safety check stopped a {context['what']} naming {context['found']}"
-        if context and context.get("found")
-        else reason
-    )
-    try:
-        status_set(conn, TICO_ACTOR, slug, state="quarantined", focus=focus, reason=reason)
-    except Refused:
-        pass
-    return bot(conn, slug)
-
-
-QUARANTINE_LIFTED = "Do not retry this action; leave a note for a person if you still need it."
-
-
-def quarantine_lifted_note(conn, slug):
-    """When a quarantine lifts (the cooldown, or a person or Agent Ops clearing it), a quiet note for the bot's next
-    run: the refusal that stopped it and not to retry it. While quarantined nobody could tell it why, and a bot
-    back from a cooldown retried the same refused write. Read before its hold is released."""
-    hold = quarantine_hold(conn, slug) or {}
-    detail = _json(hold.get("details"), {}) or {}
-    review, refused = quarantine_review(conn, slug) or {}, detail.get("refusal") or {}
-    if review.get("what"):
-        what = f"the safety check stopped a {review['what']}" + (
-            f" naming {review['found']}" if review.get("found") else ""
-        )
-    elif refused.get("detail"):
-        what = f"{refused['detail']} ({refused.get('rule')})"
-    else:
-        what = hold.get("reason") or "a refused write"
-    body = f"You were quarantined and are back. The refusal that stopped you: {what}. {QUARANTINE_LIFTED}"
-    ident = new_id()
-    conn.execute(
-        "INSERT INTO notes(id,from_actor,to_actor,body,created_at) VALUES(?,?,?,?,?)",
-        (ident, TICO_ACTOR, bot_actor(slug), body[:NOTE_MAX], now()),
-    )
-    event(conn, TICO_ACTOR, "note.create", ident, {"to": bot_actor(slug), "quarantine": True})
-
-
-# ----------------------------------------------------------------------------- identity
-def _actor_exists(conn, actor):
-    kind = actor_kind(actor)
-    if kind == TICO_ACTOR:
-        return True
-    if kind == "bot":
-        return bot(conn, actor_id(actor)) is not None
-    if kind == "human":
-        return human(conn, actor_id(actor)) is not None
-    return False
-
-
-def _writer(conn, actor, task_id=None, attempt_id=None):
-    """Rule 1: the actor must be someone hubdb knows, outside a bot quarantine or a held turn."""
-    if not actor_kind(actor):
-        refuse(conn, str(actor), "identity", f"{actor!r} is not an actor")
-    if not _actor_exists(conn, actor):
-        refuse(conn, actor, "identity", f"{actor} is not on the roster")
-    if is_bot(actor) and (bot(conn, actor_id(actor)) or {}).get("state") == "quarantined":
-        timing = quarantine_resumes(conn, actor_id(actor))
-        release = "a human clears it"
-        if timing["auto"]:
-            at = parse_ts(timing.get("resumes_at"))
-            release = "it resumes " + (at.strftime("%Y-%m-%d %H:%M UTC") if at else "after its cooldown")
-        refuse(conn, actor, "quarantined", f"{actor_name(conn, actor)} is quarantined; {release}")
-    if is_bot(actor):
-        from . import task_quarantine
-
-        attempt_id = RUN.get() or attempt_id
-        hold = task_quarantine.for_attempt(conn, {"id": attempt_id}) if attempt_id else None
-        hold = hold or task_quarantine.for_task(conn, actor_id(actor), task_id or REFUSAL_TASK.get())
-        if hold:
-            refuse(
-                conn,
-                actor,
-                "quarantined",
-                "This task or chat is held after repeated refusals; it resumes after "
-                "its cooldown or when a person clears quarantine. Other tasks can continue",
-                task=task_id,
-            )
-    return actor
-
-
-def _message_writer(conn, actor, msg, conv):
-    """A message's task reference cannot mask its thread's own task association."""
-    _writer(conn, actor, task_id=(conv or {}).get("task_id"))
-    _writer(conn, actor, task_id=message_task_id(msg, conv))
-
-
-def resolve_actor(conn: object, value: object) -> "str | None":
-    """`cmo`, `bot:cmo`, `ana`, `human:ana`, `keeper` -> the actor string, or None.
-
-    A bare name no bot or person answers to is the one live bot built from that template (`growth-manager`), if there is
-    exactly one and no open seat is set up from that template (`_template_owner`).
-
-    None is what rule 2 refuses on: an address that is not a bot, a human or Tico.
-    """
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    if actor_kind(raw) == "bot":
-        # `bot:<id>` or `bot:<slug>`: the same bot either way (resolve_bot takes both)
-        found = resolve_bot(conn, actor_id(raw))
-        return bot_actor(found["id"]) if found else None
-    if actor_kind(raw):
-        return raw if _actor_exists(conn, raw) else None
-    found = resolve_bot(conn, raw)
-    if found:
-        return bot_actor(found["id"])
-    if human(conn, raw):
-        return human_actor(raw)
-    return _template_owner(conn, raw)
-
-
-def _template_owner(conn, name):
-    """The one live bot built from the template `name` (a template's own `--owner growth-manager`), as its actor.
-    None when no live bot is, or two are: an ambiguous name is still refused. An archived bot is not live. An open seat
-    set up from the template (lifecycle.py: its `template`, closed once a bot fills it) is one more claim on the name."""
-    if not _has_table(conn, "bot_settings"):
-        return None
-    found = _rows(
-        conn.execute(
-            "SELECT s.bot_id FROM bot_settings s JOIN bots b ON b.id=s.bot_id "
-            "WHERE s.template=? AND b.state!='archived' LIMIT 2",
-            (name,),
-        )
-    )
-    if (
-        _has_table(conn, "seats")
-        and conn.execute("SELECT 1 FROM seats WHERE template=? AND closed_at IS NULL LIMIT 1", (name,)).fetchone()
-    ):
-        return None
-    return bot_actor(found[0]["bot_id"]) if len(found) == 1 else None
-
-
-HELD_STATES = ("quarantined", "paused")
-# A bot that exists but is not running. A write refused only for that says nothing about the sender.
-INACTIVE_STATES = HELD_STATES + ("planned",)
-
-
-def back_when(conn, slug, state):
-    """When a held or planned bot runs again, in words the sender can act on."""
-    if state == "planned":
-        from .setup_live import being_set_up
-
-        return "is still being set up" if being_set_up(conn, slug) else "has not started yet"
-    resumes = quarantine_resumes(conn, slug)["resumes_at"] if state == "quarantined" else None
-    if resumes:
-        return f"is quarantined until about {resumes[11:16]} UTC, when it resumes by itself"
-    return f"is {state} until a person resumes it"
-
-
-def target_inactive(conn, slug, state, sender=None):
-    """The refusal text for a write to a bot that is not running: when it is back, so the sender waits instead of
-    retrying. A bot sender is also told how little it counts against it; a person is never reviewed for a refusal, so
-    a person reads only when the bot is back."""
-    back = f"{actor_name(conn, bot_actor(slug))} {back_when(conn, slug, state)}."
-    if sender is not None and not is_bot(sender):
-        return f"{back} Send it again once it is back"
-    return (
-        f"{back} This refusal is not a repeat and opens no review of you; "
-        "only the day's limit of 30 refusals counts it. Send it again once it is back"
-    )
-
-
-def held_note(conn, target):
-    """What the sender of a kept message reads when its bot is paused or quarantined; else None."""
-    if not is_bot(target):
-        return None
-    slug = actor_id(target)
-    state = (bot(conn, slug) or {}).get("state")
-    if state not in HELD_STATES:
-        return None
-    return f"{actor_name(conn, target)} {back_when(conn, slug, state)}. Your message is kept for when it is back; no need to resend it."
-
-
-def held_for(conn, actor, target):
-    """Whether a note `actor` leaves a paused or quarantined bot is kept for when it is back, rather than refused
-    (rule 2; messages and task comments are always kept, see say): a person's, or, to a quarantined bot, its own manager bot's (bot_config.reports_to, else its declared
-    reports_to, as auth.bot_contact reads it), so it can say why it stopped. A paused bot stays a person's."""
-    if is_human(actor):
-        return True
-    target = resolve_actor(conn, target)
-    if not (is_bot(actor) and is_bot(target)) or not _has_table(conn, "bot_config"):
-        return False
-    if (bot(conn, actor_id(target)) or {}).get("state") != "quarantined":
-        return False
-    row = (
-        _one(
-            conn,
-            f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?",
-            (actor_id(target),),
-        )
-        or {}
-    )
-    boss = str(row.get("reports_to") or (_json(row.get("config"), {}) or {}).get("reports_to") or "")
-    return bool(boss) and not boss.startswith("human:") and actor_id(boss) == actor_id(actor)
-
-
-def _reach(conn, actor, target, allow_planned=False, allow_held=False):
-    """Rule 2: an active bot, or any human on the roster. Anything else is out of reach.
-
-    `allow_planned` is onboarding's one exception: a bot that has been defined but has not
-    started yet may still be handed the task that brings it up, so the backlog is waiting
-    when its machine comes online. Nothing runs until the bot is active either way.
-
-    A bot that exists but is paused, quarantined or planned is refused as `target_inactive`, not
-    `reach`: the sender broke no rule, so rule 8 does not count it as a repeat (_escalate).
-    """
-    if str(target).startswith("seat:") and _has_table(conn, "seats"):
-        _recruiting(conn, actor, target)
-    resolved = resolve_actor(conn, target)
-    if not resolved:
-        refuse(
-            conn, actor, "reach", f"{target} is not a bot or a person on the roster", classify(str(target), conn=conn)
-        )
-    if is_bot(resolved):
-        slug = actor_id(resolved)
-        state = (bot(conn, slug) or {}).get("state")
-        if (
-            state != "active"
-            and not (allow_planned and state == "planned")
-            and not (allow_held and state in HELD_STATES)
-        ):
-            if state in INACTIVE_STATES:
-                refuse(conn, actor, "target_inactive", target_inactive(conn, slug, state, actor))
-            refuse(conn, actor, "reach", f"{actor_name(conn, resolved)} is {state}, not active")
-    return resolved
-
-
-def task_taking_refusal(conn, actor, target, title=None, parent=None, routine=False, *, labels=None, task=None):
-    """A bot a person syncs in from another platform reads only its chat with them, so a task for it would
-    sit open with nobody to work it: it is refused with what to do instead. So is a task its profile says it does
-    not take (backend/profiles.py): none for a Responder, only review and QA requests for a Reviewer, only its
-    watcher's for a Monitor. Returns (rule, why) or None without recording a refusal, so automatic assignment
-    can skip an ineligible bot. `title`, `parent` and `labels` say what is being filed, `task` which existing task is
-    being given; `routine` is a routine's own run."""
-    if not is_bot(target) or not _has_table(conn, "bot_config"):
-        return
-    from .harnesses import SYNCED_HARNESSES, resolve_harness
-
-    row = _one(
-        conn,
-        f"SELECT b.display_name,{BS.CONFIG} AS config FROM bots b JOIN bot_config bc ON bc.bot=b.id {BS.JOIN} "
-        "WHERE b.id=?",
-        (actor_id(target),),
-    )
-    if row and resolve_harness(_json(row["config"], {}) or {}) in SYNCED_HARNESSES:
-        name = row["display_name"] or actor_id(target)
-        return (
-            "external-bot",
-            f"{name} works on another platform and only syncs its chat here, so it "
-            "never sees tasks. Write to it in its chat, or give this task to a bot that runs in Tico.",
-        )
-    if row:
-        from . import profiles
-
-        return profiles.refusal(
-            conn,
-            row["display_name"] or actor_id(target),
-            _json(row["config"], {}) or {},
-            actor,
-            title,
-            parent,
-            routine,
-            owner=target,
-            labels=labels,
-            task=task,
-        )
-
-
-def _takes_tasks(conn, actor, target, title=None, parent=None, routine=False, *, labels=None, task=None):
-    if found := task_taking_refusal(conn, actor, target, title, parent, routine, labels=labels, task=task):
-        refuse(conn, actor, *found)
-
-
-def recruiting(conn, target):
-    """Why a Recruiting seat (backend/lifecycle.py) takes no work, when `target` is one; else None. It holds no
-    work, which stays with the manager it reports to."""
-    if not str(target or "").startswith("seat:") or not _has_table(conn, "seats"):
-        return None
-    seat = _one(conn, "SELECT title,reports_to FROM seats WHERE id=? AND closed_at IS NULL", (str(target)[5:],))
-    if not seat:
-        return None
-    reports = str(seat["reports_to"] or "")
-    manager = (
-        (human(conn, reports[6:]) or {}).get("name") or reports[6:]
-        if reports.startswith("human:")
-        else (bot(conn, reports) or {}).get("display_name") or reports
-    )
-    return f"{seat['title']} is still being recruited, so it can't take work yet" + (
-        f". Give it to {manager}, who it reports to." if manager else "."
-    )
-
-
-def _recruiting(conn, actor, target):
-    """The sender broke nothing, so a seat's refusal is `target_inactive`."""
-    if why := recruiting(conn, target):
-        refuse(conn, actor, "target_inactive", why)
-
-
-def _onboarding(conn, slug):
-    """Whether this bot is onboarding (backend/lifecycle.py); False on a database with no setup state at all."""
-    if not _has_table(conn, "bot_config") or "onboarding_state" not in {
-        r[1] for r in conn.execute("PRAGMA table_info(bot_config)")
-    }:
-        return False
-    from .statuses import PARKED
-
-    row = _one(conn, "SELECT onboarding_state FROM bot_config WHERE bot=?", (slug,))
-    return bool(row) and row["onboarding_state"] in PARKED
-
-
-def _learning(conn, actor, target):
-    """An onboarding bot learns and takes no task until a person above it marks onboarding complete
-    (backend/lifecycle.py). The sender broke nothing, so it is refused as `target_inactive`, like a paused bot."""
-    if is_bot(target) and _onboarding(conn, actor_id(target)):
-        name = (bot(conn, actor_id(target)) or {}).get("display_name") or actor_id(target)
-        refuse(
-            conn,
-            actor,
-            "target_inactive",
-            f"{name} is still onboarding, so it can't take tasks yet. Someone above "
-            "it on the org chart marks onboarding complete when it is ready.",
-        )
-
-
-def _learner(conn, actor):
-    """An onboarding bot files no task of its own while it learns: it asks in chat instead."""
-    if is_bot(actor) and _onboarding(conn, actor_id(actor)):
-        refuse(
-            conn,
-            actor,
-            "onboarding",
-            "You are still onboarding, so you can't create or hand out tasks yet. Ask "
-            "your manager in chat; a person above you marks onboarding complete when you are ready.",
-        )
-
-
-# The retired Health Monitor's slug (a migration archived it). Its id is its slug, so its actor is bot:health-monitor.
-HEALTH_MONITOR = "health-monitor"
-
-
-def _agent_ops_only(conn, actor, target):
-    """The Health Monitor gives its fixes to Agent Ops and never a person a task or a message nobody asked for
-    (docs/health-monitor.md): Agent Ops decides who to ask."""
-    if actor != bot_actor(HEALTH_MONITOR) or not is_human(target or ""):
-        return
-    refuse(
-        conn,
-        actor,
-        "agent-ops-only",
-        "The Health Monitor gives its fixes to Agent Ops, not to a person: file it with "
-        "`tico task create --owner botops` (or hand a task to it with `tico task update <id> --owner botops`), and "
-        "Agent Ops decides who to ask",
-    )
-
-
-# ----------------------------------------------------------------------------- registry sync
-def default_human(conn):
-    """Who an unaddressed human item goes to: the roster's `default_user`, else its first
-    person. The environment configures this in registry/people.yaml, never here."""
-    if _one(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_metadata'"):
-        row = _one(conn, "SELECT value FROM registry_metadata WHERE key='people'")
-        pid = str((_json(row["value"], {}) if row else {}).get("default_user") or "")
-        if pid and human(conn, pid):
-            return pid
-    row = _one(conn, "SELECT id FROM humans ORDER BY rowid LIMIT 1")
-    return row["id"] if row else ""
-
-
-def sync_registry(conn, employees, people):
-    """Bring `bots` and `humans` up to date with the registry. Nothing is ever deleted.
-
-    `employees` is `{slug: entry}` as the registry merge returns it (defaults
-    merged); `people` is `registry/people.yaml`
-    as a parsed document, or the list of person rows inside it.
-    """
-    ts = now()
-    for slug, e in (employees or {}).items():
-        e = e or {}
-        state = str(e.get("status") or "active").strip() or "active"
-        if state not in BOT_STATES:
-            state = "active"
-        # The runtime, model and host are the entry's own, in bot_config (the seed writes the whole entry there).
-        row = {
-            "slug": str(
-                e.get("slug") or slug
-            ),  # a registry name is the bot's id, and its slug unless `slug` says otherwise
-            "display_name": str(e.get("display_name") or slug),
-            "effort": str(e.get("reasoning_effort") or e.get("effort") or ""),
-            "state": state,
-            "created_at": ts,
-        }
-        have = resolve_bot(conn, slug)
-        if have is None:
-            # a registry bot's id is its slug: its actor string is the one the code already builds from it
-            row["id"] = slug
-            conn.execute(
-                "INSERT INTO bots (id, slug, display_name, effort, state, created_at) "
-                "VALUES (:id, :slug, :display_name, :effort, :state, :created_at)",
-                row,
-            )
-        else:
-            # never lower a state a human set
-            row["id"] = have["id"]
-            row["state"] = "quarantined" if have.get("state") == "quarantined" else state
-            conn.execute("UPDATE bots SET display_name=:display_name, effort=:effort, state=:state WHERE id=:id", row)
-    doc = people if isinstance(people, dict) else {"people": people or []}
-    for p in doc.get("people") or []:
-        p = p if isinstance(p, dict) else {}
-        pid = str(p.get("id") or str(p.get("email") or "").split("@")[0]).strip()
-        if not pid:
-            continue
-        teams = sorted({t for t in [str(p.get("team") or "").strip(), *(p.get("primary_for") or [])] if t})
-        row = {
-            "id": pid,
-            "name": str(p.get("name") or pid.title()),
-            "email": str(p.get("email") or "").lower(),
-            "slack_id": str(p.get("slack_id") or "").strip() or None,
-            "teams": _dump(teams),
-        }
-        if human(conn, pid) is None:
-            conn.execute(
-                "INSERT INTO humans (id, name, email, slack_id, teams) VALUES (:id, :name, :email, :slack_id, :teams)",
-                row,
-            )
-        else:
-            conn.execute(
-                "UPDATE humans SET name=:name, email=:email, "
-                "slack_id=COALESCE(:slack_id, slack_id), teams=:teams "
-                "WHERE id=:id",
-                row,
-            )
-    event(conn, TICO_ACTOR, "registry.sync", "", {"bots": len(employees or {}), "humans": len(doc.get("people") or [])})
-    return {"bots": bots(conn), "humans": humans(conn)}
 
 
 # ----------------------------------------------------------------------------- conversations
@@ -3298,282 +2260,7 @@ def _labels(labels):
     return out[:20]
 
 
-# ----------------------------------------------------------------------------- tags
-def tag(conn, ident):
-    row = _one(conn, "SELECT * FROM tags WHERE id=? OR key=? ORDER BY id=? DESC LIMIT 1", (ident, ident, ident))
-    return _tag_view(row) if row else None
-
-
-def tag_by_key(conn, key):
-    row = _one(conn, "SELECT * FROM tags WHERE key=?", (key,))
-    return _tag_view(row) if row else None
-
-
-# A tag's kind is set when it is made and never changes: '' for a plain tag, 'risk' for a risk (backend/risk.py).
-TAG_KINDS = ("", "risk")
-
-
-def _tag_view(row):
-    value = dict(row)
-    value["kind"] = value.get("kind") or ""
-    value["metadata"] = _json(value.pop("metadata"), {}) or {}
-    value["is_template"] = bool(value["is_template"])
-    value["bot_writers"] = _json(value.get("bot_writers"), []) or []
-    return value
-
-
-def tags(conn, is_template=None):
-    where = "" if is_template is None else " WHERE is_template=?"
-    args = () if is_template is None else (int(is_template),)
-    return [_tag_view(row) for row in conn.execute("SELECT * FROM tags" + where + " ORDER BY label,key", args)]
-
-
-def tag_can_edit(conn, actor, row, mover=None):
-    if mover is None:
-        mover = actor == TICO_ACTOR or can_move(conn, actor)
-    return bool(mover or row.get("owner") == actor)
-
-
-def tag_create(
-    conn,
-    actor,
-    key,
-    label=None,
-    metadata=None,
-    markdown=None,
-    is_template=False,
-    template_id=None,
-    owner=None,
-    mover=None,
-    kind="",
-):
-    _writer(conn, actor)
-    if kind not in TAG_KINDS:
-        refuse(conn, actor, "kind", f"a tag's kind is one of {', '.join(repr(k) for k in TAG_KINDS)}")
-    keys = _labels([key])
-    if not keys:
-        refuse(conn, actor, "kind", "give the tag a key")
-    key = keys[0]
-    if tag_by_key(conn, key):
-        refuse(conn, actor, "duplicate", f"tag {key} already exists")
-    if not tag_can_edit(conn, actor, {"owner": owner}, mover):
-        refuse(conn, actor, "identity", "create a tag you own, or ask a task mover")
-    template = tag(conn, template_id) if template_id else None
-    if template_id and (not template or not template["is_template"]):
-        refuse(conn, actor, "kind", "make an instance from a template tag")
-    if template and is_template:
-        refuse(conn, actor, "kind", "a template instance is a task tag")
-    defaults = dict(template["metadata"]) if template else {}
-    defaults.update(metadata or {})
-    label = str(label if label is not None else template["label"] if template else key).strip()
-    if not label:
-        refuse(conn, actor, "kind", "give the tag a label")
-    ts, ident = now(), new_id()
-    conn.execute(
-        "INSERT INTO tags(id,key,label,metadata,markdown,is_template,template_id,owner,kind,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            ident,
-            key,
-            label,
-            _dump(defaults),
-            markdown if markdown is not None else template["markdown"] if template else "",
-            int(is_template),
-            template["id"] if template else None,
-            owner,
-            kind,
-            ts,
-            ts,
-        ),
-    )
-    event(
-        conn,
-        actor,
-        "tag.create",
-        ident,
-        {"key": key, "template_id": template["id"] if template else None, "kind": kind},
-    )
-    return tag(conn, ident)
-
-
-def tag_update(
-    conn, actor, ident, version, *, label=None, metadata=None, markdown=None, owner=None, bot_writers=None, mover=None
-):
-    _writer(conn, actor)
-    row = tag(conn, ident)
-    if not row:
-        refuse(conn, actor, "not-found", "no such tag")
-    if not tag_can_edit(conn, actor, row, mover):
-        refuse(conn, actor, "identity", "this tag is edited by its owner or a task mover")
-    if bot_writers is not None:
-        bot_writers = _tag_bot_writers(conn, actor, row, bot_writers, mover)
-    if row["version"] != version:
-        refuse(conn, actor, "version_conflict", "Tag changed; fetch it and retry your update")
-    fields = {
-        k: v
-        for k, v in (
-            ("label", label),
-            ("metadata", _dump(metadata) if metadata is not None else None),
-            ("markdown", markdown),
-            ("owner", owner),
-            ("bot_writers", _dump(bot_writers) if bot_writers is not None else None),
-        )
-        if v is not None
-    }
-    if label is not None and not label.strip():
-        refuse(conn, actor, "kind", "give the tag a label")
-    if not fields:
-        return row
-    if "owner" in fields:
-        fields["owner"] = fields["owner"] or None
-    sets = ",".join(f"{name}=?" for name in fields)
-    changed = conn.execute(
-        f"UPDATE tags SET {sets},updated_at=?,version=version+1 WHERE id=? AND version=?",
-        (*fields.values(), now(), row["id"], version),
-    ).rowcount
-    if not changed:
-        refuse(conn, actor, "version_conflict", "Tag changed; fetch it and retry your update")
-    event(conn, actor, "tag.update", row["id"], {"fields": list(fields), "version": version + 1})
-    return tag(conn, row["id"])
-
-
-def _tag_bot_writers(conn, actor, row, writers, mover=None):
-    """The bots that may attach and remove `row` on any task they can read (_label_writer). A grant reaches past the
-    tasks a bot manages, so only a task mover sets it: the tag's owner, a bot among them, cannot grant itself. A label
-    Tico acts on (WORKFLOW_LABELS) is never granted. An empty list revokes every grant."""
-    if mover is None:
-        mover = actor == TICO_ACTOR or can_move(conn, actor)
-    if not mover:
-        teams = ", ".join(MOVER_TEAMS)
-        refuse(conn, actor, "identity", f"the bots that may set a tag are chosen by a person on the {teams} teams")
-    if row["key"] in WORKFLOW_LABELS and any(str(w).strip() for w in writers):
-        refuse(conn, actor, "kind", f"{row['key']} changes how Tico runs a task, so only a person sets it")
-    wanted = []
-    for name in [w for w in writers if str(w).strip()]:  # `--bot-writers ''` on a command line revokes
-        ident = resolve_actor(conn, str(name))
-        if not is_bot(ident):
-            refuse(conn, actor, "kind", f"{name} is not a bot on this team")
-        if ident not in wanted:
-            wanted.append(ident)
-    return sorted(wanted)
-
-
-def _granted_labels(conn, actor, row, keys):
-    """The labels in `keys` that a mover let `actor` set on any task it can read (tags.bot_writers)."""
-    if not is_bot(actor) or not keys or not task_private_readable(conn, actor, row):
-        return set()
-    granted = set()
-    for key in keys:
-        found = tag_by_key(conn, key)
-        if found and actor in found["bot_writers"] and key not in WORKFLOW_LABELS:
-            granted.add(key)
-    return granted
-
-
-TASK_TAGS_SQL = (
-    "SELECT tags.*,task_tags.task_id FROM task_tags JOIN tags ON tags.id=task_tags.tag_id "
-    "WHERE task_tags.task_id IN (%s) ORDER BY task_tags.rowid"
-)
-
-
-def hydrate_task_tags(conn, rows):
-    """Read tag display data for a page in one query, including rows from older readers."""
-    by_id = {row["id"]: row for row in rows}
-    for row in rows:
-        row["tags"] = []
-    if by_id:
-        marks = ",".join("?" * len(by_id))
-        from .read_cache import rows as cached_rows
-
-        for row in cached_rows(conn, TASK_TAGS_SQL % marks, tuple(by_id)):
-            value = _tag_view(row)
-            by_id[value.pop("task_id")]["tags"].append(value)
-
-
-def _set_task_tags(conn, actor, task_id, labels, note=""):
-    keys, resolved = _labels(labels), []
-    for key in keys:
-        row = tag_by_key(conn, key)
-        if row and row["is_template"]:
-            refuse(conn, actor, "kind", f"{key} is a template; make an instance to put on a task")
-        resolved.append((key, row))
-    task_row = task(conn, task_id)
-    old = task_labels(task_row)
-    old_ids = {r[0] for r in conn.execute("SELECT tag_id FROM task_tags WHERE task_id=?", (task_id,))}
-    wanted, ordered = set(), []
-    for key, row in resolved:
-        # Unknown legacy label keys still create plain tags for every existing task writer.
-        row = row or tag_create(conn, actor, key, owner=actor, mover=True)
-        wanted.add(row["id"])
-        ordered.append(row["id"])
-    conn.execute("DELETE FROM task_tags WHERE task_id=?", (task_id,))
-    for ident in ordered:
-        conn.execute("INSERT INTO task_tags(task_id,tag_id) VALUES(?,?)", (task_id, ident))
-        if ident not in old_ids:
-            event(conn, actor, "tag.attach", ident, {"task_id": task_id})
-    for ident in old_ids - wanted:
-        event(conn, actor, "tag.detach", ident, {"task_id": task_id})
-    if old != keys:
-        _task_event(conn, task_id, actor, "labels", _dump(old), _dump(keys), note)
-
-
-def _label_writer(conn, actor, row, labels):
-    """A bot that is not a mover changing labels on `row` (task_update): it may change a classification label
-    on a task it manages, one it owns or asked for or whose pipeline it manages or owns, and nothing
-    else. A label Tico acts on (WORKFLOW_LABELS) stays a mover's. Refused as rule `label`, which counts once per task
-    an hour (_escalate)."""
-    keys = _labels(labels)
-    changed = sorted(set(keys) ^ set(task_labels(row)))
-    granted = _granted_labels(conn, actor, row, changed)
-    changed = [k for k in changed if k not in granted]
-    if not changed:
-        return
-    teams = ", ".join(MOVER_TEAMS)
-    if not task_participant(conn, actor, row) and not task_pipeline_head(conn, actor, row):
-        refuse(
-            conn,
-            actor,
-            "label",
-            f"{actor_name(conn, actor)} changes labels only on a task it owns, asked for, whose party it manages or "
-            f"whose pipeline it manages or owns; labels on {row['id']} are changed by a person on the {teams} teams",
-            task=row["id"],
-        )
-    flow = [k for k in changed if k in WORKFLOW_LABELS]
-    if flow:
-        rest = [k for k in changed if k not in flow]
-        refuse(
-            conn,
-            actor,
-            "label",
-            _held_labels(flow, teams) + (f". {', '.join(rest)} you may change on its own" if rest else ""),
-            task=row["id"],
-        )
-
-
-def _held_labels(flow, teams):
-    """The clause of a `label` refusal for `flow`, the labels Tico acts on."""
-    return (
-        f"{', '.join(flow)} {'changes' if len(flow) == 1 else 'change'} how Tico runs the task, so "
-        f"a person on the {teams} teams changes {'it' if len(flow) == 1 else 'them'}"
-    )
-
-
-def _create_labels(conn, actor, keys):
-    """A bot that is not a mover creating a task with `keys` (task_create): _label_writer's rule for the new task.
-    A classification label goes on as before; a label Tico acts on stays a mover's, refused before anything is
-    written. Refused as rule `label`."""
-    flow = [k for k in keys if k in WORKFLOW_LABELS]
-    if flow:
-        rest = [k for k in keys if k not in flow]
-        teams = ", ".join(MOVER_TEAMS)
-        refuse(
-            conn,
-            actor,
-            "label",
-            _held_labels(flow, teams) + (f". {', '.join(rest)} you may set on its own" if rest else ""),
-        )
-
-
+# ----------------------------------------------------------------------------- task lanes, queue order, links and sessions
 def _lane_for(conn, lane, owner, actor):
     """The pipeline a new task follows: always company (the product lane is retired). A lane
     is still accepted for compatibility and checked, but not stored."""

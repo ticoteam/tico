@@ -334,6 +334,21 @@ def api_database(tmp_path_factory, request):
 
 
 @pytest.fixture(scope="session")
+def modules_registered():
+    """Support's hooks in Core (backend/modules/support/registration.py), as every server process has them from
+    create_app: a backend test that calls Core directly, with no app, meets the same Support as the server."""
+    from backend import api_routing
+
+    api_routing.register_modules()
+
+
+@pytest.fixture(autouse=True)
+def backend_modules_registered(request):
+    if "backend" in request.node.path.relative_to(Path(__file__).resolve().parent).parts[:1]:
+        request.getfixturevalue("modules_registered")
+
+
+@pytest.fixture(scope="session")
 def app_snapshots(tmp_path_factory, request):
     """This worker's kept app databases (backend/tests/app_snapshots.py): ({fingerprint: path or None}, their folder),
     or None when --fresh-api-databases or no --api-database-snapshots."""

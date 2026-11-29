@@ -24,6 +24,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from backend import channel_hooks
 from backend.store import H, Problem
 
 LEVELS = ("none", "read", "read_write")
@@ -33,7 +34,7 @@ KINDS = ("personal", "shared")
 CONNECTIONS = ("workspace", "personal")
 STATUSES = ("active", "stopped")
 GRANTEES = ("person", "bot")
-PROVIDER = "google_workspace"
+PROVIDER = channel_hooks.MAILBOX_PROVIDER
 MIGRATION = "migration"
 
 

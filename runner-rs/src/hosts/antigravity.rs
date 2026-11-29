@@ -591,8 +591,9 @@ fn step_error(log: &Path, before: i64) -> Option<String> {
 }
 
 /// A failure from what an error step says (T3 Code's turnFailure): the quota, else a conversation the model will no
-/// longer take (BROKEN), else the model API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
-fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
+/// longer take (BROKEN), else a Google account to verify (with its link, scrubbed of known secrets only), else the model
+/// API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
+fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
     use regex::Regex;
     use std::sync::OnceLock;
     static R: OnceLock<[Regex; 4]> = OnceLock::new();
@@ -615,6 +616,12 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
     if broken.is_match(text) {
         return BROKEN.into();
     }
+    if let Some(link) = verification(text) {
+        return Failure {
+            text: VERIFY.into(),
+            verify: Some(scrub.scrub_text(&link).into_owned()),
+        };
+    }
     let (code, message, name) = match (api.captures(text), status.captures(text)) {
         (Some(c), _) => (c[1].to_string(), c[2].to_string(), c[3].to_string()),
         (None, Some(c)) => (c[2].to_string(), c[3].to_string(), c[1].to_string()),
@@ -631,6 +638,115 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
     )
+    .into()
+}
+
+/// A turn the Cloud Code API refused until a person verifies the Google account agy signs in with: worded as a sign-in
+/// agy has not got (hosts::is_auth_rejected_on), so this login takes no more work here and the turn is not retried, and
+/// the server asks a person to verify it with the link the failure carries (backend/reconnects.py `verify_needed`).
+const VERIFY: &str = "Authentication required: verify the Google account Antigravity signs in with, then retry this turn (VALIDATION_REQUIRED)";
+
+/// The longest verification link passed on (backend/reconnects.py LINK_CHARS).
+const LINK_CHARS: usize = 2048;
+
+/// A turn's failure: its words, and when the Google account must be verified first (`verification`), the link to do it
+/// at ("" when agy gave none on a Google host).
+#[derive(Debug)]
+struct Failure {
+    text: String,
+    verify: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Failure {
+        Failure { text, verify: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Failure {
+        text.to_string().into()
+    }
+}
+
+/// The JSON object `text` starts with, by its braces outside strings: None when it is cut short.
+fn balanced(text: &str) -> Option<&str> {
+    let (mut depth, mut string, mut escaped) = (0usize, false, false);
+    for (i, b) in text.bytes().enumerate() {
+        if string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(&text[..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `link` is an https link on Google's own host (google.com or a subdomain), with no user part, port or
+/// spaces, short enough to pass on: the only verification link a person is asked to open.
+fn google_link(link: &str) -> bool {
+    let Ok(url) = url::Url::parse(link) else {
+        return false;
+    };
+    link.len() <= LINK_CHARS
+        && !link.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|h| h == "google.com" || h.ends_with(".google.com"))
+}
+
+/// A 403 the Cloud Code API answers when the Google account must be verified (T3 Code's verificationErrorInfo, from
+/// the HTTP body agy attaches to the error step): Some with its `validation_url` when an `{"error": ...}` object in
+/// `text` is that refusal, Some("") when it carries no https link on a Google host (`google_link`), else None.
+fn verification(text: &str) -> Option<String> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static START: OnceLock<Regex> = OnceLock::new();
+    let start = START.get_or_init(|| Regex::new(r#"\{\s*"error"\s*:"#).unwrap());
+    for found in start.find_iter(text) {
+        let Some(body) = balanced(&text[found.start()..])
+            .and_then(|object| serde_json::from_str::<Value>(object).ok())
+        else {
+            continue;
+        };
+        let error = &body["error"];
+        if error["code"] != 403 || error["status"] != "PERMISSION_DENIED" {
+            continue;
+        }
+        let info = error["details"].as_array().into_iter().flatten().find(|d| {
+            d["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"
+                && d["domain"] == "cloudcode-pa.googleapis.com"
+                && d["reason"] == "VALIDATION_REQUIRED"
+        });
+        if let Some(info) = info {
+            let link = info["metadata"]["validation_url"].as_str();
+            return Some(
+                link.filter(|l| google_link(l))
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+    }
+    None
 }
 
 /// Whether a tool call launches a child agent (T3 Code's classifyAntigravitySubagentToolCall): `invoke_subagent` or
@@ -1412,9 +1528,10 @@ struct Stream {
 /// How a turn's stream ended.
 enum End {
     /// `session/prompt` answered: its result, and the failure the session log recorded for an `end_turn`.
-    Result(Value, Option<String>),
-    /// agy refused a request, or did not answer it in time: why.
-    Failed(String),
+    Result(Value, Option<Failure>),
+    /// agy refused a request, or did not answer it in time: why (with the link to verify the Google account at, when
+    /// the session log says that is why).
+    Failed(Failure),
     /// The stream closed, or broke (why).
     Closed(Option<String>),
     /// `agy` did not continue the saved conversation on a turn that must continue it: why.
@@ -2097,7 +2214,7 @@ impl AntigravityHost {
                     }
                     stream = Stream::default();
                 }
-                Err(e) => break End::Failed(e.to_string()),
+                Err(e) => break End::Failed(e.to_string().into()),
             }
         };
         {
@@ -2158,7 +2275,9 @@ impl AntigravityHost {
             End::Result(result, failure) => {
                 self.finish(tid, turn, &result, failure, &stream, &stderr)
             }
-            End::Failed(error) => self.fail(tid, turn, &error, &stderr),
+            End::Failed(error) => {
+                self.fail(tid, turn, &error.text, error.verify.as_deref(), &stderr)
+            }
             End::Closed(why) => {
                 if let Some(why) = &why {
                     log(&format!("Antigravity stream failed: {why}"));
@@ -2202,7 +2321,7 @@ impl AntigravityHost {
         c.agent.session = Some(session.clone());
         c.agent.options = options.clone();
         match model_value(&options, model, effort) {
-            Err(e) => return End::Failed(e),
+            Err(e) => return End::Failed(e.into()),
             Ok(Some(value)) => match self.set(c, &session, &options, "model", &value).await {
                 Ok(now) => options = now,
                 Err(end) => return end,
@@ -2227,7 +2346,7 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(v)) => v,
-            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub))),
+            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub).into())),
             Err(why) => return Err(End::Closed(why)),
         };
         c.agent.steers = steers_with_prompt(&init);
@@ -2242,7 +2361,7 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(_)) => {}
-            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub))),
+            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub).into())),
             // The session says whether the computer's own sign-in holds at all.
             Ok(a) => log(&format!(
                 "Antigravity: {}",
@@ -2268,7 +2387,7 @@ impl AntigravityHost {
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
                 Answer::Err(e) if signed_out(&e) => {
-                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub)))
+                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
                     return Err(End::Mismatch(LOST))
@@ -2289,7 +2408,7 @@ impl AntigravityHost {
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
-                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub))),
+                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub).into())),
                     Err(why) => return Err(End::Closed(why)),
                 };
                 // Kept as agy named it, which its updates name it by too.
@@ -2392,7 +2511,7 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                self.let_broken_go(&mut inner, failure.as_deref());
+                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -2416,7 +2535,7 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                End::Failed(said(&e, c.scrub))
+                End::Failed(said(&e, c.scrub).into())
             }
             // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
             Answer::Late => {
@@ -2425,8 +2544,8 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                self.let_broken_go(&mut inner, failure.as_deref());
-                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE)))
+                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
+                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into()))
             }
         }
     }
@@ -2459,11 +2578,9 @@ impl AntigravityHost {
                     now
                 }
             }),
-            Ok(a) => Err(End::Failed(refused(
-                "session/set_config_option",
-                a,
-                c.scrub,
-            ))),
+            Ok(a) => Err(End::Failed(
+                refused("session/set_config_option", a, c.scrub).into(),
+            )),
             Err(why) => Err(End::Closed(why)),
         }
     }
@@ -2884,7 +3001,7 @@ impl AntigravityHost {
         tid: &str,
         turn: &str,
         result: &Value,
-        failure: Option<String>,
+        failure: Option<Failure>,
         stream: &Stream,
         stderr: &str,
     ) {
@@ -2913,9 +3030,9 @@ impl AntigravityHost {
             ));
         }
         let stop = result["stopReason"].as_str().unwrap_or("end_turn");
-        let failure = stopped(stop).or(failure);
+        let failure = stopped(stop).map(Failure::from).or(failure);
         if let Some(failure) = failure {
-            return self.fail(tid, turn, &failure, stderr);
+            return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
         self.emit(event(
             "message",
@@ -2941,8 +3058,10 @@ impl AntigravityHost {
     }
 
     /// A turn agy refused: one failure carrying what it printed too (stderr, redacted and bounded:
-    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota.
-    fn fail(&self, tid: &str, turn: &str, error: &str, stderr: &str) {
+    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. `verify` is the
+    /// link a person verifies the Google account at, when that is why: kept whole in its own field (`verify_url`),
+    /// since the error's words are cut and scrubbed of long runs on their way to the server.
+    fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
         let quota = error == QUOTA;
         let said = stderr.trim();
@@ -2951,16 +3070,16 @@ impl AntigravityHost {
         } else {
             format!("{error}: {}", last_chars(said, ERROR_CHARS))
         };
-        self.end(
-            tid,
-            turn,
-            event(
-                "turn_failed",
-                Some(tid),
-                Some(turn),
-                json!({"error": error, "limit": quota || is_limit(&error)}),
-            ),
+        let mut failed = event(
+            "turn_failed",
+            Some(tid),
+            Some(turn),
+            json!({"error": error, "limit": quota || is_limit(&error)}),
         );
+        if let Some(link) = verify {
+            failed["verify_url"] = json!(link);
+        }
+        self.end(tid, turn, failed);
     }
 
     /// A process that ended with no answer: one failure carrying what it said, so a refusal it printed (on stderr or as
@@ -4142,6 +4261,88 @@ for line in sys.stdin:
             (Some(QUOTA), Some(true))
         );
         host.stop().await;
+    }
+
+    /// A Google account the Cloud Code API wants verified (T3 Code's verificationErrorInfo), as agy 1.5 records it:
+    /// the harness's message, then the HTTP body, pretty-printed.
+    fn validation_step(url: &str) -> String {
+        let body = json!({"error": {
+            "code": 403,
+            "message": "Verify your account to continue. {an unclosed brace",
+            "status": "PERMISSION_DENIED",
+            "details": [
+                {"@type": "type.googleapis.com/google.rpc.Help", "links": [{"url": "https://support.google.com/x"}]},
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED",
+                 "domain": "cloudcode-pa.googleapis.com", "metadata": {"validation_url": url}}
+            ]
+        }});
+        format!(
+            "PERMISSION_DENIED (code 403): Verify your account to continue.\n{}\ngoroutine 1 [running]:",
+            serde_json::to_string_pretty(&body).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_validation_required_refusal_is_read_with_its_link() {
+        let link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP";
+        assert_eq!(verification(&validation_step(link)).as_deref(), Some(link));
+        // Compact, after an earlier error object that is not this one, with braces inside its strings.
+        let compact = format!(
+            r#"{{"error": {{"code": 500, "message": "a }} in {{ text", "status": "INTERNAL"}}}} then {}"#,
+            serde_json::to_string(&json!({"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED",
+                 "domain": "cloudcode-pa.googleapis.com", "metadata": {"validation_url": link}}]}}))
+            .unwrap()
+        );
+        assert_eq!(verification(&compact).as_deref(), Some(link));
+        // A link that is not Google's own sign-in, or none at all: still a verification, with no link to pass on.
+        for other in [
+            "https://accounts.google.com.evil.example/verify",
+            "https://evil.example@accounts.google.com/verify",
+            r"https://acme.example\.google.com/verify",
+            "https://acme.example%2F.google.com/verify",
+            "http://accounts.google.com/verify",
+            "https://accounts.google.com/a b",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                verification(&validation_step(other)).as_deref(),
+                Some(""),
+                "{other}"
+            );
+        }
+        let none = validation_step(link).replace(r#""validation_url""#, r#""other""#);
+        assert_eq!(verification(&none).as_deref(), Some(""));
+        // Any other 403, another domain or reason, or a body cut short is no verification.
+        for text in [
+            validation_step(link).replace("VALIDATION_REQUIRED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"),
+            validation_step(link).replace("cloudcode-pa.googleapis.com", "other.googleapis.com"),
+            validation_step(link).replace("\"code\": 403", "\"code\": 401"),
+            validation_step(link)[..120].to_string(),
+            "Error 403, Message: Permission denied., Status: PERMISSION_DENIED".to_string(),
+        ] {
+            assert_eq!(verification(&text), None, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_google_account_to_verify_fails_the_turn_as_a_sign_in_with_its_link() {
+        let rig = Rig::new();
+        let link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", validation_step(link))]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        let error = text_of(&failed["error"]);
+        assert_eq!(error, VERIFY, "{events:?}");
+        // A sign-in agy has not got: the runner takes no more of this login's work and the turn is not retried.
+        assert!(super::super::is_auth_rejected_on("antigravity", &error));
+        assert_eq!(failed["limit"], false);
+        // The link the person follows, whole: the turn's error text is scrubbed of long runs, this field is not.
+        assert_eq!(failed["verify_url"], link);
     }
 
     #[tokio::test]

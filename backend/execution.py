@@ -1841,6 +1841,19 @@ def limit_errors(c, attempt_id):
     ]
 
 
+def verify_link(c, attempt_id):
+    """The link the runtime's latest error asks a person to verify the account at (runner-rs hosts/antigravity.rs
+    `verification`, an error row's `verify_url`): "" when it asks with none, None when no error asks."""
+    for row in c.execute(
+        "SELECT payload FROM attempt_events WHERE attempt_id=? AND kind='error' ORDER BY seq DESC LIMIT 8",
+        (attempt_id,),
+    ):
+        link = json.loads(row["payload"]).get("verify_url")
+        if isinstance(link, str):
+            return link
+    return None
+
+
 def outage_only(c, attempt_id):
     """Whether every error the attempt's runtime reported is a Cloudflare 5xx page (clients/gateway.py edge_outage)."""
     errors = [error for error in limit_errors(c, attempt_id) if error]
@@ -3200,6 +3213,8 @@ def job_refusal(
         # Tico wakes no bot about a snoozed task (docs/dev/pipelines-v3.md, rule 7); a person still can, through the
         # Tico's carrier of their own message too (task_wakes.may_start).
         return "task_wait"
+    if reconnects.verify_waits(c, task_id):
+        return "verify_wait"  # a person verifies the account its login signs in with, then writes on the task
     if setup_drafts.status(c, task_id, loads) == setup_drafts.WAITING:
         return setup_drafts.DRAFT_WAIT  # a setup draft runs only after its person's Send, whoever wrote since
     refs = message.get("refs") or {}
@@ -3855,6 +3870,7 @@ def prime_job_checks(c, jobs, loads):
         ):
             snoozed.setdefault(row["task_id"], row)
     prime(c, OPEN_SNOOZE_SQL, {(task_id,): snoozed.get(task_id) for task_id in tasks})
+    reconnects.prime_verify(c, tasks)
 
 
 def bot_claimable(
@@ -4326,6 +4342,7 @@ class Execution:
             runner_versions.record(c, who.runner_id, body)
         else:
             runner_versions.forget_entry(c, who.runner_id)
+            runner_versions.remember_kind(c, who.runner_id, body.kind)
         if body.mail_agent_instructions:
             from .views import roster
 
@@ -6325,7 +6342,7 @@ class Execution:
         )
         # The mailboxes this turn may ask its runner for mail access to (backend/modules/channels/mail/mailbox_access.py): the bot's own, or
         # for a person's own Assistant turn, exactly that person's. `mailboxes` is the list older runners read.
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
@@ -6337,7 +6354,7 @@ class Execution:
         if making_page:
             # Receipts outlive the lease and must retain the person whose rights admitted this request.
             c.execute("UPDATE attempts SET acting_person=? WHERE id=?", (acting.actor, aid))
-        mail_levels = {} if relationship else mailbox_access.levels_for(c, acting or ("bot:" + row["bot_id"]))
+        mail_levels = {} if relationship else channel_hooks.mail().levels_for(c, acting or ("bot:" + row["bot_id"]))
         subscriptions = model_subscriptions.hand_out(c, aid, subscribed, who.runner_id)
         parked = c.execute("SELECT onboarding_state FROM bot_config WHERE bot=?", (row["bot_id"],)).fetchone()
         from .chat_goals import current
@@ -9016,7 +9033,23 @@ class Execution:
                     **({"subscription": subscription["id"]} if subscription else {}),
                 },
             )
-            if not subscription:
+            link = verify_link(c, aid)
+            refused_by = body.auth_rejected.runtime if body.auth_rejected else ""
+            if link is not None:
+                # The account the login (or the company subscription it was handed) signs in with needs a person to
+                # verify it: a card with the provider's link, and the task waits for them.
+                reconnects.verify_needed(
+                    c,
+                    self.store.settings,
+                    row["bot_id"],
+                    row["runner_id"],
+                    refused_by,
+                    turn_task_id,
+                    body.profile_used or "",
+                    link,
+                    subscription,
+                )
+            elif not subscription:
                 # The task it ran for waits on a card for whoever signs the computer in (backend/reconnects.py).
                 reconnects.login_refused(
                     c,
@@ -9030,10 +9063,26 @@ class Execution:
         elif body.outcome == "completed" and not check and not body.fallback:
             # A run that completed on the bot's own login (not a fallback's) shows that profile's login works, or
             # the subscription it was handed.
-            if model_subscriptions.handed(c, aid, runtime):
+            if given := model_subscriptions.handed(c, aid, runtime):
                 model_subscriptions.turn_worked(c, aid, runtime)
+                reconnects.turn_worked(c, row["runner_id"], runtime, subscription=given["subscription_id"])
             else:
-                reconnects.login_works(c, row["runner_id"], [(runtime, body.profile_used or "")])
+                # A turn handed out before the bot was moved ran on the runtime it was handed (`superseded`).
+                ran_on = (row["handed_runtime"] or runtime) if superseded else runtime
+                reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")
+        elif body.outcome == "completed":
+            # A check, or the fallback, worked on its login (or subscription): a card asking to verify its account
+            # ends. Their sign-in state is left as it was: a check's is not the bot's, a fallback's is the primary's.
+            fell = (body.usage.segments or [body.usage])[-1] if body.usage and body.fallback else None
+            fell_to = ((fell.runtime if fell else "") or body.fallback) if body.fallback else runtime
+            given = model_subscriptions.handed(c, aid, fell_to)
+            reconnects.turn_worked(
+                c,
+                row["runner_id"],
+                fell_to,
+                body.profile_used or "",
+                given["subscription_id"] if given else "",
+            )
         if body.fallback:
             # The runner ran this turn on the bot's fallback harness: countable here, and
             # named in Runs, so a primary that keeps failing is noticed. `primary_runtime` is what the bot is

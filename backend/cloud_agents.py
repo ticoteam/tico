@@ -31,7 +31,7 @@ from .providers import MODEL_CATALOG
 from . import recruiting
 from .recruiting import end_draft
 from .store import Problem, digest, encode
-from .modules.support.support import CONTROL, SupportTicket, require_on, require_person
+from .hubdb_text import CONTROL_CHARS as CONTROL
 from .api_contract import api_v2
 
 AGENTS = (
@@ -348,8 +348,9 @@ def _request(
     """File the request with Tico, then keep the seat in the transaction that keeps Tico's ticket. The request is reserved
     under its Idempotency-Key first, so two identical requests file once, and a request that fails releases what it
     reserved."""
-    require_person(who)
-    require_on(settings)
+    support = request.app.state.support  # backend/modules/support/support.py, installed by backend/app.py
+    support.require_person(who)
+    support.require_on(settings)
     agent = agent_for(agent_id, name)
     first_task = str(first_task or "").strip()
     key = request.headers.get("idempotency-key") or ""
@@ -388,8 +389,8 @@ def _request(
 
     try:
         # The ticket goes without the request's key: the reservation above is the key's record.
-        request.app.state.support.file(
-            who, SupportTicket(message=_ticket_message(agent), kind="feedback", include_ids=False), "", on_filed=keep
+        support.file(
+            who, support.ticket(message=_ticket_message(agent), kind="feedback", include_ids=False), "", on_filed=keep
         )
     except BaseException:
         with store.transaction() as c:
@@ -442,8 +443,9 @@ def cancel_request(request, store, auth, settings, who, seat_id):
     """Withdraw a seat's cloud agent request. The seat is marked canceling first, so nothing changes it while Tico is
     told on the request's ticket. Then it closes and the first task is let go. If Tico cannot be reached, or the last step
     fails, the request is requested again and the person can try once more. A repeat answers the same."""
-    require_person(who)
-    require_on(settings)
+    support = request.app.state.support
+    support.require_person(who)
+    support.require_on(settings)
     recover(store, seat_id)
     with store.transaction() as c:
         row = _requested(c, seat_id)
@@ -610,7 +612,7 @@ def install(app, store, auth, settings, mutate, settings_admin, onboarding):
         place when `seat_id` names one, which the bot then fills."""
         who = request.state.identity
         auth.domain(who)
-        require_person(who)
+        request.app.state.support.require_person(who)
         agent = addable(agent_id)
         recover(store, body.seat_id)
         return mutate(request, body, lambda c: _add_bot(c, auth, onboarding, settings_admin, who, agent, body))

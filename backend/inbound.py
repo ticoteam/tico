@@ -195,7 +195,7 @@ class Inbound:
         self.wake_mail = lambda: None  # the physical-mail drain's kick, set by install
         self.blobs = self.files = lambda: None  # the blob store and Library, for the bills address; set by install
         self.key = os.environ.get('TICO_INBOUND_KEY', '').strip()
-        from .modules.support.support import hq_url
+        from .census import hq_url
 
         self.url = (os.environ.get('TICO_INBOUND_URL', '').strip() or hq_url()).rstrip('/')
         self.off = settings.demo or settings.demo_build or settings.rehearsal or not self.key
@@ -712,7 +712,7 @@ class Inbound:
         if len(deliveries) > 50 or len(encode(page).encode()) > 1024 * 1024:
             raise ValueError('invalid_delivery_page')
         from . import bills_address
-        from .modules.channels.mail import postal_mail
+        from . import channel_hooks
 
         kicked = False
         with self.store.transaction() as c:
@@ -757,7 +757,7 @@ class Inbound:
                         revision=0,
                     )
                     # A scan another mail provider emailed to the mail-intake inbox becomes a letter (backend/modules/channels/mail/postal_mail.py).
-                    if postal_mail.emailed(c, item):
+                    if channel_hooks.mail().scan_emailed(c, item):
                         kicked = True
                     # A bill emailed to the bills address waits for the drain below (backend/bills_address.py).
                     bills_address.emailed(c, item)

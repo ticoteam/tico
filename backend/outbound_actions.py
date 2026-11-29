@@ -34,7 +34,7 @@ from typing import Any, Callable, Literal, NamedTuple, cast
 from fastapi import Request
 from pydantic import Field
 
-from . import background, outbound_email, outbound_slack
+from . import background, channel_hooks, outbound_email, outbound_slack
 from . import outbox as _O
 from . import task_asks
 from .api_contract import api_v2
@@ -139,7 +139,12 @@ class Adapter:
     `freeze(c, connection_id, destination)`, optional, answers fields frozen into the payload at enqueue, after
     `prepare`: what the person asked to OK it is shown (Jira's site), so the OK's hash covers them and `prepare` can
     hold the action to them at each attempt. `policy_floor(c, actor)` can tighten the channel's default.
-    `on_sent(c, row, receipt)` records a confirmed send in the action's settlement transaction."""
+    `on_sent(c, row, receipt)` records a confirmed send in the action's settlement transaction.
+
+    `keyed(destination, payload)`, optional, is for a channel that keys its own actions (a Help reply): it answers
+    (destination, payload, occurrence key) in place of the caller's, before anything is looked up, and a failed or
+    canceled action under that key takes a fresh suffix. `one_task`, when set, is the refusal's words for the same key
+    from another task."""
 
     channel: str
     prepare: Callable[..., tuple[str, str]] | None  # None when a separate gateway supplies the permit check
@@ -152,6 +157,8 @@ class Adapter:
     provider_name: str = ""
     policy_floor: Callable[..., str] | None = None
     on_sent: Callable[..., None] | None = None
+    keyed: Callable[[str, Any], tuple[str, dict[str, Any], str]] | None = None
+    one_task: str = ""
 
 
 ADAPTERS: dict[str, Adapter] = {}  # each channel's sender, registered at the end of this module
@@ -171,8 +178,6 @@ def _mod(name: str) -> Any:
         from . import org_rule_check as found
     elif name == "ask_ingest":
         from . import ask_ingest as found
-    elif name == "mail_settings":
-        from .modules.channels.mail import mail_settings as found
     elif name == "api_tools":
         from . import api_tools as found
     else:
@@ -432,10 +437,9 @@ def enqueue(
         raise Problem("validation", f"Occurrence keys starting {RESERVED!r} are Tico's own", 422)
     if channel == outbound_email.CHANNEL:
         raise Problem("validation", "Queue email through /api/v2/email/sends", 422)
-    if channel == support_hq.CHANNEL:
-        destination = destination.strip()
-        payload = {**payload, "body": support_hq.reply_body(payload.get("body"))}
-        key = support_hq.reply_key(destination, payload["body"])
+    own = ADAPTERS.get(channel)
+    if own is not None and own.keyed is not None:
+        destination, payload, key = own.keyed(destination, payload)
         # A stale reply needs a fresh draft, even when a caller now supplies a different message ID.
         base, tries = key, 1
         while (
@@ -457,8 +461,8 @@ def enqueue(
     if key.startswith(outbound_email.PREFIX) and (not found or found["channel"] == outbound_email.CHANNEL):
         raise Problem("validation", "Email occurrence keys are reserved", 422)
     if found:
-        if channel == support_hq.CHANNEL and found["task_id"] != task_id:
-            raise Problem("conflict", "This Help reply belongs to another task", 409)
+        if own is not None and own.one_task and found["task_id"] != task_id:
+            raise Problem("conflict", own.one_task, 409)
         return dict(found), False
     adapter = ADAPTERS.get(channel)
     if adapter is None:
@@ -1260,7 +1264,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
     )
     def set_policy(request: Request, body: OutboundPolicyUpdate) -> Any:
         who = request.state.identity
-        _mod("mail_settings").require_person(who)
+        channel_hooks.mail().require_person(who)
         if getattr(who, "support", None):
             raise Problem("forbidden", "Tico support does not set the company's outbound policy", 403)
         if not admin(who):
@@ -1556,7 +1560,6 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
 from . import outbound_jira, outbound_sms
-from .modules.support import support_hq
 
 register(
     Adapter(
@@ -1570,16 +1573,4 @@ register(
 )
 
 outbound_sms.register_adapters()
-register(
-    Adapter(
-        support_hq.CHANNEL,
-        support_hq.prepare,
-        support_hq.dispatch,
-        approval_prompt="May I post this reply to the customer's Help ticket?",
-        provider_name="Tico HQ",
-        policy_floor=support_hq.policy_floor,
-        on_sent=support_hq.on_sent,
-    )
-)
-
 register(Adapter(outbound_slack.CHANNEL, None, outbound_slack.dispatch, defaults=outbound_slack.DEFAULTS))

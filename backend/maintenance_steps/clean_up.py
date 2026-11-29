@@ -36,7 +36,7 @@ def _prune_history(c, now):
 def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
     from .. import api_tools, automations, events, flight, performance, presence, rules, triggers
-    from ..modules.channels.calendar import calendar_store
+    from .. import channel_hooks
     from .. import webhook_delivery
     from .. import system_routines as SR
 
@@ -60,7 +60,7 @@ def run(c, ctx):
             "(e.kind='connect' AND NOT EXISTS (SELECT 1 FROM subscription_connects s WHERE s.login_id=e.ref_id))"
         )
         presence.sweep(tx, now)
-        calendar_store.purge_cancelled(tx, now)  # cancelled calendar events keep 90 days
+        channel_hooks.calendar().purge_cancelled(tx, now)  # cancelled calendar events keep 90 days
     sweep_idempotency(store, now)
     sweep_deltas(store, now)  # finished runs' streamed text pieces keep a day
     sweep_tokens(store, now)  # finished runs' token rows keep a week

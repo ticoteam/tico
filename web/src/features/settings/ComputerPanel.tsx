@@ -113,6 +113,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
             {c.cloud_machine?.placement && <LabelValue label="Place">{c.cloud_machine.placement}</LabelValue>}
             {c.platform && <LabelValue label="Platform">{c.platform}</LabelValue>}
             {c.version && <LabelValue label="Version">{c.version}</LabelValue>}
+            {c.update?.through && <LabelValue label="Update">{c.update.label}</LabelValue>}
             <LabelValue label="Starts">{computerStarts(c) === 'not_reported' ? 'Not reported' : c.update?.starts_label}</LabelValue>
             {c.screen_available && (
               <Line label="Screen">

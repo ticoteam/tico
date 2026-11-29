@@ -57,11 +57,10 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
             sql += f" AND {column}=?"
             args.append(value)
     if who is not None:
-        from . import threads
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks, threads
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
-        inboxes = mailbox_access.readable_intake_inboxes(c, who)
+        inboxes = channel_hooks.mail().readable_intake_inboxes(c, who)
         sql += " AND (object NOT GLOB ? OR object IN (SELECT value FROM json_each(?)))"
         args += [
             "automation:" + INTAKE_AUTOMATION + "*",

@@ -24,7 +24,6 @@ use crate::hosts::{
     antigravity::AntigravityHost,
     claude::{ClaudeHost, ClaudeProcess, TurnUsage},
     codex::CodexHost,
-    gemini::GeminiHost,
     Host, HostError, Settings,
 };
 use crate::profiles::{Profile, Unavailable};
@@ -2322,14 +2321,16 @@ impl Runner {
             }
             return Ok(Host::Codex(CodexHost::on_home(own, tx, None)));
         }
-        // A CLI whose manifest says `protocol = "acp"` needs no host of its own.
+        // A CLI whose manifest says `protocol = "acp"` needs no host of its own. Its state folder is the bot's, where
+        // the CLI's glue keeps one (the Gemini CLI's home, `gemini/<bot>` as before it moved onto this host).
         if let Some(spec) = crate::harness_tools::acp_spec(runtime) {
-            return Ok(Host::Acp(crate::hosts::acp_host::AcpHost::new(
+            return Ok(Host::Acp(crate::hosts::acp_host::AcpHost::on_home(
                 bot,
                 runtime,
                 &crate::harness_tools::executable_for(runtime),
                 spec,
                 tx,
+                Some(self.state.directory.join(runtime).join(bot)),
             )));
         }
         Ok(match runtime {
@@ -2346,12 +2347,6 @@ impl Runner {
                     .and_then(|p| p.home("codex"))
                     .map(|h| h.display().to_string())
                     .as_deref(),
-            )),
-            "gemini" => Host::Gemini(GeminiHost::new(
-                bot,
-                &self.state.directory.join("gemini").join(bot),
-                vec!["gemini".into()],
-                tx,
             )),
             // Its conversation records, and the `agy` kept between the bot's turns (crate::keeper).
             "antigravity" => Host::Antigravity(AntigravityHost::new(
@@ -2376,11 +2371,6 @@ impl Runner {
                 vec![crate::harness_tools::executable_for("pi")],
                 tx,
                 self.pi.clone(),
-            )),
-            "cursor" => Host::Cursor(crate::hosts::cursor::CursorHost::new(
-                bot,
-                vec![crate::harness_tools::executable_for("cursor")],
-                tx,
             )),
             "" => return Err(Fail::runtime(crate::readiness::NO_RUNTIME)),
             other => return Err(Fail::runtime(format!("Unsupported local runtime: {other}"))),
@@ -8483,6 +8473,7 @@ for line in sys.stdin:
              echo '{{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"'$id'\"}}'\n\
              first=$(printf '%s' \"$line\" | sed 's/.*\"uuid\": \"\\([^\"]*\\)\".*/\\1/')\n\
              echo '{{\"type\": \"user\", \"isReplay\": true, \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}'\n\
+             mkdir -p \"$HOME/.claude/projects/rig\" && echo '{{\"type\": \"user\", \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
              for c in $(cat '{d}/compacts-'$n 2>/dev/null); do echo '{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"compact_metadata\": {{\"trigger\": \"auto\"}}}}'; done\n\
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
@@ -8495,6 +8486,7 @@ for line in sys.stdin:
                echo '{{\"type\": \"system\", \"subtype\": \"session_state_changed\", \"state\": \"running\"}}'\n\
                echo '{{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"'$id'\"}}'\n\
                echo '{{\"type\": \"user\", \"isReplay\": true, \"uuid\": \"'$mid'\", \"message\": {{\"role\": \"user\", \"content\": \"again\"}}}}'\n\
+               echo '{{\"type\": \"user\", \"uuid\": \"'$mid'\", \"message\": {{\"role\": \"user\", \"content\": \"again\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
                echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"Done again.\", \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 2}}}}'\n\
              done\n", d = dir.display());
         HOST_COMMAND.with(|command| {

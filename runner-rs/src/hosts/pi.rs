@@ -792,10 +792,13 @@ impl Wire for Pi {
 
 /// SIGTERM, then SIGKILL this long after, for a pi that is stopped.
 const STOP_GRACE: Duration = Duration::from_secs(5);
-/// How long an interrupted turn has to settle after its `abort` before its pi is stopped.
-const ABORT_GRACE: Duration = Duration::from_secs(10);
+/// How long an interrupted turn has to settle after its `abort` before its pi is stopped (a second in tests, so one
+/// can see the fallback stop a turn).
+const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a command's own reply (`steer`) is waited for.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// pi processes kept between turns (Runner::pi), one per thread, each with a folder of its own under `dir` for the
 /// token file it reads HUB_TOKEN from (`tico-file:`, crate::warm): written with each attempt's token, blanked when the
@@ -1024,21 +1027,48 @@ impl Proc {
         self.stdin.send(command.to_string() + "\n").is_ok()
     }
 
+    fn running(live: &Live, turn: &str) -> bool {
+        live.run.as_ref().is_some_and(|r| r.turn == turn)
+    }
+
+    /// `send`, only while `turn` is the one running here (as `ask_within` with `during`).
+    fn send_during(&self, turn: &str, command: Value) -> bool {
+        let live = self.live();
+        Self::running(&live, turn) && self.send(command)
+    }
+
     fn token(&self, token: &str) {
         crate::warm::write_token_for(&self.home.join("lease-token"), token, self.identity);
     }
 
     /// `command` with an id of its own, and pi's reply to it.
-    async fn ask(&self, mut command: Value) -> Result<Value, String> {
+    async fn ask(&self, command: Value) -> Result<Value, String> {
+        self.ask_within(command, ASK_TIMEOUT, None).await
+    }
+
+    /// `ask`, waiting `wait` for the reply; with `during`, sent only while that turn is the one running here, checked
+    /// under the lock a new turn starts under, so it never reaches the turn after it.
+    async fn ask_within(
+        &self,
+        mut command: Value,
+        wait: Duration,
+        during: Option<&str>,
+    ) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4().to_string();
         command["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
-        self.live().asks.insert(id.clone(), tx);
-        if !self.send(command) {
-            self.live().asks.remove(&id);
-            return Err("pi is not running".into());
+        {
+            let mut live = self.live();
+            if during.is_some_and(|t| !Self::running(&live, t)) {
+                return Err("the turn has ended".into());
+            }
+            live.asks.insert(id.clone(), tx);
+            if !self.send(command) {
+                live.asks.remove(&id);
+                return Err("pi is not running".into());
+            }
         }
-        match tokio::time::timeout(ASK_TIMEOUT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(_)) => Err("pi exited".into()),
             Err(_) => {
@@ -1745,31 +1775,48 @@ impl PiHost {
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
 
-    /// `abort`, and the process stopped if the turn has not settled ABORT_GRACE later.
-    pub fn interrupt(&self, turn_id: &str) {
+    /// `clear_queue`, then `abort`, and the process stopped if the turn has not settled CLEAR_TIMEOUT + ABORT_GRACE
+    /// after the Stop: that fallback is armed first, so it holds when the caller stops waiting on the clear (a drain
+    /// drops the drive) or the abort cannot be sent. pi before
+    /// 0.86 starts what it still has queued as soon as an abort lands, so a Stop takes the queued messages out first,
+    /// as T3 Code does, and hands back the ones pi had not read. Each goes to pi only while this turn still runs there:
+    /// one that settled meanwhile may already have handed its process to the next turn.
+    pub async fn interrupt(&self, turn_id: &str) -> Vec<String> {
         let proc = {
             let mut inner = self.inner();
             let Some((tid, _)) = inner.turn.clone().filter(|(_, t)| t == turn_id) else {
-                return;
+                return vec![];
             };
             inner.interrupted.insert(turn_id.into());
             inner.procs.get(&tid).cloned()
         };
-        let Some(proc) = proc else { return };
-        proc.send(json!({"type": "abort"}));
-        let turn = turn_id.to_string();
-        tokio::spawn(async move {
-            tokio::time::sleep(ABORT_GRACE).await;
-            if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
-                proc.stopper.terminate(STOP_GRACE);
+        let Some(proc) = proc else { return vec![] };
+        tokio::spawn({
+            let (proc, turn) = (proc.clone(), turn_id.to_string());
+            async move {
+                tokio::time::sleep(CLEAR_TIMEOUT + ABORT_GRACE).await;
+                if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
+                    proc.stopper.terminate(STOP_GRACE);
+                }
             }
         });
+        let reply = proc
+            .ask_within(json!({"type": "clear_queue"}), CLEAR_TIMEOUT, Some(turn_id))
+            .await
+            .unwrap_or_default();
+        proc.send_during(turn_id, json!({"type": "abort"}));
+        cleared_texts(&reply)
     }
 
     /// A message for the running turn, as pi's `steer`. Refused (the runner gives it the next turn) when the turn is
-    /// over, a compaction, or ended before pi read the message in, which is then taken back out of pi's queue.
+    /// over, being stopped, a compaction, or ended before pi read the message in, which is then taken back out of pi's
+    /// queue.
     pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
         let refused = || HostError::SteerRefused("the pi turn has ended".into());
+        // A Stop is clearing pi's queue: a message put in now could start a turn after the abort.
+        if self.inner().interrupted.contains(turn_id) {
+            return Err(refused());
+        }
         let running = |p: &Proc| {
             p.live()
                 .run
@@ -1806,6 +1853,15 @@ impl PiHost {
     }
 }
 
+/// The steering and follow-up messages a `clear_queue` reply took back from pi, in full.
+fn cleared_texts(reply: &Value) -> Vec<String> {
+    ["steering", "followUp"]
+        .iter()
+        .flat_map(|k| reply["data"][*k].as_array().cloned().unwrap_or_default())
+        .map(|m| text_of(&m))
+        .collect()
+}
+
 #[cfg(test)]
 pub mod testing {
     //! A fake `pi --mode rpc` for the Pi host and runner tests.
@@ -1814,9 +1870,11 @@ pub mod testing {
     use serde_json::Value;
 
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
-    /// messages; `HANG` runs until an `abort`; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail`
-    /// is in its folder. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command),
-    /// args.log (the command line, per prompt or compact), prompt-N, steer.log.
+    /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
+    /// after-abort.log; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail` is in its folder. While
+    /// a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
+    /// one settles the turn at its `clear_queue` and answers it once the next prompt has started. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
+    /// line, per prompt or compact), prompt-N, steer.log.
     const FAKE: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys
 args, pre = sys.argv[1:], []
@@ -1837,7 +1895,7 @@ def reply(c, data=None, error=None):
     if error is not None: m["error"] = error
     elif data is not None: m["data"] = data
     say(m)
-queue, waited = [], []
+queue, waited, held = [], [], []
 def queued(): say({"type": "queue_update", "steering": list(queue), "followUp": []})
 def read():
     line = sys.stdin.readline()
@@ -1852,6 +1910,7 @@ def handle(c):
         n = len([f for f in os.listdir(logs) if f.startswith("prompt-")])
         log("prompt-%d" % n, c["message"], "w")
         reply(c, {"disposition": "started"})
+        while held: reply(held.pop(), {"steering": [], "followUp": []})
         aborted = False
         # A `fixture-<n>` in the logs folder is played for prompt n instead (a usage limit on one turn).
         own = os.path.join(logs, "fixture-%d" % n)
@@ -1865,7 +1924,13 @@ def handle(c):
                 queue.clear(); queued()
             elif word[0] == "HANG":
                 while not aborted:
-                    nxt = read(); handle(nxt); aborted = nxt["type"] == "abort"
+                    nxt = read()
+                    if nxt["type"] == "clear_queue" and os.path.exists(os.path.join(logs, "hold-clear")): continue
+                    if nxt["type"] == "clear_queue" and os.path.exists(os.path.join(logs, "settle-on-clear")):
+                        os.remove(os.path.join(logs, "settle-on-clear")); held.append(nxt); break
+                    handle(nxt); aborted = nxt["type"] == "abort"
+                # pi before 0.86 starts what is still queued as soon as the abort lands.
+                if queue: log("after-abort.log", "\n\n".join(queue)); queue.clear(); queued()
                 break
             elif line.strip():
                 sys.stdout.write(line + "\n"); sys.stdout.flush()
@@ -1889,6 +1954,46 @@ def handle(c):
 while True:
     handle(read())
 "#;
+
+    /// Settings for a fake pi turn working in `dir`.
+    pub fn settings(dir: &Path) -> super::Settings {
+        let mut s = super::Settings {
+            cwd: dir.display().to_string(),
+            model: Some("kimi-k3".into()),
+            slug: "acme".into(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("HUB_WORKSPACE", dir.display().to_string().as_str()),
+            ("OPENROUTER_API_KEY", "or-synthetic"),
+        ] {
+            s.env.insert(k.into(), v.into());
+        }
+        s
+    }
+
+    /// A fake pi on `lines` in a new folder, a host on `pool` (or the folder's own), and the host's events.
+    pub fn host(
+        lines: &[&str],
+        pool: Option<std::sync::Arc<super::Pool>>,
+    ) -> (
+        std::path::PathBuf,
+        super::PiHost,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("fake-pi-rpc-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = dir.join("turn.jsonl");
+        std::fs::write(&fixture, lines.join("\n")).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let pool =
+            pool.unwrap_or_else(|| std::sync::Arc::new(super::Pool::new(dir.join("pool"), 4)));
+        let host = super::PiHost::new("acme", fake(&dir, &fixture), tx, pool);
+        host.start();
+        (dir, host, rx)
+    }
 
     /// The command for a fake pi in `dir` that plays `fixture` and logs into `dir`.
     pub fn fake(dir: &Path, fixture: &Path) -> Vec<String> {
@@ -2603,21 +2708,9 @@ mod tests {
     }
 
     fn rpc_settings(dir: &std::path::Path, extra: &[(&str, &str)]) -> Settings {
-        let mut s = Settings {
-            cwd: dir.display().to_string(),
-            model: Some("kimi-k3".into()),
-            slug: "acme".into(),
-            ..Default::default()
-        };
-        for (k, v) in [
-            ("PATH", "/usr/bin:/bin"),
-            ("HUB_WORKSPACE", dir.display().to_string().as_str()),
-            ("OPENROUTER_API_KEY", "or-synthetic"),
-        ]
-        .into_iter()
-        .chain(extra.iter().copied())
-        {
-            s.env.insert(k.into(), v.into());
+        let mut s = super::testing::settings(dir);
+        for (k, v) in extra {
+            s.env.insert((*k).into(), (*v).into());
         }
         s
     }
@@ -2627,20 +2720,7 @@ mod tests {
         lines: &[&str],
         pool: Option<Arc<Pool>>,
     ) -> (PathBuf, PiHost, mpsc::UnboundedReceiver<Value>) {
-        let dir =
-            std::env::temp_dir().join(format!("fake-pi-rpc-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fixture = dir.join("turn.jsonl");
-        std::fs::write(&fixture, lines.join("\n")).unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let host = PiHost::new(
-            "acme",
-            fake(&dir, &fixture),
-            tx,
-            pool.unwrap_or_else(|| self::pool(&dir)),
-        );
-        host.start();
-        (dir, host, rx)
+        super::testing::host(lines, pool)
     }
 
     const REPLY: &str = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"usage":{"input":120,"output":9,"cacheRead":40}}}"#;
@@ -2843,12 +2923,124 @@ mod tests {
         let (dir, host, mut rx) = rpc_host(&["HANG"], None);
         let thread = host.start_thread(&rpc_settings(&dir, &[]));
         let turn = host.start_turn(&thread, "hello", None).await.unwrap();
-        host.interrupt(&turn);
+        assert!(host.interrupt(&turn).await.is_empty());
         assert!(turn_events(&mut rx)
             .await
             .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
         assert!(logged(&dir, "in.jsonl").contains(&json!({"type": "abort"})));
         assert!(!dir.join("exits.log").exists());
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_clears_pis_queue_before_its_abort_so_no_queued_steer_starts_a_turn() {
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        // Longer than any cap a notice could put on it: the runner gets it whole.
+        let long = format!("Also check the logs. {}", "Acme renewal line. ".repeat(200));
+        host.steer(&thread, &turn, &long).await.unwrap();
+        assert_eq!(host.interrupt(&turn).await, [long]);
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        let sent: Vec<String> = logged(&dir, "in.jsonl")
+            .iter()
+            .map(|c| text_of(&c["type"]))
+            .filter(|t| t == "clear_queue" || t == "abort")
+            .collect();
+        assert_eq!(sent, ["clear_queue", "abort"]);
+        assert!(
+            !dir.join("after-abort.log").exists(),
+            "pi started the steer after Stop"
+        );
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_turn_settles_before_pi_answers_never_aborts_the_next_turn() {
+        // pi settles the stopped turn and answers its clear_queue only once the next turn has started on the process.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let first = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("settle-on-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, first) = (host.clone(), first.clone());
+            async move { host.interrupt(&first).await }
+        });
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        let next = host.start_turn(&thread, "next", None).await.unwrap();
+        assert!(stopping.await.unwrap().is_empty());
+        // pi reads its commands in order: once it answers this, it has read anything sent before it.
+        let proc = host.inner().procs.get(&thread).cloned().unwrap();
+        proc.ask(json!({"type": "get_state"})).await.unwrap();
+        assert!(
+            !logged(&dir, "in.jsonl").contains(&json!({"type": "abort"})),
+            "the first turn's Stop aborted the next turn"
+        );
+        assert!(host.interrupt(&next).await.is_empty());
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_caller_stops_waiting_on_pis_answer_still_ends_the_turn() {
+        // pi never answers the clear, and the drive that asked is dropped (a drain) before the abort goes out.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("hold-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, turn) = (host.clone(), turn.clone());
+            async move { host.interrupt(&turn).await }
+        });
+        // The test runtime runs one task at a time: this lets the Stop run up to its wait for pi's answer.
+        tokio::task::yield_now().await;
+        stopping.abort();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            kinds(&events)
+                .iter()
+                .any(|k| k == "turn_completed" || k == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(dir.join("exits.log").exists(), "the fallback stopped pi");
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_message_for_a_turn_being_stopped_is_refused_so_the_runner_carries_it() {
+        // pi has not answered the Stop's clear_queue yet: a steer now would go in after the clear, before the abort.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("hold-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, turn) = (host.clone(), turn.clone());
+            async move { host.interrupt(&turn).await }
+        });
+        // The test runtime runs one task at a time: this lets the Stop run up to its wait for pi's answer.
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            host.steer(&thread, &turn, "Also check the logs").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        // Unanswered, the clear gives up after CLEAR_TIMEOUT and the abort still goes.
+        assert!(stopping.await.unwrap().is_empty());
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        assert!(!dir.join("steer.log").exists());
         host.stop().await;
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -201,6 +201,7 @@ def test_a_stored_rehearsal_reads_and_acts_as_on(gate):
 def test_it_fails_open_and_records_the_failure(gate, monkeypatch, how):
     api, model, token = gate
     plate(api, 120)
+    existing_threads = set(threading.enumerate()) if how == "timeout" else set()
     if how == "error":
         model.fail = RuntimeError("provider down")
     elif how == "timeout":
@@ -211,9 +212,16 @@ def test_it_fails_open_and_records_the_failure(gate, monkeypatch, how):
         assert A.calls_for(api.app.state.store).slots.acquire(blocking=False)  # the one slot is taken
     else:
         monkeypatch.setattr(A, "daily_cap", lambda settings, role: 0)
-    out = file(api, token)
-    if model.hold:
-        model.hold.set()
+    try:
+        out = file(api, token)
+    finally:
+        if model.hold:
+            model.hold.set()
+            # The timed-out worker still records model spend using this test's store.
+            for worker in threading.enumerate():
+                if worker.name == "ask-ingest" and worker not in existing_threads:
+                    worker.join(5)
+                    assert not worker.is_alive(), "ask-ingest worker did not finish after the model was released"
     assert asks_ben(api, out["task"]) and "ingest" not in out
     [item] = items(api)
     assert item["outcome"] == A.FAILED_OPEN and item["ref"] == out["task"]["id"]

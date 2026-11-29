@@ -235,7 +235,7 @@ def computer_details(c, row, who, auth):
     if not may_see_accounts(auth, who, value):
         without_accounts(readiness.get("runtimes") or {}, windows=True)
     update = runner_versions.view(runner_versions.load(c).get(row["id"]))
-    update["wanted_release"] = runner_versions.desired()["version"]
+    update["wanted_release"] = runner_versions.target(runner_versions.load(c).get(row["id"]))["version"]
     from .repositories import computer_repositories
 
     return {
@@ -2888,7 +2888,7 @@ def install_views(app, store, auth, mutate, task_view):
             ]
             from .credentials import administrator, can_open, has_removable_loose_key
             from .onboarding import client_features, config_view
-            from .modules.channels.mail.mail import can_access
+            from . import channel_hooks
 
             admins = store.settings.credential_admins
             credential_access = can_open(c, who, admins)
@@ -2919,7 +2919,7 @@ def install_views(app, store, auth, mutate, task_view):
                 "sign_in_name": auth.sign_in_name(request.headers) if who.via_proxy else "",
                 "credential_access": credential_access,
                 "credential_remove_access": not credential_access and has_removable_loose_key(c, who),
-                "mail_access": can_access(c, who),
+                "mail_access": channel_hooks.mail().can_access(c, who),
                 # may move any task on the board
                 "mover": who.role == "owner" or H.can_move(c, who.actor),
             } | (

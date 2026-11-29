@@ -505,7 +505,7 @@ def link(item):
     if ref.get("mailbox"):
         return f"#/mail?mailbox={ref['mailbox']}&thread={ref.get('thread') or ''}&tbox={ref['mailbox']}"
     if ref.get("channel"):
-        from .modules.channels.slack.slack_gateway import permalink
+        from .outbound_slack import permalink
 
         return permalink(None, ref["channel"], ref["ts"], ref.get("thread_ts"))
     if ref.get("bot"):
@@ -1262,9 +1262,9 @@ def install(app, store, auth, mutate):
 
             def mailboxes():
                 if not boxes:
-                    from .modules.channels.mail.mail import visible_addresses
+                    from . import channel_hooks
 
-                    boxes.append(set(visible_addresses(c, who)))
+                    boxes.append(set(channel_hooks.mail().visible_addresses(c, who)))
                 return boxes[0]
 
             items, hidden = [], 0

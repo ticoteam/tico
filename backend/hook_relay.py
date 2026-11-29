@@ -48,7 +48,7 @@ from clients.gateway import user_agent
 from . import gateway_connection as GC
 from . import hubdb as H
 from . import outbound_tls
-from .modules.channels.mail import postal_mail
+from . import channel_hooks
 from . import tico_notices
 from .auth import validate_identity
 from .models import Contract, Empty
@@ -72,7 +72,7 @@ RELAY = re.compile(r"hr_[0-9a-f]{16}")
 # The system relays HQ makes per install, one for each trigger (hooks/store.py SYSTEM_RELAYS). Each is listed with
 # `system: true`, recorded from that list only, and fed only from the relay recorded for its own trigger.
 FINANCE_TRIGGER = "_finance"  # the books' calls: HQ's envelope, fed to the books connection it names (books_link)
-SYSTEM_TRIGGERS = (tico_notices.ID, postal_mail.TRIGGER, FINANCE_TRIGGER)
+SYSTEM_TRIGGERS = (tico_notices.ID, channel_hooks.POSTAL_TRIGGER, FINANCE_TRIGGER)
 
 
 def _prefix(address, relay_id):
@@ -496,12 +496,12 @@ class HookRelay:
         headers = {str(k): str(v) for k, v in headers.items()}
         trigger_id, relay_id = str(item.get("trigger_id") or ""), str(item.get("relay_id") or "")
         kick = False
-        if trigger_id == postal_mail.TRIGGER:
+        if trigger_id == channel_hooks.POSTAL_TRIGGER:
             # A letter (backend/modules/channels/mail/postal_mail.py) rides the system relay too and is only kept here: the download and the
             # model calls run in the mail drain, never inside this transaction.
             with self.store.transaction() as c:
-                if system_accepts(c, postal_mail.TRIGGER, relay_id):
-                    kick = postal_mail.arrived(c, body, str(item.get("delivery_id") or ""))
+                if system_accepts(c, channel_hooks.POSTAL_TRIGGER, relay_id):
+                    kick = channel_hooks.mail().letter_arrived(c, body, str(item.get("delivery_id") or ""))
                 save(c, cursor=seq)
             mail = getattr(self.app.state, "postal_mail", None)
             if kick and mail:

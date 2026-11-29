@@ -616,6 +616,51 @@ def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
 
 
+def test_core_imports_no_registered_module_outside_the_registrars():
+    """Support, Feedback and Demo reach Core only through their registrations (task 4543): no Core file outside the
+    registrars imports them. The channels' imports that predate C-4c stay held by the core-imports-module ratchet."""
+    root = Path(__file__).resolve().parents[2]
+    tracked = subprocess.run(
+        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split()
+    registered = {"support", "feedback", "demo"}
+
+    def registered_package(parts):
+        package = landmines.module_package(parts)
+        return package if package in registered else None
+
+    found = [
+        f"{path}:{line}"
+        for path in tracked
+        if landmines.core_without_registrars(path)
+        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_package)
+    ]
+    assert found == []
+
+
+def test_core_imports_no_registered_channel_outside_the_registrars():
+    """Slack, Calendar (task 4703) and Mail (tasks 4719 and 4734) reach Core only through their registration
+    (backend/modules/channels/registration.py): no Core file outside the registrars imports any of them. Calls stays
+    held by the core-imports-module ratchet until it registers too."""
+    root = Path(__file__).resolve().parents[2]
+    tracked = subprocess.run(
+        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split()
+    registered = {"slack", "calendar", "mail"}
+
+    def registered_channel(parts):
+        channel = parts[3] if len(parts) > 3 and landmines.module_package(parts) == "channels" else None
+        return channel if channel in registered else None
+
+    found = [
+        f"{path}:{line}"
+        for path in tracked
+        if landmines.core_without_registrars(path)
+        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_channel)
+    ]
+    assert found == []
+
+
 def test_a_module_under_backend_modules_is_not_core():
     text = "from backend import mail\nfrom backend.finance import reads\nfrom backend import growth\n"
     for path in ("backend/modules/demo/demo.py", "backend/modules/demo/demo_sections/finance.py"):

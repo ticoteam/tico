@@ -114,16 +114,15 @@ def slack(v, after, n):
 
 
 def slack_rows(v):
-    from .modules.channels.slack import slack_app
+    from . import channel_hooks
 
-    state = slack_app.status(v.c)
+    slack = channel_hooks.slack()
+    state = slack.status(v.c)
     if not state["configured"] and not v.admin:
         return []
     readers = []
     if table(v.c, "slack_channels"):
-        from .modules.channels.slack import slack_channels as SC
-
-        readers = [bot for entry in SC.listing(v.c, None) for bot in entry["readers"]]
+        readers = [bot for entry in slack.listing(v.c) for bot in entry["readers"]]
     bots, more = v.bots(readers)
     status = {"off": "off", "waiting": "waiting", "connected": "on"}.get(state["state"], "error")
     return [
@@ -186,12 +185,12 @@ def mailboxes(v, after, n):
 def mailbox_rows(v):
     """The mail bots' mailboxes: each person's inbox bot and the mailbox it keeps (one per person at most)."""
     from . import routines
-    from .modules.channels.mail import mail
+    from . import channel_hooks
 
     boxes = routines.message_bot_mailboxes(v.c)
     if not boxes:
         return []
-    mine = set() if v.admin else set(mail.visible_addresses(v.c, v.who)) if v.person else set()
+    mine = set() if v.admin else set(channel_hooks.mail().visible_addresses(v.c, v.who)) if v.person else set()
     synced = {
         r["address"]: {"synced_at": r["checked_at"], "error": r["check_error"]}
         for r in v.c.execute("SELECT address, checked_at, check_error FROM mailboxes")

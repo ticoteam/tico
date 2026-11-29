@@ -569,14 +569,15 @@ def restart_helpers_systemd(env=os.environ, run=subprocess.run, unit_dir=None, s
 
 
 # -- installed jobs move from `python -m runner` to `python -m runner_support` ----------------------------------
-# Plists and units older installs wrote start `python -m runner ...` through the runner/ forwarder, which is to be
-# deleted. Every release a computer may run has runner_support/ (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0).
+# Plists and units older installs wrote start `python -m runner ...` through runner/__main__.py, deleted
+# once every in-service computer started through runner_support. Every release a computer may run has runner_support/
+# (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0). The move stays: it still rewrites a side job's unit left on disk.
 # The move runs at every runner start (`python -m runner_support run`, __main__.py), on the code that just started: the
 # updater that installs a release is the previous release's code, but the restart that ends every self-update starts the
 # new one, so the release that ships this moves its own computer's jobs, and a computer that never updates moves too.
 # Nothing running is stopped. systemd follows a daemon-reload at each unit's next restart. On a Mac the runner's own
 # plist is only rewritten on disk: booting out the job it runs in would stop it (and any update or turn in it), so
-# launchd loads the new plist at the next login or `scripts/tico-computer install`, and runner/ forwards until then.
+# launchd loads the new plist at the next login or `scripts/tico-computer install` (the old one no longer starts).
 # The helper jobs are jobs of their own and are reloaded; one that does not load from its new plist gets the old back.
 WORD = re.compile(
     r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+"""

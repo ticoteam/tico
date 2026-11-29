@@ -84,6 +84,9 @@ CACHE_LIFETIME = {
     # Fallback: no lifetime found for Muse Code; Cursor's model table prices Muse Spark cached input with no lifetime
     # (https://cursor.com/docs).
     "musecode": WARM_SECONDS,
+    # Fallback: Copilot routes to several vendors' models and documents no cache lifetime; its ACP prompt answer
+    # reports no usage, so its sessions always read cold.
+    "copilot": WARM_SECONDS,
 }
 # The least share of the last turn's input read from the cache for the session to count as warm.
 WARM_SHARE = 0.5

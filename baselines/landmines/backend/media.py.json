@@ -1,6 +1,6 @@
 {
   "backend/media.py": {
-    "core-imports-module": 7,
+    "core-imports-module": 5,
     "no-install-closure": 1
   }
 }

@@ -843,9 +843,9 @@ def readers(auth):
         value["request"] = H.task_request(c, row["id"])
         if filed := SRC.filers(c, [row["id"]]).get(row["id"]):
             value["filer"] = filed
-        from .modules.channels.mail import email_sending
+        from . import channel_hooks
 
-        if sent := email_sending.for_tasks(c, [row["id"]]).get(row["id"]):
+        if sent := channel_hooks.mail().sends_for_tasks(c, [row["id"]]).get(row["id"]):
             value["email_send"] = sent
         if who is not None and visible_sql != "1":
             value["from_person"] = views.person_origin(c, row, visible_sql, who.actor)
@@ -993,9 +993,9 @@ def readers(auth):
             origins[event["target"]] = origin if H.is_bot(origin) else None
 
         filed = SRC.filers(c, ids)
-        from .modules.channels.mail import email_sending
+        from . import channel_hooks
 
-        email_sends = email_sending.for_tasks(c, ids)
+        email_sends = channel_hooks.mail().sends_for_tasks(c, ids)
         summaries = H.children_summaries(c, ids, visible_sql)
         # The rows each row's from_person reads, read for the whole page first; each row is still decided one at a
         # time by the same code below.

@@ -13,11 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import Request
 
 from . import outbound_slack as OS
-from .modules.channels.mail import mailbox_access
 from .api_contract import api_v2, error
-from .modules.channels.mail.mail import live_message_public, visible_addresses
-from .modules.channels.slack import slack_channels as SC
-from .modules.channels.slack.slack_gateway import permalink
+from . import channel_hooks
+from .outbound_slack import permalink
 from .store import H, P, Problem
 from .views import human_only, roster
 from . import bot_settings as BS
@@ -152,9 +150,9 @@ def _review_addresses(draft):
 def _draft(c, who, auth, settings):
     """The catalog from the database: every shown bot with its sources, their review counts not asked of Gmail yet
     (`_finish` fills them), so the snapshot need not stay open while Gmail answers."""
-    allowed = set(visible_addresses(c, who))
+    allowed = set(channel_hooks.mail().visible_addresses(c, who))
     people = roster(c)
-    channels = SC.channel_map(c, settings) if who.role == "owner" else {}
+    channels = channel_hooks.slack().channel_map(c, settings) if who.role == "owner" else {}
     mailboxes = {
         row["address"]: {"synced_at": row["checked_at"], "error": row["check_error"]}
         for row in c.execute("SELECT address,checked_at,check_error FROM mailboxes")
@@ -175,7 +173,7 @@ def _draft(c, who, auth, settings):
     ):
         configs.setdefault(row["bot"], row)
     statuses = {row["bot"]: dict(row) for row in c.execute("SELECT * FROM bot_status")}
-    inboxes = mailbox_access.bot_mailboxes(c)
+    inboxes = channel_hooks.mail().bot_mailboxes(c)
     shown = []
     covered_mail, covered_slack = set(), set()
     readable = auth.bot_accesses(c, who)
@@ -331,9 +329,8 @@ def install_messaging(app, store, auth):
             mail = []
             if mailboxes:
                 from . import gmail_live
-                from .modules.channels.mail import mailbox_access
 
-                domains = mailbox_access.company_domains(c)
+                domains = channel_hooks.mail().company_domains(c)
                 for address in mailboxes:
                     try:
                         page = gmail_live.list(c, address, limit=MAIL_SHOWN)["messages"]
@@ -341,7 +338,7 @@ def install_messaging(app, store, auth):
                         continue  # the source's check error says why
                     hits = rule_hits(c, address, [item["id"] for item in page])
                     for item in page:
-                        shown = live_message_public(address, item, domains)
+                        shown = channel_hooks.mail().live_message_public(address, item, domains)
                         shown["rule_hits"] = hits.get(item["id"], [])
                         mail.append(shown)
                 mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]
@@ -414,7 +411,7 @@ def install_messaging(app, store, auth):
             raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
         with store.read() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = SC.channel_map(c, store.settings)
+            channels = channel_hooks.slack().channel_map(c, store.settings)
         if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
             raise Problem("forbidden", "This bot does not read this channel", 403)
         if not thread_ts:
@@ -456,7 +453,7 @@ def install_messaging(app, store, auth):
             raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
         with store.read() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = SC.channel_map(c, store.settings)
+            channels = channel_hooks.slack().channel_map(c, store.settings)
         covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
         with store.read() as c:
             if not H.bot(c, bot):

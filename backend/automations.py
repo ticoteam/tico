@@ -487,13 +487,13 @@ def may_pause(c, who, flow, can_edit=None):
 
 
 def _intake_inbox(c, who, aid):
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
-    readers = mailbox_access.intake_readers(who)
+    readers = channel_hooks.mail().intake_readers(who)
     if not readers:
         return None
-    box = mailbox_access.row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
-    if not box or any(mailbox_access.level(c, reader, box["address"]) == "none" for reader in readers):
+    box = channel_hooks.mail().row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
+    if not box or any(channel_hooks.mail().level(c, reader, box["address"]) == "none" for reader in readers):
         return None
     return box
 
@@ -505,10 +505,10 @@ def _may_end_intake_hold(c, who, aid):
 
 def readable_intake_ids(c, who, *, inboxes=None):
     """The inbox gate for audit readers that filter runs or hold changes by automation id."""
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
     if inboxes is None:
-        inboxes = mailbox_access.readable_intake_inboxes(c, who)
+        inboxes = channel_hooks.mail().readable_intake_inboxes(c, who)
     return {
         aid
         for (aid,) in c.execute("SELECT id FROM automations WHERE id GLOB ?", (INTAKE_AUTOMATION + "*",))
@@ -887,16 +887,16 @@ def owner_person(c, owner):
 def owner_mailboxes(c, owner):
     """The mailboxes the owner holds a level on (backend/modules/channels/mail/mailbox_access.py): a person's, or a bot's own grants. A
     group owns none."""
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
-    return [box["address"] for box in mailbox_access.mailboxes_for(c, F.owner_ref(owner))]
+    return [box["address"] for box in channel_hooks.mail().mailboxes_for(c, F.owner_ref(owner))]
 
 
 def _channel_readable(c, owner, name, settings):
     """A Slack channel on the team's list (Settings > Tools > Slack); a bot owner must also be one of its readers."""
-    from .modules.channels.slack import slack_channels as SC
+    from . import channel_hooks
 
-    rows = SC.listing(c, settings) if settings is not None else [SC._entry(r, "app") for r in SC._stored(c)]
+    rows = channel_hooks.slack().listing(c)
     entry = next((r for r in rows if str(r.get("name") or "").lstrip("#").lower() == name), None)
     if not entry:
         return False
@@ -910,9 +910,9 @@ def may_read_inbox(c, owner, inbox, *, sender=None, settings=None):
     is in hand), `slack:#<channel>` a channel the owner reads."""
     inbox = str(inbox or "").strip().lower()
     if "@" in inbox:
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
-        return mailbox_access.level(c, F.owner_ref(owner), inbox) != "none"
+        return channel_hooks.mail().level(c, F.owner_ref(owner), inbox) != "none"
     if inbox == "slack:dm":
         person = owner_person(c, owner)
         return bool(person) and (sender is None or F.owner_ref(sender) == "person:" + person)
@@ -3099,8 +3099,7 @@ class Hub:
         return True
 
     def _go_intake(self, run, token):
-        from . import outside_intake
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks, outside_intake
 
         with self.store.transaction(notify=True) as c:
             current = c.execute("SELECT * FROM automation_runs WHERE id=?", (run["id"],)).fetchone()
@@ -3112,7 +3111,7 @@ class Hub:
             if status == "running":
                 aid = current["automation_id"]
                 connection = aid.removeprefix(INTAKE_AUTOMATION)
-                box = mailbox_access.row_by_id(c, connection)
+                box = channel_hooks.mail().row_by_id(c, connection)
                 if not outside_intake.eligible_owner(c, box):
                     status = "held"
                 else:
@@ -3415,9 +3414,8 @@ def _workspace_mail(store, row):
     """Recheck the owner's current rights, then change Gmail under a read connection, never a write lock. Archive,
     label and leave are done here; a draft, send, forward or unsubscribe by backend/modules/channels/mail/mail_actions.py."""
     from . import gmail_live
-    from .modules.channels.mail import mail_actions, mailbox_access
-    from .modules.channels.mail.mail_lib import Refused
-    from .modules.channels.mail.mail_lib.labels import NEEDS_OWNER, label_name
+    from . import channel_hooks
+    from .channel_hooks import NEEDS_OWNER_LABEL as NEEDS_OWNER, Refused
 
     with store.read() as c:
         if store.settings.rehearsal or store.settings.demo:
@@ -3426,7 +3424,7 @@ def _workspace_mail(store, row):
         args = json.loads(row["args"])
         if row["action"] == "forward" and json.loads(row["result"] or "{}").get("send_off"):
             args = {**args, "draft_only": True}  # sending was off at the claim: a draft to its target is enough
-        refused = mailbox_access.action_refusal(
+        refused = channel_hooks.mail().action_refusal(
             c, auto["owner_id"] if auto else "", row["mailbox"], row["action"], args
         )
         if refused:
@@ -3443,7 +3441,7 @@ def _workspace_mail(store, row):
             name = (
                 NEEDS_OWNER
                 if row["action"] == "leave"
-                else label_name(args.get("label") or args.get("tag") or args.get("name"))
+                else channel_hooks.mail().label_name(args.get("label") or args.get("tag") or args.get("name"))
             )
             label = gmail_live.resolve_label(c, row["mailbox"], name, create=True)
             gmail_live.organize(c, row["mailbox"], [row["msg_id"]], add=(label,))
@@ -3451,7 +3449,7 @@ def _workspace_mail(store, row):
     via = H.VIA.set("automation:" + row["automation_id"])
     try:
         hub = getattr(store, "automations", None)
-        return mail_actions.perform(store, row, actor, getattr(hub, "app", None))
+        return channel_hooks.mail().perform_action(store, row, actor, getattr(hub, "app", None))
     finally:
         H.VIA.reset(via)
 
@@ -3462,7 +3460,7 @@ def drain_workspace_mail(store, limit=200, budget=None):
     Each row is tried at most once per pass. Candidates include chained rows; their predecessor is checked at the
     lease, so a successful first action allows the next in this pass, while a retry leaves its successors waiting.
     """
-    from .modules.channels.mail.mail_lib import Refused
+    from .channel_hooks import Refused
 
     with store.read() as c:
         candidates, picked = [], set()
@@ -3591,8 +3589,7 @@ def tick(store, at=None, drain=True):
         c.execute(
             f"UPDATE automation_runs SET status={RUNNABLE},wake_at=NULL WHERE status='waiting' AND wake_at<=?", (now,)
         )
-        from . import outside_intake
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks, outside_intake
 
         # A held arrival resumes when the inbox has an eligible owner. A run guard holds it until the deadline.
         deadline = H.shift(now, hours=-outside_intake.DEADLINE_HOURS)
@@ -3605,7 +3602,7 @@ def tick(store, at=None, drain=True):
             f"SELECT DISTINCT automation_id FROM automation_runs WHERE automation_id GLOB ? AND {due_intake}",
             (INTAKE_AUTOMATION + "*", deadline, now),
         ).fetchall():
-            box = mailbox_access.row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
+            box = channel_hooks.mail().row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
             if outside_intake.eligible_owner(c, box):
                 c.execute(
                     "UPDATE automation_runs SET status='queued',finished_at=NULL,wake_at=NULL,"

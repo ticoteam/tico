@@ -160,10 +160,10 @@ def _known(c: Conn, address: str, sender: str) -> bool | None:
         return None
     if outbound_email.reached(c, address, sender):
         return True
-    from .modules.channels.mail import mail_facts
+    from . import channel_hooks
 
     try:
-        return mail_facts.sent_to(c, address, sender)
+        return channel_hooks.mail().sent_to(c, address, sender)
     except Problem:
         return None
 
@@ -172,10 +172,10 @@ class Reader:
     """One check's reads under no write lock: each message once, with what hearing it needs."""
 
     def __init__(self, c: Conn, address: str, budget: Left | None) -> None:
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
         self.c, self.address, self.budget = c, address, budget
-        self.domains = cast("list[str]", cast("Callable[[Conn], Any]", mailbox_access.company_domains)(c))
+        self.domains = channel_hooks.mail().company_domains(c)
         self.labels: dict[str, str] | None = None
         self.known: dict[str, bool | None] = {}
         self.read = 0
@@ -284,7 +284,7 @@ def _gather(c: Conn, box: Json, now: str, budget: Left | None) -> tuple[list[Sim
 def check(store: Any, box: Json, budget: Left | None = None) -> int:
     """One mailbox's check: read Gmail, then hear each new message in one write. Returns the messages heard."""
     from . import automations, outside_intake, reconnects
-    from .modules.channels.mail import email_sending
+    from . import channel_hooks
     from .entities import ingest
 
     address, now = str(box["address"]), _now()
@@ -310,7 +310,7 @@ def check(store: Any, box: Json, budget: Left | None = None) -> int:
         return 0
     _TRIED.pop(address, None)
     on_mail = cast("Callable[..., Any]", automations.on_mail)
-    bounces = cast("Callable[..., Any]", email_sending.record_bounces)
+    bounces = channel_hooks.mail().record_bounces
     with store.transaction(notify=True) as c:
         current = c.execute("SELECT * FROM mailboxes WHERE id=?", (box["id"],)).fetchone()
         if (

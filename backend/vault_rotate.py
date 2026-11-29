@@ -258,6 +258,23 @@ class Drop:
             c.execute(f"DELETE FROM {self.table}")
 
 
+# A module's own context function for a sealed column, by "table.column": Support's ticket secrets
+# (backend/modules/support/registration.py). backend/manage.py registers the modules before the step runs.
+CONTEXTS: dict[str, Callable[[str], str]] = {}
+
+
+def register_context(column: str, context: Callable[[str], str]) -> None:
+    CONTEXTS[column] = context
+
+
+def _context(column: str) -> Callable[[str], str]:
+    """The registered context for `column`. None registered is a stop, never a skipped column: its values would be
+    left under the old key."""
+    if column not in CONTEXTS:
+        raise RuntimeError(f"No module registered the vault context for {column}")
+    return CONTEXTS[column]
+
+
 def registry() -> list[Raw | Column | Json | Drop]:
     """The entries, built from each owner module's own context function, so a context changed there is followed here.
     Imported on use: the step runs with the server stopped, never inside it."""
@@ -276,7 +293,6 @@ def registry() -> list[Raw | Column | Json | Drop]:
         web_push,
         webhook_delivery,
     )
-    from .modules.support import support
     from .modules.growth import (
         growth_sync,
     )
@@ -284,7 +300,7 @@ def registry() -> list[Raw | Column | Json | Drop]:
     # The owner modules are not all typed: each context function is used with the type it has.
     webhook_sealed_as = cast("Callable[..., str]", webhook_delivery.sealed_as)
     trigger_sealed_as = cast("Callable[[str], str]", triggers.sealed_as)
-    support_context = cast("Callable[[str], str]", support._context)  # pyright: ignore[reportPrivateUsage]
+    support_context = _context("support_tickets.hq_secret")
     tool_context = cast("Callable[[str], str]", mcp_connect._secret_context)  # pyright: ignore[reportPrivateUsage]
     storage_context = cast("Callable[[str], str]", company_storage._context)  # pyright: ignore[reportPrivateUsage]
     subscription_context = cast("Callable[[str], str]", model_subscriptions._context)  # pyright: ignore[reportPrivateUsage]

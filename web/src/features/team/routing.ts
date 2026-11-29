@@ -9,7 +9,7 @@ import { agentsQuery, computersQuery, groupsQuery, instructionsQuery, openTasksQ
 // a teammate's address. No components here: the first load imports this file, and a page comes through exports.ts.
 export { agentsQuery, groupsQuery, computerStarts, computersQuery, openTasksQuery, ownerListQuery, teammateAccessQuery, type AgentRow, type Computer, type OwnTask } from './queries';
 export { moveAgentWithFeedback } from './actions';
-export { teamSlug, whoHref, modelName, effortLabel, pickable, routeTo } from './model';
+export { teamSlug, whoHref, modelName, effortLabel, pickable, routeTo, startEffort } from './model';
 
 export interface TeamSearch {
   tab?: Tab;

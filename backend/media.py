@@ -615,9 +615,9 @@ def blob_for(c, auth, who, bid):
     row = c.execute("SELECT * FROM blobs WHERE id=?", (bid,)).fetchone()
     if not row:
         raise Problem("not_found", "File not found", 404)
-    from .modules.channels.mail import letters
+    from . import channel_hooks
 
-    letter = letters.blob_access(c, auth, who, bid)
+    letter = channel_hooks.mail().letter_blob_access(c, auth, who, bid)
     if letter is False:
         raise Problem("forbidden", "You cannot read this letter's source or proof", 403)
     from .files import file_visible, page_blobs
@@ -633,9 +633,7 @@ def blob_for(c, auth, who, bid):
     if not privacy.blob_readable(c, privacy.actor(who), bid):
         raise Problem("not_found", "File not found", 404)
     # Scan grants are checked for the represented person and the actual bot independently.
-    from .modules.channels.mail import postal_mail
-
-    scan = postal_mail.scan_access(c, auth, who, bid)
+    scan = channel_hooks.mail().scan_access(c, auth, who, bid)
     if scan is not None:
         if not scan:
             raise Problem("not_found", "File not found", 404)

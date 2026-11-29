@@ -13,8 +13,8 @@ from . import importers
 
 
 # The Rust runner's own commands: `python -m runner_support <one>` execs it with the same arguments (engine.py), so
-# launchd plists and systemd units, which say `python -m runner_support run` (older ones `python -m runner run`, which
-# runner/__main__.py forwards here), keep working.
+# launchd plists and systemd units, which say `python -m runner_support run`, keep working. (Older ones said `python -m
+# runner run`; that forwarder is deleted, and move_at_start below rewrites any left on disk.)
 BINARY = ("enroll", "profile", "status", "doctor", "adopt", "run")
 
 
@@ -48,8 +48,9 @@ def main(argv=None):
     if command:
         from . import engine
 
-        # Which package started this (runner/__main__.py sets the shim's word): the Rust runner reports it beside its
-        # release (runner-rs/src/follow.rs entry). Taken out here, so nothing the runner starts later inherits it.
+        # Which package started this: the Rust runner reports it beside its release (runner-rs/src/follow.rs entry).
+        # The shim's word came from the deleted runner/__main__.py, so a start here says runner_support; it is
+        # still taken out here, so nothing the runner starts later inherits a stray one.
         os.environ["TICO_RUNNER_ENTRY"] = "runner" if os.environ.pop("TICO_RUNNER_SHIM", "") else "runner_support"
         if command == "run":
             # The runner's own start, under launchd or systemd: point an older install's jobs at runner_support.

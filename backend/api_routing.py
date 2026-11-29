@@ -137,3 +137,15 @@ def _stable_keys(route: Any) -> list[Any]:
         return []
     methods: set[str] = getattr(route, "methods", None) or set()
     return [*((route.path_format, method.lower()) for method in sorted(methods)), extra["operationId"]]
+
+
+def register_modules() -> None:
+    """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py,
+    backend/modules/channels/registration.py), once a
+    process: create_app does it first, `manage.py` before every Core command, and the test session at its start. A
+    second call changes nothing. Core never imports a module itself; this file and backend/app.py are where it does."""
+    from .modules.channels import registration as channels
+    from .modules.support import registration as support
+
+    channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
+    support.register()
