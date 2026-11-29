@@ -1013,7 +1013,7 @@
   "backend/tests/test_strategy_bot_chat.py": 14.95,
   "backend/tests/test_strategy_bot_level.py": 22.96,
   "backend/tests/test_strategy_bot_suggests.py": 13.45,
-  "backend/tests/test_strategy_market.py": 5.28,
+  "backend/tests/test_market_strategy.py": 5.28,
   "backend/tests/test_strategy_setup.py": 29.86,
   "backend/tests/test_stream_capture.py": 7.03,
   "backend/tests/test_subgoal_colours.py": 10.74,

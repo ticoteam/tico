@@ -213,6 +213,7 @@ backend/manual.py
 backend/market.py
 backend/market_briefing.py
 backend/market_spend.py
+backend/market_strategy.py
 backend/market_watch.py
 backend/mcp.py
 backend/mcp_oauth.py
@@ -383,7 +384,6 @@ backend/store.py
 backend/strategy.py
 backend/strategy_acts.py
 backend/strategy_bot.py
-backend/strategy_market.py
 backend/strategy_prompt.py
 backend/strategy_setup.py
 backend/strategy_suggest.py

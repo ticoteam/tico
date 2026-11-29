@@ -1200,3 +1200,13 @@ def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance_or_
     root = Path(__file__).resolve().parents[2]
     for path in ("backend/scheduler.py", "backend/automation_actions.py", "backend/vault_rotate.py"):
         assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
+
+
+def test_company_import_listening_librarian_and_inbound_import_no_finance_or_market():
+    """They reach Market and the bills address through backend/area_hooks.py, and the Strategy page's market cards are
+    Market's own file (backend/market_strategy.py), so none of them counts on core-imports-app (C-5d)."""
+    root = Path(__file__).resolve().parents[2]
+    for path in ("backend/company_import.py", "backend/listening.py", "backend/librarian.py", "backend/inbound.py"):
+        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
+    assert not (root / "backend/strategy_market.py").exists()
+    assert not landmines.core_backend("backend/market_strategy.py")

@@ -711,7 +711,7 @@ class Inbound:
         deliveries = page.get('deliveries', [])
         if len(deliveries) > 50 or len(encode(page).encode()) > 1024 * 1024:
             raise ValueError('invalid_delivery_page')
-        from . import bills_address
+        from . import area_hooks
         from . import channel_hooks
 
         kicked = False
@@ -760,7 +760,7 @@ class Inbound:
                     if channel_hooks.mail().scan_emailed(c, item):
                         kicked = True
                     # A bill emailed to the bills address waits for the drain below (backend/bills_address.py).
-                    bills_address.emailed(c, item)
+                    area_hooks.finance().bill_emailed(c, item)
             # Keep cumulative gap summaries; the cursor commit and gap update are atomic with messages.
             old = json.loads(sync['gaps'])
             gaps = {(g['inbox_id'], g['from'], g['to']): g for g in old + page.get('gaps', [])}
@@ -803,9 +803,9 @@ class Inbound:
             self.expire()
         self.sync()
         # Bills from the bills address: their bytes come from HQ like the messages, then become draft bills.
-        from . import bills_address
+        from . import area_hooks
 
-        bills_address.drain(self, self.store, self.blobs(), self.files())
+        area_hooks.finance().bills_drain(self, self.store, self.blobs(), self.files())
 
     async def loop(self, stop):
         while not stop.is_set():
