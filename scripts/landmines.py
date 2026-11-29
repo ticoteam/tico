@@ -12,7 +12,7 @@ baselines/ruff (scripts/baseline_files.py), and the count of each (file, rule) m
     python3 scripts/landmines.py --check --base origin/main  also fail when a baseline count is higher than on the ref
                                                              (a file git sees as renamed keeps its old path's count,
                                                              and a Core file's imports of a module since moved under
-                                                             backend/modules/ carry over to core-imports-module)
+                                                             backend/modules/ leave its core-imports-app count)
     python3 scripts/landmines.py --write                     record today's counts (ban rules are never recorded)
     python3 scripts/landmines.py --lessons                   check skills/honest-code/LESSONS.md alone
 
@@ -21,12 +21,12 @@ line say so). There is no inline opt-out: a line a rule should not match is fixe
 A rule the --base ref's copy of this script does not have yet may bring its own baseline: that is how a rule starts.
 
 Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
-Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home) outside backend/app.py and
-backend/api_routing.py, backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The
-import rules read import statements token by token (one hit per Non-Core module a statement imports). The new-file rule compares
-the tracked paths with the --base ref's tree, so it runs only with --base, as CI runs it. Two bans keep retired things
-out: no-flight-in-hub (the flight recorder's tables are made only in hub.flight.db) and no-tauri (desktop/, Electron, is
-the one desktop app).
+Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home; a ban, as every module there registers)
+outside backend/app.py and backend/api_routing.py, backend/ and clients/ import no more runner_support, and
+runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a
+statement imports). The new-file rule compares the tracked paths with the --base ref's tree, so it runs only with
+--base, as CI runs it. Two bans keep retired things out: no-flight-in-hub (the flight recorder's tables are made only in
+hub.flight.db) and no-tauri (desktop/, Electron, is the one desktop app).
 
 Three more hold the lifespan and the routes, read from the syntax tree with each scope's imports: backend/app.py starts
 no raw asyncio task (its loops are lifespan workers), backend/ adds no install(app, ...) / register*(app, ...) closure
@@ -96,7 +96,7 @@ def big_t(match):
 # against the first name under backend/ (a module or a package). finance.actions is the one bridge Core may import: the
 # agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
 # The channel names (calendar_ to gcal_) moved to backend/modules/channels/ (C-4c) and stay here, so a new file
-# under one of them at the top of backend/ is Non-Core too; Core imports of the moved ones count as core-imports-module.
+# under one of them at the top of backend/ is Non-Core too; Core imports of the moved ones are core-imports-module, a ban.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
     r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp|gcal_\w+"
@@ -111,9 +111,8 @@ CORE_BRIDGE = ("finance", "actions")
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
 # Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
-# and the scheduler runs its sync. The scheduler's other module imports stay on core-imports-module.
+# and the scheduler runs its sync. Any other module import of the scheduler's is core-imports-module's.
 GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
-MODULE_RULE = "core-imports-module"
 APP_RULE = "core-imports-app"
 
 
@@ -816,7 +815,7 @@ RULES = [
     ),
     Rule(
         "core-imports-module",
-        "ratchet",
+        "ban",
         core_without_registrars,
         [],
         "Core imports a module under backend/modules/ (Support, Feedback, Demo, and the channels: Mail, Calls, "
@@ -1092,16 +1091,13 @@ def renames_since(root, ref):
 
 
 def moved_imports(root, ref, renames, paths):
-    """How a move under backend/modules/ shifts the Core import allowances of each Core file in `paths`, as
+    """How a move under backend/modules/ shifts the core-imports-app allowance of each Core file in `paths`, as
     {path: {rule id: change}}. `renames` maps old paths to new ones since `ref`.
 
     A Core file's imports of a module that moved (backend/mail.py to backend/modules/channels/mail/mail.py) counted as
-    core-imports-app on the base and count as core-imports-module now. Its core-imports-app allowance loses each base
-    hit that only those modules made, so the freed slot takes no new Non-Core import. Its core-imports-module
-    allowance gains one for each import statement that still imports, at its new path, a module the file imported
-    on the base, and never more than the base had such statements. Each carried import is matched to its own base
-    module: a file that imported Mail and now imports Calls carries nothing, and nor does a statement that also names
-    a module the file did not import (one hit per statement and package hides it otherwise)."""
+    core-imports-app on the base and are core-imports-module now, a ban: nothing carries over, so the move fails until
+    Core reaches the module through its registration. The file's core-imports-app allowance loses each base hit that
+    only those modules made, so the freed slot takes no new Non-Core import."""
     moved = {}
     for old, new in renames.items():
         if (
@@ -1111,7 +1107,6 @@ def moved_imports(root, ref, renames, paths):
         ):
             dotted = [p.removesuffix(".py").removesuffix("/__init__").replace("/", ".") for p in (old, new)]
             moved[dotted[0]] = dotted[1]
-    landed = {new: old for old, new in moved.items()}
 
     def named(parts, names):
         return next((name for k in range(2, len(parts) + 1) if (name := ".".join(parts[:k])) in names), None)
@@ -1123,40 +1118,21 @@ def moved_imports(root, ref, renames, paths):
         text = baseline_files.show_at(root, ref, old)
         if not text:
             continue
-        had, statements = set(), set()
-        for index, _, target in import_statements(text):
-            if name := named(resolve(old, target).split("."), moved):
-                had.add(name)
-                statements.add(index)
-        if not had:
+        if not any(named(resolve(old, target).split("."), moved) for _, _, target in import_statements(text)):
             continue
         counted = app_target(old)  # the same filter as core-imports-app, Growth's wiring included
         kept = imports_matching(
             old, text, lambda parts, counted=counted: None if named(parts, moved) else counted(parts)
         )
-        change = {APP_RULE: len(kept) - len(core_imports_app(old, text))}
-        current = root / path
-        here = current.read_text(encoding="utf-8") if current.is_file() else ""
-        carried, added = set(), set()
-        for index, _, target in import_statements(here):
-            parts = resolve(path, target).split(".")
-            if (key := module_package(parts)) is None:
-                continue
-            if landed.get(named(parts, landed)) in had:
-                carried.add((index, key))
-            else:
-                added.add((index, key))
-        carried -= added  # a statement that also names a module the file did not import is a new import
-        change[MODULE_RULE] = min(len(statements), len(carried))
-        if changed := {rule: n for rule, n in change.items() if n}:
-            found[path] = changed
+        if change := len(kept) - len(core_imports_app(old, text)):
+            found[path] = {APP_RULE: change}
     return found
 
 
 def growth(baseline, base_baseline, base_rules, renames=None, moved_in=None):
     """A baseline count higher than on the base, for a rule the base already has. A file renamed since the base
     (`renames`, old path to new) is held to its old path's counts. `moved_in` (moved_imports) shifts a Core file's
-    allowances when modules it imported moved under backend/modules/."""
+    allowance when modules it imported moved under backend/modules/."""
     if base_rules is None:
         return []
     carried = {(renames or {}).get(path, path): rules for path, rules in base_baseline.items()}
@@ -1278,8 +1254,7 @@ def check(base):
     if base:
         renames = renames_since(ROOT, base)
         base_baseline = baseline_at(base)
-        importers = {path for path, rules in baseline.items() if rules.get(MODULE_RULE)}
-        importers |= {renames.get(path, path) for path, rules in base_baseline.items() if rules.get(APP_RULE)}
+        importers = {renames.get(path, path) for path, rules in base_baseline.items() if rules.get(APP_RULE)}
         problems += growth(
             baseline, base_baseline, rules_at(base), renames, moved_imports(ROOT, base, renames, sorted(importers))
         )

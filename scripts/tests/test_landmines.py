@@ -93,6 +93,7 @@ def test_each_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good
 
 
 CORE = "backend/tasks.py"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
@@ -616,47 +617,48 @@ def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
 
 
-def test_core_imports_no_registered_module_outside_the_registrars():
-    """Support, Feedback and Demo reach Core only through their registrations (task 4543): no Core file outside the
-    registrars imports them. The channels' imports that predate C-4c stay held by the core-imports-module ratchet."""
-    root = Path(__file__).resolve().parents[2]
+def module_packages():
+    """Each package under backend/modules/, and each channel under backend/modules/channels/, as a dotted name.
+    Growth is left out: a Core import of it counts on core-imports-app (test above)."""
+    modules = ROOT / "backend" / landmines.MODULES
+    found = []
+    for init in sorted(modules.glob("*/__init__.py")) + sorted(modules.glob("channels/*/__init__.py")):
+        package = init.parent.relative_to(ROOT).as_posix().replace("/", ".")
+        if package != "backend.modules.growth":
+            found.append(package)
+    return found
+
+
+def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
+    """Every module reaches Core only through its registration (C-4c, tasks 4543, 4703, 4719, 4720 and 4721), so a
+    new Core import of any package under backend/modules/ fails whatever a baseline says, outside the registrars."""
+    assert landmines.BY_ID["core-imports-module"].mode == "ban"
+    packages = module_packages()
+    assert {"backend.modules.support", "backend.modules.channels.mail", "backend.modules.channels.calls"} <= set(
+        packages
+    )
+    for package in packages:
+        text = f"from {package} import x\n"
+        found = {CORE: landmines.hits_in(CORE, text, landmines.RULES)}
+        assert {rule: len(lines) for rule, lines in found[CORE].items()} == {"core-imports-module": 1}, package
+        problems = landmines.compare(found, {CORE: {"core-imports-module": 1}})
+        assert any("core-imports-module is a ban and has no baseline" in p for p in problems), package
+        assert any("has 1, its baseline allows 0" in p for p in problems), package
+        for path in sorted(landmines.MODULE_REGISTRARS):
+            assert hits(path, text) == {}, (path, package)
+
+
+def test_no_core_file_imports_a_module_outside_the_registrars():
+    """The tree holds the ban: no Core file outside the registrars imports a package under backend/modules/ (Growth's
+    wiring stays on core-imports-app)."""
     tracked = subprocess.run(
-        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
+        ["git", "ls-files", "backend"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.split()
-    registered = {"support", "feedback", "demo"}
-
-    def registered_package(parts):
-        package = landmines.module_package(parts)
-        return package if package in registered else None
-
     found = [
         f"{path}:{line}"
         for path in tracked
         if landmines.core_without_registrars(path)
-        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_package)
-    ]
-    assert found == []
-
-
-def test_core_imports_no_registered_channel_outside_the_registrars():
-    """Slack, Calendar (task 4703), Mail (tasks 4719 and 4734) and Calls with Meetings (task 4720) reach Core only
-    through their registration (backend/modules/channels/registration.py): no Core file outside the registrars imports
-    any of them."""
-    root = Path(__file__).resolve().parents[2]
-    tracked = subprocess.run(
-        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
-    ).stdout.split()
-    registered = {"slack", "calendar", "mail", "calls"}
-
-    def registered_channel(parts):
-        channel = parts[3] if len(parts) > 3 and landmines.module_package(parts) == "channels" else None
-        return channel if channel in registered else None
-
-    found = [
-        f"{path}:{line}"
-        for path in tracked
-        if landmines.core_without_registrars(path)
-        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_channel)
+        for line in landmines.core_imports_module(path, (ROOT / path).read_text(encoding="utf-8"))
     ]
     assert found == []
 
@@ -837,23 +839,19 @@ def test_renames_since_reads_git_renames_against_the_base(tmp_path):
     assert landmines.renames_since(tmp_path, "base") == {"backend/support.py": "backend/modules/support/support.py"}
 
 
-def test_a_core_import_of_a_module_moved_into_backend_modules_carries_over_and_no_more():
+def test_a_core_import_of_a_module_moved_into_backend_modules_takes_its_core_imports_app_slot_with_it():
     """C-4c: Core's imports of Mail and the other channels counted as core-imports-app until the channels moved into
-    backend/modules/channels/; from there they count as core-imports-module. The ones a file already had carry over,
-    and the core-imports-app slots they held go with them."""
-    base = {CORE: {"core-imports-app": 2, "core-imports-module": 1}}
+    backend/modules/channels/. The core-imports-app slots they held go with them, and nothing carries over to
+    core-imports-module, a ban."""
+    base = {CORE: {"core-imports-app": 2}}
     rules = {"core-imports-app", "core-imports-module"}
-    moved = {"core-imports-app": 0, "core-imports-module": 3}
-    shift = {CORE: {"core-imports-app": -2, "core-imports-module": 2}}
-    assert landmines.growth({CORE: moved}, base, rules, moved_in=shift) == []
-    problems = landmines.growth({CORE: {"core-imports-module": 4}}, base, rules, moved_in=shift)
-    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 3 to 4" in problems[0]
-    assert len(landmines.growth({CORE: moved}, base, rules)) == 1  # without the carry, the move reads as growth
+    shift = {CORE: {"core-imports-app": -2}}
+    assert landmines.growth({}, base, rules, moved_in=shift) == []
     # A new Finance import in the slot the moved channel import left behind is new.
-    problems = landmines.growth({CORE: {"core-imports-app": 1, "core-imports-module": 3}}, base, rules, moved_in=shift)
+    problems = landmines.growth({CORE: {"core-imports-app": 1}}, base, rules, moved_in=shift)
     assert len(problems) == 1 and "core-imports-app" in problems[0] and "grew from 0 to 1" in problems[0]
-    deeper = {CORE: {"core-imports-app": -3, "core-imports-module": 2}}  # more taken away than the base counted
-    problems = landmines.growth({CORE: {"core-imports-app": 1, "core-imports-module": 3}}, base, rules, moved_in=deeper)
+    deeper = {CORE: {"core-imports-app": -3}}  # more taken away than the base counted
+    problems = landmines.growth({CORE: {"core-imports-app": 1}}, base, rules, moved_in=deeper)
     assert len(problems) == 1 and "grew from 0 to 1" in problems[0]
 
 
@@ -883,73 +881,14 @@ def test_moved_imports_counts_the_base_imports_of_modules_that_moved_into_backen
     git(tmp_path, "add", "-A")
     renames = landmines.renames_since(tmp_path, "base")
     paths = ["backend/tasks.py", "backend/people.py"]
-    # tasks.py imported three moved modules (growth did not move) and still imports them, counted as core-imports-module
-    # counts them: two hits, one per statement. people.py imported none, so its new one is new.
-    # Its three core-imports-app hits on them (mail, mailboxes, mail_lib) leave that rule's allowance with it.
-    shift = {"backend/tasks.py": {"core-imports-app": -3, "core-imports-module": 2}}
+    # tasks.py imported three moved modules (growth did not move): its three core-imports-app hits on them (mail,
+    # mailboxes, mail_lib) leave that rule's allowance with it. people.py imported none, so it has nothing to shift.
+    shift = {"backend/tasks.py": {"core-imports-app": -3}}
     assert landmines.moved_imports(tmp_path, "base", renames, paths) == shift
-    # The carry is never more than the file still has, so a merged import leaves no spare slot for a new one.
-    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail, mailboxes\n")
-    shift = {"backend/tasks.py": {"core-imports-app": -3, "core-imports-module": 1}}
-    assert landmines.moved_imports(tmp_path, "base", renames, paths) == shift
-
-
-def test_a_moved_import_swapped_for_another_moved_module_is_new(tmp_path):
-    """A Core file that imported Mail on the base and imports Calls instead after both moved carries nothing: the
-    request allows zero new Core imports of backend/modules/channels/, and Calls is new to that file."""
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "t@example.com")
-    git(tmp_path, "config", "user.name", "t")
-    (tmp_path / "backend").mkdir()
-    for name in ("mail", "calls"):
-        (tmp_path / f"backend/{name}.py").write_text("".join(f"def {name}{i}():\n    return {i}\n" for i in range(40)))
-    (tmp_path / "backend/tasks.py").write_text("from . import mail\n")
-    git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-qm", "base")
-    git(tmp_path, "branch", "base")
-    for package, name in (("mail", "mail"), ("calls", "calls")):
-        (tmp_path / f"backend/modules/channels/{package}").mkdir(parents=True)
-        git(tmp_path, "mv", f"backend/{name}.py", f"backend/modules/channels/{package}/{name}.py")
-    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.calls import calls\n")
-    git(tmp_path, "add", "-A")
-    renames = landmines.renames_since(tmp_path, "base")
-    shift = landmines.moved_imports(tmp_path, "base", renames, ["backend/tasks.py"])
-    assert shift == {"backend/tasks.py": {"core-imports-app": -1}}
-    base = {"backend/tasks.py": {"core-imports-app": 1}}
-    head = {"backend/tasks.py": {"core-imports-module": 1}}
-    problems = landmines.growth(head, base, {"core-imports-app", "core-imports-module"}, renames, shift)
-    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
-
-
-def test_a_moved_module_added_to_a_carried_import_statement_is_new(tmp_path):
-    """core-imports-module counts one hit per statement and package, so a new channel module added to a statement
-    that carries an old import adds no hit. That statement is not carried: the new import shows as growth."""
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "t@example.com")
-    git(tmp_path, "config", "user.name", "t")
-    (tmp_path / "backend").mkdir()
-    for name in ("mail", "mail_compose"):
-        (tmp_path / f"backend/{name}.py").write_text("".join(f"def f{i}():\n    return {i}\n" for i in range(40)))
-    (tmp_path / "backend/tasks.py").write_text("from . import mail\n")
-    git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-qm", "base")
-    git(tmp_path, "branch", "base")
-    (tmp_path / "backend/modules/channels/mail").mkdir(parents=True)
-    for name in ("mail", "mail_compose"):
-        git(tmp_path, "mv", f"backend/{name}.py", f"backend/modules/channels/mail/{name}.py")
-    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail\n")
-    git(tmp_path, "add", "-A")
-    renames = landmines.renames_since(tmp_path, "base")
-    paths = ["backend/tasks.py"]
-    kept = {"backend/tasks.py": {"core-imports-app": -1, "core-imports-module": 1}}
-    assert landmines.moved_imports(tmp_path, "base", renames, paths) == kept
-    (tmp_path / "backend/tasks.py").write_text("from .modules.channels.mail import mail, mail_compose\n")
-    shift = landmines.moved_imports(tmp_path, "base", renames, paths)
-    assert shift == {"backend/tasks.py": {"core-imports-app": -1}}
-    base = {"backend/tasks.py": {"core-imports-app": 1}}
-    head = {"backend/tasks.py": {"core-imports-module": 1}}
-    problems = landmines.growth(head, base, {"core-imports-app", "core-imports-module"}, renames, shift)
-    assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
+    # Its imports at the new paths are core-imports-module hits, a ban: the move fails until they are gone.
+    for path in paths:
+        found = {path: landmines.hits_in(path, (tmp_path / path).read_text(), landmines.RULES)}
+        assert any(p.startswith(f"core-imports-module: {path} has") for p in landmines.compare(found, {})), path
 
 
 def test_a_growth_wiring_file_loses_exactly_its_moved_imports_from_core_imports_app(tmp_path):
