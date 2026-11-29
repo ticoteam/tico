@@ -3001,7 +3001,8 @@ def review_finding_route(conn, actor, task_id, target):
     task's own pull request goes back to whoever builds that task (its feature owner, or a Builder on Engineering of the
     pair Product replaced) through its review (docs/dev/pipelines-v3.md, "Product"),
     and what only a person decides there (the spec, the OK) is asked on that task. The pull request is one the task
-    links, or one its title or request (its first message) names by URL. Refused as `review_route`, naming the task it belongs on."""
+    links, or one its title or request (its first message) names by URL. Refused as `review_route`, naming the task it belongs on;
+    its title and stage only to a bot that can read it (task_private_readable)."""
     if not is_bot(actor) or not is_human(target):
         return
     row = task(conn, task_id)
@@ -3019,17 +3020,22 @@ def review_finding_route(conn, actor, task_id, target):
     prs |= {(f"{owner}/{name}".lower(), int(number)) for owner, name, number in PR_IN_TEXT.findall(words)}
     for repo, number in sorted(prs):
         own = conn.execute(
-            "SELECT t.title, s.name FROM task_links l JOIN tasks t ON t.id=l.task_id JOIN stages s ON s.id=t.stage_id "
+            "SELECT t.id, t.title, s.name FROM task_links l JOIN tasks t ON t.id=l.task_id "
+            "JOIN stages s ON s.id=t.stage_id "
             "WHERE l.kind='pr' AND lower(l.repo)=? AND l.number=? AND t.id<>? AND t.status='open' "
             "AND t.pipeline_id IS NOT NULL AND t.pipeline_id<>? ORDER BY t.created_at LIMIT 1",
             (repo, number, task_id, GENERAL_PIPELINE),
         ).fetchone()
         if own:
+            if not task_private_readable(conn, actor, task(conn, own[0])):
+                which = "a pipeline task you can't read"  # a private task's title and stage are its readers' only
+            else:
+                which = f"the task “{own[1]}”, now in {own[2]}"
             refuse(
                 conn,
                 actor,
                 "review_route",
-                f"{repo}#{number} is the pull request of the task “{own[0]}”, now in {own[1]}. A finding on it goes "
+                f"{repo}#{number} is the pull request of {which}. A finding on it goes "
                 "back to whoever builds that task through its review (blocking on the Review page, or `no` on the "
                 "reviewers' answer in QA), never to a person: put it there and close this task with a link. Only "
                 "what the pipeline gives a person (the spec, the OK) is theirs, asked on that task.",

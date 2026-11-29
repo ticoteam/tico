@@ -355,6 +355,30 @@ def test_a_finding_on_a_pipeline_tasks_own_pull_request_is_never_handed_to_a_per
     H.review_finding_route(c, MANAGER, named["id"], ANA)
 
 
+def test_a_review_route_refusal_never_names_a_private_task_the_bot_cannot_read(c):
+    """Found in review of the hubdb split (PR 5599): the refusal named the pipeline task that owns the pull request by
+    its title and stage. When that task is private and the bot giving the finding to a person cannot read it, the bot is
+    still refused, but the refusal names neither the task's title nor its stage. A bot that can read it still hears
+    both."""
+    X.pipeline(c, "engineering", "Engineering", stages=[{"name": "Review 2", "owner": HELPER}])
+    work = X.new_task(c, ANA, "Salary bands rework", pipeline_id="engineering", assignee=BUILDER)
+    c.execute("UPDATE tasks SET private=1, readers=? WHERE id=?", (json.dumps([ANA, HELPER]), work["id"]))
+    _pr(c, work["id"], 12)
+    assert not H.task_private_readable(c, MANAGER, H.task(c, work["id"]))
+    finding = _new(c, by=ANA, owner=MANAGER, title="Bug in the totals")
+    _pr(c, finding["id"], 12)
+    with _refused("review_route") as refused:
+        H.task_reassign(c, MANAGER, finding["id"], ANA, "Only a person should see this.", _version(c, finding["id"]))
+    said = str(refused.value)
+    assert "acme/app#12" in said
+    assert "Salary bands" not in said and "Review 2" not in said
+    assert H.task(c, finding["id"])["owner_id"] == MANAGER
+    assert H.task_private_readable(c, HELPER, H.task(c, work["id"]))  # one of its readers
+    with _refused("review_route") as refused:
+        H.review_finding_route(c, HELPER, finding["id"], ANA)
+    assert "Salary bands rework" in str(refused.value) and "Review 2" in str(refused.value)
+
+
 # ----------------------------------------------------------------------------- field edits
 def test_an_edit_changes_fields_raises_the_version_once_and_never_the_status(c):
     row = _new(c)
