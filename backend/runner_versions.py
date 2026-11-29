@@ -39,6 +39,9 @@ LABELS = {
     "unknown": "Release not reported",
 }
 THROUGH_LABEL = "Updating through {} first"
+# A checkout past the transitional release whose runner does not report starting through runner_support (`held`): its
+# launchd job or unit may still run the deleted `python -m runner`, so it stays on its release until it does.
+HELD_LABEL = "Held on {}: its runner job does not start through runner_support yet"
 # How a computer's runner starts (its report's `entry`), for deleting the legacy runner/ package (#4343): only a computer
 # online now that said runner_support is clear. One that says nothing (a release from before the report) or is offline
 # is not reported, never clear.
@@ -65,8 +68,8 @@ def target(row, kind=""):
     (`?kind=` on runners/desired and its event stream, "" from a runner before that): a checkout below the transitional
     release is told that one."""
     found = desired()
-    held = through(row, kind=kind)
-    return {**found, "version": held} if held else found
+    stay = through(row, kind=kind) or held(row, kind=kind)
+    return {**found, "version": stay} if stay else found
 
 
 def through(row, server=None, kind=""):
@@ -81,6 +84,21 @@ def through(row, server=None, kind=""):
         return ""
     have = releases.parse(row.get("release") or "")
     return TRANSITIONAL_RUNNER_RELEASE if not have or have < via else ""
+
+
+def held(row, server=None, kind=""):
+    """This computer's own release when it must not update yet, else "": a Mac or Linux checkout on or past the
+    transitional release and behind the server that did not report starting through runner_support (the deleted
+    `python -m runner`: a Mac's loaded launchd job is only reloaded by `scripts/tico-computer install` or a new login, so
+    the update's restart would run the old command, fail and roll back). It moves on once it reports runner_support."""
+    server = releases.version() if server is None else server
+    row = row or {}
+    kind = kind if kind in KINDS else row.get("kind")
+    want, via = releases.parse(server), releases.parse(TRANSITIONAL_RUNNER_RELEASE)
+    have = releases.parse(row.get("release") or "")
+    if not want or not via or not have or have < via or have >= want or kind == "docker":
+        return ""
+    return "" if row.get("entry") == "runner_support" else row["release"]
 
 
 def desired_for(c, runner_id, kind=""):
@@ -248,7 +266,11 @@ def update_since(row, state, now):
     return now
 
 
-VERSION_SQL = "SELECT * FROM runner_versions WHERE runner_id=?"
+# Each row carries `entry` (runner_entries), how the runner last said it starts, for `held`.
+VERSION_SQL = (
+    "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id "
+    "WHERE v.runner_id=?"
+)
 
 
 def _version(c, runner_id):
@@ -357,7 +379,10 @@ def load(c):
     key = "runner_versions.load"
     if values is not None and key in values:
         return values[key]
-    out = {r["runner_id"]: dict(r) for r in c.execute("SELECT * FROM runner_versions")}
+    rows = c.execute(
+        "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id"
+    )
+    out = {r["runner_id"]: dict(r) for r in rows}
     if values is not None:
         values[key] = out
     return out
@@ -386,6 +411,7 @@ def view(row, server=None):
     server = releases.version() if server is None else server
     # Whenever runners/desired gives it the transitional release (a stored report, never a computer that has not sent one).
     via = through(row, server) if row and found != "current" else ""
+    stay = held(row, server) if row and not via else ""
     return {
         "release": release,
         "commit": row.get("commit_sha") or "",
@@ -396,6 +422,8 @@ def view(row, server=None):
             if via and found == "incompatible"
             else THROUGH_LABEL.format(via)
             if via
+            else HELD_LABEL.format(stay)
+            if stay
             else LABELS[found]
         ),
         # The transitional release it is updating to first (TRANSITIONAL_RUNNER_RELEASE), or "".

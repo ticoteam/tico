@@ -58,7 +58,7 @@ def render(kind, *, python, config, root, log, path, env_slug="", home="", user=
         exec_line = " ".join(quote(x) for x in (python, "-m", "backend.server", "--host", "127.0.0.1", "--port", port))
     elif kind in COMMANDS:
         # `-m runner_support`, not the legacy `-m runner`: every release a computer may run, a downgrade's target
-        # included, has runner_support/ (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0). The runner/ forwarder is deleted;
+        # included, has runner_support/ (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0). runner/__main__.py is deleted;
         # release_update.py move_at_start moves units older installs wrote. Do not go back.
         exec_line = " ".join(quote(x) for x in (python, "-m", "runner_support", "--config", config, COMMANDS[kind]))
     else:
