@@ -113,6 +113,8 @@ export interface TaskRow {
   stage_id?: string | null;
   owner_id?: string | null;
   requester_id?: string | null;
+  /** Who the task is for, kept across stage moves (owner_id is who has it now). */
+  assignee_id?: string | null;
   /** The task above it, where the reader may read that one (backend task_views). */
   parent_id?: string | null;
   lane?: string;
@@ -172,9 +174,9 @@ export function taskMatches(t: TaskRow, params: Record<string, unknown> | undefi
       if (t.stage_id !== s) return false;
     } else if (k === 'lane') {
       if (t.lane !== s) return false;
-    } else if (k === 'owner' || k === 'requester') {
+    } else if (k === 'owner' || k === 'requester' || k === 'assignee') {
       if (!isActor(v)) unsure = true;
-      else if ((k === 'owner' ? t.owner_id : t.requester_id) !== s) return false;
+      else if ((k === 'owner' ? t.owner_id : k === 'requester' ? t.requester_id : t.assignee_id) !== s) return false;
     } else if (k === 'owners') {
       // any of them (backend/task_match.py), as a team's list reads its members' tasks
       const ids = s.split(',');

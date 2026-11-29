@@ -428,6 +428,9 @@ describe('tasks', () => {
     expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,bot:b1' })).toBe(true);
     expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,human:p2' })).toBe(false);
     expect(taskMatches(task('t1'), { status: 'open', owners: 'b1' })).toBeNull();
+    // who a task is for: an agent's assignee list keeps it when its owner moves on, and drops it when it is for another
+    expect(taskMatches(task('t1', { owner_id: 'human:p1', assignee_id: 'bot:b1' }), { status: 'open', assignee: 'bot:b1' })).toBe(true);
+    expect(taskMatches(task('t1', { assignee_id: 'bot:b2' }), { status: 'open', assignee: 'bot:b1' })).toBe(false);
     const { list, unsure } = patchTaskList({ tasks: [], cursor: '900.x' }, [{ seq: 901, id: 't9', task: task('t9') }], { search: 'plan' });
     expect(list.tasks).toEqual([]);
     expect(unsure).toBe(true);
