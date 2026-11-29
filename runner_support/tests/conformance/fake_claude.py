@@ -43,6 +43,15 @@ def remember(cwd, text):
             note.write("Keep the product tests fast.\n")
 
 
+def transcript(session, message):
+    """Each replayed message goes into the session's transcript under $HOME/.claude, as Claude Code writes it: the
+    runner checks a kept process's own messages are still the last there before it reuses it."""
+    folder = os.path.join(os.environ["HOME"], ".claude", "projects", "fake")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "%s.jsonl" % session), "a") as rows:
+        rows.write(json.dumps({**message, "type": "user"}) + "\n")
+
+
 def flag(name):
     args = sys.argv[1:]
     return args[args.index(name) + 1] if name in args else None
@@ -92,6 +101,8 @@ def main():
         )
         remember(os.getcwd(), text)
         send({**message, "isReplay": True})
+        if session and message.get("uuid"):
+            transcript(session, message)
         send({"type": "system", "subtype": "init", "session_id": session, "model": "claude-sonnet-5", "tools": []})
         send(
             {

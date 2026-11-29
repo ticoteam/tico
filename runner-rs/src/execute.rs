@@ -8483,6 +8483,7 @@ for line in sys.stdin:
              echo '{{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"'$id'\"}}'\n\
              first=$(printf '%s' \"$line\" | sed 's/.*\"uuid\": \"\\([^\"]*\\)\".*/\\1/')\n\
              echo '{{\"type\": \"user\", \"isReplay\": true, \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}'\n\
+             mkdir -p \"$HOME/.claude/projects/rig\" && echo '{{\"type\": \"user\", \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
              for c in $(cat '{d}/compacts-'$n 2>/dev/null); do echo '{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"compact_metadata\": {{\"trigger\": \"auto\"}}}}'; done\n\
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
@@ -8495,6 +8496,7 @@ for line in sys.stdin:
                echo '{{\"type\": \"system\", \"subtype\": \"session_state_changed\", \"state\": \"running\"}}'\n\
                echo '{{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"'$id'\"}}'\n\
                echo '{{\"type\": \"user\", \"isReplay\": true, \"uuid\": \"'$mid'\", \"message\": {{\"role\": \"user\", \"content\": \"again\"}}}}'\n\
+               echo '{{\"type\": \"user\", \"uuid\": \"'$mid'\", \"message\": {{\"role\": \"user\", \"content\": \"again\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
                echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"Done again.\", \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 2}}}}'\n\
              done\n", d = dir.display());
         HOST_COMMAND.with(|command| {
