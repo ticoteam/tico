@@ -33,16 +33,17 @@ def latest(c, auth, who, ids, n):
     readable = [
         r[0] for r in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks}) AND ({auth.task_sql(c, who)})", ids)
     ]
-    known = teammate_access.Known(c, who, auth)
+    known = teammate_access.Known(c, auth.run_viewer(c, who), auth)
     out = {}
     for task_id in readable:
         rows = H.task_comments(c, task_id, actor=privacy.actor(who), comments=True, limit=n)
         lines = []
         for m in rows:
+            # As the comments view shows it: a comment naming a page the viewer can't open, or a deleted one, comes
+            # back as only its label, and a hidden teammate's name is blank.
             shown = known.message(m)
-            lines.append(
-                {"line": first_line(m.get("body")), "by": shown.get("sender_id") or None, "at": m["created_at"]}
-            )
+            text = shown.get("label") if shown.get("removed") else shown.get("body")
+            lines.append({"line": first_line(text), "by": shown.get("sender_id") or None, "at": m["created_at"]})
         if lines:
             out[task_id] = lines
     return out

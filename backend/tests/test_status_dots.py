@@ -87,6 +87,49 @@ def test_latest_is_the_newest_comment_the_task_page_shows_each_reader(api):
     assert latest(api, [secret["id"]], token="ben-test") == {}
 
 
+def test_latest_reads_past_a_chunk_of_comments_the_reader_may_not_see(api):
+    """task_comments with a limit reads newest first in chunks of 16 for n=1: the readable line is in the second."""
+    tid = ticket(api)["id"]
+    hidden = private_task(api, "Private plan")
+    first = comment(api, tid, "Close May first.")
+    with api.app.state.store.transaction() as c:
+        for i in range(17):
+            H.task_comment(c, "human:ana", tid, f"Plan {i}", wake=False, extra_refs={"see": "task:" + hidden["id"]})
+    assert latest(api, [tid], token="ben-test")[tid] == [
+        {"line": "Close May first.", "by": "human:ana", "at": first["created_at"]}
+    ]
+    assert [x["line"] for x in latest(api, [tid], n=3, token="cara-test")[tid]] == ["Plan 16", "Plan 15", "Plan 14"]
+
+
+def test_latest_masks_a_line_naming_a_page_the_reader_cant_open_and_a_hidden_teammates_name(api):
+    """The line is built from the comment as the comments view masks it, never its stored body."""
+    from backend.tests.helpers.files import turn
+    from backend.tests.helpers.page_audience import edit
+    from backend.tests.helpers.pages import page as make_page
+    from backend.tests.helpers.teammate_access import set_access
+
+    tid = ticket(api)["id"]
+    _, attempt = turn(api, who="ana-test")
+    secret, gone = (make_page(api, attempt, name=name).json()["page"]["file_id"] for name in ("a.html", "b.html"))
+    comment(api, tid, f"/files/{secret}")  # a link to the page, as a comment pastes it
+    edit(api, secret, {"people": ["ana"]}, token="ana-test")
+    assert [x["line"] for x in latest(api, [tid])[tid]] == [f"/files/{secret}"]
+    assert page(api, tid, "cara-test")[0] == {"removed": True, "label": "A page you can't open"}
+    line = latest(api, [tid], token="cara-test")[tid][0]
+    assert (line["line"], line["by"]) == ("A page you can't open", None)
+    comment(api, tid, f"/files/{gone}")
+    assert api.delete("/api/v2/files/" + gone, headers=headers("ana-test")).status_code == 200
+    assert latest(api, [tid], token="cara-test")[tid][0]["line"] == "A deleted page"
+
+    only_ana = {"people": ["ana"]}
+    set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
+    other = ticket(api, owner="finance")["id"]
+    said = comment(api, other, "The bank feed is back.", token="ben-test")
+    assert latest(api, [other], token="cara-test")[other] == [
+        {"line": "The bank feed is back.", "by": None, "at": said["created_at"]}
+    ]
+
+
 def test_latest_refuses_more_than_a_hundred_ids_and_n_outside_one_to_three(api):
     tid = ticket(api)["id"]
     latest(api, [tid] + [f"t{i}" for i in range(100)], expected=422)

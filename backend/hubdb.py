@@ -3249,7 +3249,7 @@ def task_comments(conn, task_id, *, actor=None, session=None, comments=False, li
     from. `limit`: only the newest that many that pass every check, newest first."""
     from . import task_privacy as privacy
 
-    row = task(conn, task_id)
+    row = task_untagged(conn, task_id)
     if not row or not row.get("conversation_id"):
         return []
     # A person's old chat with the bot moved into its Home, comments and all: read from where it was written and from
@@ -3279,26 +3279,35 @@ def task_comments(conn, task_id, *, actor=None, session=None, comments=False, li
     if actor is not None:
         # The rows below are read in the snapshot their checks use, so each check takes the row as stored.
         privacy.snapshot(conn)
-    rows = _rows(
-        conn.execute("SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at", args)
-    )
-    for m in rows:
-        m["refs"] = _json(m.get("refs"), {}) or {}
-    if actor is not None:
-        privacy.prime_messages(conn, rows)
-    for m in reversed(rows) if limit else rows:
-        if limit and len(out) >= limit:
+    query = "SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at"
+    # With a limit, newest first in bounded chunks, so a long task is not read and primed whole for a few rows.
+    chunk = max(limit * 8, 16) if limit else 0
+    offset = 0
+    while True:
+        if limit:
+            rows = _rows(conn.execute(query + " DESC, rowid DESC LIMIT ? OFFSET ?", [*args, chunk, offset]))
+            offset += chunk
+        else:
+            rows = _rows(conn.execute(query, args))
+        for m in rows:
+            m["refs"] = _json(m.get("refs"), {}) or {}
+        if actor is not None:
+            privacy.prime_messages(conn, rows)
+        for m in rows:
+            if limit and len(out) >= limit:
+                break
+            if shows_on_task(m, conv, task_id):
+                if actor is not None and not privacy.message_readable(conn, actor, m, current=True):
+                    continue
+                if m["kind"] == "ask" and m["refs"].get("questions"):
+                    m["ask"] = {**{k: m["refs"].get(k) for k in ("questions", "who")}, "by": m["sender_id"]}
+                    m["answers"] = review_answers(conn, m["id"], actor=actor)
+                if m["refs"].get("answer"):
+                    m["answer"] = m["refs"]["answer"]
+                m.pop("wake_key", None)  # the engine's (message_view)
+                out.append(m)
+        if not limit or len(out) >= limit or len(rows) < chunk:
             break
-        if shows_on_task(m, conv, task_id):
-            if actor is not None and not privacy.message_readable(conn, actor, m, current=True):
-                continue
-            if m["kind"] == "ask" and m["refs"].get("questions"):
-                m["ask"] = {**{k: m["refs"].get(k) for k in ("questions", "who")}, "by": m["sender_id"]}
-                m["answers"] = review_answers(conn, m["id"], actor=actor)
-            if m["refs"].get("answer"):
-                m["answer"] = m["refs"]["answer"]
-            m.pop("wake_key", None)  # the engine's (message_view)
-            out.append(m)
     return out
 
 
