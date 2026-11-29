@@ -62,22 +62,46 @@ pub fn initialize(state_dir: &Path) {
     g.lost = lost;
 }
 
-/// The saved map, and whether a file was there that could not be read or parsed (none yet is not lost).
+/// The saved map, and whether it is lost: a file was there that could not be read or parsed (none yet is not lost),
+/// now or at an earlier start whose scan has not yet finished cleanly. A lost map leaves a mark beside it, so saving
+/// the next root's group cannot hide the loss from a later restart before every root is seen again (`found`).
 fn load(file: &Path) -> (BTreeMap<String, u32>, bool) {
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (BTreeMap::new(), false),
-        Err(_) => return (BTreeMap::new(), true),
+    let mark = lost_mark(file);
+    let marked = mark.symlink_metadata().is_ok();
+    let parsed = match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str::<BTreeMap<String, u32>>(&text).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
+        Err(_) => None,
     };
-    match serde_json::from_str::<BTreeMap<String, u32>>(&text) {
-        Ok(map) => (
-            map.into_iter()
-                .filter(|(_, g)| (FIRST..=LAST).contains(g))
-                .collect(),
-            false,
-        ),
-        Err(_) => (BTreeMap::new(), true),
+    let Some(map) = parsed else {
+        if !marked {
+            let _ = std::fs::write(&mark, "");
+        }
+        return (BTreeMap::new(), true);
+    };
+    let map = map
+        .into_iter()
+        .filter(|(_, g)| (FIRST..=LAST).contains(g))
+        .collect();
+    (map, marked)
+}
+
+fn lost_mark(file: &Path) -> PathBuf {
+    file.with_extension("lost")
+}
+
+/// A whole scan gated every root it could without an error: whatever a lost map left mid-change is finished now.
+fn found(g: &mut Groups) {
+    if !g.lost {
+        return;
     }
+    if let Some(file) = &g.file {
+        let mark = lost_mark(file);
+        if std::fs::remove_file(&mark).is_err() && mark.symlink_metadata().is_ok() {
+            return;
+        }
+    }
+    g.lost = false;
 }
 
 /// Whether roots are gated here: only where turns can run as leased users.
@@ -125,9 +149,15 @@ pub async fn gate(paths: Vec<PathBuf>) -> Vec<u32> {
 }
 
 pub fn gate_blocking(paths: &[PathBuf]) -> Vec<u32> {
+    gate_all(paths).0
+}
+
+/// The groups now on these roots, and whether every root was gated or left alone without an error.
+fn gate_all(paths: &[PathBuf]) -> (Vec<u32>, bool) {
     let Some((bot, _)) = crate::isolation::identity() else {
-        return vec![];
+        return (vec![], false);
     };
+    let mut clean = true;
     let mut out = BTreeSet::new();
     for path in paths.iter().collect::<BTreeSet<_>>() {
         match gate_one(path, bot, false) {
@@ -135,13 +165,16 @@ pub fn gate_blocking(paths: &[PathBuf]) -> Vec<u32> {
                 out.insert(gid);
             }
             Ok(None) => {}
-            Err(e) => crate::util::log(&format!(
-                "Tico runner: cannot give {} its own group: {e}",
-                path.display()
-            )),
+            Err(e) => {
+                clean = false;
+                crate::util::log(&format!(
+                    "Tico runner: cannot give {} its own group: {e}",
+                    path.display()
+                ))
+            }
         }
     }
-    out.into_iter().collect()
+    (out.into_iter().collect(), clean)
 }
 
 /// The workspace's checkouts (`<ws>/<name>`), task-lane worktrees (`<ws>/sessions/<bot>/<task>`) and computer
@@ -183,7 +216,9 @@ pub fn gate_workspace(workspace: &Path) {
             ));
         }
     }
-    gate_blocking(&roots);
+    if gate_all(&roots).1 {
+        found(&mut groups().lock().unwrap());
+    }
 }
 
 /// Set the sticky bit on a group-writable folder, so only an entry's owner (or the folder's) can rename or remove it.
@@ -264,6 +299,9 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
     ) else {
         return Ok(None);
     };
+    // Held from before the root is read and through the ownership change, so two gatings of one root (a turn's and
+    // the heartbeat's) never interleave, and none decides from what it read while another had the root borrowed.
+    let mut g = groups().lock().unwrap();
     let info = stat(fd.as_raw_fd())?;
     // A checkout or worktree root holds `.git` (a directory, or a file naming the main checkout's).
     let dot_git = std::ffi::CString::new(".git").unwrap();
@@ -285,16 +323,14 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
     // Spelled one way however the caller wrote it. Never resolved through a link: the open above refuses one, so a
     // bot that swaps its checkout for a link to another's cannot get that checkout's group for its turn.
     let key = path.components().collect::<PathBuf>().display().to_string();
-    // Held through the ownership change too, so two turns starting in one checkout never interleave it.
-    let mut g = groups().lock().unwrap();
-    let existing_acl = read_acl(fd.as_raw_fd());
+    let existing_acl = acl_of(fd.as_raw_fd());
     let interrupted = interrupted(
         info.st_uid,
         info.st_gid,
         me,
         g.by_path.contains_key(&key),
         g.lost,
-        existing_acl.as_deref(),
+        &existing_acl,
     );
     if !(info.st_uid == bot || interrupted) || !checkout {
         return Ok(None);
@@ -327,7 +363,7 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
     let wanted_mode = (mode & 0o7000) | 0o770;
     let acl = supervisor_acl(me);
     let fd = fd.as_raw_fd();
-    if mode == wanted_mode && !interrupted && existing_acl.as_deref() == Some(acl.as_slice()) {
+    if mode == wanted_mode && !interrupted && existing_acl == Acl::Set(acl.clone()) {
         // SAFETY: fchown on the pinned descriptor.
         if info.st_gid != gid && unsafe { libc::fchown(fd, bot, gid) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -335,7 +371,7 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
         return Ok(Some(gid));
     }
     // The pool's group may keep the root through the borrow only if it already had every permission there.
-    let shared_full = !fresh && group_has_all(mode, existing_acl.as_deref());
+    let shared_full = !fresh && group_has_all(mode, &existing_acl);
     let mut root = Pinned(fd);
     hand_over(
         &mut root,
@@ -355,27 +391,26 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
 /// recorded before the borrow. When that record is lost, a root carrying no ACL or the supervisor's own counts too:
 /// one the supervisor owns for itself is never gated, so it never has the second, and no checkout root is the
 /// supervisor's (the two-user layout gives them all to the bot).
-fn interrupted(
-    uid: u32,
-    gid: u32,
-    me: u32,
-    recorded: bool,
-    lost: bool,
-    acl: Option<&[u8]>,
-) -> bool {
-    uid == me
-        && ((FIRST..=LAST).contains(&gid)
-            || recorded
-            || (lost && acl.is_none_or(|a| a == supervisor_acl(me).as_slice())))
+fn interrupted(uid: u32, gid: u32, me: u32, recorded: bool, lost: bool, acl: &Acl) -> bool {
+    let ours = match acl {
+        Acl::Absent => true,
+        Acl::Set(a) => *a == supervisor_acl(me),
+        Acl::Unknown => false,
+    };
+    uid == me && ((FIRST..=LAST).contains(&gid) || recorded || (lost && ours))
 }
 
 /// Whether the root's owning group may do everything there now. With an extended ACL the mode's group bits are the
-/// mask, not the owning group's entry, so that entry is read; an ACL this cannot parse counts as no.
-fn group_has_all(mode: u32, acl: Option<&[u8]>) -> bool {
+/// mask, not the owning group's entry, so that entry is read; an ACL this cannot read or parse counts as no.
+fn group_has_all(mode: u32, acl: &Acl) -> bool {
     if mode & 0o070 != 0o070 {
         return false;
     }
-    let Some(acl) = acl else { return true };
+    let acl = match acl {
+        Acl::Absent => return true,
+        Acl::Set(a) => a.as_slice(),
+        Acl::Unknown => return false,
+    };
     let Some(entries) = acl.strip_prefix(&2u32.to_le_bytes()[..]) else {
         return false;
     };
@@ -443,11 +478,11 @@ fn hand_over(
     let keep = shared_full;
     let borrowed = if keep { shared } else { gid };
     root.chown(Some(me), (!keep).then_some(gid))?;
-    let changed = root
-        .set_acl(acl)
-        .and_then(|()| root.chmod((mode & 0o7000) | 0o770));
-    // Without the ACL the root keeps the shared group, which the supervisor's own git needs (supervisor_acl).
-    let group = if changed.is_ok() { gid } else { shared };
+    let installed = root.set_acl(acl);
+    // Without the ACL the root keeps the shared group, which the supervisor's own git needs (supervisor_acl). Once
+    // the ACL is on, its group entry has everything, so the root takes the new group even if the mode then fails.
+    let group = if installed.is_ok() { gid } else { shared };
+    let changed = installed.and_then(|()| root.chmod((mode & 0o7000) | 0o770));
     root.chown(Some(bot), None)?;
     if group != borrowed {
         root.chown(None, Some(group))?;
@@ -480,15 +515,33 @@ fn supervisor_acl(supervisor: u32) -> Vec<u8> {
 #[cfg(target_os = "linux")]
 const ACL_NAME: &std::ffi::CStr = c"system.posix_acl_access";
 
+/// A root's access ACL as gate_one reads it. One that is there but could not be read is not taken for none.
+#[derive(Debug, PartialEq)]
+enum Acl {
+    Absent,
+    Set(Vec<u8>),
+    Unknown,
+}
+
 #[cfg(target_os = "linux")]
-fn read_acl(fd: i32) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; 256];
+fn acl_of(fd: i32) -> Acl {
+    // SAFETY: a zero-length query writes nothing and returns the value's size.
+    let size = unsafe { libc::fgetxattr(fd, ACL_NAME.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENODATA) => Acl::Absent,
+            _ => Acl::Unknown,
+        };
+    }
+    let mut buf = vec![0u8; size as usize];
     // SAFETY: the buffer is as long as the length passed.
     let n = unsafe { libc::fgetxattr(fd, ACL_NAME.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-    (n >= 0).then(|| {
-        buf.truncate(n as usize);
-        buf
-    })
+    if n < 0 {
+        // Gone now, or grown since the size was read: either way not a value to decide from.
+        return Acl::Unknown;
+    }
+    buf.truncate(n as usize);
+    Acl::Set(buf)
 }
 
 #[cfg(target_os = "linux")]
@@ -504,8 +557,8 @@ fn write_acl(fd: i32, acl: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read_acl(_: i32) -> Option<Vec<u8>> {
-    None
+fn acl_of(_: i32) -> Acl {
+    Acl::Unknown
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -571,6 +624,7 @@ mod tests {
         group_entry: u32,
         refuse_acl: bool,
         refuse_group: bool,
+        refuse_mode: bool,
         seen: Vec<(u32, u32)>,
     }
 
@@ -584,6 +638,7 @@ mod tests {
                 group_entry: 0,
                 refuse_acl: false,
                 refuse_group: false,
+                refuse_mode: false,
                 seen: vec![],
             };
             f.note();
@@ -644,6 +699,9 @@ mod tests {
         }
 
         fn chmod(&mut self, mode: u32) -> std::io::Result<()> {
+            if self.refuse_mode {
+                return Err(std::io::Error::other("mode change refused"));
+            }
             self.mode = mode;
             self.note();
             Ok(())
@@ -651,8 +709,11 @@ mod tests {
     }
 
     /// The root's ACL as the kernel gives it back: owner, owning group, mask (the group bits), other.
-    fn acl_of(root: &Fake) -> Option<Vec<u8>> {
-        root.acl.then(|| {
+    fn acl_on(root: &Fake) -> Acl {
+        if !root.acl {
+            return Acl::Absent;
+        }
+        Acl::Set({
             let mut out = 2u32.to_le_bytes().to_vec();
             for (tag, perm) in [
                 (0x01u16, (root.mode >> 6) & 7),
@@ -671,7 +732,7 @@ mod tests {
     /// As gate_one decides it.
     fn gate(root: &mut Fake, fresh: bool) -> std::io::Result<()> {
         let mode = root.mode;
-        let shared_full = !fresh && group_has_all(mode, acl_of(root).as_deref());
+        let shared_full = !fresh && group_has_all(mode, &acl_on(root));
         hand_over(root, SUPERVISOR, BOT, root.gid, OWN, mode, &[], shared_full)
     }
 
@@ -761,18 +822,39 @@ mod tests {
     fn a_root_left_mid_borrow_is_finished_after_a_restart_even_without_the_map() {
         let ours = supervisor_acl(SUPERVISOR);
         // Recorded: finished whatever its ACL.
-        assert!(interrupted(SUPERVISOR, POOL, SUPERVISOR, true, false, None));
+        assert!(interrupted(
+            SUPERVISOR,
+            POOL,
+            SUPERVISOR,
+            true,
+            false,
+            &Acl::Absent
+        ));
         // An older runner's borrow carries the checkout group itself.
-        assert!(interrupted(SUPERVISOR, OWN, SUPERVISOR, false, false, None));
+        assert!(interrupted(
+            SUPERVISOR,
+            OWN,
+            SUPERVISOR,
+            false,
+            false,
+            &Acl::Absent
+        ));
         // The map could not be read: a root with no ACL yet, or with the supervisor's, is still finished.
-        assert!(interrupted(SUPERVISOR, POOL, SUPERVISOR, false, true, None));
         assert!(interrupted(
             SUPERVISOR,
             POOL,
             SUPERVISOR,
             false,
             true,
-            Some(&ours)
+            &Acl::Absent
+        ));
+        assert!(interrupted(
+            SUPERVISOR,
+            POOL,
+            SUPERVISOR,
+            false,
+            true,
+            &Acl::Set(ours.clone())
         ));
         // Neither a root with some other ACL, nor any supervisor folder while the map is fine, nor a bot's root.
         assert!(!interrupted(
@@ -781,12 +863,33 @@ mod tests {
             SUPERVISOR,
             false,
             true,
-            Some(&ours[..12])
+            &Acl::Set(ours[..12].to_vec())
         ));
         assert!(!interrupted(
-            SUPERVISOR, POOL, SUPERVISOR, false, false, None
+            SUPERVISOR,
+            POOL,
+            SUPERVISOR,
+            false,
+            false,
+            &Acl::Absent
         ));
-        assert!(!interrupted(BOT, POOL, SUPERVISOR, true, true, None));
+        assert!(!interrupted(
+            BOT,
+            POOL,
+            SUPERVISOR,
+            true,
+            true,
+            &Acl::Absent
+        ));
+        // An ACL that is there but could not be read is no evidence either way.
+        assert!(!interrupted(
+            SUPERVISOR,
+            POOL,
+            SUPERVISOR,
+            false,
+            true,
+            &Acl::Unknown
+        ));
     }
 
     #[test]
@@ -799,6 +902,8 @@ mod tests {
         assert_eq!(load(&file), (BTreeMap::new(), true));
         std::fs::create_dir(dir.join("folder")).unwrap();
         assert!(load(&dir.join("folder")).1, "a file that cannot be read");
+        // The loss is marked until a clean scan (found); without the mark a good map is not lost.
+        std::fs::remove_file(lost_mark(&file)).unwrap();
         std::fs::write(&file, r#"{"/w/tasks/a/r": 20001, "/w/x": 5}"#).unwrap();
         let (map, lost) = load(&file);
         assert!(!lost);
@@ -806,6 +911,52 @@ mod tests {
             map.into_iter().collect::<Vec<_>>(),
             vec![("/w/tasks/a/r".to_string(), 20001)]
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_acl_that_cannot_be_read_never_keeps_the_pool_group() {
+        assert!(group_has_all(0o775, &Acl::Absent));
+        assert!(!group_has_all(0o775, &Acl::Unknown));
+    }
+
+    #[test]
+    fn a_root_whose_mode_fails_after_its_acl_still_takes_its_own_group() {
+        // The ACL's group entry is rwx once it is on: the pool's group must not keep the root behind it.
+        for mode in [0o775, 0o755] {
+            let mut root = Fake::new(mode);
+            root.refuse_mode = true;
+            let before = root.may(TURN, &[POOL]);
+            assert!(gate(&mut root, false).is_err());
+            assert_eq!((root.uid, root.gid), (BOT, OWN), "mode {mode:o}");
+            for (_, turn) in &root.seen {
+                assert_eq!(turn & !before, 0, "mode {mode:o}: {:?}", root.seen);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_map_stays_lost_across_saves_and_restarts_until_a_clean_scan() {
+        let dir = std::env::temp_dir().join(format!("tico-groups-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, "{not json").unwrap();
+        let (by_path, lost) = load(&file);
+        assert!(lost);
+        let mut g = Groups {
+            file: Some(file.clone()),
+            by_path,
+            lost,
+        };
+        // Another root's group is saved, then the runner restarts before the interrupted root is seen.
+        g.by_path.insert("/w/tasks/a/r".into(), 20001);
+        save(&g).unwrap();
+        let (map, lost) = load(&file);
+        assert!(lost, "a later save hid the loss");
+        assert_eq!(map.len(), 1);
+        found(&mut g);
+        assert!(!g.lost);
+        assert!(!load(&file).1, "a clean scan ends the loss");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

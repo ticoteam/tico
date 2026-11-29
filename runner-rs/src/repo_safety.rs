@@ -94,10 +94,31 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| unchecked(format!("git did not start: {e}")))?;
+    // Both pipes are drained while Git runs, so a flood of config warnings cannot block it into the timeout; only the
+    // start of stderr is kept for the message.
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, keep: usize| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = keep.saturating_sub(kept.len());
+                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+            kept
+        })
+    };
+    use std::io::Read;
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _), 1 << 20);
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _), 4096);
     let start = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -107,12 +128,11 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
                 return Err(unchecked("git rev-parse did not finish in 10 s".into()));
             }
         }
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| unchecked(format!("git rev-parse: {e}")))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if !status.success() {
+        let said = String::from_utf8_lossy(&stderr);
         let first: String = said
             .lines()
             .next()
@@ -120,10 +140,10 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
             .chars()
             .take(200)
             .collect();
-        return Err(unchecked(format!("git rev-parse {}: {first}", out.status)));
+        return Err(unchecked(format!("git rev-parse {status}: {first}")));
     }
     let malformed = || unchecked("git rev-parse gave no two absolute paths".into());
-    let text = std::str::from_utf8(&out.stdout).map_err(|_| malformed())?;
+    let text = std::str::from_utf8(&stdout).map_err(|_| malformed())?;
     if text.lines().count() != 2 || text.lines().any(|p| !Path::new(p).is_absolute()) {
         return Err(malformed());
     }
@@ -570,6 +590,37 @@ mod tests {
                 "Cannot check repository identity: {} (git rev-parse did not finish in 10 s)",
                 broken.display()
             )
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_floods_stderr_still_answers() {
+        // Git warns on stderr for some bad config values and still succeeds; a full pipe must not stall it.
+        if !crate::regular_file::in_child(
+            "repo_safety::tests::a_probe_that_floods_stderr_still_answers",
+        )
+        .await
+        {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tico-repo-flood-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("bot");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let root = dir.join("bot");
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(&wrapper, "#!/bin/sh\nwhile [ \"$1\" != '-C' ]; do shift; done\nshift\nhead -c 1048576 /dev/zero | tr '\\0' w >&2\nprintf '%s/.git\\n%s/.git\\n' \"$1\" \"$1\"\n").unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let original = std::env::var_os("PATH").unwrap();
+        let paths = std::iter::once(bin).chain(std::env::split_paths(&original));
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+        assert_eq!(
+            git_identity(&root).unwrap(),
+            vec![root.join(".git"), root.join(".git")]
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
