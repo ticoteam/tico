@@ -2101,9 +2101,9 @@ def _github_workflow_edits(c, github):
 
 def _slack(c):
     """Only once the owner has pasted tokens: the gateway reports its own state (backend/modules/channels/slack/slack_app.py)."""
-    from .modules.channels.slack import slack_app
+    from . import channel_hooks
 
-    state = slack_app.status(c)
+    state = channel_hooks.slack().status(c)
     if not state["configured"]:
         return None
     fix = _fix("Open Slack settings", "#/settings", "cloud")

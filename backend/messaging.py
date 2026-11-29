@@ -16,8 +16,8 @@ from . import outbound_slack as OS
 from .modules.channels.mail import mailbox_access
 from .api_contract import api_v2, error
 from .modules.channels.mail.mail import live_message_public, visible_addresses
-from .modules.channels.slack import slack_channels as SC
-from .modules.channels.slack.slack_gateway import permalink
+from . import channel_hooks
+from .outbound_slack import permalink
 from .store import H, P, Problem
 from .views import human_only, roster
 from . import bot_settings as BS
@@ -154,7 +154,7 @@ def _draft(c, who, auth, settings):
     (`_finish` fills them), so the snapshot need not stay open while Gmail answers."""
     allowed = set(visible_addresses(c, who))
     people = roster(c)
-    channels = SC.channel_map(c, settings) if who.role == "owner" else {}
+    channels = channel_hooks.slack().channel_map(c, settings) if who.role == "owner" else {}
     mailboxes = {
         row["address"]: {"synced_at": row["checked_at"], "error": row["check_error"]}
         for row in c.execute("SELECT address,checked_at,check_error FROM mailboxes")
@@ -414,7 +414,7 @@ def install_messaging(app, store, auth):
             raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
         with store.read() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = SC.channel_map(c, store.settings)
+            channels = channel_hooks.slack().channel_map(c, store.settings)
         if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
             raise Problem("forbidden", "This bot does not read this channel", 403)
         if not thread_ts:
@@ -456,7 +456,7 @@ def install_messaging(app, store, auth):
             raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
         with store.read() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = SC.channel_map(c, store.settings)
+            channels = channel_hooks.slack().channel_map(c, store.settings)
         covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
         with store.read() as c:
             if not H.bot(c, bot):
