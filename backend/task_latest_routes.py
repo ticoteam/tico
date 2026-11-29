@@ -42,6 +42,8 @@ def latest(c, auth, who, ids, n):
             # As the comments view shows it: a comment naming a page the viewer can't open, or a deleted one, comes
             # back as only its label, and a hidden teammate's name is blank.
             shown = known.message(m)
+            if not isinstance(shown, dict):  # a message row is always a dict; this narrows the type
+                continue
             text = shown.get("label") if shown.get("removed") else shown.get("body")
             lines.append({"line": first_line(text), "by": shown.get("sender_id") or None, "at": m["created_at"]})
         if lines:
