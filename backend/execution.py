@@ -9035,8 +9035,9 @@ class Execution:
             )
             link = verify_link(c, aid)
             refused_by = body.auth_rejected.runtime if body.auth_rejected else ""
-            if not subscription and link is not None:
-                # The account the login signs in with needs a person to verify it: a card with the provider's link.
+            if link is not None:
+                # The account the login (or the company subscription it was handed) signs in with needs a person to
+                # verify it: a card with the provider's link, and the task waits for them.
                 reconnects.verify_needed(
                     c,
                     self.store.settings,
@@ -9046,6 +9047,7 @@ class Execution:
                     turn_task_id,
                     body.profile_used or "",
                     link,
+                    subscription,
                 )
             elif not subscription:
                 # The task it ran for waits on a card for whoever signs the computer in (backend/reconnects.py).
@@ -9061,12 +9063,26 @@ class Execution:
         elif body.outcome == "completed" and not check and not body.fallback:
             # A run that completed on the bot's own login (not a fallback's) shows that profile's login works, or
             # the subscription it was handed.
-            if model_subscriptions.handed(c, aid, runtime):
+            if given := model_subscriptions.handed(c, aid, runtime):
                 model_subscriptions.turn_worked(c, aid, runtime)
+                reconnects.turn_worked(c, row["runner_id"], runtime, subscription=given["subscription_id"])
             else:
                 # A turn handed out before the bot was moved ran on the runtime it was handed (`superseded`).
                 ran_on = (row["handed_runtime"] or runtime) if superseded else runtime
                 reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")
+        elif body.outcome == "completed" and not check and body.fallback:
+            # The fallback's login (or subscription) worked: a card asking to verify its account ends. Its sign-in
+            # state is still the primary's to report, as above.
+            fell = (body.usage.segments or [body.usage])[-1] if body.usage else None
+            fell_to = (fell.runtime if fell else "") or body.fallback
+            given = model_subscriptions.handed(c, aid, fell_to)
+            reconnects.turn_worked(
+                c,
+                row["runner_id"],
+                fell_to,
+                body.profile_used or "",
+                given["subscription_id"] if given else "",
+            )
         if body.fallback:
             # The runner ran this turn on the bot's fallback harness: countable here, and
             # named in Runs, so a primary that keeps failing is noticed. `primary_runtime` is what the bot is

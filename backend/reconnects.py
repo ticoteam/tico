@@ -26,7 +26,9 @@ owed line in one wake (`deliver`, or folded into the next wake H._wake sends it)
 - `verify:<computer>:<runtime>:<profile>`: the provider wants a person to verify the account that login signs in with
   (Antigravity's VALIDATION_REQUIRED, runner-rs hosts/antigravity.rs `verification`); the card carries the provider's
   link. The computer still reports that login signed in, so no heartbeat fixes it: a run on that login that completes
-  does. Until then the task's turn waits for a person to write on it (`verify_waits`, execution.job_refusal).
+  does, a fallback's included. Until then the task's turn waits for a person to write on it (`verify_waits`,
+  execution.job_refusal). `verify:subscription:<id>`: the same for a company subscription the turn was handed, for its
+  owner; a turn on that subscription that completes fixes it.
 - `secret:<bot>:<ENV>`: a credential the task's bot asked for (Agent Ops may ask for another bot's: the card's `bot` is the
   one it is for, the task's `owner` is Agent Ops) (backend/credential_cards.py); fixed when that variable is stored for
   or granted to that bot (backend/credentials.py). Canceling its credential card ends the wait with a wake that
@@ -114,7 +116,8 @@ def line(c, bot, service, label, fix=None):
         return f"{name} can't sign in to {label}."
     if service == "verify":
         link = (fix or {}).get("url") or ""
-        where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
+        on = "signed in with that account" if (fix or {}).get("subscription") else "on that computer"
+        where = f"Verify it at {link}" if link else f"Open Antigravity {on} to verify it"
         return (
             f"{name} can't go on until a person verifies the Google account for {label}. {where}, then reply here "
             "and it tries again."
@@ -427,7 +430,10 @@ def _said(c, wait):
         return f"{wait['label']} was declined."
     if wait["ended"] == "canceled":
         return f"{_H().actor_name(c, wait['person'])} canceled the card for {wait['label']}: it was not saved."
-    done = {"secret": "saved", "access": "granted", "verify": "verified"}.get(wait["service"], "reconnected")
+    if wait["service"] == "verify":
+        # A turn on that login worked; Tico cannot tell which Google account it signed in with, so it says only that.
+        return f"A turn on {wait['label']} worked again."
+    done = {"secret": "saved", "access": "granted"}.get(wait["service"], "reconnected")
     return f"{wait['label']} is {done}."
 
 
@@ -709,7 +715,10 @@ def login_key(runner_id, runtime, profile=""):
     return f"login:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
 
 
-def verify_key(runner_id, runtime, profile=""):
+def verify_key(runner_id, runtime, profile="", subscription=""):
+    """A verify card's key: the company subscription the turn signed in with, else the computer's login."""
+    if subscription:
+        return f"verify:subscription:{subscription}"
     return f"verify:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
 
 
@@ -763,7 +772,10 @@ def google_link(link):
         return False
     import re
 
-    parts = urlsplit(link)
+    try:
+        parts = urlsplit(link)
+    except ValueError:  # an unmatched [ in the host
+        return False
     # The whole authority is a plain host name: no user part, port, escape or backslash, which a browser may read as
     # the end of the host (https://acme.example\\.google.com opens acme.example).
     host = parts.netloc.lower()
@@ -774,19 +786,46 @@ def google_link(link):
     )
 
 
-def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", link=""):
-    """A run on `task_id` ended because the provider wants a person to verify the account `runtime` signs in with on
-    `profile`: a card with the provider's link (none unless it is Google's own, `google_link`). Each such failure marks
-    the card (`fix.failed_at`), and the task's turn waits until a person writes on the task after it (`verify_waits`)."""
+def _subscription_card(c, settings, bot, runtime, task_id, subscription, key, link):
+    """The verify card for a company subscription: for its owner when they can read the task (their Google account),
+    else for whoever fixes the bot's accounts."""
+    H = _H()
+    task = H.task(c, task_id) if task_id else None
+    if not task or not runtime:
+        return None
+    owner = subscription.get("owner_id") or ""
+    person = owner if owner.startswith("human:") and H.task_private_readable(c, owner, task) else None
+    label = f"the {runtime_name(runtime)} subscription {subscription.get('name') or ''}".rstrip()
+    return open(
+        c,
+        task_id,
+        bot,
+        key,
+        "verify",
+        label,
+        person or person_for(c, settings, bot, task),
+        {"kind": "verify", "runtime": runtime, "subscription": subscription["id"], "url": link},
+    )
+
+
+def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", link="", subscription=None):
+    """A run on `task_id` ended because the provider wants a person to verify the account `runtime` signs in with: the
+    company `subscription` the turn was handed, else the computer's login on `profile`. A card with the provider's link
+    (none unless it is Google's own, `google_link`). Each such failure marks the card (`fix.failed_at`), and the task's
+    turn waits until a person writes on the task after it (`verify_waits`)."""
     link = link if google_link(link) else ""
-    key = verify_key(runner_id, runtime, profile)
+    key = verify_key(runner_id, runtime, profile, subscription["id"] if subscription else "")
     standing = c.execute(
         "SELECT * FROM task_reconnects WHERE task_id=? AND key=? AND fixed_at IS NULL", (task_id, key)
     ).fetchone()
     if standing and link and json.loads(standing["fix"] or "{}").get("url") != link:
         # A new link (the first refusal had none, or the old one lapsed): the person gets a card with this one.
         _retire(c, dict(standing))
-    record = _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, "verify", {"url": link})
+    record = (
+        _subscription_card(c, settings, bot, runtime, task_id, subscription, key, link)
+        if subscription
+        else _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, "verify", {"url": link})
+    )
     if record:
         c.execute(
             "UPDATE task_reconnects SET fix=json_set(fix,'$.failed_at',?) WHERE task_id=? AND key=? AND fixed_at IS NULL",
@@ -839,9 +878,11 @@ def verify_waits(c, task_id):
     task = H.task(c, task_id)
     if not task or not task.get("conversation_id"):
         return True
+    # Only a message about this task: assistant tasks can share a person's chat (hubdb MESSAGE_TASK_SQL).
     wrote = c.execute(
-        f"SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.created_at>? AND {H.typed_by_person_sql()} LIMIT 1",
-        (task["conversation_id"], since),
+        "SELECT 1 FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.conversation_id=? "
+        f"AND m.created_at>? AND {H.typed_by_person_sql()} AND ({H.MESSAGE_TASK_SQL})=? LIMIT 1",
+        (task["conversation_id"], since, task_id),
     ).fetchone()
     return wrote is None
 
@@ -856,12 +897,16 @@ def login_works(c, runner_id, logins):
     return woken
 
 
+def turn_worked(c, runner_id, runtime, profile="", subscription=""):
+    """A turn on that login (or company `subscription`) completed, a fallback's included: its verify card ends. Only a
+    run says so: a heartbeat sees agy signed in either way (`login_report`)."""
+    return fixed(c, verify_key(runner_id, runtime, profile, subscription), why="worked") if _present(c) else []
+
+
 def run_works(c, runner_id, runtime, profile=""):
-    """A run on that login completed: it is signed in, and the account it signs in with needs no verifying (a
-    heartbeat says only the first, `login_report`)."""
+    """A run on the computer's login completed: it is signed in (`login_works`), and its verify card ends."""
     woken = login_works(c, runner_id, [(runtime, profile)])
-    if _present(c):
-        woken += fixed(c, verify_key(runner_id, runtime, profile), why="verified")
+    woken += turn_worked(c, runner_id, runtime, profile)
     return list(dict.fromkeys(woken))
 
 

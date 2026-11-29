@@ -682,9 +682,10 @@ VERIFY_TEXT = (
 )
 
 
-def verify_refused(api, machine, attempt, link=VERIFY_LINK):
+def verify_refused(api, machine, attempt, link=VERIFY_LINK, runtime="codex", fallback=None):
     """A turn the model API refused until a person verifies its Google account (runner-rs hosts/antigravity.rs
-    `verification`): a sign-in refusal whose error row carries the link, whole."""
+    `verification`): a sign-in refusal whose error row carries the link, whole. `fallback`: the bot's fallback harness
+    ran the turn, and its runtime refused it."""
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "verify"}, machine["token"])
     post(
         api,
@@ -702,7 +703,8 @@ def verify_refused(api, machine, attempt, link=VERIFY_LINK):
         {
             "outcome": "failed",
             "last_seq": 1,
-            "auth_rejected": {"runtime": "codex", "reason": VERIFY_TEXT},
+            "auth_rejected": {"runtime": runtime, "reason": VERIFY_TEXT},
+            **({"fallback": fallback} if fallback else {}),
         },
         machine["token"],
     )
@@ -760,7 +762,8 @@ def test_an_account_to_verify_asks_a_person_with_its_link_and_its_turn_waits_for
     post(api, f"attempts/{done['id']}/started", {"thread_id": "verify"}, machine["token"])
     post(api, f"attempts/{done['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
     assert [c["status"] for c in cards(api, t)] == ["fixed"]
-    assert wakes(api, t) == [f"Reconnected: {t['title']}\nCodex on Test Mac is verified. Continue."]
+    # Tico cannot tell which Google account the turn signed in with, so the wake says only that a turn worked.
+    assert wakes(api, t) == [f"Reconnected: {t['title']}\nA turn on Codex on Test Mac worked again. Continue."]
     # A link that is not Google's own is never passed on: the card says where to verify instead.
     drain(api)
     heartbeat(api, machine, True)
@@ -788,5 +791,85 @@ def test_only_a_plain_google_host_is_a_verification_link():
         "https://accounts.google.com:8443/verify",
         "http://accounts.google.com/verify",
         "https://accounts.google.com/a b",
+        "https://[google.com/verify",
     ):
         assert not R.google_link(link), link
+
+
+def test_a_reply_about_another_task_in_the_same_chat_leaves_the_verify_wait(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine))
+    with api.app.state.store.transaction() as c:
+        conv = H.task(c, t["id"])["conversation_id"]
+        # A person's message in that conversation that is about another task (assistant tasks share a person's chat).
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+            ("m-other", conv, "human:ana", "About the other quote", json.dumps({"task": "t-other"}), H.now()),
+        )
+        assert R.verify_waits(c, t["id"])
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    with api.app.state.store.read() as c:
+        assert not R.verify_waits(c, t["id"])
+
+
+def test_a_fallback_refused_for_verification_ends_its_card_when_that_fallback_works(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine), runtime="antigravity", fallback="antigravity")
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:{machine['runner_id']}:antigravity:_default"
+    assert next_turn(api, machine) is None
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    done = next_turn(api, machine)
+    post(api, f"attempts/{done['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(
+        api,
+        f"attempts/{done['id']}/complete",
+        {
+            "outcome": "completed",
+            "last_seq": 0,
+            "fallback": "antigravity",
+            "usage": {
+                "runtime": "codex",
+                "segments": [{"runtime": "codex"}, {"runtime": "antigravity", "harness": "antigravity"}],
+            },
+        },
+        machine["token"],
+    )
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
+
+
+def test_a_company_subscription_to_verify_asks_its_owner_and_ends_when_a_turn_on_it_works(api):
+    from backend.tests.helpers.credentials import setup
+    from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine as plan_machine, on, pick
+
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    sid = add(api)["id"]
+    m = plan_machine(api, signed_in=True)  # its own login could take the work: only the wait holds it
+    pick(api, "ops", "claude", sid)
+    t = task(api)
+    turn = claim(api, m)
+    assert turn["attempt_credential"]["id"] == sid
+    verify_refused(api, m, turn, runtime="claude")
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:subscription:{sid}"
+    assert (card["service"], card["person"], card["fix"]["url"]) == ("verify", "human:ana", VERIFY_LINK)
+    assert VERIFY_LINK in card_text(api, t)[0]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM holds WHERE kind='failing' AND holdable_id='ops'")
+        # Still counted as working (another computer refreshed it while the turn ran): only the wait holds the turn.
+        c.execute("UPDATE model_subscriptions SET status='working' WHERE id=?", (sid,))
+    assert claim(api, m) is None
+    # The person verifies, reconnects it and says so: a turn on that subscription that works ends the card.
+    post(api, f"model-subscriptions/{sid}", {"secret": OTHER})
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM holds WHERE kind='failing' AND holdable_id='ops'")
+    again = claim(api, m)
+    assert again["attempt_credential"]["id"] == sid
+    post(api, f"attempts/{again['id']}/started", {"thread_id": "verify"}, m["token"])
+    post(api, f"attempts/{again['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
