@@ -84,7 +84,7 @@ let detail: Record<string, Hold | Reply> = { h1: opened() };
 
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) return { body: { task: task(), runs: [], children: [], can_comment: true, mover: true } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
   if (url.endsWith('/api/v2/rule-holds?task=t1')) return { body: { holds, next_cursor: null } };
   const one = /\/api\/v2\/rule-holds\/(\w+)$/.exec(url)?.[1];
   if (one) {

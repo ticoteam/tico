@@ -4,6 +4,9 @@
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
+# The sections a meeting's items are listed in (meeting_items.SECTIONS).
+MEETING_ITEM_SECTIONS = ('doc', 'task', 'feature')
+
 GRANOLA_SKIP_REASONS = {
     "type": "object",
     "additionalProperties": {"type": "integer"},
@@ -151,5 +154,65 @@ SCHEMAS.update(
             }
         ),
         'MeetingTaskRemoved': obj({'ok': 'b'}),
+        # One item on a meeting (backend/modules/channels/calls/meeting_items.py view): a task, doc or feature line.
+        # A task id this viewer cannot read is null (task_references.redact).
+        'MeetingItem': obj(
+            {
+                'id': 's',
+                'meeting_id': 's',
+                'section': {'type': 'string', 'enum': list(MEETING_ITEM_SECTIONS)},
+                'text': 's',
+                'detail': 'o',
+                'quote': 's',
+                'at_ms': {'type': ['integer', 'null']},
+                'status': {'type': 'string', 'enum': ['proposed', 'pushed', 'dismissed']},
+                'version': 'i',
+                'created_by': 's',
+                'updated_by': 'n',
+                'pushed_at': 'n',
+                'result_ref': 'n',
+                'proposed_task_id': 'n',
+                'created_at': 's',
+                'updated_at': 's',
+            }
+        ),
+        # GET /api/v2/meetings/{rid}/items (meeting_items.listing).
+        'MeetingItems': obj(
+            {
+                'id': 's',
+                'can_send': 'b',
+                'can_push': 'b',
+                'audience': {
+                    'type': ['array', 'null'],
+                    'items': {'type': 'string'},
+                    'description': 'A private meeting: who may read what is sent from it; null for a team one',
+                },
+                'sections': obj({name: items(ref('MeetingItem')) for name in MEETING_ITEM_SECTIONS}),
+                'counts': obj({'proposed': 'i'}),
+            }
+        ),
+        'MeetingItemResult': obj({'item': ref('MeetingItem')}),
+        'MeetingItemSent': obj(
+            {
+                'item': ref('MeetingItem'),
+                'pushed': {'type': 'boolean', 'description': 'false: it was sent before, and this is its task'},
+            }
+        ),
+        # POST /api/v2/meetings/import (backend/imports.py file_meeting).
+        'MeetingImported': obj(
+            {
+                'id': 's',
+                'status': {'type': 'string', 'enum': ['done', 'deleted']},
+                'existing': 'b',
+                'changed': 'b',
+                'title': 's',
+                'kind': 's',
+                'turns': 'i',
+                'review_state': 's',
+                'link': 's',
+                'sent': obj({'bot': 's', 'task': 'n'}),
+            },
+            required=['id', 'status', 'existing', 'changed'],
+        ),
     }
 )

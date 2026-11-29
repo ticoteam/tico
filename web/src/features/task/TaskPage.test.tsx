@@ -170,7 +170,7 @@ describe('warming an opening task', () => {
     const manifest = holdReply();
     serve((url) => {
       if (url.endsWith('/tasks/%2312')) return { status: 200, body: detail(task({ conversation_id: 'room', documents: [] })) };
-      if (url.endsWith('/tasks/t1/files?all=1')) return manifest.promise;
+      if (url.endsWith('/tasks/t1/files?all=true')) return manifest.promise;
       return base(url);
     });
     const loaded = loadTask(queryClient, '12', 'details');
@@ -200,11 +200,11 @@ describe('warming an opening task', () => {
     'starts the page tab %s shows and never waits for the files',
     async (tab, file) => {
       const manifest = holdReply();
-      serve((url) => (url.endsWith('/tasks/t1/files?all=1') ? manifest.promise : base(url)));
+      serve((url) => (url.endsWith('/tasks/t1/files?all=true') ? manifest.promise : base(url)));
       try {
         // done while the manifest is still on its way: nothing reads what the warm-up finds
         await loadTask(queryClient, '12', tab);
-        expect(calls).toContain('GET /api/v2/tasks/t1/files?all=1');
+        expect(calls).toContain('GET /api/v2/tasks/t1/files?all=true');
         if (file) expect(calls).toContain(`GET /api/v2/pages/${file}`);
         else expect(calls.some((url) => url.startsWith('GET /api/v2/pages/'))).toBe(false);
         expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.fetchStatus).toBe('fetching');
@@ -219,10 +219,10 @@ describe('warming an opening task', () => {
 describe('one open task', () => {
   it('closed before its files are read, never opens itself again as they arrive', async () => {
     const manifest = holdReply();
-    serve((url) => (url.endsWith('/tasks/t1/files?all=1') ? manifest.promise : undefined));
+    serve((url) => (url.endsWith('/tasks/t1/files?all=true') ? manifest.promise : undefined));
     // the modal draws the task while its layer fades out: here it stays drawn after the address closes it
     const router = show(<TaskPage task="12" />, '/tasks/p1/12');
-    await waitFor(() => expect(calls).toContain('GET /api/v2/tasks/t1/files?all=1'));
+    await waitFor(() => expect(calls).toContain('GET /api/v2/tasks/t1/files?all=true'));
     await act(() => router.navigate({ to: '/tasks/p1', search: {}, replace: true } as never));
     manifest.resolve({ status: 200, body: { files: [] } });
     await waitFor(() => expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.status).toBe('success'));
@@ -616,7 +616,7 @@ describe('one open task', () => {
       versions: [{ n: 2, by: 'bot:a1', created_at: '2026-11-02T10:00:00Z', mime: 'text/plain', url: '/api/v2/files/f6?v=2', answers: [], ask: null }],
     };
     serve((url) => {
-      if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [notes] } };
+      if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [notes] } };
       if (url.endsWith('/api/v2/files/f6/info')) return { status: 200, body: { file: { id: 'f6', name: 'notes.txt', title: 'Launch notes', mime: 'text/plain', library_kind: 'document', version: 2 } } };
       if (url.endsWith('/api/v2/files/f6/versions')) return { status: 200, body: { versions: [{ version: 2, current: true, mime: 'text/plain', name: 'notes.txt' }] } };
       if (url.endsWith('/api/v2/files/f6/versions/2')) return { status: 200, body: 'Ship on Friday after the review.' };
@@ -763,7 +763,7 @@ describe('a page’s versions, a new page and a picture', () => {
     serve((url) =>
       url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')
         ? { status: 200, body: detail(t) }
-        : url.endsWith('/tasks/t1/files?all=1')
+        : url.endsWith('/tasks/t1/files?all=true')
           ? { status: 200, body: { files: [page] } }
           : url.endsWith('/api/v2/pages/f7')
             ? { status: 200, body: { page: { src: 'about:blank', version: 2 } } }
@@ -870,7 +870,7 @@ describe('a page’s versions, a new page and a picture', () => {
       writers: [],
       versions: [{ n: 1, by: 'bot:a1', created_at: '2026-11-02T10:00:00Z', mime: 'image/png', url: '/api/v2/files/f5?v=1', answers: [], ask: null }],
     };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [pic] } } : base(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [pic] } } : base(url)));
     show(<TaskPage task="12" tab="details" file="f5" />, '/tasks/p1/12/details?file=f5');
     fireEvent.click(await screen.findByRole('button', { name: 'Sign-in screen, full size' }));
     expect(await screen.findByRole('dialog', { name: 'Sign-in screen' })).toBeTruthy();
@@ -1212,7 +1212,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
   };
   /** The task with one page (QA report) the person manages, and one picture. */
   const files = (url: string): Reply | undefined => {
-    if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [shot] } };
+    if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [shot] } };
     if (url.endsWith('/api/v2/pages/f2')) return { status: 200, body: { page, can_manage: true, can_delete: true } };
     return reads(task({ documents: [{ file_id: 'f2', name: 'QA report', version: 1 }], to_leave: [] } as unknown as Partial<TaskData>))(url);
   };
@@ -1271,7 +1271,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     const cut = { ...shot, id: 'v1', name: 'cut.mp4', title: 'Beach cut', mime: 'video/mp4', current_version: 1, versions: [at('v1', 'video/mp4', '2026-11-03T10:00:00Z', { poster_url: '/api/v2/files/v1/poster?v=1' })] };
     const notes = { ...shot, id: 'n1', name: 'notes.txt', title: 'Shot list', mime: 'text/plain', current_version: 1, versions: [at('n1', 'text/plain', '2026-11-04T10:00:00Z')] };
     const old = { ...shot, id: 'p0', title: 'Old frame', archived: true };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [notes, shot, old, cut] } } : files(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [notes, shot, old, cut] } } : files(url)));
     const router = details();
     const strip = await screen.findByRole('list', { name: 'Pictures and videos' });
     // newest first, pictures and videos only: the archived picture and the text file are not in it
@@ -1311,7 +1311,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
       current_version: 1,
       versions: [{ n: 1, by: 'bot:a1', created_at: '2026-11-04T10:00:00Z', mime: 'text/plain', url: '/api/v2/files/n1?v=1', answers: [], ask: null }],
     };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [shot, notes] } } : files(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [shot, notes] } } : files(url)));
     const router = show(<TaskPage task="12" tab="qa-report" file="f9" />, '/tasks/p1?task=12&list=p1&task.tab=qa-report&task.file=f9&task.v=1');
     const words = () => router.state.location.search as Record<string, unknown>;
     // named for the tab under it, never Details
@@ -1354,7 +1354,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
   it('an old link to a video’s own tab opens that video over the page, at the version it named', async () => {
     const at = (n: number) => ({ n, by: 'bot:a1', created_at: `2026-11-0${n}T10:00:00Z`, mime: 'video/mp4', url: `/api/v2/files/v1?v=${n}`, answers: [], ask: null, poster_url: null });
     const cut = { ...shot, id: 'v1', name: 'beach-cut.mp4', title: '', mime: 'video/mp4', current_version: 2, versions: [at(1), at(2)] };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [cut] } } : files(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [cut] } } : files(url)));
     const router = show(<TaskPage task="12" tab="beach-cut-mp4" />, '/tasks/p1/12/beach-cut-mp4?v=1');
     await waitFor(() => expect(router.state.location.search).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'v1', 'task.fv': 1 }));
     expect((router.state.location.search as Record<string, unknown>)['task.v']).toBeUndefined();
@@ -1373,7 +1373,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     const newest = { ...shot, versions: shot.versions.slice(1) };
     const at = '/tasks/p1?task=12&list=p1&task.tab=qa-report&task.file=f9&task.fv=1';
     const serveMeta = (meta: Reply) =>
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [newest] } } : url.endsWith('/api/v2/files/f9/meta?v=1') ? meta : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [newest] } } : url.endsWith('/api/v2/files/f9/meta?v=1') ? meta : files(url)));
 
     it('is read by the file’s id, never shown at its current version', async () => {
       serveMeta({ status: 200, body: { name: 'shot-old.png', content_type: 'image/png', size: 10 } });
@@ -1404,7 +1404,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
     /** The task, its files in the server's order, opened at the old address `at`: the words it lands on. */
     const land = async (list: unknown[], at: string) => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: list } } : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: list } } : files(url)));
       const slug = at.split('?')[0]!.split('/').at(-1)!;
       const router = show(<TaskPage task="12" tab={slug} />, `/tasks/p1/12/${at}`);
       await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.tab']).not.toBe(slug));
@@ -1447,7 +1447,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     };
     const draft = { ...live, id: 'f7', name: 'letter-v1.md', title: 'Letter draft', archived: true, can_restore: true, versions: [{ ...live.versions[0], url: '/api/v2/files/f7?v=1' }] };
     const withDraft = (url: string, method: string): Reply | undefined => {
-      if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [live, draft] } };
+      if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [live, draft] } };
       if (method === 'PATCH' && url.endsWith('/api/v2/files/f7')) return ok;
       if (url.endsWith('/api/v2/files/f7/info')) return { status: 200, body: { file: { id: 'f7', name: 'letter-v1.md', title: 'Letter draft', mime: 'text/markdown', library_kind: 'document', version: 1 } } };
       if (url.endsWith('/api/v2/files/f7/versions')) return { status: 200, body: { versions: [{ version: 1, current: true, mime: 'text/markdown', name: 'letter-v1.md' }] } };
@@ -1478,7 +1478,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page as a page for a writer of it, who need not move the task', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: false } } };
         return reads(task({ mover: false, owner_id: 'bot:a1', requester_id: 'human:other', documents: [], to_leave: [] } as unknown as Partial<TaskData>))(url);
       });
@@ -1492,7 +1492,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page whose file was archived by clearing the file’s flag', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: false, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/files/f5')) return ok;
         return files(url);
       });
@@ -1506,7 +1506,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page archived both as a page and as a file by clearing both', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, file_archived: true, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: true } } };
         if (method === 'PATCH' && url.endsWith('/api/v2/files/f5')) return ok;
         return files(url);
@@ -1520,7 +1520,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
 
     it('open an archived picture without a full size view, and offer Restore only to whoever may', async () => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [{ ...shot, archived: true, can_restore: false }] } } : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [{ ...shot, archived: true, can_restore: false }] } } : files(url)));
       show(<TaskPage task="12" tab="details" file="f9" />, '/tasks/p1/12/details?file=f9');
       expect(await screen.findByAltText('Sign-in screen, v2')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Sign-in screen, full size' })).toBeNull();

@@ -442,6 +442,7 @@ def install_meeting_items(app, store, mutate, task_create, auth):
             "Meetings",
             "listMeetingItems",
             "Pending and sent items grouped by section; can_send for every reader of a live meeting, audience for a private meeting. Task references are redacted per viewer",
+            "MeetingItems",
         ),
     )
     @app.get("/api/meetings/{rid}/items")
@@ -530,6 +531,7 @@ def install_meeting_items(app, store, mutate, task_create, auth):
             "Meetings",
             "editMeetingItem",
             "Edit at the expected version; stale writes return 409 with the current item. Detail merges keys, null or empty clears a key. Sent items refuse text and detail edits",
+            "MeetingItemResult",
         ),
     )
     @app.post("/api/meetings/{rid}/items/{iid}")
@@ -549,6 +551,7 @@ def install_meeting_items(app, store, mutate, task_create, auth):
             "Meetings",
             "sendMeetingItem",
             "Apply final fields at the expected version and send in one transaction, or reconcile an already created task you requested with result_ref. An already sent item returns its existing task with pushed=false even at a stale version; other stale sends return 409 with the current item. Private meetings require every new task reader inside the meeting audience",
+            "MeetingItemSent",
         ),
     )
     @app.post("/api/meetings/{rid}/items/{iid}/push")

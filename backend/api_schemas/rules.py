@@ -202,6 +202,22 @@ SCHEMAS.update(
                 "breaks": items({"type": "object"}),
             }
         ),
+        # A write a company rule held (org_rule_check.held_answer): nothing was sent. `held` is the hold as its author
+        # reads it (view_hold) and the reason they were told.
+        "HeldWrite": obj(
+            {
+                "held": obj(
+                    {
+                        "id": "s",
+                        "reason": "s",
+                        "state": "s",
+                        "can_withdraw": "b",
+                        "too_large": {"type": "boolean", "description": "The check could not read the whole text"},
+                    },
+                    required=["id", "reason", "state", "can_withdraw"],
+                )
+            }
+        ),
         "RuleHolds": obj(
             {
                 "holds": items(obj({"id": "s", "state": "s", "created_at": "s"}, required=["id", "state"])),
