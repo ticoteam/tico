@@ -26,32 +26,47 @@ def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
 
 
 def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
-    """A patch of the area's own module (a test's, or a reload's) is what Core reaches, never a copy taken at
-    registration."""
-    from backend import bookkeeper, market, market_watch
-    from backend.finance import reads as finance_reads
-    from backend.finance.core import feeds
+    """Each hook reads its module through the registration's own alias when it runs, never a function copied at
+    registration: stand-ins swapped in after register_modules are what Core reaches."""
+    from types import SimpleNamespace
+
+    from backend.modules.areas import registration as areas
 
     api_routing.register_modules()
-    monkeypatch.setattr(bookkeeper, "check", lambda c, auth, at: {"words": "check", "items": []})
-    monkeypatch.setattr(bookkeeper, "watch", lambda c, auth, at: {"words": "watch", "items": []})
-    monkeypatch.setattr(bookkeeper, "rules_digest", lambda c, auth, at: {"words": "digest", "items": []})
-    monkeypatch.setattr(bookkeeper, "filing", lambda c, owner: ("finance", owner))
-    monkeypatch.setattr(finance_reads, "is_set_up", lambda c: "set up")
-    monkeypatch.setattr(finance_reads, "events_waiting", lambda c: "waiting")
-    monkeypatch.setattr(feeds, "details_hash", lambda method, info: f"{method}:{info['n']}")
-    monkeypatch.setattr(market, "WRITERS", ("bot:x",))
     ticked: list[object] = []
-    monkeypatch.setattr(market_watch, "tick", lambda store, at=None: ticked.append((store, at)))
+    posted: list[tuple[object, ...]] = []
+    books = SimpleNamespace(
+        check=lambda c, auth, at: {"words": "check", "items": []},
+        watch=lambda c, auth, at: {"words": "watch", "items": []},
+        rules_digest=lambda c, auth, at: {"words": "digest", "items": []},
+        ensure=lambda c, onboarding, auth: "owner",
+        filing=lambda c, owner: ("finance", owner),
+    )
+    briefing = SimpleNamespace(
+        this_week=lambda: "2026-W48",
+        post=lambda c, who, week, title, body, items, source=None: (
+            posted.append((who.actor, week, title, body, items, source)) or {"week": week}
+        ),
+    )
+    monkeypatch.setattr(areas, "_bookkeeper", books)
+    monkeypatch.setattr(
+        areas, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
+    )
+    monkeypatch.setattr(areas, "_feeds", SimpleNamespace(details_hash=lambda method, info: f"{method}:{info['n']}"))
+    monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
+    monkeypatch.setattr(areas, "_market_briefing", briefing)
+    monkeypatch.setattr(areas, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at))))
     finance = area_hooks.finance()
     assert finance.books_check(None, None, "t")["words"] == "check"
     assert finance.books_watch(None, None, "t")["words"] == "watch"
     assert finance.rules_digest(None, None, "t")["words"] == "digest"
+    assert finance.ensure_owner(None, None, None) == "owner"
     assert finance.filing(None, "bot:owner") == ("finance", "bot:owner")
-    assert finance.is_set_up(None) == "set up"
-    assert finance.events_waiting(None) == "waiting"
+    assert finance.is_set_up(None) is True and finance.events_waiting(None) is True
     assert finance.payee_details_hash("ach", {"n": 1}) == "ach:1"
-    m = area_hooks.market()
-    assert m.writers() == ("bot:x",)
-    m.watch_tick("store", "at")
+    market = area_hooks.market()
+    assert market.writers() == ("bot:x",)
+    assert market.post_briefing(None, "bot:x", "Title", "Body", {"run": "r"}) == "2026-W48"
+    assert posted == [("bot:x", "2026-W48", "Title", "Body", None, {"run": "r"})]
+    market.watch_tick("store", "at")
     assert ticked == [("store", "at")]
