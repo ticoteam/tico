@@ -7,41 +7,13 @@ import type { FinanceTab } from './search';
 /* Which Finance pages a viewer has, from their row on GET /api/v2/finance/access (ui/app/finance.ts finCapsOf and
    finTabShown). The server still refuses each read it does not allow; this only keeps the tab row to what opens. */
 
-/** A view grant as the access list carries it (backend/finance/tab.py access). */
-export interface Grant {
-  id: string;
-  what: string;
-  whose?: string | null;
-  whose_team?: string | null;
-  account_ids?: string[] | null;
-  granted_by?: string | null;
-  expires_at?: string | null;
-  status?: string;
-  live?: boolean;
-}
-export interface Team {
-  id: string;
-  name: string;
-  parent?: string | null;
-  lead?: string | null;
-}
-/** A teammate's row with the fields the route adds past the narrow shared type. */
-export type Mate = Omit<AccessTeammate, 'grants'> & {
-  grants?: Grant[];
-  /** Their own active budgets: with some and no other view, Finance is My budget alone. */
-  budgets?: number;
-  attribute?: boolean | null;
-  /** Whether the viewer may give this teammate more (check_grant). */
-  may_grant?: boolean;
-  reports_to?: string | null;
-  default_team?: string | null;
-};
-export type AccessList = Omit<Access, 'teammates' | 'teams'> & {
-  teammates: Mate[];
-  teams?: Team[];
-  /** Who approves finance-admin actions; empty is the owner (owners only). */
-  finance_approver?: string | null;
-};
+/** A view grant as the access list carries it (backend/finance/tab.py _grant_row). */
+export type Grant = AccessTeammate['grants'][number];
+export type Team = Access['teams'][number];
+/** A teammate's row: their default, grants, rights, own budgets and whether the viewer may give them more. */
+export type Mate = AccessTeammate;
+/** The access list; `finance_approver` is who approves finance-admin actions, empty for the owner (owners only). */
+export type AccessList = Access;
 
 export type Caps = NonNullable<ReturnType<typeof capsOf>>;
 

@@ -510,7 +510,7 @@ export function InboxView({ inbox, row, number }: { inbox: string; row: ToolInde
         </>
       }
       connectsActions={<IconButton icon="refresh" label="Check connection" size="sm" onClick={() => check('tools.checkInbox', {})} />}
-      recent={!!messages.data?.length && <Messages list={messages.data as unknown as InMessage[]} onOpen={setReading} />}
+      recent={!!messages.data?.length && <Messages list={messages.data} onOpen={setReading} />}
       recentActions={!!messages.data?.length && <IconButton icon="chevron" label="All messages" size="sm" onClick={() => press('tools.open', { tool: 'messages' })} />}
     >
       {reading && <MessageDialog message={reading.message_id} title={reading.subject || reading.preview || 'Message'} hasCode={!!reading.has_code} onClose={() => setReading(null)} />}

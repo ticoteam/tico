@@ -67,8 +67,18 @@ class WebhookList(TypedDict):
 
 
 @answer
+class WebhookOnce(Webhook):
+    """An endpoint as a write that makes its secret answers it (webhooks.install once)."""
+
+    secret: NotRequired[str]
+    """The signing secret, shown this once; absent on a replay"""
+    replayed: bool
+    """True on a retry of the same write: no secret, so the page asks for a new one"""
+
+
+@answer
 class WebhookCreated(TypedDict):
-    webhook: NotRequired[Webhook]
+    webhook: NotRequired[WebhookOnce]
     """With `secret` once; `replayed: true` on a retry, without it"""
     approval: NotRequired[dict[str, Any]]
     """A bot's request: {id, status: pending}"""

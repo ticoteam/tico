@@ -143,7 +143,7 @@ function Approver({ who }: { who: string }) {
   return <p className="dlg-ask">{name ? `Approval from ${name}` : 'Needs approval'}</p>;
 }
 
-type Decision = { kind: string; payload: object; action: string; input: object };
+type Decision = { kind: string; payload: Record<string, unknown>; action: string; input: object };
 
 /**
  * A dialog whose act is a decision (finance-docs.ts finDecideDialog). The first press tries it: one the rules allow is

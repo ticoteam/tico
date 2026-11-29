@@ -710,6 +710,7 @@ def install(app, store, auth):
             "Skills",
             "listSkillUsage",
             "Each skill's use over 7 or 30 days: by trigger, people and bots, last used, top users (admins; others see themselves)",
+            "SkillUsageOverview",
         ),
     )
     def skills_usage(request: Request, days: int = Query(default=30)):
@@ -727,6 +728,7 @@ def install(app, store, auth):
             "Skills",
             "listSkillInstallTargets",
             "Who the caller may install a skill for: writable bots, people, and teams as current members",
+            "SkillInstallTargets",
         ),
     )
     def skills_install_targets(
@@ -765,6 +767,7 @@ def install(app, store, auth):
             "Skills",
             "getSkillUsage",
             "One skill's use: totals, per actor, the last 20 uses with readable links, and install coverage",
+            "SkillUsageDetail",
         ),
     )
     def skill_usage(request: Request, name: str, days: int = Query(default=30)):
