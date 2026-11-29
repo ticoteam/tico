@@ -197,8 +197,9 @@ def register_on_ok(kind: str, step: Callable[..., object]) -> None:
     ON_OK[kind] = step
 
 
-# Kinds whose OK is its module's registered step (register_on_ok): a Growth proposal is added only by its step. With
-# that step not registered, the OK is refused, never recorded with nothing done.
+# Kinds whose OK is its module's registered step (register_on_ok) under its module's own rule (register_may_ok): a
+# Growth proposal is added only by its step, and OK'd only by whom its rule allows. With either not registered, the OK
+# is refused, never recorded with nothing done or given by whoever it was asked of.
 NEEDS_STEP = ("growth",)
 
 
@@ -1068,6 +1069,8 @@ def _authority(conn: "sqlite3.Connection", person: str, row: Row) -> str | None:
     check = MAY_OK.get(kind)
     if check:
         return check(conn, person, row)
+    if kind in NEEDS_STEP:
+        return "The module this OK is for is not running here: nobody may OK it"  # its own rule says who: fail closed
     if kind not in OWNED:
         return "Nobody may OK this kind of act"  # no rule says who may: fail closed
     named = str(row.get("asked_of_id") or "")

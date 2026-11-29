@@ -172,3 +172,16 @@ def test_an_ok_with_growth_not_registered_is_refused_and_gives_nothing(api, monk
     monkeypatch.setitem(task_asks.ON_OK, "growth", step)
     give_ok(api, asked["requirement_id"])
     assert channels(api)["linkedin"]["owner_ref"] == "bot:ops"
+
+
+def test_with_growths_rule_not_registered_nobody_may_ok_a_proposal(api, monkeypatch):
+    """Who may OK a Growth proposal is Growth's rule (the owner or an admin). With that rule not registered, nobody may:
+    never the fallback for a kind with no rule, which lets the person it was asked of OK it whatever their role now."""
+    from backend import task_asks
+
+    asked = propose(api, bot(api, "ops"), {"channel": CHANNEL})  # asked of Ana, the owner
+    with api.app.state.store.read() as c:
+        row = task_asks.grant(c, asked["requirement_id"])
+        assert task_asks._authority(c, "human:ana", row) is None
+        monkeypatch.delitem(task_asks.MAY_OK, "growth")
+        assert "not running" in task_asks._authority(c, "human:ana", row)
