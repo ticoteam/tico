@@ -792,8 +792,9 @@ impl Wire for Pi {
 
 /// SIGTERM, then SIGKILL this long after, for a pi that is stopped.
 const STOP_GRACE: Duration = Duration::from_secs(5);
-/// How long an interrupted turn has to settle after its `abort` before its pi is stopped.
-const ABORT_GRACE: Duration = Duration::from_secs(10);
+/// How long an interrupted turn has to settle after its `abort` before its pi is stopped (a second in tests, so one
+/// can see the fallback stop a turn).
+const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a command's own reply (`steer`) is waited for.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
@@ -1774,7 +1775,9 @@ impl PiHost {
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
 
-    /// `clear_queue`, then `abort`, and the process stopped if the turn has not settled ABORT_GRACE later. pi before
+    /// `clear_queue`, then `abort`, and the process stopped if the turn has not settled CLEAR_TIMEOUT + ABORT_GRACE
+    /// after the Stop: that fallback is armed first, so it holds when the caller stops waiting on the clear (a drain
+    /// drops the drive) or the abort cannot be sent. pi before
     /// 0.86 starts what it still has queued as soon as an abort lands, so a Stop takes the queued messages out first,
     /// as T3 Code does, and hands back the ones pi had not read. Each goes to pi only while this turn still runs there:
     /// one that settled meanwhile may already have handed its process to the next turn.
@@ -1788,22 +1791,21 @@ impl PiHost {
             inner.procs.get(&tid).cloned()
         };
         let Some(proc) = proc else { return vec![] };
+        tokio::spawn({
+            let (proc, turn) = (proc.clone(), turn_id.to_string());
+            async move {
+                tokio::time::sleep(CLEAR_TIMEOUT + ABORT_GRACE).await;
+                if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
+                    proc.stopper.terminate(STOP_GRACE);
+                }
+            }
+        });
         let reply = proc
             .ask_within(json!({"type": "clear_queue"}), CLEAR_TIMEOUT, Some(turn_id))
             .await
             .unwrap_or_default();
-        let cleared = cleared_texts(&reply);
-        if !proc.send_during(turn_id, json!({"type": "abort"})) {
-            return cleared;
-        }
-        let turn = turn_id.to_string();
-        tokio::spawn(async move {
-            tokio::time::sleep(ABORT_GRACE).await;
-            if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
-                proc.stopper.terminate(STOP_GRACE);
-            }
-        });
-        cleared
+        proc.send_during(turn_id, json!({"type": "abort"}));
+        cleared_texts(&reply)
     }
 
     /// A message for the running turn, as pi's `steer`. Refused (the runner gives it the next turn) when the turn is
@@ -2986,6 +2988,32 @@ mod tests {
         assert!(turn_events(&mut rx)
             .await
             .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_caller_stops_waiting_on_pis_answer_still_ends_the_turn() {
+        // pi never answers the clear, and the drive that asked is dropped (a drain) before the abort goes out.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("hold-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, turn) = (host.clone(), turn.clone());
+            async move { host.interrupt(&turn).await }
+        });
+        // The test runtime runs one task at a time: this lets the Stop run up to its wait for pi's answer.
+        tokio::task::yield_now().await;
+        stopping.abort();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            kinds(&events)
+                .iter()
+                .any(|k| k == "turn_completed" || k == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(dir.join("exits.log").exists(), "the fallback stopped pi");
         host.stop().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
