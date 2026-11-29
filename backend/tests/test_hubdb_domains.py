@@ -23,9 +23,11 @@ from backend import (
     hubdb_severity,
     hubdb_status,
     hubdb_tags,
+    hubdb_task_access,
     hubdb_task_calls,
     hubdb_task_rooms,
     hubdb_task_wakes,
+    hubdb_tasks,
 )
 from backend.tests.helpers.hubdb import EMPLOYEES, PEOPLE
 
@@ -295,6 +297,145 @@ MOVED = {
         "prime_task_origins",
         "task_origin",
     ),
+    hubdb_task_access: (
+        "GENERAL_MANAGER",
+        "general_manager_acts",
+        "task_private",
+        "task_private_readable",
+        "assigned_tasks",
+        "stage_read_held",
+        "STAGE_READ_FILED",
+        "stage_read_only",
+        "refuse_stage_reader",
+        "assistant_turn_person",
+        "task_readers",
+        "reader_names",
+        "task_reader",
+        "reader_actors",
+        "_reader_target",
+        "RunPrincipal",
+        "read_as",
+        "running_as",
+        "run_principal",
+        "assistant_actor",
+        "refuse_shared_assistant",
+        "task_parties",
+        "new_readers",
+        "may_change_readers",
+        "set_task_readers",
+        "MAX_TASK_READERS",
+        "bot_only",
+        "task_reach_refusal",
+        "subtask_flows_up",
+        "task_reach",
+        "_task_private_writer",
+        "private_tasks_default",
+        "new_task_private",
+        "PRIVATE_BY_TEMPLATE",
+        "RULES_OWNER",
+        "DESIGN_OWNER",
+        "TOOLS_OWNER",
+        "RELATIONSHIP_WORKER",
+        "new_bot_id",
+        "bot_folder",
+        "bot_folders_taken",
+        "free_bot_folder",
+        "folder_clash",
+        "bot_repository_name",
+        "isolate_private_task",
+        "task_reopen_hint",
+        "_number_free",
+        "_next_number",
+        "number_task",
+        "number_pipeline",
+        "_labels",
+    ),
+    hubdb_tasks: (
+        "_lane_for",
+        "_has_table",
+        "_queue_end",
+        "PR_URL",
+        "ISSUE_URL",
+        "link_kind",
+        "worktree_heads",
+        "task_link",
+        "_arm_wake_once",
+        "RESUME_COMMAND",
+        "_session_detail",
+        "_with_thread",
+        "_task_session_link",
+        "_demote_sessions",
+        "STATELESS_BY_TEMPLATE",
+        "stateless",
+        "with_stateless",
+        "SESSION_ROOT_DEPTH",
+        "session_root",
+        "SESSION_ROOT_ROW_SQL",
+        "prime_session_roots",
+        "task_session_started",
+        "_task_link_allowed",
+        "task_unlink",
+        "task_ancestor_party",
+        "_task_parent",
+        "descendants",
+        "children_summaries",
+        "children_summary",
+        "pr_state",
+        "ticket_refs",
+        "task_tree",
+        "check_model",
+        "CHECK_MODEL_SQL",
+        "_made_private",
+        "_private_followups",
+        "task_links",
+        "bot_reads_task",
+        "task_comment",
+        "REQUEST_REF",
+        "first_message",
+        "task_request",
+        "task_request_text",
+        "task_words",
+        "TASK_SAYS_SQL",
+        "comment_way_refs",
+        "delegate_woken",
+        "delegate",
+        "_woken_bots",
+        "jobs_mark",
+        "comment_delivery",
+        "task_comments",
+        "REVIEW_ANSWERS_SQL",
+        "prime_review_answers",
+        "review_answers",
+        "comment_on",
+        "is_comment",
+        "_withdraw_queued_comment_copies",
+        "_refresh_comment_replies",
+        "_own_comment",
+        "task_comment_edit",
+        "expire_delegations",
+        "task_comment_delete",
+        "PR_IN_TEXT",
+        "review_finding_route",
+        "task_human",
+        "human_roles",
+        "task_create",
+        "title_key",
+        "_same_title",
+        "AUTOMATION_TURN",
+        "_reuse_occurrence",
+        "_turn_identity",
+        "_retitle",
+        "task_update",
+        "person_name",
+        "actor_name",
+        "_task_party",
+        "_DELEGATED_SQL",
+        "task_delegated",
+        "prime_task_delegated",
+        "_work_said",
+        "stop_ended_work",
+        "_mirror_task_note",
+    ),
 }
 
 # The task calls live in backend/task_calls.py; hubdb_task_calls is the one place hubdb takes them from, under the
@@ -491,7 +632,17 @@ def test_moved_identity_reads_resolve_and_reach(conn):
 
 @pytest.mark.parametrize(
     "module",
-    [hubdb_audit, hubdb_severity, hubdb_identity, hubdb_tags, hubdb_conversations, hubdb_messages, hubdb_reads],
+    [
+        hubdb_audit,
+        hubdb_severity,
+        hubdb_identity,
+        hubdb_tags,
+        hubdb_conversations,
+        hubdb_messages,
+        hubdb_reads,
+        hubdb_task_access,
+        hubdb_tasks,
+    ],
     ids=lambda m: m.__name__,
 )
 def test_every_hubdb_name_a_moved_module_reads_is_on_hubdb(module):
@@ -569,3 +720,99 @@ def test_reads_constants_that_read_hubdb_at_load_stay_on_hubdb():
         assert not hasattr(hubdb_reads, name), name
     assert H.delivery_counts_sql("m", "d.recipient", "d.reason") in H.UNREAD_PAGE_SQL
     assert H._TASK_ROW_READS[1] == H.TASK_SQL
+
+
+def test_moved_task_create_and_update_read_hubdb_now(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T06:00:00.000000Z")
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "Send Acme the renewal terms.", ana)
+    assert row["created_at"] == "2026-11-29T06:00:00.000000Z"
+    assert H.task_request(conn, row["id"])["text"] == "Send Acme the renewal terms."
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T07:00:00.000000Z")
+    H.task_update(conn, ana, row["id"], due="2026-12-01")
+    read = H.task(conn, row["id"])
+    assert (read["due_at"], read["updated_at"]) == ("2026-12-01", "2026-11-29T07:00:00.000000Z")
+
+
+def test_a_moved_task_update_keeps_its_private_task_guard(conn):
+    # task_update moved under the lazy twin of hubdb's private_task_write: a refused write on a private task still
+    # says so (`private`), so its audit keeps no content.
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    with pytest.raises(H.Refused) as got:
+        H.task_update(conn, ana, row["id"], due="2026-12-01", seen_version=99)
+    assert (got.value.rule, got.value.private) == ("task_changed", True)
+    public = H.task_create(conn, ana, "Acme pricing page", "", ana)
+    with pytest.raises(H.Refused) as got:
+        H.task_update(conn, ana, public["id"], due="2026-12-01", seen_version=99)
+    assert (got.value.rule, bool(got.value.private)) == ("task_changed", False)
+
+
+def test_moved_private_task_readers_decide_who_reads(conn):
+    ana, ben = H.human_actor("ana"), H.human_actor("ben")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    assert H.task_private(conn, row)
+    assert H.task_private_readable(conn, ana, row)
+    assert not H.task_private_readable(conn, ben, row)
+    assert H.set_task_readers(conn, ana, row["id"], add=[ben]) == [ben]
+    read = H.task(conn, row["id"])
+    assert H.task_readers(read) == [ben]
+    assert H.task_private_readable(conn, ben, read)
+
+
+def test_moved_task_links_round_trip(conn):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    url = "https://github.com/acme/site/pull/12"
+    assert H.link_kind(url) == "pr"
+    assert H.link_kind("https://acme.example/terms") == "url"
+    link = H.task_link(conn, ana, row["id"], url)
+    assert [(x["id"], x["kind"]) for x in H.task_links(conn, row["id"])] == [(link["id"], "pr")]
+    H.task_unlink(conn, ana, row["id"], link["id"])
+    assert H.task_links(conn, row["id"]) == []
+
+
+def test_moved_task_comments_round_trip_through_hubdb_event(conn, monkeypatch):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    seen = []
+    real = H.event
+    monkeypatch.setattr(H, "event", lambda *a, **k: seen.append(a[2]) or real(*a, **k))
+    H.task_comment(conn, ana, row["id"], "The renewal terms are ready.")
+    assert "The renewal terms are ready." in [c["body"] for c in H.task_comments(conn, row["id"])]
+    assert seen
+
+
+def test_moved_task_tree_reads_children(conn):
+    ana = H.human_actor("ana")
+    parent = H.task_create(conn, ana, "Acme renewal", "", ana)
+    child = H.task_create(conn, ana, "Acme renewal terms", "", ana, parent_id=parent["id"])
+    assert [(r["id"], r["parent_id"]) for r in H.descendants(conn, parent["id"])] == [(child["id"], parent["id"])]
+    assert [n["id"] for n in H.task_tree(conn, parent["id"])] == [child["id"]]
+
+
+def test_a_moved_run_principal_equals_its_actor():
+    seat = H.RunPrincipal(H.bot_actor("assistant"))
+    assert seat == H.bot_actor("assistant") and isinstance(seat, H.RunPrincipal)
+    assert H.RunPrincipal is hubdb_task_access.RunPrincipal
+
+
+def test_product_bot_slugs_stays_on_hubdb():
+    # It reads FLEET_MAINTAINER, a hubdb constant, when it is built, so it stays in hubdb.py beside the moved slugs.
+    assert not hasattr(hubdb_task_access, "PRODUCT_BOT_SLUGS")
+    assert {H.FLEET_MAINTAINER, H.RULES_OWNER, H.DESIGN_OWNER, H.TOOLS_OWNER} <= H.PRODUCT_BOT_SLUGS
+
+
+def test_the_author_edits_and_takes_back_a_comment_on_a_private_task(conn):
+    # _own_comment looks up hubdb's private-read rule by name; after the move that lookup must still find it, or every
+    # private task's comments refuse their own author ("This task is not available to you").
+    ana, ben = H.human_actor("ana"), H.human_actor("ben")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    said = H.task_comment(conn, ana, row["id"], "The renewal terms are ready.")
+    H.task_comment_edit(conn, ana, row["id"], said["id"], "The renewal terms are ready for Acme.")
+    assert [c["body"] for c in H.task_comments(conn, row["id"])] == ["The renewal terms are ready for Acme."]
+    with pytest.raises(H.Refused) as got:
+        H.task_comment_edit(conn, ben, row["id"], said["id"], "Not mine to change.")
+    assert got.value.detail == "This task is not available to you"
+    H.task_comment_delete(conn, ana, row["id"], said["id"])
+    assert H.task_comments(conn, row["id"]) == []
