@@ -918,7 +918,10 @@ def install(app, store, settings, auth):
     @app.post(
         '/api/v2/inbound/inboxes',
         **api_v2(
-            "Inbound", "createInboundInbox", "Create a free email inbox; SMS creation requires a phone approval request"
+            "Inbound",
+            "createInboundInbox",
+            "Create a free email inbox; SMS creation requires a phone approval request",
+            "InboundInboxCreated",
         ),
     )
     def create(request: Request, body: Create):
@@ -1059,7 +1062,7 @@ def install(app, store, settings, auth):
 
     @app.get(
         '/api/v2/inbound/messages/{ident}/code',
-        **api_v2("Inbound", "readInboundCode", "Extracted code for a specific message"),
+        **api_v2("Inbound", "readInboundCode", "Extracted code for a specific message", "InboundCode"),
     )
     def code(request: Request, ident: str):
         return service.read(request.state.identity, ident, code=True)

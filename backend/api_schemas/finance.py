@@ -5,6 +5,26 @@ from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
 # Finance (backend/finance_routes.py): every read is cut to the caller's own view.
+CENTS_N = {"type": ["integer", "null"]}
+
+# A budget as the budgets list and budget vs actual give it (backend/finance/reads.py _budget_row, budget_platform).
+BUDGET_FIELDS = {
+    "id": "s",
+    "name": "s",
+    "period": {"type": "string", "enum": ["month", "quarter", "year", "once"]},
+    "account_id": "n",
+    "catch_all": "b",
+    "team": {"type": "string", "description": "\"\" for none"},
+    "teammate": {"type": "string", "description": "\"\" for none"},
+    "vendor": {"type": "string", "description": "A contact id, \"\" for none"},
+    "parent_id": "n",
+    "owner": "s",
+    "warn_pct": "i",
+    "at_limit": {"type": "string", "enum": ["warn", "ask", "decline", "hold_payment"]},
+    "rollover": {"type": "string", "enum": ["none", "unused"]},
+    "active": "b",
+    "platform": {"type": "string", "description": "The ad platform the budget's vendor is, \"\" for none"},
+}
 DOC_CONTACT = {
     "type": ["object", "null"],
     "properties": {"id": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}},
@@ -49,6 +69,20 @@ SCHEMAS.update(
     {
         "FinanceBudgetState": obj(
             {
+                "amount": {"type": ["integer", "null"], "description": "Cents: the version in effect on the day read"},
+                "actual": CENTS_N,
+                "held": CENTS_N,
+                "remaining": CENTS_N,
+                "pct": {"type": ["string", "null"], "description": "Share used, a decimal in a string; null when cut"},
+                "crossed_warn": {"type": ["boolean", "null"]},
+                "at_limit": {"type": ["boolean", "null"]},
+                "period_start": "s",
+                "period_end": "s",
+                "excluded": "b",
+                "pace_end": {
+                    "type": ["integer", "null"],
+                    "description": "Cents: the period's spend at today's daily rate (month and quarter budgets)",
+                },
                 "spent_from": {
                     "type": "string",
                     "enum": ["books", "platform", "mixed"],
@@ -66,7 +100,13 @@ SCHEMAS.update(
                 },
             }
         ),
-        "FinanceBudgetRow": obj({"id": "s", "name": "s", "platform": "s", "state": ref("FinanceBudgetState")}),
+        "FinanceBudgetRow": obj(
+            {
+                **BUDGET_FIELDS,
+                "state": ref("FinanceBudgetState"),
+                "card_limits": {"type": "boolean", "description": "Cards carry limits from this budget"},
+            }
+        ),
         "FinanceBudgets": obj(
             {
                 "budgets": items(ref("FinanceBudgetRow")),
@@ -84,7 +124,79 @@ SCHEMAS.update(
             },
             required=["lines", "as_of", "version"],
         ),
-        "FinanceReport": obj({"view_version": "i"}),
+        "FinanceReport": obj(
+            {
+                "account": obj({"id": "s", "code": "s", "name": "s", "type": "s"}),
+                "start": "s",
+                "end": "s",
+                "view_version": "i",
+                "total": {"type": ["integer", "null"], "description": "Cents; null when the line is hidden"},
+                "excluded": "b",
+                "vendor": "n",
+                "by_vendor": items(ref("FinanceLineGroup")),
+                "by_team": items(ref("FinanceLineGroup")),
+                "by_teammate": items(ref("FinanceLineGroup")),
+                "entries": items(
+                    obj(
+                        {
+                            "line_id": "s",
+                            "entry_id": "s",
+                            "date": "s",
+                            "account_id": "s",
+                            "amount": "i",
+                            "vendor": {"type": "string", "description": "The vendor's contact id, \"\" for none"},
+                            "vendor_name": "s",
+                            "description": "s",
+                            "memo": {"type": "string", "description": "A bank row's own words"},
+                            "source": {
+                                "type": "string",
+                                "enum": [
+                                    "manual",
+                                    "import",
+                                    "bank",
+                                    "card",
+                                    "bill",
+                                    "invoice",
+                                    "payment",
+                                    "usage",
+                                    "sync",
+                                ],
+                            },
+                            "status": {"type": "string", "enum": ["posted", "reversed"]},
+                            "reverses": "n",
+                            "tags": {"type": "object", "additionalProperties": {"type": "string"}},
+                        }
+                    )
+                ),
+                "more": "b",
+            },
+            required=[
+                "account",
+                "start",
+                "end",
+                "view_version",
+                "total",
+                "excluded",
+                "vendor",
+                "by_vendor",
+                "by_team",
+                "by_teammate",
+                "entries",
+                "more",
+            ],
+        ),
+        "FinanceLineGroup": obj(
+            {
+                "key": {
+                    "type": "string",
+                    "description": "\" other\" for the rows past top_n, \" unattributed\" for none",
+                },
+                "label": "s",
+                "amount": "i",
+                "count": {"type": "integer", "description": "The Other row only: how many it folds"},
+            },
+            required=["key", "label", "amount"],
+        ),
         "FinancePnl": obj(
             {
                 "start": "s",
@@ -280,11 +392,61 @@ SCHEMAS.update(
                             },
                             "name": "s",
                             "count": "i",
-                            "rows": items({"type": "object", "additionalProperties": True}),
+                            "rows": items(ref("FinanceSourceRow")),
                         }
                     )
                 ),
                 "view_version": "i",
+            }
+        ),
+        "FinanceSourceRow": obj(
+            {
+                "id": "s",
+                "kind": {
+                    "type": "string",
+                    "description": "A money account's kind (bank, card_program, stripe, gateway_credit...), or "
+                    "connection, usage, inbox, documents or entries",
+                },
+                "name": "s",
+                "subtype": "s",
+                "provider": "s",
+                "last4": "n",
+                "holds_cash": "b",
+                "balance": CENTS_N,
+                "available_balance": CENTS_N,
+                "currency": "n",
+                "balance_as_of": "n",
+                "status": "s",
+                "account": {
+                    "anyOf": [obj({"id": "s", "code": "s", "name": "s"}), {"type": "null"}],
+                    "description": "The balance-sheet line a money account books to",
+                },
+                "connection_id": "n",
+                "sync": {"anyOf": [ref("FinanceSourceSync"), {"type": "null"}]},
+                "mirror": {
+                    "type": "string",
+                    "enum": ["native", "mirror", "exporting", "reconnect"],
+                    "description": "A books connection: native, the book's mirror, exporting until its export went "
+                    "out, or reconnect while its grant is not working",
+                },
+                "entries": "i",
+                "connected": "b",
+                "address": "s",
+                "bills": "i",
+                "invoices": "i",
+                "manual": "i",
+                "import": "i",
+            },
+            required=["id", "kind", "name"],
+        ),
+        "FinanceSourceSync": obj(
+            {
+                "connection_id": "s",
+                "provider": "s",
+                "status": "s",
+                "last_ok_at": "n",
+                "last_sync_at": "n",
+                "last_error": "n",
             }
         ),
         "FinanceAccess": obj(
@@ -302,7 +464,24 @@ SCHEMAS.update(
                                 "enum": ["everything", "team_expenses", "own_expenses", "none"],
                             },
                             "default_team": "n",
-                            "grants": items({"type": "object", "additionalProperties": True}),
+                            "grants": items(
+                                obj(
+                                    {
+                                        "id": "s",
+                                        "subject_kind": {"type": "string", "enum": ["teammate", "team"]},
+                                        "subject": "s",
+                                        "what": "s",
+                                        "whose": {"type": "string", "enum": ["own", "team", "company"]},
+                                        "whose_team": "n",
+                                        "account_ids": items("s"),
+                                        "new_members": "b",
+                                        "granted_by": "s",
+                                        "expires_at": "n",
+                                        "status": "s",
+                                        "live": "b",
+                                    }
+                                )
+                            ),
                             "rights": {"type": ["array", "null"], "items": {"type": "string"}},
                             "attribute": {"type": ["boolean", "null"]},
                             "may_grant": "b",
@@ -323,11 +502,44 @@ SCHEMAS.update(
                 "defaults": obj({"manager": "s", "member": "s", "manager_payroll": "s"}),
                 "can_view_as": "b",
                 "can_edit_defaults": "b",
+                "finance_approver": {
+                    "type": ["string", "null"],
+                    "description": "Who approves finance-admin actions, the owner when empty; null for anyone but "
+                    "an owner",
+                },
                 "view_version": "i",
             }
         ),
         "FinanceAction": obj(
-            {"status": "s", "kind": "s", "action_id": "n", "code": "s", "reason": "s"}, required=["status", "kind"]
+            {
+                "status": "s",
+                "kind": "s",
+                "action_id": "n",
+                "code": "s",
+                "reason": "s",
+                "approval_id": "n",
+                "approver": {"type": ["string", "null"], "description": "Who the action waits for, when it waits"},
+                "rule": "s",
+                "dry_run": "b",
+                "result": {"type": "object", "additionalProperties": True},
+                "impact": obj(
+                    {
+                        "budgets": items(
+                            obj(
+                                {
+                                    "budget_id": "s",
+                                    "name": "s",
+                                    "remaining": CENTS_N,
+                                    "remaining_after": CENTS_N,
+                                    "excluded": "b",
+                                }
+                            )
+                        )
+                    },
+                    required=[],
+                ),
+            },
+            required=["status", "kind"],
         ),
         "FinanceStatementReview": obj(
             {
@@ -845,9 +1057,25 @@ SCHEMAS.update(
                         "ar_aging",
                         "spend_by",
                         "campaigns",
+                        "subscriptions",
                     ],
                 },
                 "prior": {"type": "object", "additionalProperties": True},
+                "columns": items(obj({"start": "s", "end": "s", "label": "s"})),
+                "budgets": {
+                    **items(
+                        obj(
+                            {
+                                **BUDGET_FIELDS,
+                                "budget": {"type": "array", "items": CENTS_N},
+                                "actual": {"type": ["array", "null"], "items": {"type": "integer"}},
+                                "excluded": "b",
+                            }
+                        )
+                    ),
+                    "description": "budget_vs_actual: each budget's amount and spend per column (cents); actual is "
+                    "null for a budget over private lines the caller cannot see",
+                },
             },
             required=["kind"],
         ),

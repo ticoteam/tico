@@ -47,6 +47,17 @@ DOCUMENT = {
                 'responses': {'200': answer(JSON, THING)},
             }
         },
+        '/api/v2/tasks/{tid}/files': {
+            'post': {
+                'operationId': 'attachTaskFile',
+                'parameters': [{'in': 'path', 'name': 'tid', 'required': True, 'schema': {'type': 'string'}}],
+                'requestBody': {
+                    'required': True,
+                    'content': {JSON: {'schema': THING}, 'multipart/form-data': {'schema': {}}},
+                },
+                'responses': {'200': answer(JSON, THING)},
+            }
+        },
         '/api/v2/events': {'get': {'operationId': 'events', 'responses': {'200': answer('text/event-stream')}}},
         '/api/v2/files/{fid}': {
             'get': {
@@ -88,3 +99,10 @@ def test_operations_leave_out_what_the_json_client_cannot_carry():
     for name in ('GET /api/v2/events', 'GET /api/v2/files/{fid}', 'POST /api/v2/pages'):
         assert '"%s"' % name not in operations
     assert 'export type EventsResponse = string;' in gen.build(DOCUMENT)  # its own types stay for hand-made calls
+
+
+def test_a_body_taken_as_json_or_a_form_types_as_either():
+    """A task's file upload takes a JSON link or a form with the file: the web sends the form, typed as FormData."""
+    text = gen.build(DOCUMENT)
+    assert 'export type AttachTaskFileBody = Thing | FormData;' in text
+    assert 'export type CreateThingBody = Thing;' in text  # JSON only stays JSON only

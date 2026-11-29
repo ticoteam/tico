@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { api, ApiError, operation, type OperationAnswer, RETRY_FOR_MS } from './client';
-import type { Group } from './schema';
+import type { Group, SkillProposalResult } from './schema';
 
 // The proxies' answer while the server restarts (backend/caddy_assets.py HOLD_BODY).
 const starting = () => new Response('Tico is starting. Try again in a few seconds.', { status: 503, headers: { 'Retry-After': '5' } });
@@ -187,8 +187,8 @@ describe('typed operations (operation)', () => {
       })();
     };
     expect(typeof never).toBe('function');
-    // A 201 answer is the spec's (which declares no shape for this one), not void.
-    expectTypeOf<OperationAnswer<'POST /api/v2/skills/proposals'>>().toBeUnknown();
+    // A 201 answer is the spec's (a proposal answers the proposal it made), not void.
+    expectTypeOf<OperationAnswer<'POST /api/v2/skills/proposals'>>().toEqualTypeOf<SkillProposalResult>();
     // A team chart change answers the whole Group, its bots' labels and its lead included.
     expectTypeOf<OperationAnswer<'PATCH /api/v2/groups/{gid}'>>().toEqualTypeOf<Group>();
     expectTypeOf<Group['lead']>().toEqualTypeOf<string | undefined>();

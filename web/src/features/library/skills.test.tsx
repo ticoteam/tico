@@ -20,6 +20,9 @@ import {
   skillsQuery,
   skillTextQuery,
   skillUsageQuery,
+  type Proposal,
+  type SkillRow,
+  type SkillUse,
 } from './queries';
 import { skillsSearch } from './search';
 import { diffLines, mainText, SkillsPage } from './SkillsPage';
@@ -85,7 +88,53 @@ function at(path: string, node: ReactNode = null) {
 /** The Skills page reading its search from the address, as its route does. */
 const Skills = () => <SkillsPage search={skillsSearch(useSearch({ strict: false }))} />;
 
-const skill = (name: string, description = `Does ${name}`) => ({ id: `s-${name}`, name, description, latest: null, installs_count: 0, on: [] });
+/** A row of the list as GET /api/v2/skills answers it (a directory skill with no version yet), with `over` on top. */
+const row = (over: Partial<SkillRow> & { name: string }): SkillRow => ({
+  id: `s-${over.name}`,
+  description: '',
+  function: null,
+  source: 'directory',
+  from_tico: false,
+  latest: null,
+  installs_count: 0,
+  on_count: 0,
+  on: [],
+  ...over,
+});
+const skill = (name: string, description = `Does ${name}`) => row({ name, description });
+/** A proposal as GET /api/v2/skills/proposals answers it (pending, not screened yet), with `over` on top. */
+const ask = (over: Partial<Proposal> & { id: string; name: string }): Proposal => ({
+  status: 'pending',
+  screen_status: 'pending',
+  screen_reason: null,
+  screen_action: null,
+  screen_failures: 0,
+  judge_call_id: null,
+  sha256: 'abc',
+  description: '',
+  note: '',
+  source: {},
+  base_version: null,
+  version: null,
+  proposed_by: { type: 'Bot', id: 'b1' },
+  task_id: null,
+  decided_by_id: null,
+  decided_at: null,
+  decline_reason: null,
+  created_at: '2026-11-18T00:00:00Z',
+  updated_at: '2026-11-18T00:00:00Z',
+  ...over,
+});
+/** A skill's week as GET /api/v2/skills/usage answers it: `uses` by a person. */
+const used = (name: string, uses: number, last_used_at: string): SkillUse => ({
+  name,
+  uses,
+  by_trigger: { model: 0, person: uses, nested: 0 },
+  people: 1,
+  bots: 0,
+  last_used_at,
+  top: [],
+});
 const v = (n: number) => ({ number: n, sha256: 'abc', approved_at: '2026-11-0' + n + 'T00:00:00Z', approved_by_id: 'human:me' });
 /** The list's reads: these skills, no proposals, no runs. */
 function list(rows: unknown[]) {
@@ -93,19 +142,7 @@ function list(rows: unknown[]) {
   queryClient.setQueryData(proposalsQuery.queryKey, []);
   queryClient.setQueryData(skillUsageQuery.queryKey, []);
 }
-const pending = {
-  id: 'skp_1',
-  name: 'triage',
-  status: 'pending',
-  description: 'Sort new mail',
-  note: 'Two letters went to the wrong team',
-  base_version: 2,
-  version: null,
-  proposed_by: { type: 'Bot', id: 'b1' },
-  task_id: null,
-  created_at: '2026-11-18T00:00:00Z',
-  updated_at: '2026-11-18T00:00:00Z',
-};
+const pending = ask({ id: 'skp_1', name: 'triage', description: 'Sort new mail', note: 'Two letters went to the wrong team', base_version: 2 });
 
 describe('helpers', () => {
   it('reads a unified diff as headings, added and removed lines', () => {
@@ -133,22 +170,10 @@ describe('the list', () => {
     serve();
     queryClient.setQueryData(
       skillsQuery.queryKey,
-      Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, name: `Skill ${i}`, description: '', latest: null, installs_count: 0, on: [] })),
+      Array.from({ length: 60 }, (_, i) => row({ id: `s${i}`, name: `Skill ${i}` })),
     );
     queryClient.setQueryData(proposalsQuery.queryKey, [
-      {
-        id: 'p1',
-        name: 'Proposed skill',
-        status: 'pending',
-        description: '',
-        note: null,
-        base_version: null,
-        version: 1,
-        proposed_by: { type: 'Bot', id: 'b1' },
-        task_id: null,
-        created_at: '2026-11-01T00:00:00Z',
-        updated_at: '2026-11-01T00:00:00Z',
-      },
+      ask({ id: 'p1', name: 'Proposed skill', version: 1, created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z' }),
     ]);
     queryClient.setQueryData(skillUsageQuery.queryKey, []);
     at('/library/skills', <SkillsPage search={{}} />);
@@ -163,11 +188,11 @@ describe('the list', () => {
   it('draws skills Tico ships (no id) once each, with no duplicate keys', async () => {
     serve();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const shipped = (name: string) => ({ id: null, name, description: '', source: 'tico' as const, latest: null, installs_count: 0, on_count: 2, on: [] });
+    const shipped = (name: string) => row({ id: null, name, source: 'tico', from_tico: true, on_count: 2 });
     queryClient.setQueryData(skillsQuery.queryKey, [
       shipped('plan-a-trip'),
       shipped('water-the-ferns'),
-      { id: 's1', name: 'triage', description: '', latest: null, installs_count: 1, on: [] },
+      row({ id: 's1', name: 'triage', installs_count: 1, on_count: 1 }),
     ]);
     queryClient.setQueryData(proposalsQuery.queryKey, []);
     queryClient.setQueryData(skillUsageQuery.queryKey, []);
@@ -181,7 +206,7 @@ describe('the list', () => {
     serve();
     queryClient.setQueryData(skillsQuery.queryKey, [skill('triage', 'Sort new mail'), skill('pack-a-kit', 'Packs a kit')]);
     queryClient.setQueryData(proposalsQuery.queryKey, []);
-    queryClient.setQueryData(skillUsageQuery.queryKey, [{ name: 'triage', uses: 4, last_used_at: '2026-11-18T00:00:00Z' }]);
+    queryClient.setQueryData(skillUsageQuery.queryKey, [used('triage', 4, '2026-11-18T00:00:00Z')]);
     at('/library/skills?q=mail', <SkillsPage search={{ q: 'mail' }} />);
     const row = (await screen.findByText('triage')).closest('a') as HTMLElement;
     expect(row.getAttribute('href')).toBe('/library/skills?skill=triage');
@@ -192,7 +217,7 @@ describe('the list', () => {
   it('narrows the one list to the changes that wait, in the address @s804', async () => {
     serve();
     list([skill('triage')]);
-    const waiting = { id: 'skp_1', name: 'new-one', status: 'pending', description: 'Does new-one', note: null, base_version: null, version: null, proposed_by: { type: 'Bot', id: 'b1' }, task_id: null, created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' };
+    const waiting = ask({ id: 'skp_1', name: 'new-one', description: 'Does new-one', created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' });
     queryClient.setQueryData(proposalsQuery.queryKey, [waiting] as never);
     const router = at('/library/skills', <SkillsPage search={{}} />);
     expect(await screen.findByText('triage')).toBeTruthy();
@@ -256,7 +281,7 @@ describe('a skill', () => {
       installs: [{ id: 'i1', target: { type: 'Bot', id: 'b1', name: 'Mail helper' } }],
     } as never);
     queryClient.setQueryData(skillTextQuery('triage', 2).queryKey, { ...v(2), files: [{ path: 'SKILL.md', content: '---\ndescription: Sort new mail\n---\n\n# Steps\nRead each new letter first.' }] } as never);
-    queryClient.setQueryData(skillUsageQuery.queryKey, [{ name: 'triage', uses: 4, last_used_at: '2026-11-18T00:00:00Z' }]);
+    queryClient.setQueryData(skillUsageQuery.queryKey, [used('triage', 4, '2026-11-18T00:00:00Z')]);
     queryClient.setQueryData(proposalsQuery.queryKey, []);
     at('/library/skills?skill=triage', <SkillsPage search={{ skill: 'triage' }} />);
     expect(await screen.findByText('Read each new letter first.')).toBeTruthy();
@@ -264,7 +289,7 @@ describe('a skill', () => {
     expect(screen.getByText('Mail helper')).toBeTruthy();
     expect(screen.getByText('4 runs')).toBeTruthy();
     expect(screen.getByText('v1')).toBeTruthy();
-    queryClient.setQueryData(installTargetsQuery('triage').queryKey, { me: { type: 'Human', id: 'me' }, bots: [{ id: 'b1', name: 'Helper' }], people: [], teams: [] });
+    queryClient.setQueryData(installTargetsQuery('triage').queryKey, { admin: false, me: { type: 'Human', id: 'me' }, bots: [{ id: 'b1', name: 'Helper' }], people: [], teams: [] });
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Install' }));
     expect(await screen.findByRole('dialog', { name: 'Install triage' })).toBeTruthy();
@@ -426,21 +451,14 @@ describe('a proposed change', () => {
     fireEvent.click(send);
     await waitFor(() => expect(writes(sent)).toEqual([{ url: '/api/v2/skills/proposals/skp_1/decline', method: 'POST', body: { reason: 'Keep the old first step' } }]));
   });
-  const mine = {
+  const mine = ask({
     id: 'skp_1',
     name: 'triage',
-    status: 'pending',
     screen_status: 'not_screened',
     screen_action: 'Raise the spend cap, then screen it again.',
     description: 'Sort new mail',
-    note: null,
-    base_version: null,
-    version: null,
     proposed_by: { type: 'Human', id: 'me' },
-    task_id: null,
-    created_at: '2026-11-18T00:00:00Z',
-    updated_at: '2026-11-18T00:00:00Z',
-  };
+  });
 
   it("says where screening is from the proposal's status, never from an older failed screening row", async () => {
     serve();
@@ -510,7 +528,7 @@ describe('a proposed change', () => {
 
 describe('a proposal: who may decide it', () => {
   const TEXT = '---\ndescription: Use when a call comes in\n---\n\n# Steps\nAsk who is calling.';
-  const proposal = { id: 'skp_1', name: 'triage-calls', status: 'pending', description: 'Use when a call comes in', note: null, base_version: null, version: null, proposed_by: { type: 'Human', id: 'me' }, task_id: null, created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' };
+  const proposal = ask({ id: 'skp_1', name: 'triage-calls', description: 'Use when a call comes in', proposed_by: { type: 'Human', id: 'me' }, created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' });
   /** The server as a reader with `you` in Access (null: Access refuses, a member). */
   function server(you: string | null) {
     vi.stubGlobal('fetch', async (url: string) => {
@@ -589,7 +607,7 @@ describe('a proposal: who may decide it', () => {
 
 describe('propose a new skill', () => {
   const TEXT = '---\ndescription: Use when a call comes in\n---\n\n# Steps\nAsk who is calling.';
-  const proposal = { id: 'skp_1', name: 'triage-calls', status: 'pending', description: 'Use when a call comes in', note: null, base_version: null, version: null, proposed_by: { type: 'Bot', id: 'b1' }, task_id: null, created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' };
+  const proposal = ask({ id: 'skp_1', name: 'triage-calls', description: 'Use when a call comes in', created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z' });
   const reply = (url: string, method: string) => {
     if (method === 'POST' && url === '/api/v2/skills/proposals') return { proposal };
     if (url === '/api/v2/skills/proposals/skp_1') return { proposal, files: [{ path: 'SKILL.md', content: TEXT }], diff: '', stale: false, screening: null };

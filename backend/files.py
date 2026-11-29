@@ -3411,7 +3411,7 @@ def install_files(app, store, auth, blobs, mutate):
             "Files",
             "getBotFile",
             "One file as its bot's Files list shows it (404 when the viewer cannot see it)",
-            "BotFileResult",
+            "BotFileShown",
         ),
     )
     def info(request: Request, fid: str):

@@ -555,7 +555,7 @@ function ProposalPage({ id }: { id: string }) {
   const me = useQuery(meQuery).data;
   const mine = !!p && !!me && proposer(p) === me.id;
   // What the server says to do about a screening that did not run (backend/skills.py SCREEN_REASONS).
-  const action = (p as (Proposal & { screen_action?: string | null }) | undefined)?.screen_action;
+  const action = p?.screen_action;
   const screening = s ? (risky ? 'High risk' : 'Nothing risky') : p?.screen_status === 'not_screened' ? 'Not screened' : 'Not done yet';
 
   const approve = async (acknowledged = false) => {
