@@ -183,10 +183,13 @@ pub fn gate_workspace(workspace: &Path) {
     if !wanted() {
         return;
     }
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|r| r.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default()
+    // A folder that cannot be listed may hide an interrupted root, so the scan is then not clean (found).
+    let mut listed = true;
+    let mut children = |dir: &Path| -> Vec<PathBuf> {
+        listing(
+            std::fs::read_dir(dir).map(|r| r.map(|e| e.map(|e| e.path()))),
+            &mut listed,
+        )
     };
     let mut roots = children(workspace);
     for lane in children(&workspace.join("sessions")) {
@@ -216,8 +219,28 @@ pub fn gate_workspace(workspace: &Path) {
             ));
         }
     }
-    if gate_all(&roots).1 {
+    if gate_all(&roots).1 && listed {
         found(&mut groups().lock().unwrap());
+    }
+}
+
+/// The paths a folder listing gave. A folder that is not there or is a file holds no roots; any other error, on the
+/// folder or on one of its entries, leaves `listed` false.
+fn listing<I: IntoIterator<Item = std::io::Result<PathBuf>>>(
+    read: std::io::Result<I>,
+    listed: &mut bool,
+) -> Vec<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match read {
+        Ok(entries) => entries
+            .into_iter()
+            .filter_map(|e| e.map_err(|_| *listed = false).ok())
+            .collect(),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => vec![],
+        Err(_) => {
+            *listed = false;
+            vec![]
+        }
     }
 }
 
@@ -417,10 +440,12 @@ fn group_has_all(mode: u32, acl: &Acl) -> bool {
     if entries.is_empty() || entries.len() % 8 != 0 {
         return false;
     }
-    entries
-        .chunks(8)
-        .find(|e| u16::from_le_bytes([e[0], e[1]]) == 0x04)
-        .is_some_and(|e| u16::from_le_bytes([e[2], e[3]]) & 7 == 7)
+    // A named user is matched before any group, so one with less than everything would gain through the group
+    // once the supervisor's ACL replaces its entry.
+    let tag = |e: &[u8]| u16::from_le_bytes([e[0], e[1]]);
+    let full = |e: &[u8]| u16::from_le_bytes([e[2], e[3]]) & 7 == 7;
+    entries.chunks(8).all(|e| tag(e) != 0x02 || full(e))
+        && entries.chunks(8).find(|e| tag(e) == 0x04).is_some_and(full)
 }
 
 /// The changes gate_one makes to a root, on its pinned descriptor (a fake in the tests). `None` keeps that id.
@@ -918,6 +943,52 @@ mod tests {
     fn an_acl_that_cannot_be_read_never_keeps_the_pool_group() {
         assert!(group_has_all(0o775, &Acl::Absent));
         assert!(!group_has_all(0o775, &Acl::Unknown));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_keeps_a_lost_map_lost() {
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let mut listed = true;
+        let none: std::io::Result<Vec<std::io::Result<PathBuf>>> = Err(denied());
+        assert!(listing(none, &mut listed).is_empty());
+        assert!(!listed, "an unreadable folder counted as empty");
+        let mut listed = true;
+        let some = vec![Ok(PathBuf::from("/w/a")), Err(denied())];
+        assert_eq!(listing(Ok(some), &mut listed), vec![PathBuf::from("/w/a")]);
+        assert!(!listed, "an unreadable entry was dropped silently");
+        let mut listed = true;
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::NotADirectory,
+        ] {
+            let gone: std::io::Result<Vec<std::io::Result<PathBuf>>> = Err(kind.into());
+            assert!(listing(gone, &mut listed).is_empty());
+        }
+        assert!(listed, "a missing folder or a file holds no roots");
+    }
+
+    #[test]
+    fn a_user_the_acl_shuts_out_never_gets_in_through_the_shared_group() {
+        // A named-user entry is matched before any group: user:10150:--- keeps 10150 out even when it is in the
+        // owning group. Keeping that group while the supervisor's ACL replaces the entry would let 10150 in.
+        let acl = |user_perm: u16| {
+            let mut out = 2u32.to_le_bytes().to_vec();
+            for (tag, perm, id) in [
+                (0x01u16, 7u16, u32::MAX),
+                (0x02, user_perm, 10150),
+                (0x04, 7, u32::MAX),
+                (0x10, 7, u32::MAX),
+                (0x20, 0, u32::MAX),
+            ] {
+                out.extend(tag.to_le_bytes());
+                out.extend(perm.to_le_bytes());
+                out.extend(id.to_le_bytes());
+            }
+            Acl::Set(out)
+        };
+        assert!(!group_has_all(0o770, &acl(0)));
+        assert!(!group_has_all(0o770, &acl(5)));
+        assert!(group_has_all(0o770, &acl(7)));
     }
 
     #[test]
