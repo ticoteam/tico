@@ -1,8 +1,8 @@
 # pyright: strict
 """Growth plugs into Core here. Core imports nothing under backend/modules/ (scripts/landmines.py
 `core-imports-module`): each place Core needs Growth has a hook, and `register` fills them all. backend/api_routing.py
-`register_modules` calls it once a process (create_app, `manage.py vault-rotate`, the test session); calling it again
-changes nothing.
+`register_modules` calls it in each process (create_app, `manage.py` before each command that runs Core, the test
+session); calling it again changes nothing.
 
 - the Growth page's cards (backend/cards.py): its sources, months, numbers, channels, cohorts, marketing tasks and
   first open;

@@ -219,8 +219,9 @@ OWNED = (
 )
 
 # Who may OK a subject of this kind under the subject's own rule, called as fn(conn, person, grant) -> the refusal's
-# words, or None when `person` may. Checked when the OK is given and again when it is used. An OWNED kind that is not
-# here is OK'd only by the person its module asked: giving the ask to someone else never hands on the right to OK it.
+# words, or None when `person` may. Checked when the OK is given and again when it is used. A NEEDS_STEP kind (Growth)
+# that is not here is OK'd by nobody until its module registers its rule. An OWNED kind that is not here is OK'd only
+# by the person its module asked: giving the ask to someone else never hands on the right to OK it.
 # A module whose check needs the caller's sign-in (an inbox's approvers, a letter's) checks it itself, in its ON_OK
 # step and again before it acts: CHECKS_ITSELF.
 MAY_OK: dict[str, Callable[..., str | None]] = {
@@ -233,7 +234,7 @@ CHECKS_ITSELF = ("email_send", "letter")
 
 def register_may_ok(kind: str, check: Callable[..., str | None]) -> None:
     """A module's own rule for who may OK its kind (a Growth proposal's: backend/modules/growth/registration.py). Until
-    it registers, its kind is OK'd only by the person it was asked of."""
+    it registers, nobody may OK a NEEDS_STEP kind (Growth's)."""
     MAY_OK[kind] = check
 
 
