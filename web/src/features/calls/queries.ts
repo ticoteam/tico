@@ -367,7 +367,7 @@ export function makeTask(meeting: string, item: MeetingItem): Promise<OperationA
   return write({
     key: meetKeys.items(meeting),
     optimistic: (d: MeetingItems | undefined) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, status: 'pushed' } : x))),
-    send: (idempotencyKey) => operation('POST /api/v2/meetings/{rid}/items/{iid}/push', { path: { rid: meeting, iid: item.id }, body: {} }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/meetings/{rid}/items/{iid}/push', { path: { rid: meeting, iid: item.id }, body: { version: item.version } }, { idempotencyKey }),
   });
 }
 

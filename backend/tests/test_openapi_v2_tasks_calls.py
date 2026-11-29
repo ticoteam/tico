@@ -47,6 +47,12 @@ def test_the_meeting_item_and_import_answers_match_the_live_ones(api, call):
     assert sent["pushed"] and sent["item"]["status"] == "pushed" and sent["item"]["result_ref"]
     again = call("sendMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{iid}/push", json={})
     assert again["pushed"] is False
+    # A legacy question row is never listed, but an edit by id still answers it (migrations/baseline.sql).
+    old = add(api, rid, {"section": "doc", "text": "Who owns pricing?"})["item"]["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE meeting_items SET section='question' WHERE id=?", (old,))
+    legacy = call("editMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{old}", json={"text": "Kept", "version": 1})
+    assert legacy["item"]["section"] == "question"
     made = call(
         "importMeeting",
         "post",

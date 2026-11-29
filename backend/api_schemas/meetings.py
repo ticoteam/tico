@@ -1,11 +1,39 @@
 # pyright: strict
 """The answers of the Meetings routes (backend/openapi_v2.py gathers them)."""
 
+from typing import Any
+
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
 # The sections a meeting's items are listed in (meeting_items.SECTIONS).
 MEETING_ITEM_SECTIONS = ('doc', 'task', 'feature')
+
+
+# One item on a meeting (backend/modules/channels/calls/meeting_items.py view): a task, doc or feature line.
+# A task id this viewer cannot read is null (task_references.redact).
+def _meeting_item(sections: tuple[str, ...]) -> dict[str, Any]:
+    return obj(
+        {
+            'id': 's',
+            'meeting_id': 's',
+            'section': {'type': 'string', 'enum': list(sections)},
+            'text': 's',
+            'detail': 'o',
+            'quote': 's',
+            'at_ms': {'type': ['integer', 'null']},
+            'status': {'type': 'string', 'enum': ['proposed', 'pushed', 'dismissed']},
+            'version': 'i',
+            'created_by': 's',
+            'updated_by': 'n',
+            'pushed_at': 'n',
+            'result_ref': 'n',
+            'proposed_task_id': 'n',
+            'created_at': 's',
+            'updated_at': 's',
+        }
+    )
+
 
 GRANOLA_SKIP_REASONS = {
     "type": "object",
@@ -154,28 +182,10 @@ SCHEMAS.update(
             }
         ),
         'MeetingTaskRemoved': obj({'ok': 'b'}),
-        # One item on a meeting (backend/modules/channels/calls/meeting_items.py view): a task, doc or feature line.
-        # A task id this viewer cannot read is null (task_references.redact).
-        'MeetingItem': obj(
-            {
-                'id': 's',
-                'meeting_id': 's',
-                'section': {'type': 'string', 'enum': list(MEETING_ITEM_SECTIONS)},
-                'text': 's',
-                'detail': 'o',
-                'quote': 's',
-                'at_ms': {'type': ['integer', 'null']},
-                'status': {'type': 'string', 'enum': ['proposed', 'pushed', 'dismissed']},
-                'version': 'i',
-                'created_by': 's',
-                'updated_by': 'n',
-                'pushed_at': 'n',
-                'result_ref': 'n',
-                'proposed_task_id': 'n',
-                'created_at': 's',
-                'updated_at': 's',
-            }
-        ),
+        # An item by id (an edit or a send) can be a legacy decision or question row: never listed, still answered.
+        'MeetingItem': _meeting_item((*MEETING_ITEM_SECTIONS, 'decision', 'question')),
+        # A listed item: the listing holds the current sections only.
+        'MeetingListedItem': _meeting_item(MEETING_ITEM_SECTIONS),
         # GET /api/v2/meetings/{rid}/items (meeting_items.listing).
         'MeetingItems': obj(
             {
@@ -187,7 +197,7 @@ SCHEMAS.update(
                     'items': {'type': 'string'},
                     'description': 'A private meeting: who may read what is sent from it; null for a team one',
                 },
-                'sections': obj({name: items(ref('MeetingItem')) for name in MEETING_ITEM_SECTIONS}),
+                'sections': obj({name: items(ref('MeetingListedItem')) for name in MEETING_ITEM_SECTIONS}),
                 'counts': obj({'proposed': 'i'}),
             }
         ),
