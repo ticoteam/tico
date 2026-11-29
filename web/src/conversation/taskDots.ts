@@ -13,16 +13,17 @@ const kept = (t: DotTask, who: string) => !who.startsWith('human:') || t.owner_i
 
 const time = (at: string | null | undefined) => (at ? Date.parse(at) : NaN);
 
-/** One row per task across the role lists, with the given status only: the newest copy of each. */
+/** One row per task across the role lists: the newest copy of each, then only those with the given status (an older
+    open copy in one list never outlives a newer done copy in another). */
 function merged(lists: readonly (readonly DotTask[] | undefined)[], who: string, status: string): DotTask[] {
   const byId = new Map<string, DotTask>();
   for (const list of lists)
     for (const t of list ?? []) {
-      if (t.status !== status || !kept(t, who)) continue;
+      if (!kept(t, who)) continue;
       const held = byId.get(t.id);
       if (!held || time(t.updated_at) > time(held.updated_at)) byId.set(t.id, t);
     }
-  return [...byId.values()];
+  return [...byId.values()].filter((t) => t.status === status);
 }
 
 /** The tasks that get a dot: open ones only, so a row patched to done never shows a dot and a ✓ line at once. */

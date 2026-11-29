@@ -6,7 +6,7 @@ import { queryClient } from '@/data';
 import { useFollow } from '@/live/follow';
 import { dispatch, installPatchers } from '@/live/patch';
 import { StatusDots, useDoneLines } from './StatusDots';
-import { fit } from './taskDots';
+import { fit, openOf } from './taskDots';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 
@@ -311,5 +311,14 @@ describe('the list under the dots', () => {
     wrap(<StatusDots who={QA} />);
     await waitFor(() => expect(dots()).toHaveLength(13));
     expect(screen.getByText('+12')).toBeTruthy();
+  });
+});
+
+describe('openOf', () => {
+  it('keeps the newest copy of a task across role lists before it filters by status', () => {
+    const at = (s: string) => `2026-11-28T10:${s}:00Z`;
+    const t = (status: string, updated: string) => ({ id: 't1', status, owner_id: 'bot:a', requester_id: 'human:x', updated_at: at(updated) }) as never;
+    expect(openOf([[t('open', '00')], [t('done', '05')]], 'bot:a')).toEqual([]);
+    expect(openOf([[t('open', '00')], [t('open', '05')]], 'bot:a').map((r) => r.updated_at)).toEqual([at('05')]);
   });
 });
