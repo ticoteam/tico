@@ -374,6 +374,7 @@ def harnesses():
                 "harness": runtime,
                 "runtime": runtime,
                 "host": manifest["host"],
+                "protocol": manifest.get("protocol"),
                 "executable": manifest["executable"],
                 "bot": "acme-" + "".join(c if c.isalnum() else "-" for c in runtime),
                 "version_args": (manifest.get("version") or {}).get("args") or ["--version"],
@@ -467,6 +468,7 @@ class Stack:
         spec = {
             h["executable"]: {
                 "host": h["host"],
+                "protocol": h["protocol"],
                 "version_args": h["version_args"],
                 "version": "9.9.9 (fake)",
                 "status": h["status"],

@@ -168,13 +168,12 @@ pub fn answer(id: Value, method: &str, params: &Value, give: Permission) -> Valu
     json!({"jsonrpc": "2.0", "id": id, "result": outcome})
 }
 
-/// The answer to `session/request_permission` when it is given: an allow option, always before once; an unknown
-/// option shape is cancelled rather than guessed.
+/// The answer to `session/request_permission` when it is given: its allow once option. An allow always is never
+/// chosen, even when it is the only allow option: the agent can keep it as a consent rule that outlives the turn it
+/// was given in. A request with no allow once, or an unknown option shape, is cancelled rather than guessed.
 pub fn permission(params: &Value) -> Value {
     let options = params["options"].as_array().cloned().unwrap_or_default();
-    let chosen = ["allow_always", "allow_once"]
-        .iter()
-        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind));
+    let chosen = options.iter().find(|o| o["kind"] == "allow_once");
     match chosen.filter(|o| truthy(o.get("optionId"))) {
         Some(o) => json!({"outcome": {"outcome": "selected", "optionId": o["optionId"]}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
@@ -209,12 +208,21 @@ pub fn resume_method(init: &Value) -> Option<&'static str> {
     }
 }
 
-/// What a refused request's error says: its message, else the error as it is.
+/// What a refused request's error says: its message, and the reason under `data.message` that follows a bare
+/// JSON-RPC message (Cursor's agent: "Internal error" with the usage limit in its data), else the error as it is.
 pub fn error_text(err: &Value) -> String {
-    err.get("message")
-        .filter(|m| truthy(Some(m)))
-        .map(text_of)
-        .unwrap_or_else(|| text_of(err))
+    let message = err.get("message").filter(|m| truthy(Some(m))).map(text_of);
+    let detail = err["data"]["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    match (message, detail) {
+        (Some(m), Some(d)) if d.starts_with(m.as_str()) => d.to_string(),
+        (Some(m), Some(d)) => format!("{m}: {d}"),
+        (Some(m), None) => m,
+        (None, Some(d)) => d.to_string(),
+        (None, None) => text_of(err),
+    }
 }
 
 /// Where a request's answer goes.
@@ -796,6 +804,32 @@ mod tests {
     }
 
     #[test]
+    fn an_errors_text_keeps_the_reason_its_data_gives() {
+        let text = |e: Value| error_text(&e);
+        assert_eq!(text(json!({"code": -32000, "message": "no"})), "no");
+        // Cursor's agent: a bare JSON-RPC message, the reason under data.
+        assert_eq!(
+            text(json!({"code": -32603, "message": "Internal error",
+                        "data": {"message": "You've hit your usage limit for this billing cycle"}})),
+            "Internal error: You've hit your usage limit for this billing cycle"
+        );
+        // A reason that already starts with the message is said once.
+        assert_eq!(
+            text(json!({"code": -32000, "message": "Authentication required",
+                        "data": {"message": "Authentication required. Run 'agent login' first."}})),
+            "Authentication required. Run 'agent login' first."
+        );
+        assert_eq!(
+            text(json!({"code": -32000, "data": {"message": "only here"}})),
+            "only here"
+        );
+        assert_eq!(
+            text(json!({"code": -32000, "message": "kept", "data": {"message": " "}})),
+            "kept"
+        );
+    }
+
+    #[test]
     fn responses_requests_and_notifications_are_told_apart() {
         assert_eq!(
             classify(&json!({"id": 3, "result": {"a": 1}})),
@@ -857,7 +891,15 @@ mod tests {
                 &options,
                 Permission::Give
             ),
-            json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "selected", "optionId": "always"}}})
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "selected", "optionId": "once"}}}),
+            "allow once, never allow always: an always outlives the turn it was given in"
+        );
+        assert_eq!(
+            permission(
+                &json!({"options": [{"kind": "allow_always", "optionId": "always"}, {"kind": "reject_once", "optionId": "no"}]})
+            ),
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "an allow always alone is not taken"
         );
         assert_eq!(
             answer(
