@@ -551,3 +551,28 @@ def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current
         "claude-opus-5-5",
         "claude-sonnet-5-5",
     ]
+
+
+def test_github_copilot_from_the_acp_registry_is_a_harness_a_bot_can_pick_and_claim(api):
+    from backend.tests.helpers.api import assign, claim, post, put, ready, runner
+
+    put(
+        api, "providers", {"enabled": ["github"], "runtime": "copilot", "model": "copilot-auto", "expected_revision": 0}
+    )
+    listed = {
+        m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
+    }
+    auto = listed["copilot-auto"]
+    assert (auto["runtime"], auto["harnesses"], auto.get("recommended")) == ("copilot", ["copilot"], True)
+    assert P.runtime_provider("copilot") == "github"
+    assert P.complete_choice(["github"], "copilot") == ("copilot", "copilot-auto")
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    with api.app.state.store.read() as c:
+        revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
+    saved = post(api, "bots/ops/model", {"model": "copilot-auto", "expected_revision": revision})
+    assert (saved["runtime"], saved["harness"], saved["model"]) == ("copilot", "copilot", "copilot-auto")
+    post(api, "chat/ops", {"text": "Say hello."})
+    config = claim(api, r)["config"]
+    assert (config["runtime"], config["harness"], config["model"]) == ("copilot", "copilot", "copilot-auto")

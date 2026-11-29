@@ -1,6 +1,6 @@
 # Harnesses: the model CLIs a runner uses
 
-A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, Muse Code, pi, or Antigravity (`agy`).
+A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, GitHub Copilot, Muse Code, pi, or Antigravity (`agy`).
 Tico does not ship them. Model CLIs release every few days and Tico has to work with many providers, so each runner
 installs the harnesses its own bots need, keeps them current, and lets the owner pin one when a release misbehaves.
 
@@ -17,6 +17,7 @@ and holds no harness.
 | Antigravity | `antigravity.toml` | Google | Its script from Google's updater manifest (sha512 checked) | The computer's Google account in `agy`, or an Antigravity plan through Connect, signed in per turn ([Antigravity](antigravity-runner.md)). Readiness checks the computer's sign-in with `agy models`; turns and Connect's check run `agy acp`. No MCP servers |
 | Grok Build | `grok.toml` | xAI | npm `@xai-official/grok` (xAI's own package) | Grok subscription (device code, from Settings) or `XAI_API_KEY` |
 | Cursor Agent | `cursor-agent.toml` | Cursor | Cursor's install script, run with `HOME` inside the tools directory | Cursor subscription (browser link, from Settings) or `CURSOR_API_KEY` |
+| GitHub Copilot | `copilot.toml` | GitHub | npm `@github/copilot` (GitHub's own package) | Each bot's own GitHub token in `COPILOT_GITHUB_TOKEN` |
 | Muse Code | `muse-code.toml` | Meta | Meta's install script (`dev.meta.ai/install.sh`), run with `HOME` inside the tools directory | Meta account (device code, from Settings) or `META_API_KEY` |
 | pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
 
@@ -31,6 +32,21 @@ each thread an ACP session the next turn loads, so a restart resumes it. Cursor 
 Its ACP answers carry no token usage, so a Cursor turn reports none.
 Cursor's installer only ever installs the newest release, so this harness follows `latest` and cannot be pinned to an
 older version (Pin to this version pins the one installed).
+
+GitHub Copilot is the first harness taken from the public ACP registry
+(`cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, entry `github-copilot-cli`), the list T3 Code drives
+through one ACP driver. The registry gives the package and its command line, `copilot --acp`; the manifest adds
+`--model` (`copilot-auto` is Copilot's own `auto`, mapped by `[acp.models]`; any other model the account offers passes
+through) and `--no-auto-update` with `COPILOT_AUTO_UPDATE=false`, since the runner updates it. It runs on the generic
+ACP host, one process per bot, each thread a session the next turn loads. Its ACP answers carry no token usage.
+Each bot runs it in a Copilot home of its own (`COPILOT_HOME`, `copilot/<bot>` in the runner's state), so its sessions,
+history, settings and MCP config are never another bot's or the operator's `~/.copilot`; `--disable-builtin-mcps` and
+`--sync-session=off` keep GitHub's built-in MCP servers and the account's history out, and
+`COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the runner user's login-shell exports out of its shell commands. It signs
+in only with the bot's own GitHub token, a Credential granted to it as `COPILOT_GITHUB_TOKEN`, which Copilot reads
+ahead of the `GH_TOKEN` and `GITHUB_TOKEN` a turn's GitHub grant sets and ahead of any stored login; there is no
+shared `copilot login`, and readiness wants each Copilot bot's grant (`bot-key`). Other registry agents (Kimi Code, and the registry's own install of any
+entry) are not wired yet.
 
 Grok Build and Cursor Agent sign in from **Settings > Computers**, using **Add connection** for the
 computer's login. Both offer **Sign out** and **Switch account**. Grok uses
@@ -504,7 +520,7 @@ names what the CLI changed.
 A harness is a manifest plus a host adapter. A CLI that speaks ACP (Agent Client Protocol: JSON-RPC over its stdin and
 stdout) needs no adapter: its manifest says `protocol = "acp"` and how to run it (see **A CLI that speaks ACP** below).
 Claude Code, Codex and Antigravity keep hosts of their own; the other harnesses move to ACP as their CLIs gain it. Grok
-Build, Gemini CLI (`gemini --acp`) and Cursor Agent (`cursor-agent acp`) run on it; pi and Muse Code still run on their
+Build, Gemini CLI (`gemini --acp`), Cursor Agent (`cursor-agent acp`) and GitHub Copilot (`copilot --acp`) run on it; pi and Muse Code still run on their
 own hosts until their ACP adapters are turned on.
 
 1. **Host adapter**: `runner-rs/src/hosts/<host>.rs` (`start_thread`, `start_turn`, `interrupt`, and events on the
