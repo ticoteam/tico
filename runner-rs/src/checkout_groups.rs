@@ -355,6 +355,11 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
         g.lost,
         &existing_acl,
     );
+    if checkout && !interrupted && unresolved(info.st_uid, me, g.lost, &existing_acl) {
+        return Err(std::io::Error::other(
+            "held by the runner and its ACL cannot be read; kept as it is until it can",
+        ));
+    }
     if !(info.st_uid == bot || interrupted) || !checkout {
         return Ok(None);
     }
@@ -421,6 +426,12 @@ fn interrupted(uid: u32, gid: u32, me: u32, recorded: bool, lost: bool, acl: &Ac
         Acl::Unknown => false,
     };
     uid == me && ((FIRST..=LAST).contains(&gid) || recorded || (lost && ours))
+}
+
+/// A root the runner holds while the map is lost, whose ACL cannot be read: it may be one left mid-borrow, so the
+/// scan that skips it is not clean and the lost-map mark stays (gate_workspace).
+fn unresolved(uid: u32, me: u32, lost: bool, acl: &Acl) -> bool {
+    uid == me && lost && *acl == Acl::Unknown
 }
 
 /// Whether the root's owning group may do everything there now. With an extended ACL the mode's group bits are the
@@ -943,6 +954,24 @@ mod tests {
     fn an_acl_that_cannot_be_read_never_keeps_the_pool_group() {
         assert!(group_has_all(0o775, &Acl::Absent));
         assert!(!group_has_all(0o775, &Acl::Unknown));
+    }
+
+    #[test]
+    fn a_held_root_whose_acl_cannot_be_read_keeps_a_lost_map_lost() {
+        // Left mid-borrow with the map lost: whether it is ours cannot be told without its ACL, so it is not taken,
+        // and the scan must not count as clean, or the mark that would recover it later is cleared.
+        assert!(!interrupted(
+            SUPERVISOR,
+            POOL,
+            SUPERVISOR,
+            false,
+            true,
+            &Acl::Unknown
+        ));
+        assert!(unresolved(SUPERVISOR, SUPERVISOR, true, &Acl::Unknown));
+        assert!(!unresolved(SUPERVISOR, SUPERVISOR, false, &Acl::Unknown));
+        assert!(!unresolved(BOT, SUPERVISOR, true, &Acl::Unknown));
+        assert!(!unresolved(SUPERVISOR, SUPERVISOR, true, &Acl::Absent));
     }
 
     #[test]
