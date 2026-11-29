@@ -620,12 +620,14 @@ fn last_step(log: &Path) -> Option<i64> {
 fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
     let (kind, payload, answered) = steps(log, |db| {
-        let (kind, payload) = db.query_row(
+        // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
+        let tx = db.unchecked_transaction()?;
+        let (kind, payload) = tx.query_row(
             "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1",
             rusqlite::params![ERROR_PAYLOAD, before],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Sql>(1)?)),
         )?;
-        let answered = db.query_row(
+        let answered = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2)",
             rusqlite::params![before, ANSWER_STEP],
             |r| r.get::<_, bool>(0),
@@ -2681,7 +2683,13 @@ impl AntigravityHost {
                     match self.hold(c).await {
                         Ok(true) => result["stopReason"] = json!("cancelled"),
                         Ok(false) => {}
-                        Err(why) => return End::Closed(why),
+                        Err(why) => {
+                            // The stream closed while agy's work went on: this prompt's usage is still the turn's.
+                            let (i, o, cached) = usage(result);
+                            let spent = &mut c.stream.spent;
+                            *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                            return End::Closed(why);
+                        }
                     }
                 }
             }
@@ -3626,7 +3634,7 @@ mod tests {
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
-    /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
+    /// answered only by `session/cancel`, as cancelled, and a prompt `crossing` is answered by it too, as ended; a prompt `wait` streams `early`, then ` late` once `.go` is
     /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
     /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
     /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
@@ -3661,6 +3669,7 @@ NO_BROWSER = "@NO_BROWSER@"
 model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
 out = threading.Lock()
 prompted = 0
+crossing = None
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
 def chunk(text):
@@ -3724,6 +3733,10 @@ for line in sys.stdin:
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
             hung = None
+        if crossing is not None:
+            # Answered as agy does when the answer crossed the cancel: ended, not cancelled.
+            answer(*crossing)
+            crossing = None
     elif method == "initialize":
         answer(i, INIT)
     elif method == "authenticate":
@@ -3939,6 +3952,9 @@ for line in sys.stdin:
                 if env("LATE_ASK"):
                     ask()
             threading.Thread(target=late, daemon=True).start()
+        elif text == "crossing":
+            chunk("early")
+            crossing = (i, {"stopReason": "end_turn", "usage": usage})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
@@ -4979,6 +4995,91 @@ for line in sys.stdin:
             "Antigravity stopped this turn: HTTP 404 NOT_FOUND: the model is unknown or not allowed for this account: Requested entity was not found."
         );
         assert_eq!(prompts(&rig.read(".calls")).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_counts_both_prompts_tokens_however_it_ends() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let usage = json!([[100, 7], [20, 3]]).to_string();
+        let turn = |more: Vec<(&'static str, String)>| {
+            let mut vars = vec![("STEPS", steps.clone()), ("USAGE", usage.clone())];
+            vars.extend(more);
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            async move {
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+            }
+        };
+        let spent = |events: &[Value]| -> Vec<(i64, i64)> {
+            events
+                .iter()
+                .filter(|e| e["kind"] == "tokens")
+                .map(|e| (e["input"].as_i64().unwrap(), e["output"].as_i64().unwrap()))
+                .collect()
+        };
+        let ended = |events: &[Value]| {
+            events
+                .iter()
+                .find(|e| e["kind"] == "turn_failed" || e["kind"] == "turn_completed")
+                .map(|e| e["kind"].clone())
+        };
+        // Both prompts' usage, once, for the turn that the continuation completed.
+        let events = turn(vec![]).await;
+        assert_eq!(ended(&events), Some(json!("turn_completed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+        // A continuation agy refuses still reports what the first prompt spent.
+        let refused = json!([[[15, ""], [17, missing]], []]).to_string();
+        let events = turn(vec![("REFUSE_FROM", "1".into()), ("STEPS", refused)]).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        let error = failed.map(|e| text_of(&e["error"])).unwrap_or_default();
+        assert!(
+            error.contains("Antigravity backend unavailable"),
+            "{events:?}"
+        );
+        assert_eq!(spent(&events), [(100, 7)]);
+        // A second 404 fails the turn with both prompts' usage, once.
+        let again = json!([[[15, ""], [17, missing]]]).to_string();
+        let events = turn(vec![("STEPS", again)]).await;
+        assert_eq!(ended(&events), Some(json!("turn_failed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_continuation_ends_the_turn_without_sending_it() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let s = rig.settings(&[("STEPS", steps)]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        // agy answers the prompt as ended only on the cancel, as when its answer crosses the stop: the stop is
+        // recorded before that answer is read, with no wait on the test's own timing.
+        host.start_turn(&thread, "crossing", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while rig.read(".prompts").is_empty() {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stopping = {
+            let host = host.clone();
+            tokio::spawn(async move { host.interrupt().await })
+        };
+        let events = turn_events(&mut rx).await;
+        stopping.await.unwrap();
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        assert_eq!(rig.read(".prompts"), "crossing\n");
+        host.stop().await;
     }
 
     #[tokio::test]
