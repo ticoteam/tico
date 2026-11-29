@@ -894,9 +894,9 @@ def owner_mailboxes(c, owner):
 
 def _channel_readable(c, owner, name, settings):
     """A Slack channel on the team's list (Settings > Tools > Slack); a bot owner must also be one of its readers."""
-    from .modules.channels.slack import slack_channels as SC
+    from . import channel_hooks
 
-    rows = SC.listing(c, settings) if settings is not None else [SC._entry(r, "app") for r in SC._stored(c)]
+    rows = channel_hooks.slack().listing(c)
     entry = next((r for r in rows if str(r.get("name") or "").lstrip("#").lower() == name), None)
     if not entry:
         return False

@@ -638,6 +638,29 @@ def test_core_imports_no_registered_module_outside_the_registrars():
     assert found == []
 
 
+def test_core_imports_no_registered_channel_outside_the_registrars():
+    """Slack and Calendar reach Core only through their registration (backend/modules/channels/registration.py, task
+    4703): no Core file outside the registrars imports either. Mail and Calls stay held by the core-imports-module
+    ratchet until they register too."""
+    root = Path(__file__).resolve().parents[2]
+    tracked = subprocess.run(
+        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split()
+    registered = {"slack", "calendar"}
+
+    def registered_channel(parts):
+        channel = parts[3] if len(parts) > 3 and landmines.module_package(parts) == "channels" else None
+        return channel if channel in registered else None
+
+    found = [
+        f"{path}:{line}"
+        for path in tracked
+        if landmines.core_without_registrars(path)
+        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_channel)
+    ]
+    assert found == []
+
+
 def test_a_module_under_backend_modules_is_not_core():
     text = "from backend import mail\nfrom backend.finance import reads\nfrom backend import growth\n"
     for path in ("backend/modules/demo/demo.py", "backend/modules/demo/demo_sections/finance.py"):

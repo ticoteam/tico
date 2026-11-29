@@ -1,6 +1,6 @@
 {
   "backend/messaging.py": {
-    "core-imports-module": 5,
+    "core-imports-module": 3,
     "no-install-closure": 1
   }
 }

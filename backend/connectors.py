@@ -20,7 +20,7 @@ from pydantic import Field, field_validator, model_validator
 
 from . import models as M
 from . import connectors_floor, routines
-from .modules.channels.calendar import gcal_live
+from . import channel_hooks
 from . import google_workspace as workspace
 from .store import H, P, Problem, encode
 
@@ -81,7 +81,9 @@ def live_appointments(c, address):
             _LIVE.move_to_end(address)
             return hit[1], list(hit[2])
     start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    found = gcal_live.events(c, address, address, start, start + timedelta(days=SNAPSHOT_DAYS), limit=SNAPSHOT_EVENTS)
+    found = channel_hooks.calendar().events(
+        c, address, start, start + timedelta(days=SNAPSHOT_DAYS), limit=SNAPSHOT_EVENTS
+    )
     rows = [row for row in (_recordable(o, address) for o in found) if row][:SNAPSHOT_EVENTS]
     at = H.now()
     with _LIVE_LOCK:
@@ -105,7 +107,7 @@ def appointments_view(c, address):
     """The appointments answer for one calendar, read live from Google with the server's credential for it (the
     person's own Connect Google grant or the Workspace key). A calendar the server holds none for, or a Google
     failure, answers stale with its kind, never an error page, so the native view keeps its last list."""
-    if not gcal_live.connected(c, address):
+    if not channel_hooks.calendar().connected(c, address):
         return {"calendar": address, "events": [], "updated_at": None, "stale": True, "error": "not_connected"}
     try:
         at, events = live_appointments(c, address)
@@ -306,7 +308,7 @@ def install(app, store, execution, mutate):
                         + " is not. Put the time in a draft for a person to send",
                         403,
                     )
-            if not gcal_live.connected(c, address):
+            if not channel_hooks.calendar().connected(c, address):
                 raise Problem(
                     "not_connected",
                     "Tico can't reach that calendar: connect Google for it in Tools > Settings > Email",
@@ -380,13 +382,16 @@ def install(app, store, execution, mutate):
         status, result, error, raw = "unknown", {}, "", None
         try:
             with store.read() as c:
-                raw = gcal_live.insert_raw(c, address, address, fields, send_updates="none", event_id=event_id)
+                raw = channel_hooks.calendar().insert(c, address, fields, event_id=event_id)
                 for _ in range(MEET_TRIES if row["add_meet"] else 0):
-                    if gcal_live.meeting_url(raw):
+                    if channel_hooks.calendar().meeting_url(raw):
                         break
                     time.sleep(1)
-                    raw = gcal_live.get_raw(c, address, address, str(raw.get("id") or event_id))
-            result = {"event_id": str(raw.get("id") or event_id), "meeting_url": gcal_live.meeting_url(raw)}
+                    raw = channel_hooks.calendar().get(c, address, str(raw.get("id") or event_id))
+            result = {
+                "event_id": str(raw.get("id") or event_id),
+                "meeting_url": channel_hooks.calendar().meeting_url(raw),
+            }
             if row["add_meet"] and not result["meeting_url"]:
                 status, error = "failed", "Google made the event but not its Meet link, so no invitation went out"
             else:
@@ -447,24 +452,7 @@ def install(app, store, execution, mutate):
                     {"calendar": address, "event_id": result.get("event_id", "")},
                 )
                 if result.get("event_id"):
-                    from .modules.channels.calendar import calendar_events, gcal_watch
-
-                    written = raw or {}
-                    gcal_watch.own_write(
-                        c,
-                        address,
-                        result["event_id"],
-                        sequence=written.get("sequence") if isinstance(written.get("sequence"), int) else None,
-                        end=(written.get("end") or {}).get("dateTime") or row["end"],
-                    )
-                    calendar_events.emit(
-                        c,
-                        actor,
-                        "created",
-                        result["event_id"],
-                        calendar_events.google_detail(address, "google:" + address + ":" + result["event_id"]),
-                        mailbox=address,
-                    )
+                    channel_hooks.calendar().booked(c, actor, address, result["event_id"], raw or {}, row["end"])
             settled = c.execute("SELECT * FROM calendar_actions WHERE id=?", (action_id,)).fetchone()
         return {"action": calendar_action(settled)}
 

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from . import hubdb as _H
 from . import outbox as _O
 from .store import Problem
-from .modules.channels.slack.slack_errors import RATE_LIMIT_DEFAULT, SlackError, SlackUnreachable
 
 if TYPE_CHECKING:
     from .outbound_actions import AttemptResult, SafeRejection
@@ -28,6 +27,32 @@ POST_PREFIX = PREFIX + "post:"
 TS_RE = r"^[0-9]{6,12}\.[0-9]{1,6}$"
 DEFAULTS = {"internal": "on_their_own", "external": "never"}
 POLICY_CHOICES = {"internal": ("on_their_own", "never"), "external": ("never",)}
+# Slack's errors and its message links live here in Core, where the send reads them; Slack's own code
+# (backend/modules/channels/slack/) imports them from here, so a Slack error is one class on both sides.
+RATE_LIMIT_DEFAULT = 30  # seconds, when Slack's Retry-After is unreadable
+
+
+class SlackError(Exception):
+    """Slack answered with an error code, which may leave the effect unknown."""
+
+    def __init__(self, method: str, code: str, retry_after: float | None = None):
+        super().__init__(f"Slack {method}: {code}")
+        self.method, self.code, self.retry_after = method, code, retry_after
+
+
+class SlackUnreachable(Exception):
+    """No conclusive answer: after a post this is uncertain."""
+
+
+def permalink(team_url: str | None, channel: str, ts: str, thread_ts: str | None = None) -> str:
+    """A Slack message's link: in its thread when it is a reply."""
+    base = (team_url or "https://slack.com/").rstrip("/")
+    link = f"{base}/archives/{channel}/p{str(ts).replace('.', '')}"
+    if thread_ts and thread_ts != ts:
+        link += f"?thread_ts={thread_ts}&cid={channel}"
+    return link
+
+
 # Treat unrecognized Slack errors as ambiguous. These codes describe a rejected post.
 REFUSALS = frozenset(
     {
