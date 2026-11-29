@@ -832,6 +832,9 @@ struct Inner {
     revision: String,
     checkout: Option<Value>,
     checkout_at: Option<Instant>,
+    /// A check of main (follow_main) or a Restart's take_main is under way, preparation and rollback included: the
+    /// other waits for none and starts nothing (MainTurn). A preparation can outlast CHECKOUT_EVERY (PREPARE_LIMIT_S).
+    main_busy: bool,
     update_note: String,
     /// A main whose runner could not be prepared was backed out; main is not taken again before this.
     prepare_after: Option<Instant>,
@@ -865,6 +868,15 @@ pub struct Follower {
     /// When this process started (epoch seconds): an update refused before it is tried again once.
     born: f64,
     inner: Mutex<Inner>,
+}
+
+/// Clears `Inner::main_busy` when the check or take_main holding it ends, a cancelled or panicking one included.
+struct MainTurn<'a>(&'a Follower);
+
+impl Drop for MainTurn<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().main_busy = false;
+    }
 }
 
 static SHARED: OnceLock<Follower> = OnceLock::new();
@@ -1592,6 +1604,16 @@ impl Follower {
         });
     }
 
+    /// The one check-and-update of main allowed at a time, or None while another runs.
+    fn main_turn(&self) -> Option<MainTurn<'_>> {
+        let mut s = self.inner.lock().unwrap();
+        if s.main_busy {
+            return None;
+        }
+        s.main_busy = true;
+        Some(MainTurn(self))
+    }
+
     /// On a server that names no release, every CHECKOUT_EVERY: how the checkout stands against origin/main, and,
     /// when supervised and only behind, fast-forward it and restart onto it once no turn runs; a pull that changes
     /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due. True when
@@ -1600,6 +1622,10 @@ impl Follower {
         if self.kind == "docker" || self.following() {
             return false;
         }
+        // Held to the end, through any update's preparation and rollback: a pass due again meanwhile skips.
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
         let running = {
             let mut s = self.inner.lock().unwrap();
             if s.checkout_at.is_some_and(|t| t.elapsed() < CHECKOUT_EVERY) {
@@ -1647,11 +1673,18 @@ impl Follower {
     }
 
     /// The Restart button on a server that names no release: take main first when that is safe (service.py maintain).
-    pub async fn take_main(&self) {
-        if self.kind != "docker" && !self.following() {
-            let running = self.inner.lock().unwrap().revision.clone();
-            self.advance(&running).await;
+    /// False when it did not try: on a release, or while a check of main runs (that check takes main itself, and the
+    /// Restart does not wait out its preparation).
+    pub async fn take_main(&self) -> bool {
+        if self.kind == "docker" || self.following() {
+            return false;
         }
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
+        let running = self.inner.lock().unwrap().revision.clone();
+        self.advance(&running).await;
+        true
     }
 
     /// Fast-forward to main and say what that means for this process. New runner code is only restarted onto once
@@ -2147,8 +2180,13 @@ scope['main'](sys.argv[1:])
         }
         assert!(asked.exists(), "the check never fetched from origin");
         assert!(told.try_recv().is_err() && f.inner.lock().unwrap().checkout.is_none());
-        // A second pass while it runs starts no second check and never says it looked.
+        // A second pass while it runs starts no second check and never says it looked, even once the check is due again
+        // (a preparation can outlast CHECKOUT_EVERY); a Restart's take_main does not start an update beside it either.
         assert!(!f.follow_main(false).await);
+        f.inner.lock().unwrap().checkout_at = Some(Instant::now() - CHECKOUT_EVERY);
+        assert!(!f.follow_main(false).await);
+        assert!(!f.take_main().await);
+        assert!(f.inner.lock().unwrap().main_busy);
         std::fs::write(&release, "").unwrap();
         tokio::time::timeout(Duration::from_secs(20), &mut told)
             .await
@@ -2158,6 +2196,10 @@ scope['main'](sys.argv[1:])
         assert_eq!(
             (checkout["ahead"].clone(), checkout["behind"].clone()),
             (json!(0), json!(0))
+        );
+        assert!(
+            !f.inner.lock().unwrap().main_busy,
+            "the check's turn ends with it"
         );
         std::fs::remove_dir_all(&f.directory).unwrap();
     }
