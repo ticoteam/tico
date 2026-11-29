@@ -75,10 +75,12 @@ def register(app, auth, execution, mutate, settings, store, telemetry):
         return result
 
     @app.get("/api/v2/runners/desired")
-    def desired_runner_release(request: Request):
+    def desired_runner_release(request: Request, kind: str = ""):
         with store.read() as c:
             runner = execution.runner(c, request.state.identity)
             burst = compute_pool.target(c, runner)
+            # `kind`: what the runner says it is, before its first report (runner_versions.through).
+            wanted = runner_versions.desired_for(c, request.state.identity.runner_id, kind)
         # `screen_v1`: this server takes the capability and `readiness.screen` (an older one refuses the heartbeat).
         # `limit_resets_at`: a run's result may say when its usage limit resets (an older one refuses the field).
         # `usage_requests`: a run's usage may carry each model request's tokens (an older one refuses the field).
@@ -105,7 +107,7 @@ def register(app, auth, execution, mutate, settings, store, telemetry):
         # (`model_calls`, `warm`; an older one refuses them).
         # `runner_entry`: a heartbeat may say which package started the runner (`entry`; an older one refuses it).
         return {
-            **runner_versions.desired(),
+            **wanted,
             "features": {
                 "task_files_multipart": True,
                 "runner_commit": True,

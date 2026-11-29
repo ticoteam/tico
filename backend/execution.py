@@ -4326,6 +4326,7 @@ class Execution:
             runner_versions.record(c, who.runner_id, body)
         else:
             runner_versions.forget_entry(c, who.runner_id)
+            runner_versions.remember_kind(c, who.runner_id, body.kind)
         if body.mail_agent_instructions:
             from .views import roster
 

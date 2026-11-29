@@ -88,6 +88,13 @@ pub fn kind() -> &'static str {
     }
 }
 
+/// `kind=<kind>` for `runners/desired` and the event stream: a runner asks for its release before its first report,
+/// and the server holds a Mac or Linux checkout on its transitional release, never a Docker one
+/// (backend/runner_versions.py `through`). A server from before this ignores it.
+pub fn kind_query() -> String {
+    format!("kind={}", kind())
+}
+
 /// The machine's /etc: a cloud machine has `tico/cloud-machine.json` (runner_support/cloud_machine.py MARKER), its boot
 /// writes `tico/boot-entry` ("runner" or "runner_support", ENTRY_FILE) and its root boot unit is
 /// `systemd/system/tico-cloud-machine.service` (UNIT).
@@ -930,7 +937,10 @@ impl Follower {
     pub async fn poll(&self, client: &Client, desired: Option<String>) {
         let desired = match desired {
             Some(d) => d,
-            None => match client.get("runners/desired").await {
+            None => match client
+                .get(&format!("runners/desired?{}", kind_query()))
+                .await
+            {
                 Ok(answer) => {
                     self.inner.lock().unwrap().features = answer["features"].clone();
                     text_of(&answer["version"])

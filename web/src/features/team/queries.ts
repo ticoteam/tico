@@ -509,8 +509,9 @@ export interface Computer {
   may_manage?: boolean;
   gateway_fallback?: boolean;
   cloud_machine?: { size?: string; placement?: string; shared?: boolean } | null;
-  /** How its runner starts (backend/runner_versions.py STARTS): absent from a server from before it, so not reported. */
-  update?: { starts?: Starts; starts_label?: string } | null;
+  /** How its runner starts (backend/runner_versions.py STARTS): absent from a server from before it, so not reported.
+   * `through` is the transitional release it updates to first (TRANSITIONAL_RUNNER_RELEASE), and `label` then says so. */
+  update?: { starts?: Starts; starts_label?: string; label?: string; through?: string } | null;
   readiness?: {
     disk?: { free_bytes?: number; total_bytes?: number };
     /** Each AI tool on it, as it last reported: installed, signed in ('ready'), and this week's use. */

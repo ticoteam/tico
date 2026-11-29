@@ -506,10 +506,7 @@ impl Events {
     async fn read_once(&self, client: &Client) -> Result<bool, Failure> {
         let recovering = self.state() != Stream::Up;
         let after = self.last_id.lock().unwrap().clone();
-        let query = after
-            .as_ref()
-            .map(|a| format!("?after={}", quote_plus(a)))
-            .unwrap_or_default();
+        let query = stream_query(after.as_deref());
         *self.resume.lock().unwrap() = after.as_deref().and_then(|a| a.parse().ok());
         let token = bearer(&client.token).map_err(|e| Failure::Broken(e.to_string()))?;
         let http = http_client(Some(Duration::from_secs(READ_TIMEOUT_S)));
@@ -751,9 +748,27 @@ fn body_error(e: &reqwest::Error) -> String {
     format!("ConnectionError: {why}")
 }
 
+/// The event stream's query: where to resume, and this computer's kind (follow::kind_query), which its `ready` release
+/// depends on.
+fn stream_query(after: Option<&str>) -> String {
+    let kind = crate::follow::kind_query();
+    match after {
+        Some(a) => format!("?after={}&{kind}", quote_plus(a)),
+        None => format!("?{kind}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_names_this_computers_kind_so_docker_is_never_held_on_the_transitional_release() {
+        let kind = crate::follow::kind();
+        assert!(["mac", "linux", "docker"].contains(&kind));
+        assert_eq!(stream_query(None), format!("?kind={kind}"));
+        assert_eq!(stream_query(Some("12")), format!("?after=12&kind={kind}"));
+    }
 
     #[test]
     fn kinds_map_to_the_python_channels() {

@@ -4172,7 +4172,7 @@ def install_runner(app, store, execution):
     doorbell = runner_bell(store)
 
     @app.get(RUNNER_EVENTS)
-    async def runner_events(request: Request, after: int | None = None):
+    async def runner_events(request: Request, after: int | None = None, kind: str = ""):
         """Server-sent events for a computer: what changed for it, as hints to re-read one of its
         endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
         server's release; `reset` means re-read everything. Ends with `expired` once the computer is
@@ -4194,21 +4194,24 @@ def install_runner(app, store, execution):
                 with store.transaction() as c:
                     execution.contact(c, who)
 
+        from . import runner_versions
+
         def start():
             # Only the read before the response: a due contact stamp waits for the write lock beside the stream (Beat),
             # as every keepalive's does, not ahead of it.
             with store.read() as c:
                 due = execution.contact(c, who, check=True)
-                return latest(c), runner_latest(c), due
+                # The release this runner should follow, as runners/desired names it (TRANSITIONAL_RUNNER_RELEASE).
+                release = runner_versions.desired_for(c, who.runner_id, kind).get("version", "")
+                return latest(c), runner_latest(c), due, release
 
         def poll(cursor):
             with store.read() as c:
                 return runner_read(c, who.runner_id, who.actor, cursor)
 
-        now_seq, runner_seq, contact_due = await asyncio.to_thread(start)
+        now_seq, runner_seq, contact_due, release = await asyncio.to_thread(start)
         doorbell.observe(runner_seq)
         cursor = after if after is not None and after >= 0 else now_seq
-        from . import runner_versions
 
         every, beat = keepalive_seconds(store), Beat(touch)
         if contact_due:
@@ -4222,7 +4225,7 @@ def install_runner(app, store, execution):
                 yield _frame(
                     None,
                     "ready",
-                    {"seq": now_seq, "after": cursor, "release": runner_versions.desired().get("version", "")},
+                    {"seq": now_seq, "after": cursor, "release": release},
                     RUNNER_EVENTS,
                 )
                 deadline = time.monotonic() + RUNNER_LIFETIME_SECONDS
