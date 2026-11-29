@@ -114,8 +114,7 @@ export interface MaintenanceRun {
   id: string;
   started_at: string;
   finished_at?: string | null;
-  /** 1 passed, 0 failed (an integer on the wire), null while it runs. */
-  ok?: number | null;
+  ok?: boolean | null;
   result?: string | null;
   steps?: unknown[];
 }

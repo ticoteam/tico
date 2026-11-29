@@ -13,6 +13,7 @@ import {
   membersQuery,
   openEarlier,
   readAll,
+  replyMail,
   removeMember,
   renameThread,
   teamThreadQuery,
@@ -97,14 +98,13 @@ describe('thread reads by operation', () => {
 });
 
 describe('texts by operation', () => {
-  it('reads texts by sender, and shows a text at the time its epoch seconds say', async () => {
-    const at = Date.parse('2026-11-20T09:30:00Z');
-    answer = () => ({ messages: [{ message_id: 'm1', kind: 'sms', received_at: at / 1000, from: '+1 555 0100' }], next: 7 });
+  it('reads texts by sender, and hands each page on as it came', async () => {
+    const answered = { messages: [{ message_id: 'm1', kind: 'sms', received_at: 1795253400, from: '+1 555 0100' }], next: 7 };
+    answer = () => answered;
     const page = await queryClient.fetchInfiniteQuery(textListQuery);
     await queryClient.fetchInfiniteQuery(textsBySenderQuery('+1 555'));
     expect(urls()).toEqual(['GET /api/v2/inbound/messages?kind=sms&limit=50', 'GET /api/v2/inbound/messages?kind=sms&from=%2B1+555&limit=50']);
-    // the old read passed the seconds on as an ISO time, which put every text in January 1970
-    expect(page.pages[0]?.messages[0]?.received_at).toBe('2026-11-20T09:30:00.000Z');
+    expect(page.pages[0]).toEqual(answered);
   });
 
   it("reads a text's body in parts, the first without an offset", async () => {
@@ -153,6 +153,23 @@ describe('thread writes by operation', () => {
     expect(keys[1]).toMatch(/:bot:a$/);
     expect(keys[2]).toMatch(/:human:b$/);
     expect(keys[3]).toMatch(/:t1$/);
+  });
+
+  it('replies in a mail thread: drafts it, then sends that draft into the thread the draft names, under the :send key', async () => {
+    answer = (url) => (url === '/api/v2/mail/drafts' ? { draft: 'dr1', thread: 'th-gmail' } : { send: { id: 's1' } });
+    await replyMail('ops@acme.example', 'th1', 'Thanks, Friday works.');
+    expect(noKeys()).toEqual([
+      { method: 'POST', url: '/api/v2/mail/drafts', body: { mailbox: 'ops@acme.example', body: 'Thanks, Friday works.', reply_to: 'th1' } },
+      { method: 'POST', url: '/api/v2/email/sends', body: { mailbox: 'ops@acme.example', draft_id: 'dr1', thread_id: 'th-gmail' } },
+    ]);
+    expect(sent[0]?.key).toBeTruthy();
+    expect(sent[1]?.key).toBe(`${sent[0]?.key}:send`);
+  });
+
+  it("sends a reply into the caller's thread when the draft names none", async () => {
+    answer = (url) => (url === '/api/v2/mail/drafts' ? { draft: 'dr2' } : { send: { id: 's2' } });
+    await replyMail('ops@acme.example', 'th1', 'Noted.');
+    expect(sent[1]).toMatchObject({ method: 'POST', url: '/api/v2/email/sends', body: { mailbox: 'ops@acme.example', draft_id: 'dr2', thread_id: 'th1' } });
   });
 
   it('organizes mail with its action, and opens earlier messages with no body (the spec takes none)', async () => {

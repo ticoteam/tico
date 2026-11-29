@@ -80,12 +80,12 @@ function MaintenancePanel({ onClose }: { onClose: () => void }) {
           {can && <Verb onClick={() => void press('routines.runMaintenance', {})}>Run now</Verb>}
         </h3>
         {(runs.data ?? []).map((r) => {
-          const what = r.result ? agentWords(r.result) : r.ok === 0 ? 'Failed' : r.finished_at ? `${r.steps?.length ?? 0} steps` : 'Running';
+          const what = r.result ? agentWords(r.result) : r.ok === false ? 'Failed' : r.finished_at ? `${r.steps?.length ?? 0} steps` : 'Running';
           return (
             <Row key={r.id} className="prun" title={what}>
               <span className="run-at">{fmtDate(r.started_at)}</span>
               <span className="row-sub">{what}</span>
-              {r.ok === 0 ? <Word>Failed</Word> : <span className="row-age">{r.finished_at ? ms(Date.parse(r.finished_at) - Date.parse(r.started_at)) : ''}</span>}
+              {r.ok === false ? <Word>Failed</Word> : <span className="row-age">{r.finished_at ? ms(Date.parse(r.finished_at) - Date.parse(r.started_at)) : ''}</span>}
             </Row>
           );
         })}

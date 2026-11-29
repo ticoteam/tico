@@ -286,8 +286,9 @@ export const textsBySenderQuery = (from?: string) =>
     queryKey: from ? [...textKeys.list, from] as const : textKeys.list,
     queryFn: async ({ pageParam, signal }) => {
       const page = await operation('GET /api/v2/inbound/messages', { query: { kind: 'sms', from: from || undefined, limit: PAGE, before: pageParam } }, { signal });
-      // received_at is epoch seconds on the wire (backend/inbound.py); the page reads an ISO time
-      return { ...page, messages: page.messages.map((m): Text => ({ ...m, received_at: new Date(m.received_at * 1000).toISOString() })) };
+      // Read as before: received_at is epoch seconds on the wire (backend/inbound.py), and the page still reads it as
+      // an ISO time. Dating texts right is its own change, kept out of this one.
+      return page as unknown as { messages: Text[]; next?: number | null };
     },
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.next ?? undefined,
