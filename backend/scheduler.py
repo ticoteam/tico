@@ -22,6 +22,14 @@ if TYPE_CHECKING:
     from .drains import Drains
 
 LOG = logging.getLogger("tico.scheduler")
+# A module's own hourly sweep, fn(store, at), run with the hour's deadlines (Support's triage: a held ticket goes to a
+# person after an hour, backend/modules/support/registration.py).
+HOURLY_SWEEPS = []
+
+
+def register_hourly_sweep(sweep):
+    if sweep not in HOURLY_SWEEPS:
+        HOURLY_SWEEPS.append(sweep)
 
 
 def stamp(at):
@@ -668,9 +676,8 @@ class Scheduler:
                 except Exception as exc:
                     LOG.exception("Computer retirement failed")
                     failures.append({"computer_retirement": type(exc).__name__})
-                from .modules.support import support_triage
-
-                support_triage.sweep(self.store, stamp(at))  # a support ticket waits here at most an hour
+                for sweep in HOURLY_SWEEPS:
+                    sweep(self.store, stamp(at))  # a module's own: a support ticket waits in triage at most an hour
                 from . import org_rule_check
 
                 with self.store.transaction() as c:

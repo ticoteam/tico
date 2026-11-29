@@ -77,13 +77,6 @@ def _finance_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -
     return module.ok_given(conn, grant, ctx)
 
 
-def _support_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from .modules.support import support
-
-    module: Any = support  # its functions are typed loosely
-    return module.ok_given(conn, grant, ctx)
-
-
 def _letter_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
     from .modules.channels.mail import letters
 
@@ -210,8 +203,13 @@ ON_OK: dict[str, Callable[..., object]] = {
     "outbound": _outbound_ok,
     "proposal": _proposal_ok,
     "rule": _rule_ok,
-    "support": _support_ok,
 }
+
+
+def register_on_ok(kind: str, step: Callable[..., object]) -> None:
+    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py)."""
+    ON_OK[kind] = step
+
 
 # Subject kinds whose module asks and uses its OKs itself: a bot's generic ask (POST /api/v2/tasks/{id}/oks) and use
 # (POST /api/v2/oks/{id}/use) never name one.

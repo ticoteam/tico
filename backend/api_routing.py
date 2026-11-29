@@ -137,3 +137,12 @@ def _stable_keys(route: Any) -> list[Any]:
         return []
     methods: set[str] = getattr(route, "methods", None) or set()
     return [*((route.path_format, method.lower()) for method in sorted(methods)), extra["operationId"]]
+
+
+def register_modules() -> None:
+    """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py), once a
+    process: create_app does it first, `manage.py vault-rotate` before its step, and the test session at its start. A
+    second call changes nothing. Core never imports a module itself; this file and backend/app.py are where it does."""
+    from .modules.support import registration as support
+
+    support.register()

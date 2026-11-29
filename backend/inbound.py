@@ -195,7 +195,7 @@ class Inbound:
         self.wake_mail = lambda: None  # the physical-mail drain's kick, set by install
         self.blobs = self.files = lambda: None  # the blob store and Library, for the bills address; set by install
         self.key = os.environ.get('TICO_INBOUND_KEY', '').strip()
-        from .modules.support.support import hq_url
+        from .census import hq_url
 
         self.url = (os.environ.get('TICO_INBOUND_URL', '').strip() or hq_url()).rstrip('/')
         self.off = settings.demo or settings.demo_build or settings.rehearsal or not self.key

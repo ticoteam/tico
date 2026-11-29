@@ -24,7 +24,6 @@ from . import goals as G
 from . import models as M
 from . import providers, runner_online
 from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
-from .modules.support import support_asks
 from .config import ASSISTANT_NAME
 from . import strategy_bot, lifecycle, rooms, routines, statuses
 from . import access as Access
@@ -34,6 +33,16 @@ from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
 
 KEY = "onboarding"
+# A module's own fields on the first-run page, fn(c, settings, who) -> dict: Support's feedback question and whether
+# support is on (backend/modules/support/registration.py).
+PAGE_FIELDS = []
+
+
+def register_page_fields(fields):
+    if fields not in PAGE_FIELDS:
+        PAGE_FIELDS.append(fields)
+
+
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
 STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the KPIs and sets goals' automatic colours (docs/goals-and-kpis.md)
@@ -497,9 +506,11 @@ def config_view(c, settings, who=None):
     if who is not None and who.role in ("owner", "human"):
         value["changelog"] = changelog.summary(c, settings, who.actor)
     value["usage_count_notice"] = census.notice_due(c, settings, who)
-    # "How is Tico working for you?", when this person is due to be asked (backend/modules/support/support_asks.py).
-    value["feedback_question"] = support_asks.feedback_due(c, settings, who)
-    value["support_on"] = support_asks.support_on(settings)  # the page hides "Want help setting up?" without it
+    # "How is Tico working for you?", when this person is due to be asked, and whether support is on: the page hides
+    # "Want help setting up?" without it. Support fills them in (backend/modules/support/support_asks.py page_fields).
+    value["feedback_question"], value["support_on"] = None, False
+    for fields in PAGE_FIELDS:
+        value.update(fields(c, settings, who))
     value["backup"] = replication.status()
     value["runner_compat"] = runner_versions.desired()
     value["beta"] = beta.listing()  # the Beta pill and Help's Beta list (ui/app/state.ts betaPill)

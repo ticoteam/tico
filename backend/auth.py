@@ -196,6 +196,30 @@ def bot_identity(c, actor, *, attempt_id=""):
     return Identity(actor, "bot", attempt_id=attempt_id, runner_id=attempt["runner_id"] if attempt else "")
 
 
+class _NoSupportSessions:
+    """No module has registered Support's sessions: a `tico_sa_` token is no credential and a support identity is never
+    live, so nothing signs in through Support until backend/modules/support/registration.py registers it."""
+
+    def identity(self, c, token, settings):
+        raise Problem("identity", "Invalid credential", 401)
+
+    def check_live(self, c, who):
+        raise Problem("identity", "Invalid credential", 401)
+
+    def gate(self, who, path, method):
+        raise Problem("forbidden", "Tico support may not reach this", 403)
+
+
+# Tico support's time-limited sessions (backend/modules/support/support_access.py): identity(c, token, settings) for a
+# `tico_sa_` token, check_live(c, who) under each write's lock, and gate(who, path, method) before any route runs.
+_support_sessions = _NoSupportSessions()
+
+
+def register_support_sessions(sessions):
+    global _support_sessions
+    _support_sessions = sessions
+
+
 def validate_identity(c, who):
     if who.view:
         # The view must still be open and the bot still allowed; then the run it came from is checked as any bot's.
@@ -204,9 +228,7 @@ def validate_identity(c, who):
         app_view.check_live(c, who)
     if who.support:
         # No roster row: the session it came in with must still be live.
-        from .modules.support import support_access
-
-        support_access.check_live(c, who)
+        _support_sessions.check_live(c, who)
         return
     if who.task_actor:
         validate_identity(
@@ -740,9 +762,7 @@ class Auth:
                 if path:  # a stream's re-check passes no path; it was gated when it opened
                     app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
-                from .modules.support import support_access
-
-                who = support_access.identity(c, token, self.settings)
+                who = _support_sessions.identity(c, token, self.settings)
             elif token:
                 row = c.execute(
                     "SELECT id FROM runners WHERE token_hash=? AND revoked_at IS NULL", (digest(token),)
@@ -812,9 +832,7 @@ class Auth:
             if who.actor == relationship_runs.ACTOR:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
-                from .modules.support import support_access
-
-                support_access.gate(who, path, method)
+                _support_sessions.gate(who, path, method)
             action = headers.get("x-tico-assistant-action", "")
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py

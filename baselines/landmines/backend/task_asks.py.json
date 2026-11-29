@@ -1,6 +1,6 @@
 {
   "backend/task_asks.py": {
     "core-imports-app": 2,
-    "core-imports-module": 3
+    "core-imports-module": 2
   }
 }

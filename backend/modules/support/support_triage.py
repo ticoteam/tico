@@ -95,16 +95,10 @@ def held(c, bot, key, task):
 
 
 def person_for(c, bot):
-    """Who sees a held ticket: the bot's operator, else the default person."""
-    row = (
-        c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_config'").fetchone()
-        else None
-    )
-    for pid in ((row["owner_id"] if row else "") or "", H.default_human(c)):
-        if pid and H.human(c, pid):
-            return H.human_actor(pid)
-    return None
+    """Who sees a held ticket: the bot's operator, else the default person (backend/screening.py, Core's own rule)."""
+    from backend.screening import operator_or_default
+
+    return operator_or_default(c, bot)
 
 
 # ----------------------------------------------------------------------------- the verdict
