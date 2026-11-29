@@ -143,7 +143,7 @@ flight file, not the database.
   `clients/`. Prefer `runner-rs`.
 - Core never imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack,
   Granola, lenses); `finance.actions` is the one bridge.
-- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo, Growth and the
+- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo, Growth, Market and the
   external channels so far: `channels/` holds Mail, Calls and Meetings, Slack and the Calendar). Core imports none
   of them: a module registers in `backend/app.py` or `backend/api_routing.py`. Every module now registers, so a Core
   import of one anywhere else is a landmines ban, `core-imports-module` (`backend/demo/__main__.py`, the demo
