@@ -150,6 +150,22 @@ impl Runner {
         Ok(())
     }
 
+    /// Stops the turn. The queued messages the harness hands back unread (pi's `clear_queue`) are recorded on the
+    /// attempt in full, so a Stop never drops a message the turn had already taken.
+    async fn interrupt_turn(&self, d: &Drive<'_>, turn: &str) {
+        let Ok(cleared) = d.host.interrupt(d.thread, turn).await else {
+            return;
+        };
+        if let Some(text) = hosts::cleared_notice(&cleared) {
+            let text = d
+                .redactor
+                .map_or_else(|| text.clone(), |r| r.scrub_text(&text).into_owned());
+            let _ = self
+                .state
+                .append(d.aid, "diagnostic", &json!({"text": text}));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     // `settle!` applies a step the same way wherever it ends; before the last `break` some of what it sets is not read.
     #[allow(unused_assignments)]
@@ -256,7 +272,7 @@ impl Runner {
                     goal_running = false;
                     pausing = Some(turn.clone());
                     pause_at = Instant::now();
-                    let _ = host.interrupt(thread, &turn).await;
+                    self.interrupt_turn(d, &turn).await;
                 }
             }};
         }
@@ -282,7 +298,7 @@ impl Runner {
                         // Not once the run's own goal row ended the goal: then the change is this run's.
                         if heard.controlled && goal_running {
                             goal.controlled = true;
-                            let _ = host.interrupt(thread, &turn).await;
+                            self.interrupt_turn(d, &turn).await;
                             // An explicit goal control settles this run so its queued successor can claim.
                             goal_running = false;
                             complete = true;
@@ -351,7 +367,7 @@ impl Runner {
                 end_step!();
                 if retry.is_none() {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
-                    let _ = host.interrupt(thread, &turn).await;
+                    self.interrupt_turn(d, &turn).await;
                 }
                 return Ok(Drove {
                     outcome: "interrupted".into(),
@@ -374,7 +390,7 @@ impl Runner {
                 end_step!();
                 if retry.is_none() {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
-                    let _ = host.interrupt(thread, &turn).await;
+                    self.interrupt_turn(d, &turn).await;
                 }
                 return Ok(Drove {
                     outcome: "interrupted".into(),
@@ -416,7 +432,7 @@ impl Runner {
                 end_step!();
                 if retry.is_none() {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
-                    let _ = host.interrupt(thread, &turn).await;
+                    self.interrupt_turn(d, &turn).await;
                 }
                 let why = if late {
                     format!("Timeout: {}", d.limit_name)
@@ -1148,14 +1164,34 @@ mod tests {
         carried: BTreeMap<String, Value>,
         within: Duration,
     ) -> (Result<Drove, Fail>, BTreeMap<String, Value>, GoalRun) {
+        drive_turn_within(
+            runner, host, rx, f, thread, "turn-1", runtime, chat_goal, carried, within,
+        )
+        .await
+    }
+
+    /// `drive_within`, for the host's turn `turn` (one the host started itself, such as a pi turn).
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_turn_within(
+        runner: &Runner,
+        host: &Host,
+        rx: &mut UnboundedReceiver<Value>,
+        f: &Flags,
+        thread: &str,
+        turn: &str,
+        runtime: &str,
+        chat_goal: Option<Value>,
+        carried: BTreeMap<String, Value>,
+        within: Duration,
+    ) -> (Result<Drove, Fail>, BTreeMap<String, Value>, GoalRun) {
         let (drove, carried, goal, _) = drive_rejected(
-            runner, host, rx, f, thread, runtime, chat_goal, carried, within,
+            runner, host, rx, f, thread, turn, runtime, chat_goal, carried, within,
         )
         .await;
         (drove, carried, goal)
     }
 
-    /// `drive_within`, with the sign-in refusal the drive found (runtime, reason).
+    /// `drive_turn_within`, with the sign-in refusal the drive found (runtime, reason).
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     async fn drive_rejected(
         runner: &Runner,
@@ -1163,6 +1199,7 @@ mod tests {
         rx: &mut UnboundedReceiver<Value>,
         f: &Flags,
         thread: &str,
+        turn: &str,
         runtime: &str,
         chat_goal: Option<Value>,
         mut carried: BTreeMap<String, Value>,
@@ -1211,7 +1248,7 @@ mod tests {
             runner.drive(
                 &d,
                 rx,
-                "turn-1".into(),
+                turn.into(),
                 &mut segment,
                 &mut carried,
                 &mut rejected,
@@ -1346,6 +1383,7 @@ mod tests {
             &mut rx,
             &flags(false),
             "th-r",
+            "turn-1",
             "claude",
             None,
             BTreeMap::new(),
@@ -1375,6 +1413,7 @@ mod tests {
             &mut rx,
             &flags(false),
             "th-a",
+            "turn-1",
             "claude",
             None,
             BTreeMap::new(),
@@ -1822,6 +1861,72 @@ mod tests {
             "nothing acknowledged"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_stop_on_a_pi_turn_records_the_message_pi_had_queued_and_starts_no_turn_after_it() {
+        // A person's message is steered into a running pi turn, then the person presses Stop before pi reads it: the
+        // Stop takes it back out of pi's queue, so no turn starts for it, and the attempt keeps it, whole.
+        let body = format!("Also add Q3. {}", "Acme renewal line. ".repeat(150));
+        let message = json!({"id": "m-8", "body": body, "from_actor": "human:ana"});
+        let (url, seen) = hub_answering(move |path, body| {
+            if path.ends_with("/inputs") {
+                ("200 OK", json!({"messages": [message.clone()]}))
+            } else {
+                events_taken(body)
+            }
+        })
+        .await;
+        let (runner, dir) = runner_at(&url);
+        let (pi_dir, pi, mut rx) = crate::hosts::pi::testing::host(&["HANG"], None);
+        let thread = pi.start_thread(&crate::hosts::pi::testing::settings(&pi_dir));
+        let turn = pi.start_turn(&thread, "hello", None).await.unwrap();
+        let host = Host::Pi(pi.clone());
+        let f = Arc::new(flags(false));
+        let stopper = f.clone();
+        let steered = pi_dir.join("steer.log");
+        let feed = tokio::spawn(async move {
+            while !steered.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stopper.stopped.store(true, Ordering::SeqCst);
+        });
+        let (drove, _, _) = drive_turn_within(
+            &runner,
+            &host,
+            &mut rx,
+            &f,
+            &thread,
+            &turn,
+            "pi",
+            None,
+            BTreeMap::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+        feed.await.unwrap();
+        let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
+        assert_eq!(drove.outcome, "interrupted");
+        let said = format!(
+            "{:?} {:?}",
+            seen.lock().unwrap(),
+            runner.state.pending("acme-late").unwrap()
+        );
+        assert!(
+            said.contains("Stop cleared 1 queued message the agent had not read:"),
+            "{said}"
+        );
+        assert!(
+            said.contains(&body),
+            "the message is recorded whole: {said}"
+        );
+        pi.stop().await;
+        assert!(
+            !pi_dir.join("after-abort.log").exists(),
+            "pi started the message after Stop"
+        );
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(pi_dir).ok();
     }
 
     fn acme_goal() -> Value {
