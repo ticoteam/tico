@@ -130,7 +130,8 @@ describe('meetings by operation', () => {
       { method: 'POST', url: '/api/v2/meetings/m1/review', body: { action: 'dismiss' } },
       { method: 'POST', url: '/api/v2/meetings/m1/items/i%2F1', body: { text: 'Ship Friday', version: 3 } },
       { method: 'POST', url: '/api/v2/meetings/m1/items/i%2F1', body: { status: 'dismissed', version: 3 } },
-      { method: 'POST', url: '/api/v2/meetings/m1/items/i%2F1/push', body: {} },
+      // The item's version, as edit and dismiss send it: with none the server takes 1 and refuses an edited item.
+      { method: 'POST', url: '/api/v2/meetings/m1/items/i%2F1/push', body: { version: 3 } },
     ]);
     expect(keyed()).toBe(true);
   });
@@ -294,8 +295,10 @@ describe('the contract the calls are typed by', () => {
     const textLimit: OperationInput<'GET /api/v2/threads/{thread_id}/calls'>['query'] = { limit: '1' };
     // @ts-expect-error: an item edit answers {item}, not the item itself
     const bare: string = ({} as OperationAnswer<'POST /api/v2/meetings/{rid}/items/{iid}'>).text;
-    // @ts-expect-error: month_counts comes only for a range over 7 days with a bot's runs
-    const counts: NonNullable<unknown> = ({} as OperationAnswer<'GET /api/v2/calendar/events'>).month_counts.length;
-    expect([misspelt, unknownList, textLimit, bare, counts]).toHaveLength(5);
+    // Typed only, never called: the answer here is a cast `{}`, so reading a field would throw at run time.
+    const countsOf = (found: OperationAnswer<'GET /api/v2/calendar/events'>): number =>
+      // @ts-expect-error: month_counts comes only for a range over 7 days with a bot's runs
+      found.month_counts.length;
+    expect([misspelt, unknownList, textLimit, bare, countsOf]).toHaveLength(5);
   });
 });
