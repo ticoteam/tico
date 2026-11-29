@@ -548,10 +548,10 @@ def _briefing(text, title):
 
 def _may_write_market(c, author):
     """Market's writers (backend/market.py): the Librarian, and the top of the org."""
-    from . import market as MK
+    from . import area_hooks
     from .automations import top_person
 
-    return author in MK.WRITERS or author == "human:" + str(top_person(c) or "")
+    return author in area_hooks.market().writers() or author == "human:" + str(top_person(c) or "")
 
 
 def _post_update(c, auto, run_id, args, values):
@@ -581,13 +581,10 @@ def _post_update(c, auto, run_id, args, values):
     if "market" in to:
         if not _may_write_market(c, author):
             return _fail("only the Librarian and the top of the org post to Market")
-        from types import SimpleNamespace
-        from . import market_briefing as MB
+        from . import area_hooks
 
         title, body = _briefing(text, args.get("title"))
-        out["briefing"] = MB.post(c, SimpleNamespace(actor=author), MB.this_week(), title, body, None, source=source)[
-            "week"
-        ]
+        out["briefing"] = area_hooks.market().post_briefing(c, author, title, body, source)
         text = _pointer(c, poster, title)
     if "updates" in to:
         # A warned step's text leads with its warn line (_warned_args): it goes on after the writing checks.
@@ -708,9 +705,9 @@ def start_turn(
     title = f"{name} · {label}"[:300] if label else name[:300]
     # A due-date run's turn is that occurrence's task, due and marked the same way as a create_task's (`_occurrence`).
     due, marker, occ_refs = _occurrence(c, auto, {}, {"due": occurrence} if occurrence else {})
-    from . import bookkeeper, private_readers
+    from . import area_hooks, private_readers
 
-    where = bookkeeper.filing(c, H.bot_actor(bot))
+    where = area_hooks.finance().filing(c, H.bot_actor(bot))
     # A company-visible task's title is in every teammate's lists, where the mail is not: it keeps the automation's
     # name, and the bot may retitle it in words the company may read.
     if about and private_readers.will_be_private(
