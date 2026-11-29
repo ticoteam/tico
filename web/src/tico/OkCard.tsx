@@ -10,7 +10,7 @@ import { flowQuery, type FlowItem } from '@/features/tasks/routing';
    person in their Needs you, shows one card under its words. The card only opens the task, beside the chat on a
    computer or as the page on a phone (the shell's own link handling), where the existing preview and Approve are. The
    chat never reads the OK itself (GET /api/v2/oks/{rid} records that the person was shown it), never answers it, and
-   fetches nothing: it reads the Needs-you list Tico's tracker already holds. A message that links more than one task
+   fetches nothing: it reads the Needs-you list Tico's status dots already hold. A message that links more than one task
    stays linked text. */
 
 /** The pending approval a message's text links to: its one linked task (its addresses counted as one), when an
@@ -27,7 +27,7 @@ export function linkedOk(text: string, approvals: readonly FlowItem[], origin: s
 
 export function OkCard({ m }: { m: ChatMessage }) {
   const text = m.body ?? '';
-  // Observed, never fetched here: the tracker over the chat reads it, and the stream keeps it current.
+  // Observed, never fetched here: the status dots in Tico's head read it, and the stream keeps it current.
   const ok = useQuery({ ...flowQuery, enabled: false, select: (f) => linkedOk(text, f.approvals ?? [], location.origin) }).data;
   if (!ok) return null;
   return (

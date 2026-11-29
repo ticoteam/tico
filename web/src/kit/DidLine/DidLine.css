@@ -2,3 +2,4 @@
 .did.is-fault{align-items:flex-start;color:var(--ink);font-weight:var(--w-strong)}
 .did.is-fault .did-ico{color:var(--ink)}
 .did.is-fault span:last-child{white-space:normal;overflow:visible;line-height:18px;padding-top:var(--s-0)}
+.did.is-done .did-ico{color:var(--st-done)}

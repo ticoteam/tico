@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ticoRoomQuery } from '@/conversation';
 import { queryClient } from '@/data';
 import { startLive, stopLive } from '@/live';
@@ -12,12 +12,13 @@ import { closeSearch, searchState } from '@/search/state';
 import { ticoPowerQuery } from './queries';
 import { TicoSheet } from './TicoSheet';
 
-async function show(tree: () => ReactNode, read = false) {
+async function show(tree: () => ReactNode, read = false, room: string | null = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   // `read`: the power and the room come from the server (GET /api/v2/assistant), not the cache
   if (!read) {
     client.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
-    client.setQueryData(ticoRoomQuery.queryKey, null);
+    client.setQueryData(ticoRoomQuery.queryKey, room);
+    client.setQueryData(['me'], { id: 'human:ana', email: '', role: 'person', slug: null });
   }
   const router = createRouter({ routeTree: createRootRoute({ component: tree }), history: createMemoryHistory({ initialEntries: ['/'] }) });
   const { container } = render(
@@ -44,6 +45,26 @@ describe("Tico's Dot", () => {
 
 describe("Tico's head", () => {
   afterEach(() => closeSearch());
+
+  it('has a dot for each open task the person handed off right after its name, and no row of its own over the chat', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const status = u.searchParams.get('status');
+      const body =
+        u.pathname === '/api/v2/tasks'
+          ? { tasks: status === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
+          : u.pathname === '/api/v2/needs-you'
+            ? { items: [], next: null }
+            : u.pathname.endsWith('/timeline')
+              ? { messages: [], next_cursor: null }
+              : {};
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    onTestFinished(() => vi.unstubAllGlobals());
+    const page = await show(() => <TicoSheet />, false, 'room1');
+    await waitFor(() => expect(page.querySelectorAll('.tico-head > .head-status .sd-dot')).toHaveLength(1));
+    expect(page.querySelector('.tracker')).toBeNull();
+  });
 
   it('has search beside Tico: one click opens it, the cursor already in a field @s1190', async () => {
     const page = await show(() => <TicoSheet />);

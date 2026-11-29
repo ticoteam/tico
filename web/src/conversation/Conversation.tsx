@@ -87,11 +87,13 @@ export interface ConversationProps {
   canSend?: boolean;
   /** Over the messages of a chat drawn as the page: which chat this is, and the way out of it (an agent's session). */
   head?: ReactNode;
+  /** A second chat's head, right after the name: the agent's status dots. */
+  status?: ReactNode;
 }
 
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
-  | { k: 'did'; key: string; text: string; fault: boolean }
+  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean }
   | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string }
   | Answering
   | { k: 'reply'; key: string; m: ChatMessage };
@@ -168,8 +170,8 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       last = null;
     }
     const dids = didsOf(m);
-    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false });
-    if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true });
+    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true });
+    if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true, done: false });
     if (dids.length || m.refs?.fault) last = null;
     if (!m.deleted && !(m.body ?? '').trim() && !m.refs?.attachments?.length && !m.refs?.action) continue;
     // a task's comments are a log: each has its author row (where a phone's Reply sits), never run on from the one above;
@@ -232,7 +234,7 @@ installConversationLive();
 /** A second chat's head: the face and the name, which go to the teammate's page (one link is read out, the face's is
     for the pointer), and which of their chats this is; the frame adds its fold or close control. Drawn too while the chat
     cannot load, so that control stays. */
-export function SideHead({ actor, name, session }: { actor?: string; name: string; session?: Session }) {
+export function SideHead({ actor, name, session, status }: { actor?: string; name: string; session?: Session; status?: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const mateHref = teammateHref(actor, useActor(actor));
   const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id), name }} size={28} />;
@@ -242,8 +244,15 @@ export function SideHead({ actor, name, session }: { actor?: string; name: strin
       title={mateHref ? <Link className="head-name" href={mateHref}>{name}</Link> : name}
       lead={mateHref ? <Link className="head-face" href={mateHref} tabIndex={-1} aria-hidden>{face}</Link> : face}
       sub={session && <SessionLine session={session} />}
+      status={status}
     />
   );
+}
+
+/** `extra` less each finished task's ✓ line whose task a loaded message already reports back on (Tico's "Back on …"). */
+function withoutReported(rows: ChatMessage[], extra: ChatMessage[] | undefined): ChatMessage[] | undefined {
+  const reported = new Set(rows.filter((m) => m.refs?.report_back && typeof m.refs.task === 'string').map((m) => m.refs!.task as string));
+  return reported.size && extra ? extra.filter((m) => !(m.refs?.done === true && reported.has(String(m.refs.task)))) : extra;
 }
 
 /** The thread's rows with `extra` among them by time; while older pages are left, none from before the oldest loaded. */
@@ -260,7 +269,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status }: ConversationProps) {
   useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -272,8 +281,9 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
   const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
-  const rows = withExtra(own, extra, !!timeline.hasNextPage);
-  const extraIds = new Set(extra?.map((m) => m.id));
+  const shown = withoutReported(own, extra);
+  const rows = withExtra(own, shown, !!timeline.hasNextPage);
+  const extraIds = new Set(shown?.map((m) => m.id));
 
   // Flat pages can hold replies from several threads, each with its own read mark.
   const [opened, setOpened] = useState<{ id: string; pages: typeof timeline.data; marks: Map<string, number> } | null>(null);
@@ -310,7 +320,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const fill = filling?.box === boxId ? filling : null;
   // a file goes as a thread message, which carries no session (the task's comment route has no upload yet)
   const attach = !task?.to;
-  const empty = !!starters?.length && !!timeline.data && !rows.some((m) => !m.hidden) && !answering.length;
+  // only the thread's own messages count: lines drawn among them (a finished task's ✓) leave the starters
+  const empty = !!starters?.length && !!timeline.data && !own.some((m) => !m.hidden) && !answering.length;
 
   /* VirtualList follows the end while the person is at it (a new row, a reply growing) and keeps their place
      otherwise, and when older pages load above. */
@@ -470,7 +481,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
                 <span>{it.label}</span>
               </div>
             );
-          if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} />;
+          if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} />;
@@ -548,7 +559,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   if (variant === 'side') {
     return (
       <>
-        <SideHead actor={actor} name={name} session={session} />
+        <SideHead actor={actor} name={name} session={session} status={status} />
         {body}
         {footer}
       </>

@@ -7,6 +7,7 @@ export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
 export { MessageBones } from './Bones';
 export { SessionLine, type Session } from './Session';
+export { StatusDots, useDoneLines } from './StatusDots';
 export { clock, dayKey, dayLabel, stamp } from './dates';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';

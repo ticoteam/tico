@@ -3,7 +3,7 @@ import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, u
 import { Suspense, lazy, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
-import { AppActSheet, ticoRoomQuery } from '@/conversation';
+import { AppActSheet, StatusDots, ticoRoomQuery } from '@/conversation';
 import {
   configQuery,
   forgetView,
@@ -759,6 +759,7 @@ function TeammateSheet({ who }: { who: string }) {
         kind="side"
         title={name}
         lead={actor ? <Avatar decorative kind={actor.kind} name={actor.name} initials={short(actor.name)} hue={actor.hue ?? 0} size={28} live={actor.working} /> : null}
+        status={actor?.kind === 'agent' ? <StatusDots who={actor.id} /> : undefined}
       />
       <Suspense fallback={null}>
         <TeammateChat who={who} />

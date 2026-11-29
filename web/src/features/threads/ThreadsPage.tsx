@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation } from '@/conversation';
+import { Conversation, useDoneLines } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
-import { agentOf, dmAgentOf, outsideOf, teamOf } from './model';
+import { agentOf, dmAgentOf, isTaskThread, outsideOf, teamOf } from './model';
 import { useMe, useTitle } from './people';
 import { threadQuery } from './queries';
 import { TeamThread } from './TeamThread';
@@ -35,6 +35,8 @@ function ThreadConversation({ id }: { id: string }) {
   // beside this thread.
   const me = useMe();
   const approvals = useApprovalCards({ agent: agentOf(data, me) }, `thread:${id}`);
+  // an agent's own chat, never a task's: its finished tasks as ✓ lines (its open ones are the head's dots)
+  const done = useDoneLines(data && !isTaskThread(data) ? agentOf(data, me) : undefined);
   const team = data && teamOf(data);
   // its ❓s are cards only in the viewer's 1:1 chat with an agent
   const agent = dmAgentOf(data, me);
@@ -46,7 +48,7 @@ function ThreadConversation({ id }: { id: string }) {
       variant="page"
       title={title || undefined}
       card={(m) => approvalCard(m) ?? callCard(m)}
-      extra={approvals}
+      extra={done.length ? [...approvals, ...done] : approvals}
       canPost={!outside && data?.me?.can_post !== false}
       foot={
         <>

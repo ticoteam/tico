@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useRef } from 'react';
-import { Conversation, MessageBones, ticoRoomQuery } from '@/conversation';
+import { Conversation, MessageBones, StatusDots, ticoRoomQuery, useDoneLines } from '@/conversation';
+import { meQuery } from '@/data';
 import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
@@ -18,7 +19,6 @@ import { IntroPin } from './Intro';
 import { okCard } from './OkCard';
 import { ticoPowerQuery, useTicoPower } from './power';
 import { TicoOff } from './TicoOff';
-import { Tracker } from './Tracker';
 
 const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ default: m.SetupChat })));
 
@@ -26,7 +26,8 @@ const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ d
    here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows
    Tico's runs in the room (Conversation sets it). Tucked, the frame draws its edge with the Dot. While
    Tico is off, the sheet shows that in place of the chat, and the Dot is grey and hollow. Over its box, what to ask
-   Tico about the open page (Chips). Over the chat, the tasks the person handed off (Tracker). Under a message that
+   Tico about the open page (Chips). In the head, a dot for each task the person handed off (StatusDots), and among
+   the messages a ✓ line for each one finished. Under a message that
    links one OK waiting on the person, a card that opens it (OkCard). In the head, a call with Tico (AssistantCall). A
    page's first-visit intro shows over the box (IntroPin).
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
@@ -43,6 +44,9 @@ export function TicoSheet() {
   const phone = usePhoneCards();
   const owed = useSetupOwed();
   const setupLines = useSetupTranscript();
+  const me = useQuery(meQuery).data?.id;
+  const chatting = !owed && power?.available !== false && !!room.data;
+  const done = useDoneLines(chatting ? me : undefined);
   // A failed read (most often a release's restart) says why, and is read again (both halves of it) once the stream is
   // back; only while its fault is what the sheet shows.
   const faulted = !owed && power?.available !== false && !room.data && room.isError;
@@ -63,7 +67,7 @@ export function TicoSheet() {
   }, [owed, setupLines, tuck]);
   return (
     <Sheet kind="tico" label="Tico">
-      <SheetHead kind="tico" title="Tico" lead={phone ? undefined : <Dot size={TICO_MARK} />}>
+      <SheetHead kind="tico" title="Tico" lead={phone ? undefined : <Dot size={TICO_MARK} />} status={chatting && me ? <StatusDots who={me} /> : undefined}>
         {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         <IconButton icon="search" label="Search" onClick={() => openSearch()} />
       </SheetHead>
@@ -75,7 +79,6 @@ export function TicoSheet() {
         <TicoOff canTurnOn={power.can_turn_on} />
       ) : room.data ? (
         <>
-          <Tracker />
           <Conversation
             id={room.data}
             variant="tico"
@@ -87,7 +90,7 @@ export function TicoSheet() {
               </>
             }
             below={okCard}
-            extra={setupLines.length ? setupLines : undefined}
+            extra={setupLines.length || done.length ? [...setupLines, ...done] : undefined}
           />
         </>
       ) : fault ? (
