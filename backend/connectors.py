@@ -272,9 +272,12 @@ def install(app, store, execution, mutate):
             if not workspace.permissions(c)["change_calendar"]:
                 raise Problem("company_off", CALENDAR_OFF, 403)
             if body.attendees:
-                from .modules.channels.mail.email_sending import effective
-
-                if effective(c, address, H.actor_id(who.actor) if who.role == "bot" else "")["mode"] == "never":
+                if (
+                    channel_hooks.mail().send_policy(c, address, H.actor_id(who.actor) if who.role == "bot" else "")[
+                        "mode"
+                    ]
+                    == "never"
+                ):
                     raise Problem("policy", "Never blocks this inbox's invitations", 403)
                 if not channel_hooks.mail().may(c, who.actor, address)["send"]:
                     # The invitation is an email from this inbox: one that could not be queued is refused now, before
@@ -399,15 +402,14 @@ def install(app, store, execution, mutate):
             error = "Tico did not hear back from Google; check the calendar before booking again"
         classification = raw_mail = None
         if status == "succeeded" and attendees and raw is not None:
-            from .modules.channels.mail.mail_lib import compose
-            from .modules.channels.mail import email_sending
-
             start, end = instant(row["start"]), instant(row["end"])
             text = row["description"] or row["summary"]
-            raw_mail = compose.build(attendees, row["summary"], text, from_addr=address)
-            raw_mail = compose.with_invitation(raw_mail, raw, address, attendees, start, end, row["summary"])
+            raw_mail = channel_hooks.mail().compose(attendees, row["summary"], text, from_addr=address)
+            raw_mail = channel_hooks.mail().with_invitation(
+                raw_mail, raw, address, attendees, start, end, row["summary"]
+            )
             classification = {
-                **email_sending.classify(app, store, email_sending.snapshot(raw_mail, address)),
+                **channel_hooks.mail().classify(app, store, raw_mail, address),
                 "lint": [],
             }
         forget_live(address)
@@ -415,14 +417,12 @@ def install(app, store, execution, mutate):
             current = c.execute("SELECT status FROM calendar_actions WHERE id=?", (action_id,)).fetchone()
             if current and current["status"] == "running":
                 if raw_mail is not None:
-                    from .modules.channels.mail import email_sending
-
                     try:
-                        send = email_sending.enqueue(
+                        send = channel_hooks.mail().enqueue(
                             c,
                             execution.auth,
                             actor,
-                            email_sending.Enqueue(mailbox=address, raw=raw_mail, calendar_action_id=action_id),
+                            {"mailbox": address, "raw": raw_mail, "calendar_action_id": action_id},
                             classification,
                             wait_for_gmail=True,  # the event is made: Gmail not answering lets the invitation wait
                         )

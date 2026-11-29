@@ -639,14 +639,14 @@ def test_core_imports_no_registered_module_outside_the_registrars():
 
 
 def test_core_imports_no_registered_channel_outside_the_registrars():
-    """Slack and Calendar reach Core only through their registration (backend/modules/channels/registration.py, task
-    4703): no Core file outside the registrars imports either. Mail and Calls stay held by the core-imports-module
-    ratchet until they register too."""
+    """Slack, Calendar (task 4703) and Mail (tasks 4719 and 4734) reach Core only through their registration
+    (backend/modules/channels/registration.py): no Core file outside the registrars imports any of them. Calls stays
+    held by the core-imports-module ratchet until it registers too."""
     root = Path(__file__).resolve().parents[2]
     tracked = subprocess.run(
         ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
     ).stdout.split()
-    registered = {"slack", "calendar"}
+    registered = {"slack", "calendar", "mail"}
 
     def registered_channel(parts):
         channel = parts[3] if len(parts) > 3 and landmines.module_package(parts) == "channels" else None
@@ -657,27 +657,6 @@ def test_core_imports_no_registered_channel_outside_the_registrars():
         for path in tracked
         if landmines.core_without_registrars(path)
         for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), registered_channel)
-    ]
-    assert found == []
-
-
-def test_core_reaches_mailbox_access_only_through_the_mail_registration():
-    """Who may use which mailbox (backend/modules/channels/mail/mailbox_access.py) reaches Core only through Mail's
-    registration (backend/channel_hooks.py `mail()`, task 4719): no Core file outside the registrars imports it. Mail's
-    sending and postal mail stay held by the core-imports-module ratchet until they register too."""
-    root = Path(__file__).resolve().parents[2]
-    tracked = subprocess.run(
-        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
-    ).stdout.split()
-
-    def mailbox_access(parts):
-        return "mailbox_access" if parts[:5] == ["backend", "modules", "channels", "mail", "mailbox_access"] else None
-
-    found = [
-        f"{path}:{line}"
-        for path in tracked
-        if landmines.core_without_registrars(path)
-        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), mailbox_access)
     ]
     assert found == []
 

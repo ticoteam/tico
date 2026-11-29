@@ -1262,9 +1262,9 @@ def install(app, store, auth, mutate):
 
             def mailboxes():
                 if not boxes:
-                    from .modules.channels.mail.mail import visible_addresses
+                    from . import channel_hooks
 
-                    boxes.append(set(visible_addresses(c, who)))
+                    boxes.append(set(channel_hooks.mail().visible_addresses(c, who)))
                 return boxes[0]
 
             items, hidden = [], 0

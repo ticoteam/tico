@@ -14,7 +14,6 @@ from fastapi import Request
 
 from . import outbound_slack as OS
 from .api_contract import api_v2, error
-from .modules.channels.mail.mail import live_message_public, visible_addresses
 from . import channel_hooks
 from .outbound_slack import permalink
 from .store import H, P, Problem
@@ -151,7 +150,7 @@ def _review_addresses(draft):
 def _draft(c, who, auth, settings):
     """The catalog from the database: every shown bot with its sources, their review counts not asked of Gmail yet
     (`_finish` fills them), so the snapshot need not stay open while Gmail answers."""
-    allowed = set(visible_addresses(c, who))
+    allowed = set(channel_hooks.mail().visible_addresses(c, who))
     people = roster(c)
     channels = channel_hooks.slack().channel_map(c, settings) if who.role == "owner" else {}
     mailboxes = {
@@ -339,7 +338,7 @@ def install_messaging(app, store, auth):
                         continue  # the source's check error says why
                     hits = rule_hits(c, address, [item["id"] for item in page])
                     for item in page:
-                        shown = live_message_public(address, item, domains)
+                        shown = channel_hooks.mail().live_message_public(address, item, domains)
                         shown["rule_hits"] = hits.get(item["id"], [])
                         mail.append(shown)
                 mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]

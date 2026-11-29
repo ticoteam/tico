@@ -185,12 +185,12 @@ def mailboxes(v, after, n):
 def mailbox_rows(v):
     """The mail bots' mailboxes: each person's inbox bot and the mailbox it keeps (one per person at most)."""
     from . import routines
-    from .modules.channels.mail import mail
+    from . import channel_hooks
 
     boxes = routines.message_bot_mailboxes(v.c)
     if not boxes:
         return []
-    mine = set() if v.admin else set(mail.visible_addresses(v.c, v.who)) if v.person else set()
+    mine = set() if v.admin else set(channel_hooks.mail().visible_addresses(v.c, v.who)) if v.person else set()
     synced = {
         r["address"]: {"synced_at": r["checked_at"], "error": r["check_error"]}
         for r in v.c.execute("SELECT address, checked_at, check_error FROM mailboxes")

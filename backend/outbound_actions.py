@@ -34,7 +34,7 @@ from typing import Any, Callable, Literal, NamedTuple, cast
 from fastapi import Request
 from pydantic import Field
 
-from . import background, outbound_email, outbound_slack
+from . import background, channel_hooks, outbound_email, outbound_slack
 from . import outbox as _O
 from . import task_asks
 from .api_contract import api_v2
@@ -178,8 +178,6 @@ def _mod(name: str) -> Any:
         from . import org_rule_check as found
     elif name == "ask_ingest":
         from . import ask_ingest as found
-    elif name == "mail_settings":
-        from .modules.channels.mail import mail_settings as found
     elif name == "api_tools":
         from . import api_tools as found
     else:
@@ -1266,7 +1264,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
     )
     def set_policy(request: Request, body: OutboundPolicyUpdate) -> Any:
         who = request.state.identity
-        _mod("mail_settings").require_person(who)
+        channel_hooks.mail().require_person(who)
         if getattr(who, "support", None):
             raise Problem("forbidden", "Tico support does not set the company's outbound policy", 403)
         if not admin(who):

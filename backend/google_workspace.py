@@ -1119,10 +1119,10 @@ def install(app, store):
     def set_permissions(request: Request, body: PermissionsBody):
         """What Tico may do in Google, for the whole company: an admin acting as themselves (Send mail lets bots
         write to outside parties, so no bot, Agent Ops or the Assistant sets it, as with a bot's own Mail sending)."""
-        from .modules.channels.mail.mail_settings import require_person
+        from . import channel_hooks
 
         who = request.state.identity
-        require_person(who)
+        channel_hooks.mail().require_person(who)
         chosen = {name: bool(getattr(body, name)) for name in PERMISSIONS}
         with store.transaction() as c:
             require_admin(c, who, settings.credential_admins)

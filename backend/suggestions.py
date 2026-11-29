@@ -9,7 +9,7 @@ import httpx
 
 from clients import gateway as G
 from . import gateway_connection, usage_limits
-from .modules.channels.mail import postal_mail
+from . import channel_hooks
 from .store import H, Problem
 
 KEY = "suggestions-settings"
@@ -99,7 +99,7 @@ def snapshot(c, settings, local=False):
     condition checks on this install read: spend never leaves it. Other facts stay unknown."""
     bots = _bots(c)
     out = {"snapshot_version": 1, "bots_total": len(bots)}
-    for role, templates in {**ROLES, "finance_bot": postal_mail.FINANCE_TEMPLATES}.items():
+    for role, templates in {**ROLES, "finance_bot": channel_hooks.mail().finance_templates()}.items():
         out["bots_" + role] = sum(row["template"] in templates for row in bots)
     out["tasks_open"] = c.execute("SELECT count(*) FROM tasks WHERE status='open'").fetchone()[0]
     out["automations_count"] = c.execute(
@@ -302,7 +302,7 @@ def store_new(c, items, now=None):
 
 def owner(c, role):
     if role == "finance_bot":
-        return postal_mail.finance_bot(c)
+        return channel_hooks.mail().finance_bot(c)
     templates = ROLES.get(role, ())
     return next((row["id"] for row in _bots(c) if row["template"] in templates), None)
 

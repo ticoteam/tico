@@ -45,6 +45,7 @@ from pydantic import Field
 from clients.gateway import user_agent
 
 from backend import hubdb as H
+from backend.channel_hooks import POSTAL_TRIGGER
 from backend import outbound_tls
 from backend import outbox as O
 from backend import sources as SRC
@@ -57,7 +58,7 @@ from backend.api_contract import KEYLESS, api_v2
 
 LOG = logging.getLogger("tico.postal_mail")
 TRANSPORT = None  # tests' fake HQ, never the live one
-TRIGGER = "_mail"  # HQ's per-delivery trigger on the system relay; no address can reach it
+TRIGGER = POSTAL_TRIGGER  # HQ's per-delivery trigger on the system relay (Core reads it too)
 PROVIDERS = ("gateway", "email")
 KINDS = ("legal", "government_tax", "bill", "check", "financial", "junk", "other")
 STATUSES = ("new", "filed", "archived", "failed")

@@ -64,10 +64,9 @@ FROM_PREVIEW = "OK this from its preview in Tico."
 
 
 def _email_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from .modules.channels.mail import email_sending
+    from . import channel_hooks
 
-    module: Any = email_sending  # its functions are typed loosely
-    return module.ok_given(conn, grant, ctx)
+    return channel_hooks.mail().email_ok_given(conn, grant, ctx)
 
 
 def _finance_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
@@ -78,10 +77,9 @@ def _finance_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -
 
 
 def _letter_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from .modules.channels.mail import letters
+    from . import channel_hooks
 
-    module: Any = letters  # its functions are typed loosely
-    return module.ok_given(conn, grant, ctx)
+    return channel_hooks.mail().letter_ok_given(conn, grant, ctx)
 
 
 def _proposal_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:

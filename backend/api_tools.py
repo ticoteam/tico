@@ -2173,11 +2173,11 @@ def _mailbox_rows(c, who, view):
     """Google mailboxes (backend/modules/channels/mail/mailboxes.py) the reader may use or manage, then the mail bots' mailboxes not among
     them (connections.py)."""
     from . import connections as CN
-    from .modules.channels.mail import mailboxes as MB
+    from . import channel_hooks
 
     out, seen = [], set()
     if CN.table(c, "mailboxes") and who.role in ("owner", "human"):
-        page = MB.listing(c, who)
+        page = channel_hooks.mail().mailbox_listing(c, who)
         boxes = page["mailboxes"] if page["admin"] else [b for b in [page["mine"], *page["shared"]] if b]
         for box in boxes:
             seen.add(box["address"])

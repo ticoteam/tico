@@ -15,7 +15,6 @@ from urllib.parse import quote
 from . import auth, channel_hooks, threads
 from .entities.ingest import automated
 from .entities import store as entities
-from .modules.channels.mail.mail_lib.gmail import dkim_tags
 from .store import H
 
 if TYPE_CHECKING:
@@ -73,7 +72,7 @@ def _verified_from(message: SimpleNamespace, sender: str) -> bool:
             continue
         signers: list[str] = []
         for signature in cast("list[str]", message.dkim_signatures):
-            tags = dkim_tags(signature)
+            tags = channel_hooks.mail().dkim_tags(signature)
             if tags.get("b", "").startswith(prefix):
                 signers.append(tags.get("d", "").lower())
         if signers == [domain]:

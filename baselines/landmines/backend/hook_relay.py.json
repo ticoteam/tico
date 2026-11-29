@@ -1,6 +1,5 @@
 {
   "backend/hook_relay.py": {
-    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

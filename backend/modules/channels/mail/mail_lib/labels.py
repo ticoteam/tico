@@ -11,11 +11,13 @@ Names are fixed here so no prompt can invent one.
   hub/noise            everything else that is not worth a human
 """
 
+from backend.channel_hooks import NEEDS_OWNER_LABEL
+
 from . import Failure, Refused
 
 PREFIX = "hub/"
 DRAFTED = "hub/drafted"
-NEEDS_OWNER = "hub/needs-owner"
+NEEDS_OWNER = NEEDS_OWNER_LABEL  # Core reads it too
 MARKETING = "hub/marketing"
 NOTIFICATION = "hub/notification"
 NOISE = "hub/noise"
