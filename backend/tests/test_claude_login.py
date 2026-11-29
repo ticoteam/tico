@@ -664,15 +664,40 @@ def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
     post(api, f"runner-claude-logins/{sid}/usage", {**read, "id": read_again(), "reset_credits": None}, m["token"])
     [sub] = listed(api)
     assert "reset_credits" not in sub["usage"]
-    # A kind the server does not know is refused rather than shown.
-    bad = {**credits, "options": [{"kind": "monthly", "count": 1, "expires_at": None}]}
-    post(
-        api,
-        f"runner-claude-logins/{sid}/usage",
-        {**read, "id": read_again(), "reset_credits": bad},
-        m["token"],
-        expected=422,
-    )
+    # A kind the server does not know, or an expiry with no time zone, is refused rather than shown.
+    job_id = read_again()
+    naive = "2031-03-04T10:00:00"
+    for bad in (
+        {**credits, "options": [{"kind": "monthly", "count": 1, "expires_at": None}]},
+        {**credits, "options": [{"kind": "weekly", "count": 1, "expires_at": naive}]},
+        {**credits, "next_expires_at": naive},
+    ):
+        post(
+            api,
+            f"runner-claude-logins/{sid}/usage",
+            {**read, "id": job_id, "reset_credits": bad},
+            m["token"],
+            expected=422,
+        )
+    # One kept before that was refused never breaks the plan list: it counts as expired.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["reset_credits"] = {
+            **credits,
+            "reported_at": H.now(),
+            "next_expires_at": naive,
+            "options": [
+                {"kind": "session", "count": 1, "expires_at": None},
+                {"kind": "weekly", "count": 2, "expires_at": naive},
+            ],
+        }
+        CL._save_usage_meta(c, sid, meta)
+    [sub] = listed(api)
+    assert sub["usage"]["reset_credits"] == {
+        "available": 1,
+        "next_expires_at": None,
+        "options": [{"kind": "session", "count": 1, "expires_at": None}],
+    }
 
 
 def test_a_new_login_tells_its_computers_to_read_its_usage_now(api):

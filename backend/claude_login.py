@@ -44,10 +44,10 @@ import json
 import random
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable, Iterable
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Request
-from pydantic import Field, SecretStr
+from pydantic import AfterValidator, Field, SecretStr
 
 from clients import harness_manifests as _manifests
 
@@ -946,6 +946,15 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
     return out
 
 
+def _aware(text: object) -> datetime | None:
+    """An ISO instant that carries its offset, in UTC; None for anything else, a time with no zone included."""
+    try:
+        at = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc) if at.tzinfo else None
+
+
 def _instant(text: object, within: timedelta) -> str | None:
     """An ISO instant with its offset, in UTC, no further off than `within`; None for anything else."""
     try:
@@ -1000,7 +1009,8 @@ def reset_credits(meta: Row, since: datetime) -> Row | None:
     now = datetime.now(timezone.utc)
 
     def live(at: object) -> bool:
-        when = H.parse_ts(at) if isinstance(at, str) else None
+        # A stamp with no zone (kept before it was refused) never compares with `now`: it counts as expired.
+        when = _aware(at) if isinstance(at, str) else None
         return at is None or (when is not None and when > now)
 
     kept_options: list[Row] = read.get("options") or []
@@ -1011,8 +1021,8 @@ def reset_credits(meta: Row, since: datetime) -> Row | None:
             continue
         kind = kinds.setdefault(o["kind"], {"kind": o["kind"], "count": 0, "expires_at": None})
         kind["count"] += o["count"]
-        at = H.parse_ts(ends) if isinstance(ends, str) else None
-        soonest = H.parse_ts(kind["expires_at"]) if kind["expires_at"] else None
+        at = _aware(ends) if isinstance(ends, str) else None
+        soonest = _aware(kind["expires_at"]) if kind["expires_at"] else None
         if at and (soonest is None or at < soonest):
             kind["expires_at"] = ends
     if not kinds:
@@ -1124,6 +1134,16 @@ class ModelWindow(Window):
     model: str = Field(min_length=1, max_length=80)
 
 
+def _stamp(text: str) -> str:
+    if _aware(text) is None:
+        raise ValueError("an ISO instant with its offset")
+    return text
+
+
+# An expiry the runner sends: an ISO instant with its offset, so it always compares with an aware now.
+Stamp = Annotated[str, Field(max_length=40), AfterValidator(_stamp)]
+
+
 class ResetOption(M.Contract):
     """One kind of reset a plan's credits give (runner-rs claude_login.rs `grant_kind`): its 5-hour window, its week,
     a Fable reset (gives back what Fable used of the week) or both windows."""
@@ -1132,12 +1152,12 @@ class ResetOption(M.Contract):
     # The runner caps a grant at 1,000 resets and reads at most 100 grants; one option adds up a kind's grants that
     # expire together.
     count: int = Field(ge=1, le=100_000)
-    expires_at: str | None = Field(default=None, max_length=40)
+    expires_at: Stamp | None = None
 
 
 class ResetCredits(M.Contract):
     available: int = Field(ge=0, le=100_000)
-    next_expires_at: str | None = Field(default=None, max_length=40)
+    next_expires_at: Stamp | None = None
     # One per kind and expiry, so at most one per grant the runner reads (runner-rs claude_login.rs MAX_GRANTS).
     options: list[ResetOption] = Field(default_factory=list, max_length=100)
 
