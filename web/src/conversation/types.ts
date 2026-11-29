@@ -30,6 +30,8 @@ export interface Refs {
   turn_id?: string;
   /** What Tico did on the page, one line each ("Opened Agents"). */
   did?: string | string[];
+  /** A finished task's ✓ line among the messages (doneLines): the tick in the done green. */
+  done?: boolean;
   /** Tico could not do something: shown as a fault line. */
   fault?: string;
   attachments?: Attachment[];

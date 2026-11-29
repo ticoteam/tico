@@ -7,6 +7,7 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
+  useDoneLines: () => [],
   Conversation: ({ id, mentionOnly, starters, foot }: { id: string; mentionOnly?: readonly string[]; starters?: readonly string[]; foot?: ReactNode }) => (
     <>
       <div data-testid="conversation" data-mention-only={mentionOnly?.join(' ')} data-starters={starters?.join('|')}>

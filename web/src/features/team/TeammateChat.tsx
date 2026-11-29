@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation } from '@/conversation';
+import { Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActor } from '@/data';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
@@ -29,11 +29,13 @@ export function TeammateChat({ who }: { who: string }) {
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
   const approvals = useApprovalCards({ agent }, agent && chatAddress(agent, 'agent'));
+  // its finished tasks as ✓ lines among its messages (its open ones are the head's dots)
+  const done = useDoneLines(agent);
   if (!other) return null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
   if (!dm.data) return null;
   // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them.
-  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} />;
+  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} />;
 }
 
 /** An agent's chat, by its slug. */

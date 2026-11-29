@@ -115,6 +115,8 @@ export interface ItemHeadProps {
   back?: { to: string; label: string; search?: LinkProps['search'] };
   /** Before the title: a face (36 at most). */
   lead?: ReactNode;
+  /** Right after the title, in the head's free width (an agent's status dots). */
+  status?: ReactNode;
   /** Right of the title, before "⋯". */
   actions?: ReactNode;
   /** "⋯": a menu node, or a function the plain "⋯" button calls. */
@@ -132,7 +134,7 @@ export interface ItemHeadProps {
 }
 
 /** The open item's head, one bar tall, its title in one line. */
-export function ItemHead({ title, target, back, lead, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
+export function ItemHead({ title, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
   const [own, setOwn] = useState(false);
   const editing = !!onRename && (renaming ?? own);
   const setEditing = (on: boolean) => {
@@ -164,6 +166,7 @@ export function ItemHead({ title, target, back, lead, actions, more, onRename, r
       <h2 data-target={target} title={title} className={onRename ? 'is-editable' : undefined} onClick={onRename ? () => setEditing(true) : undefined}>
         {title}
       </h2>
+      {status && <span className="head-status">{status}</span>}
       <span className="grow" />
       {actions}
       {typeof more === 'function' ? <IconButton icon="more" label="More" onClick={more} /> : more}

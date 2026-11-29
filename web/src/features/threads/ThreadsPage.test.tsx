@@ -305,8 +305,17 @@ describe('The second chat @s225 @s226', () => {
     expect(await screen.findByText('Ask me about the tests.')).toBeTruthy();
     expect(calls.some((c) => c.url.includes('/api/v2/threads/dm?with=bot%3Aqa'))).toBe(true);
     expect(screen.getByRole('textbox', { name: 'Message QA' })).toBeTruthy();
-    // The head says this is the agent's main chat, not a task's.
-    expect(screen.getByText('Main chat')).toBeTruthy();
+    // The agent's main chat has no line under the name: there is nothing to switch to.
+    expect(screen.queryByText('Main chat')).toBeNull();
+  });
+
+  it("keeps a task's chat its line under the name, which goes to the task", async () => {
+    const t = thread({ id: 'k5', title: 'Fix the build', audience: 'task', root_id: 'k5', task_id: 'k5', members: { members: [{ actor: 'human:me' }, { actor: 'bot:qa' }] } });
+    serve((url) => (url.includes('/threads/dm?') ? ok(t) : undefined));
+    queryClient.setQueryData(timelineQuery('k5').queryKey, { pages: [{ messages: [msg('m1', 'bot:qa', 'On it.', 'k5')], next_cursor: null, read_marks: {} }], pageParams: [null] } as never);
+    show(<ChatSheet chat="agent:qa" />, '/tasks?chat=agent%3Aqa');
+    expect(await screen.findByText('On it.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Fix the build' }).getAttribute('href')).toBe('/task/k5');
   });
 });
 

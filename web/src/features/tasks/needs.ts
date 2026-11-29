@@ -7,7 +7,7 @@ import { flowCountQuery, flowQuery, type Flow } from './queries';
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
    list, the list beside an open task, Roadmap, Tags, a task's own status line, a teammate's tasks, the Company floor's
-   stage and Tico's tracker. The menu's count is Needs you's own rows. */
+   stage and the status dots in a chat's head. The menu's count is Needs you's own rows. */
 
 /** Every task Needs you names: each row's task, and each task a grouped row names (a paused agent's `task_ids`). An
     array, so a read that names the same tasks keeps the same one (the query's structural sharing) and nothing redraws. */

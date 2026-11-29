@@ -1,18 +1,18 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
+import { StatusDots } from '@/conversation';
 import { queryClient } from '@/data';
 import { TasksPage } from '@/features/tasks/exports';
 import { flowCountQuery, pipelineTasksQuery, type TaskItem } from '@/features/tasks/routing';
 import { Menu } from '@/shell';
-import { Tracker } from './Tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-/* One dot, one meaning: the menu's count, a board's Dots and Tico's tracker say the same tasks wait on the person,
+/* One dot, one meaning: the menu's count, a board's Dots and Tico's status dots say the same tasks wait on the person,
    the ones Needs you names. Made-up rows: four tasks Maya asked for on one board, two of them in Needs you. */
 
 const ME = 'human:maya';
@@ -89,20 +89,20 @@ beforeEach(() => {
         : u.pathname === '/api/v2/tasks'
           ? // what Maya asked for: open, or finished (none)
             { tasks: u.searchParams.get('status') === 'open' ? TASKS.map(({ turn: _t, status_line: _s, ...t }) => t) : [], next_after: null }
-          : { key: 'ui.tracker_seen_at', value: null };
+          : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('the menu’s count, the board’s Dots and the tracker agree on what waits on the person: what Needs you names', async () => {
+it('the menu’s count, the board’s Dots and Tico’s status dots agree on what waits on the person: what Needs you names', async () => {
   const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({
     component: () => (
       <>
         <ActionsRoot dot={() => null} fold={() => undefined} />
         <Sidebar />
         <TasksPage pipeline="eng" search={{ view: 'board' }} />
-        <Tracker />
+        <StatusDots who={ME} />
       </>
     ),
   });
@@ -124,10 +124,8 @@ it('the menu’s count, the board’s Dots and the tracker agree on what waits o
   const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
   await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(dotted().length + 1)));
 
-  // the tracker: of the tasks she asked for that someone else holds, the same two need her
-  const row = await screen.findByRole('button', { name: /Tracking 3/ });
-  expect(row.textContent).toContain('2 needs you');
-  fireEvent.click(row);
-  const needs = (await within(document.querySelector('.tracker') as HTMLElement).findByRole('button', { name: /^Needs you/ })).closest('section') as HTMLElement;
-  expect(within(needs).getAllByRole('link').map((a) => a.getAttribute('title'))).toEqual(['Approve the export', 'Price the bundle']);
+  // Tico's dots: of the tasks she asked for that someone else holds, the same two are amber
+  expect(await screen.findByRole('button', { name: '3 open tasks, 2 need you' })).toBeTruthy();
+  const amber = [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot.is-ask')].map((d) => d.dataset.id);
+  expect(amber).toEqual(['a1', 'a3']);
 }, 20_000);

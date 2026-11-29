@@ -5,7 +5,7 @@
 /* moving the window: the ground and every sheet's head; everything pressable in them stays pressable */
 :root[data-desktop="mac"] :is(.shell-frame,.shell-col>.cb),
 :root[data-desktop="mac"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head){-webkit-app-region:drag}
-:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-edge-act),
+:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-edge-act,.sd-drop),
 :root[data-desktop="mac"] :is(button,a,input,textarea,select,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="combobox"],[tabindex],[contenteditable]),
 :root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"]){-webkit-app-region:no-drag}
 

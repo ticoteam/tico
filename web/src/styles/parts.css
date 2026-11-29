@@ -18,6 +18,13 @@ button{cursor:pointer}
 b{font-weight:var(--w-strong)}
 :focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}   /* fixed: the focus tokens */
 .grow{flex:1}
+/* a head's status slot (SheetHead, ItemHead: the status dots): it takes the free width after the title, so the dots
+   size to it, and the list it opens drops from under the head */
+.head-status{flex:1 1 0;min-width:0;display:flex;align-items:center}
+/* while it shows dots, room for one and a "+N": the title truncates first, and the dots never run under the controls */
+.head-status:has(.sd){min-width:var(--s-12)}
+.head-status+.grow{flex:0 0 0}
+:is(.side-head,.tico-head,.conv-head):has(>.head-status){position:relative;z-index:var(--z-pop)}
 .only-phone,.ib.only-phone{display:none}
 .ico{width:16px;height:16px;stroke-width:1.6;flex:none;display:block}
 .flip{transform:rotate(180deg)}

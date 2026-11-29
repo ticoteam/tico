@@ -64,6 +64,8 @@ export interface SheetHeadProps {
   sub?: ReactNode;
   /* before the title: a face, the Dot, a back link */
   lead?: ReactNode;
+  /* right after the title, in the head's free width: the status dots of the agent's tasks */
+  status?: ReactNode;
   /* the head's controls, right of the title */
   children?: ReactNode;
   /* "⋯": a function draws the button and calls it; a node (a menu with its own trigger) is placed as is */
@@ -73,7 +75,7 @@ export interface SheetHeadProps {
 
 /* A sheet's head: lead, title, controls, "⋯", then the fold or close control the frame gives this sheet,
    and a button for each sheet tucked behind this one. */
-export function SheetHead({ kind, title, sub, lead, children, more, className }: SheetHeadProps) {
+export function SheetHead({ kind, title, sub, lead, status, children, more, className }: SheetHeadProps) {
   const sheet = useSheet();
   const id = sheet.id;
   const cls = `${kind}-head${className ? ` ${className}` : ''}`;
@@ -90,6 +92,7 @@ export function SheetHead({ kind, title, sub, lead, children, more, className }:
       ) : (
         <b>{title}</b>
       )}
+      {status && <span className="head-status">{status}</span>}
       <span className="grow" />
       {children}
       {typeof more === 'function' ? <IconButton icon="more" label="More" onClick={more} /> : more}

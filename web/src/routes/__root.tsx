@@ -3,7 +3,7 @@ import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, u
 import { Suspense, lazy, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
-import { AppActSheet, ticoRoomQuery } from '@/conversation';
+import { AppActSheet, StatusDots, ticoRoomQuery } from '@/conversation';
 import {
   configQuery,
   forgetView,
@@ -695,7 +695,9 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const waitingHere = (owner ? asks?.filter((a) => (a.by === owner || a.by === who?.id) && (a.pipeline ? a.pipeline === pipe : ownPage)) : undefined) ?? [];
   const fresh = waitingHere.find((a) => !dismissed.has(a.id));
-  const waiting = fresh ?? waitingHere[0];
+  // one on a task is an amber dot in the chat's head; one with no task that waits elsewhere (its Home) gets a line to it
+  const loose = waitingHere.filter((a) => !a.task && a.href);
+  const waiting = loose.find((a) => !dismissed.has(a.id)) ?? loose[0];
   const [fold, setFold] = useBarFold(me, place.page);
   if (!owner) return null;
   const name = who?.name ?? 'Agent';
@@ -728,7 +730,6 @@ function OwnerBar({ bar, place }: { bar: OwnerBarState; place: PageAt }) {
   const here = file ? pageAt(location.pathname, `?file=${encodeURIComponent(file)}`) : place;
   return (
     <Sheet kind="chat" label={`Chat with ${bar.name}`}>
-      {/* what waits on you, wherever it lives (this DM, a Home, a task's chat): one line to it */}
       {/* shown while the question waits, whether the bar opened for it or was folded and opened by hand */}
       {shown && bar.askHref && (
         <Link className="bar-ask" to={bar.askHref as never}>
@@ -759,6 +760,7 @@ function TeammateSheet({ who }: { who: string }) {
         kind="side"
         title={name}
         lead={actor ? <Avatar decorative kind={actor.kind} name={actor.name} initials={short(actor.name)} hue={actor.hue ?? 0} size={28} live={actor.working} /> : null}
+        status={actor?.kind === 'agent' ? <StatusDots who={actor.id} /> : undefined}
       />
       <Suspense fallback={null}>
         <TeammateChat who={who} />

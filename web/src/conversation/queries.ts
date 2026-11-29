@@ -687,3 +687,104 @@ export const officePreviewQuery = (url: `/api/${string}`) =>
     retry: (tries, e) => transient(tries, e) || (tries < PREVIEW_TRIES && e instanceof ApiError && e.status === PENDING),
     retryDelay: (tries, e) => Math.min((e instanceof ApiError && e.status === PENDING ? PREVIEW_WAIT : 1000) * 2 ** tries, 30_000),
   });
+
+/* ---------------------------------------------------------------- an agent's tasks (StatusDots) */
+
+/** A task row as the status dots read it: GET /api/v2/tasks brief rows (done_at once set; turn.running on an agent's
+    turn while it runs). */
+export interface DotTask {
+  id: string;
+  number?: number | null;
+  title: string;
+  status: string;
+  pipeline_id?: string | null;
+  owner_id?: string | null;
+  requester_id?: string | null;
+  assignee_id?: string | null;
+  created_at?: string;
+  updated_at: string;
+  done_at?: string | null;
+  snoozed?: boolean;
+  turn?: { running?: boolean } | null;
+}
+export interface DotTaskList {
+  tasks: DotTask[];
+  cursor?: string;
+  next_after?: string | null;
+}
+
+/** The roles a set is read by: an agent's tasks are the ones it owns, is assigned or asked for; a person's (Tico's
+    dots) the ones they asked for. */
+export type DotRole = 'owner' | 'assignee' | 'requester';
+export const dotRoles = (who: string): readonly DotRole[] => (who.startsWith('human:') ? ['requester'] : ['owner', 'assignee', 'requester']);
+
+/** How many pages a list reads before it leaves the rest. */
+const TASK_PAGES = 50;
+
+/**
+ * A task list page after page (each names the next with `next_after`, passed back as `after`) in one cache entry,
+ * until there is no next page. The first page's `cursor` stays: the stream's changes after it apply again, which is
+ * harmless.
+ */
+async function taskPages(params: Record<string, string | number>, signal: AbortSignal): Promise<DotTaskList> {
+  const read = (after?: string) => {
+    const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    if (after) q.set('after', after);
+    return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
+  };
+  const first = await read();
+  let tasks = first.tasks;
+  let after = first.next_after;
+  for (let n = 1; after && n < TASK_PAGES; n++) {
+    const page = await read(after);
+    const seen = new Set(tasks.map((t) => t.id));
+    tasks = [...tasks, ...page.tasks.filter((t) => !seen.has(t.id))];
+    after = page.next_after;
+  }
+  return { ...first, tasks, next_after: null };
+}
+
+/* Both reads sit under the tasks root, so the stream's tasks events patch them in place (live/patch.ts). They name the
+   actor by id, never `me`, and send exact: one the server does not know answers 422, never every task. The default
+   snooze filter leaves snoozed tasks out, and a snooze starting or ending moves them out and back live. */
+
+/** The open tasks `who` has in one role, every page. */
+export const openTasksQuery = (role: DotRole, who: string) => {
+  const params = { [role]: who, status: 'open', exact: 'true', brief: 'true', limit: 200 };
+  return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => taskPages(params, signal) });
+};
+
+/** The 20 tasks `who` most recently finished in one role: the chat's ✓ lines. */
+export const doneTasksQuery = (role: DotRole, who: string) => {
+  const params = { [role]: who, status: 'done', sort: 'finished', exact: 'true', brief: 'true', limit: 20 };
+  const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+  return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal }) });
+};
+
+/** A task's newest comments, as its own page shows them (GET /api/v2/tasks/latest): the first line, its author (null
+    when masked) and when. */
+export interface LatestLine {
+  line: string;
+  by: string | null;
+  at: string;
+}
+const LATEST_IDS = 100;
+
+/** The newest `n` comments of each task, read in chunks of 100 ids. `stamp` names each row's last change, so a row
+    that changes while shown is read again. A task the viewer may not read, or with no comment, is missing. */
+export const latestQuery = (ids: readonly string[], n: 1 | 3, stamp: string) =>
+  queryOptions({
+    queryKey: ['task-latest', n, ids, stamp] as const,
+    // read again each time the list opens, and kept no longer than it is open: a reopened list never shows the last
+    // opening's lines (a comment since deleted or no longer readable) while it reads
+    staleTime: 0,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const chunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += LATEST_IDS) chunks.push(ids.slice(i, i + LATEST_IDS));
+      const answers = await Promise.all(
+        chunks.map((c) => api.get<{ latest: Record<string, LatestLine[]> }>(`/api/v2/tasks/latest?ids=${c.map(enc).join(',')}&n=${n}`, { signal })),
+      );
+      return Object.assign({}, ...answers.map((a) => a.latest)) as Record<string, LatestLine[]>;
+    },
+  });

@@ -14,6 +14,7 @@ import { Message } from './Message';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
 import { waitsQuery, type Timeline } from './queries';
+import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
 
 // Read with node's fs (tests load no CSS), as QuestionCard.test.tsx does.
@@ -550,6 +551,36 @@ describe('the page it sits beside', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'What needs me on Tasks?' }));
     expect((screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement).value).toBe('What needs me on Tasks?');
     expect(sends()).toHaveLength(0);
+  });
+
+  it("draws a finished task's ✓ line in green among the messages, and keeps the starters while the chat has none of its own", async () => {
+    seed([]);
+    serve(() => ({ status: 200, body: {} }));
+    const done = doneLines([[{ id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(1), done_at: at(2) }]], 'bot:qa');
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} extra={done} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByRole('button', { name: 'What needs me on Tasks?' })).toBeTruthy();
+    expect(screen.getByText('Fix the login bug').closest('.did')?.classList.contains('is-done')).toBe(true);
+  });
+
+  it("in Tico's chat leaves out a finished task's ✓ line that a loaded report back on that finish covers", async () => {
+    seed([
+      msg(3, 'bot:assistant', 'Back on the login bug', { refs: { report_back: true, task: 'k1' } }),
+      msg(4, 'bot:assistant', 'Back on the docs', { refs: { report_back: true, task: 'k3' } }),
+    ]);
+    serve(() => ({ status: 200, body: {} }));
+    const rows = [
+      { id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(3), done_at: at(2) },
+      { id: 'k2', title: 'Ship the report', status: 'done', updated_at: at(5), done_at: at(5) },
+      // reported on at 4, reopened and finished again at 6 by its requester, who gets no second report
+      { id: 'k3', title: 'Write the docs', status: 'done', updated_at: at(6), done_at: at(6) },
+    ];
+    render(<Conversation id={T} variant="tico" extra={doneLines([rows], ME)} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByText('Ship the report')).toBeTruthy();
+    expect([...document.querySelectorAll('.did')].map((d) => d.textContent)).toEqual(['Ship the report', 'Write the docs']);
   });
 
   it('a starter left open ends where the typing goes on, in a focused box, and never replaces words typed there', async () => {
