@@ -472,9 +472,13 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
 
   // the agent's own chat draws the same row
   const dm = await open(browser, hub, '/team/engineering-manager');
-  const own = dm.locator('[role="log"]');
-  const say = dm.getByRole('textbox', { name: /^Message (?!Tico$)/ });
+  const agentChat = dm.getByRole('complementary', { name: 'Chat with engineering-manager' });
+  const own = agentChat.getByRole('log');
+  const say = agentChat.getByRole('textbox', { name: 'Message engineering-manager' });
+  const send = agentChat.getByRole('button', { name: 'Send', exact: true });
   await say.fill('Is the launch date set?');
+  // The composer accepts a draft while the chat loads, but only sends once its timeline is ready.
+  await expect(send).toBeEnabled();
   await say.press('Enter');
   await expect(own.locator('.msg', { hasText: 'Is the launch date set?' }).first()).toBeVisible();
   await expect(own.locator('.msg.is-live')).toContainText('Got it');
