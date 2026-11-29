@@ -56,6 +56,7 @@ ENV_DEFAULTS = {"topic_fresh": "TICO_TOPIC_FRESH"}
 # Numbers the owner sets, with their default and bounds.
 NUMBERS = {
     "go_ahead_days": (3, 1, 14),  # days an ask with a default waits for a person before the bot goes ahead
+    "task_stale_hours": (6, 1, 168),  # hours without an update before an open task's status dot shows it stale
     # Most reports a manager bot may add, and most it may archive or restore, each rolling week, through Agent Ops
     # (backend/report_managers.py). 0 turns that off.
     "report_creates_per_week": (3, 0, 50),
