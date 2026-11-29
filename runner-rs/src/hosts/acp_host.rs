@@ -926,7 +926,8 @@ impl AcpHost {
         self.on_message_from(client, msg, false).await
     }
 
-    /// One message from the process whose client is `client`; one being stopped (`retiring`) is given no permission.
+    /// One message from the process whose client is `client`. One being stopped (`retiring`) is given no permission,
+    /// and its updates reach no turn: a replacement may already run that session's next one.
     async fn on_message_from<W: tokio::io::AsyncWrite + Unpin>(
         &self,
         client: &acp::Client<W, Prompt>,
@@ -949,6 +950,7 @@ impl AcpHost {
                 let reply = acp::answer(id, &method, &params, give);
                 let _ = client.write(&reply).await;
             }
+            Message::Notification { .. } if retiring => {}
             Message::Notification { method, params } => {
                 let p = Some(params).filter(|p| p.is_object()).unwrap_or(json!({}));
                 self.on_notification(&method, &p);
@@ -1333,6 +1335,14 @@ impl AcpHost {
         };
         tokio::spawn(async move {
             tokio::time::sleep(host.0.spec.cancel_timeout).await;
+            #[cfg(test)]
+            let gate = tests::GIVE_UP_GATE.with(|g| g.borrow().clone());
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                let (go, wait) = tokio::sync::oneshot::channel();
+                let _ = gate.send((sid.clone(), Some(go)));
+                let _ = wait.await;
+            }
             // Marked before the turn ends: from then on the process is given no permission and takes no turn. The
             // timers of the process's other threads take this step one at a time, and one whose turn had already ended
             // unmarks only a mark it made itself, never one another thread's stop set.
@@ -1345,6 +1355,10 @@ impl AcpHost {
                 }
                 ended
             };
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                let _ = gate.send((sid.clone(), None));
+            }
             if !ended {
                 return;
             }
@@ -1371,10 +1385,12 @@ impl AcpHost {
             Some(running) if ours(self) => running.exited.clone(),
             _ => return,
         };
-        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
+        // The group is signalled first: a leader that exited on its closed input before the stop was asked would be
+        // reaped with no group stop, and what it started (tool commands, MCP servers) would outlive it.
         if let Some(running) = self.0.child.lock().unwrap().as_ref().filter(|_| ours(self)) {
             running.stopper.terminate(STOP_GRACE);
         }
+        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
         if !reaped(exited, STOP_GRACE * 2).await {
             log(&format!(
                 "{}[{}]: {} did not exit after it was stopped",
@@ -1474,13 +1490,21 @@ fn first_text(values: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::OpenOptionsExt;
     use tokio::sync::mpsc;
 
     thread_local! {
         /// Set by a test: the cancel timeout's stop waits for it after the turn has ended, before the process stops.
         pub(super) static HOLD_RETIRE: std::cell::RefCell<Option<Arc<tokio::sync::Notify>>> =
             const { std::cell::RefCell::new(None) };
+        /// Set by a test: each cancel timer, once due, sends its thread and waits for the go before it marks and ends
+        /// the turn, then sends its thread again (with no go) once it has.
+        pub(super) static GIVE_UP_GATE: std::cell::RefCell<Option<GiveUpGate>> =
+            const { std::cell::RefCell::new(None) };
     }
+
+    pub(super) type GiveUpGate =
+        mpsc::UnboundedSender<(String, Option<tokio::sync::oneshot::Sender<()>>)>;
 
     /// The shipped Grok manifest's `[acp]`.
     fn grok() -> AcpSpec {
@@ -1846,8 +1870,10 @@ ACME_NO_TELEMETRY = "1""#,
     /// session replays history and is never answered; `_x.ai/interject` is queued into a `wait` turn. A prompt's text picks the turn: `hi` streams "Hello", asks a tool's
     /// permission and ends with " there" once answered; `wait` ends only on `session/cancel`; `exit` exits mid-turn;
     /// `ask after cancel` asks a permission once cancelled; `ignore cancel` never answers (`ignore cancel, linger`: and
-    /// outlives its closed input by a second, deaf to SIGTERM); `close` closes its output and exits a second later,
-    /// deaf to SIGTERM; the notification `_acme/ask` makes it ask a permission (`perm-3`); anything else answers with an error. FAKE_LIFE records when it starts and exits; while the file
+    /// outlives its closed input by a second, deaf to SIGTERM; `ignore cancel, spawn`: and starts a child in its group); `close` closes its output and exits a second later,
+    /// deaf to SIGTERM; the notification `_acme/ask` makes it ask a permission (`perm-3`), and `_acme/deaf` stop reading
+    /// and exit once FAKE_GATE is opened; anything else answers with an error. FAKE_LIFE records when it starts (with a
+    /// `beside` line for each agent it started beside, unreaped ones included), its child and when it exits; while the file
     /// FAKE_INIT_FAIL_ONCE exists, `initialize` is refused (once) and the agent keeps running.
     const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys, time
@@ -1855,6 +1881,18 @@ def life(what):
     if os.environ.get("FAKE_LIFE"):
         with open(os.environ["FAKE_LIFE"], "a") as f:
             f.write("%s %d\n" % (what, os.getpid()))
+def started_beside():
+    # An agent started earlier that is still there, reaped or not, ran beside this one.
+    if not os.environ.get("FAKE_LIFE") or not os.path.exists(os.environ["FAKE_LIFE"]):
+        return
+    for line in open(os.environ["FAKE_LIFE"]).read().split("\n"):
+        if line.startswith("start "):
+            try:
+                os.kill(int(line.split()[1]), 0)
+                life("beside %s" % line.split()[1])
+            except OSError:
+                pass
+started_beside()
 life("start")
 def say(m):
     m["jsonrpc"] = "2.0"
@@ -1877,6 +1915,10 @@ for line in sys.stdin:
         elif msg.get("id") == "perm-2" and "perm2" in waiting:
             say({"id": waiting.pop("perm2"), "result": {"stopReason": "cancelled"}})
         continue
+    if method == "_acme/deaf":
+        # Reads no more input until the test opens FAKE_GATE, then exits by itself.
+        open(os.environ["FAKE_GATE"]).close()
+        os._exit(0)
     if method == "_acme/ask":
         say({"id": "perm-3", "method": "session/request_permission", "params": {"sessionId": p["sessionId"], "toolCall": {"toolCallId": "t3"}, "options": [{"kind": "allow_once", "optionId": "once"}]}})
         continue
@@ -1943,6 +1985,9 @@ for line in sys.stdin:
             waiting["ask"] = msg["id"]
         elif text == "ignore cancel":
             pass
+        elif text == "ignore cancel, spawn":
+            import subprocess
+            life("child %d" % subprocess.Popen(["sleep", "300"]).pid)
         elif text == "ignore cancel, linger":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             linger = True
@@ -2431,19 +2476,60 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             host.resume_thread(&thread, &s).await.unwrap();
             let new = host.0.child.lock().unwrap().is_some();
             assert!(new && host.alive(), "a new agent runs");
-            let lines: Vec<String> = std::fs::read_to_string(&life)
-                .unwrap()
-                .lines()
-                .map(String::from)
-                .collect();
-            let old = pid_of(&thread);
-            assert_eq!(
-                lines[..2],
-                [format!("start {old}"), format!("exit {old}")],
-                "stop first {stop_first}: the old agent exited before the next started: {lines:?}"
-            );
-            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert_started_after(&life, &pid_of(&thread), &format!("stop first {stop_first}"));
             host.stop().await;
+        }
+    }
+
+    /// FAKE_LIFE says agent `old` started, and then one more, once `old` was reaped: none started beside it.
+    fn assert_started_after(life: &std::path::Path, old: &str, case: &str) {
+        let starts: Vec<String> = std::fs::read_to_string(life)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("start ") || l.starts_with("beside "))
+            .map(String::from)
+            .collect();
+        assert!(
+            starts.len() == 2
+                && starts[0] == format!("start {old}")
+                && starts[1].starts_with("start "),
+            "{case}: the next agent starts once the old one is reaped, not beside it: {starts:?}"
+        );
+    }
+
+    /// Hold each cancel timer once due (GIVE_UP_GATE); the receiver gets its thread and the go.
+    fn gate_give_ups() -> mpsc::UnboundedReceiver<(String, Option<tokio::sync::oneshot::Sender<()>>)>
+    {
+        let (gate, due) = mpsc::unbounded_channel();
+        GIVE_UP_GATE.with(|g| *g.borrow_mut() = Some(gate));
+        due
+    }
+
+    /// Let the held timer of `thread` mark and end its turn, and wait until it has.
+    async fn give_up(
+        due: &mut mpsc::UnboundedReceiver<(String, Option<tokio::sync::oneshot::Sender<()>>)>,
+        held: &mut Vec<(String, tokio::sync::oneshot::Sender<()>)>,
+        thread: &str,
+    ) {
+        while !held.iter().any(|(t, _)| t == thread) {
+            let (t, go) = tokio::time::timeout(Duration::from_secs(10), due.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            held.push((t, go.expect("a timer is held before it is let go")));
+        }
+        let at = held.iter().position(|(t, _)| t == thread).unwrap();
+        let _ = held.remove(at).1.send(());
+        loop {
+            let (t, go) = tokio::time::timeout(Duration::from_secs(10), due.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match go {
+                None if t == thread => return,
+                None => panic!("{t}'s timer ran without its go"),
+                Some(go) => held.push((t, go)),
+            }
         }
     }
 
@@ -2468,31 +2554,27 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             .await
             .unwrap();
         host.start_turn(&answers, "wait").await.unwrap();
+        let mut due = gate_give_ups();
+        let mut held = Vec::new();
         host.interrupt(&stuck).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
         host.interrupt(&answers).await.unwrap();
-        let mut ended = 0;
-        while ended < 2 {
-            let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
-            assert_eq!(events.last().unwrap()["status"], "interrupted");
-            ended += 1;
-        }
-        // The answered thread's timer has fired too, while the stuck agent is still on its way out.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(
+            (
+                &events.last().unwrap()["status"],
+                &events.last().unwrap()["thread_id"]
+            ),
+            (&json!("interrupted"), &json!(answers)),
+            "the agent answers one thread's cancel"
+        );
+        // The stuck thread's timer marks the agent and ends its turn; then the answered thread's finds nothing to end.
+        give_up(&mut due, &mut held, &stuck).await;
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        give_up(&mut due, &mut held, &answers).await;
         assert!(!host.alive(), "the agent being stopped takes no more turns");
         host.resume_thread(&answers, &s).await.unwrap();
-        let old = pid_of(&stuck);
-        let lines: Vec<String> = std::fs::read_to_string(&life)
-            .unwrap()
-            .lines()
-            .map(String::from)
-            .collect();
-        assert_eq!(
-            lines[..2],
-            [format!("start {old}"), format!("exit {old}")],
-            "the next agent started only once the stuck one exited: {lines:?}"
-        );
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_started_after(&life, &pid_of(&stuck), "after a stuck thread");
         host.stop().await;
     }
 
@@ -2508,10 +2590,12 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             .await
             .unwrap();
         host.start_turn(&thread, "wait").await.unwrap();
+        let mut due = gate_give_ups();
         host.interrupt(&thread).await.unwrap();
         let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
         assert_eq!(events.last().unwrap()["status"], "interrupted");
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // The cancel timer comes due after the agent's answer.
+        give_up(&mut due, &mut Vec::new(), &thread).await;
         assert!(
             host.alive(),
             "a turn that ended in time leaves its agent running"
@@ -2522,6 +2606,111 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
                 .all(|e| e["kind"] != "turn_completed" && e["kind"] != "turn_failed"),
             "the turn ends once: {late:?}"
         );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_update_from_an_agent_being_stopped_reaches_no_turn() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "acme", &fake.program, acme("load", "turn"), tx);
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "wait").await.unwrap();
+        let update = |text: &str| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": thread,
+                "update": {"sessionUpdate": "agent_message_chunk", "messageId": "late", "content": {"type": "text", "text": text}}}})
+        };
+        // The same session's turn, as a replacement agent would run it, and a message the stopped one had left unread.
+        host.on_message_from(&host.client(), update("from the stopped agent"), true)
+            .await;
+        host.on_message_from(&host.client(), update("from this agent"), false)
+            .await;
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        let said = events.iter().map(|e| e.to_string()).collect::<String>();
+        assert!(said.contains("from this agent"), "{said}");
+        assert!(!said.contains("from the stopped agent"), "{said}");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn what_an_agent_the_cancel_timeout_stops_started_is_stopped_with_it() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let (life, gate) = (fake.dir.join("life"), fake.dir.join("gate"));
+        let fifo = std::ffi::CString::new(gate.display().to_string()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let env = fake.env(
+            "{}",
+            &[
+                ("FAKE_LIFE", &life.display().to_string()),
+                ("FAKE_GATE", &gate.display().to_string()),
+            ],
+        );
+        let thread = host
+            .start_thread("acme", &settings(&fake, env))
+            .await
+            .unwrap();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        HOLD_RETIRE.with(|h| *h.borrow_mut() = Some(hold.clone()));
+        host.start_turn(&thread, "ignore cancel, spawn")
+            .await
+            .unwrap();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        let child: i32 = std::fs::read_to_string(&life)
+            .unwrap()
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("child ")?
+                    .split(' ')
+                    .next()
+                    .map(String::from)
+            })
+            .expect("the agent started a child")
+            .parse()
+            .unwrap();
+        // The agent reads no more, and a write fills its input, so closing that input waits behind the write.
+        let client = host.client();
+        client
+            .write(&json!({"jsonrpc": "2.0", "method": "_acme/deaf", "params": {}}))
+            .await
+            .unwrap();
+        while !fake.methods().iter().any(|m| m == "_acme/deaf") {
+            tokio::task::yield_now().await;
+        }
+        let big = json!({"jsonrpc": "2.0", "method": "_acme/big", "params": {"text": "x".repeat(1 << 20)}});
+        let writer = tokio::spawn(async move { client.write(&big).await });
+        tokio::task::yield_now().await;
+        // The stop starts; then the agent exits by itself, as one does when its input closes.
+        hold.notify_one();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&gate);
+        let _ = writer.await;
+        let mut gone = false;
+        for _ in 0..200 {
+            gone = !exists(child);
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !gone {
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        assert!(gone, "the agent's child outlived its stop");
         host.stop().await;
     }
 
