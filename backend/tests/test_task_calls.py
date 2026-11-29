@@ -377,6 +377,9 @@ def test_a_review_route_refusal_never_names_a_private_task_the_bot_cannot_read(c
     with _refused("review_route") as refused:
         H.review_finding_route(c, HELPER, finding["id"], ANA)
     assert "Salary bands rework" in str(refused.value) and "Review 2" in str(refused.value)
+    # What is kept on record (and copied into an Agent Ops review task) names neither, for any caller.
+    kept = [r[0] for r in c.execute("SELECT detail FROM refusals WHERE rule='review_route'")]
+    assert len(kept) == 2 and all("acme/app#12" in d and "Salary bands" not in d for d in kept)
 
 
 # ----------------------------------------------------------------------------- field edits

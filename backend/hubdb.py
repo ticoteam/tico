@@ -3027,18 +3027,24 @@ def review_finding_route(conn, actor, task_id, target):
             (repo, number, task_id, GENERAL_PIPELINE),
         ).fetchone()
         if own:
-            if not task_private_readable(conn, actor, task(conn, own[0])):
-                which = "a pipeline task you can't read"  # a private task's title and stage are its readers' only
-            else:
-                which = f"the task “{own[1]}”, now in {own[2]}"
+            owner_row = task(conn, own[0])
+            said = (
+                f"{repo}#{number} is the pull request of {{}}. A finding on it goes back to whoever builds that task "
+                "through its review (blocking on the Review page, or `no` on the reviewers' answer in QA), never to a "
+                "person: put it there and close this task with a link. Only what the pipeline gives a person (the spec, "
+                "the OK) is theirs, asked on that task."
+            )
+            # A private task's title and stage are its readers' only: a caller who can't read it hears neither, and the
+            # refusal kept on record (copied into Agent Ops review tasks) never holds them.
+            hidden = said.format("a pipeline task you can't read")
+            if not task_private_readable(conn, actor, owner_row):
+                refuse(conn, actor, "review_route", hidden)
             refuse(
                 conn,
                 actor,
                 "review_route",
-                f"{repo}#{number} is the pull request of {which}. A finding on it goes "
-                "back to whoever builds that task through its review (blocking on the Review page, or `no` on the "
-                "reviewers' answer in QA), never to a person: put it there and close this task with a link. Only "
-                "what the pipeline gives a person (the spec, the OK) is theirs, asked on that task.",
+                said.format(f"the task “{own[1]}”, now in {own[2]}"),
+                stored={"detail": hidden, "extra": {}} if task_private(conn, owner_row) else None,
             )
 
 
