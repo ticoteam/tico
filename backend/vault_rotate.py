@@ -526,8 +526,10 @@ def _rekey_recipients(c: Conn, step: Pass, old: bytes | None) -> Counts:
     stale: Counts = {}
     if old is None or not _has(c, "fin_recipients", "id", "method", "details_hash", "details_ref"):
         return stale
-    from .finance.core.feeds import details_hash
+    from . import area_hooks
 
+    # Finance's own digest (backend/modules/areas/registration.py)
+    details_hash = area_hooks.finance().payee_details_hash
     for row in c.execute("SELECT id,method,details_hash,details_ref FROM fin_recipients").fetchall():
         plain = step.plain.get(row["details_ref"] or "")
         if row["method"] == "check" or plain is None:

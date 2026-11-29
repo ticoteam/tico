@@ -1175,3 +1175,19 @@ def test_no_hubdb_at_the_base_means_nothing_is_new(tmp_path):
     (tmp_path / "backend").mkdir()
     (tmp_path / HUBDB).write_text("def a(conn):\n    pass\n")
     assert landmines.new_hubdb_defs(tmp_path, "base") == []
+
+
+def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance_or_market():
+    """They reach Finance, the Finance Owner and Market through backend/area_hooks.py (C-5b). vault_rotate may still
+    import Growth (its registration is a separate change), and nothing else that core-imports-app counts."""
+    root = Path(__file__).resolve().parents[2]
+    for path in ("backend/scheduler.py", "backend/automation_actions.py"):
+        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
+    path = "backend/vault_rotate.py"
+    text = (root / path).read_text(encoding="utf-8")
+
+    def not_growth(parts):
+        hit = landmines.non_core_module(parts)
+        return None if hit is None or hit.startswith("modules.growth") else hit
+
+    assert landmines.imports_matching(path, text, not_growth) == []

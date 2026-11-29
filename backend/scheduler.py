@@ -96,10 +96,10 @@ def run_bookkeeper_check(store, auth, at, failures=None):
     # The Finance Owner's Finance work queue, read in plain code (backend/bookkeeper.py). Nothing new is a quiet run: no task
     # and no model call. Something new opens or updates one "Books check" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_check", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.check(c, auth, stamp(at))
+            made = area_hooks.finance().books_check(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
@@ -107,20 +107,20 @@ def run_bookkeeper_watch(store, auth, at, failures=None):
     # The Finance Owner's Watch (backend/bookkeeper.py watch): runway, unusual spend, duplicate charges and price increases,
     # read in plain code. Nothing new is a quiet run; something new opens or updates one "Watch" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_watch", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.watch(c, auth, stamp(at))
+            made = area_hooks.finance().books_watch(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
 def run_bookkeeper_rules_digest(store, auth, at, failures=None):
     # The weekly digest of posting rules made that week (backend/bookkeeper.py rules_digest). No new rule is a quiet run.
     with SR.recording(store, "bookkeeper_rules_digest", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.rules_digest(c, auth, stamp(at))
+            made = area_hooks.finance().rules_digest(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
@@ -470,16 +470,18 @@ class Scheduler:
         waiting `finance.*` events every tick, run holds past expiry every ten minutes, Gateway usage postings hourly
         (the Gateway worker fetches the meter), bills due, reminders, the cash alert and ready closes hourly, setup
         when missing and next month's period daily."""
-        from . import bookkeeper
-        from .finance import actions as finance, reads as finance_reads
+        from . import area_hooks
+        from .finance import actions as finance
 
         steps = []
         try:
+            # Finance's reads and its Finance Owner (backend/modules/areas/registration.py)
+            books = area_hooks.finance()
             finance.gateway_ensure()  # a Gateway worker that died comes back on the next tick
             finance.banking_ensure()  # so does the bank worker
             with self.store.read() as c:
-                ready = finance_reads.is_set_up(c)
-                waiting = ready and finance_reads.events_waiting(c)
+                ready = books.is_set_up(c)
+                waiting = ready and books.events_waiting(c)
         except Exception as exc:
             failures.append({"finance": type(exc).__name__})
             SR.write(self.store, SR.Run("finance_upkeep", error=SR.failure_words(exc)))
@@ -488,7 +490,7 @@ class Scheduler:
             if self.finance_due("setup", at, timedelta(hours=1)):
                 steps.append(("finance_setup", lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
                 if self.onboarding is not None:  # its own step: a Finance set up now builds the Finance Owner now
-                    steps.append(("bookkeeper", lambda c: bookkeeper.ensure(c, self.onboarding, self.auth)))
+                    steps.append(("bookkeeper", lambda c: books.ensure_owner(c, self.onboarding, self.auth)))
         else:
             if waiting:
                 steps.append(("finance_events", lambda c: finance.drain_events(c, stamp(at))))
@@ -608,9 +610,9 @@ class Scheduler:
         maintenance.tick(self.store, self.execution.auth, at, failures)
         # Page monitors (backend/market_watch.py): once a day the watched competitor pages are read on their own thread.
         try:
-            from . import market_watch
+            from . import area_hooks
 
-            market_watch.tick(self.store, at)
+            area_hooks.market().watch_tick(self.store, at)
         except Exception as exc:
             failures.append({"market_watch": type(exc).__name__})
         # The release sweep of decisions filed as to-dos (backend/decision_todos.py): once per team, on its own thread.

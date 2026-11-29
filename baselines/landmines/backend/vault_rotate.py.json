@@ -1,5 +1,5 @@
 {
   "backend/vault_rotate.py": {
-    "core-imports-app": 2
+    "core-imports-app": 1
   }
 }
