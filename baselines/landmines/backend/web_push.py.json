@@ -1,6 +1,5 @@
 {
   "backend/web_push.py": {
-    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

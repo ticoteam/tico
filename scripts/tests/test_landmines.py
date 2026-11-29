@@ -639,14 +639,14 @@ def test_core_imports_no_registered_module_outside_the_registrars():
 
 
 def test_core_imports_no_registered_channel_outside_the_registrars():
-    """Slack, Calendar (task 4703) and Mail (tasks 4719 and 4734) reach Core only through their registration
-    (backend/modules/channels/registration.py): no Core file outside the registrars imports any of them. Calls stays
-    held by the core-imports-module ratchet until it registers too."""
+    """Slack, Calendar (task 4703), Mail (tasks 4719 and 4734) and Calls with Meetings (task 4720) reach Core only
+    through their registration (backend/modules/channels/registration.py): no Core file outside the registrars imports
+    any of them."""
     root = Path(__file__).resolve().parents[2]
     tracked = subprocess.run(
         ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
     ).stdout.split()
-    registered = {"slack", "calendar", "mail"}
+    registered = {"slack", "calendar", "mail", "calls"}
 
     def registered_channel(parts):
         channel = parts[3] if len(parts) > 3 and landmines.module_package(parts) == "channels" else None

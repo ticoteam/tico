@@ -21,7 +21,6 @@ import hmac
 import io
 import json
 import logging
-import os
 import threading
 import time
 import urllib.error
@@ -36,6 +35,7 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 import httpx
 
 from backend import background
+from backend.meet_config import MeetConfig as MeetConfig, config_from_env as config_from_env  # Core reads them too
 
 log = logging.getLogger("tico.call_media")
 
@@ -87,31 +87,6 @@ class MediaRefused(Exception):
     def __init__(self, status, code=""):
         super().__init__(f"LiveKit answered {status}")
         self.status, self.code = status, code
-
-
-@dataclass(frozen=True)
-class MeetConfig:
-    url: str  # what clients connect to (wss://...), from TICO_MEET_URL
-    internal_url: str  # the server's address for LiveKit's server API, from TICO_MEET_INTERNAL_URL
-    api_key: str
-    api_secret: str
-
-
-def config_from_env(environ=None):
-    """The Tico Meet settings, or None when the meet profile is not set up (every value must be present)."""
-    environ = os.environ if environ is None else environ
-    values = {
-        name: str(environ.get(name, "")).strip()
-        for name in ("TICO_MEET_URL", "TICO_MEET_INTERNAL_URL", "TICO_MEET_API_KEY", "TICO_MEET_API_SECRET")
-    }
-    if not all(values.values()):
-        return None
-    return MeetConfig(
-        url=values["TICO_MEET_URL"].rstrip("/"),
-        internal_url=values["TICO_MEET_INTERNAL_URL"].rstrip("/"),
-        api_key=values["TICO_MEET_API_KEY"],
-        api_secret=values["TICO_MEET_API_SECRET"],
-    )
 
 
 def _b64(data):

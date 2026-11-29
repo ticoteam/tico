@@ -11,18 +11,33 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   invitation), letters and postal mail (who may read a scan or letter, the system relay's deliveries).
 - Calendar: the appointment routes' live read and booking on Google (backend/connectors.py), the calendar_watch
   worker (backend/drains.py), the daily purge of cancelled events and a person's working hours for routing.
+- Calls and Meetings: who reads a call, a meeting and the tasks they made (auth, hubdb, events, live_privacy), imported
+  meetings (media, imports, context search, Updates, Settings' connections), live-meeting and voice-call turns on a
+  runner (execution, the runner routes), the start-up step that retires capture, and the browser ring (web_push).
 
 Slack's Socket Mode gateway and Calendar's routes are installed by backend/app.py and backend/api_routing.py.
 
 Each method reads its channel's module when it runs, not when it registered, so the function that runs is always the
 module's current one (a test's patch of gcal_live included)."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from backend import channel_hooks
 
 from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
+from .calls import (
+    call_follow_ups,
+    call_ring,
+    call_sessions,
+    calls,
+    live_meetings,
+    meeting_audience,
+    meeting_importers,
+    meeting_items,
+    meeting_task_links,
+    meetings,
+)
 from .mail import email_sending, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access, mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
@@ -48,6 +63,16 @@ _postal_mail: Any = postal_mail
 _slack_app: Any = slack_app
 _slack_bots: Any = slack_bots
 _slack_channels: Any = slack_channels
+_call_follow_ups: Any = call_follow_ups
+_call_ring: Any = call_ring
+_call_sessions: Any = call_sessions
+_calls: Any = calls
+_live_meetings: Any = live_meetings
+_meeting_audience: Any = meeting_audience
+_meeting_importers: Any = meeting_importers
+_meeting_items: Any = meeting_items
+_meeting_task_links: Any = meeting_task_links
+_meetings: Any = meetings
 
 
 class Slack:
@@ -296,12 +321,164 @@ class Mail:
         return _postal_mail.finance_bot(c)
 
 
+class Calls:
+    def auth(self) -> Any:
+        return _calls.AUTH
+
+    def call_readable(self, c: Any, actor: str, thread_id: str) -> bool:
+        return bool(_calls.readable(c, actor, thread_id))
+
+    def attachment_standing(self, c: Any, joined_by: str, thread_id: str, slug: str) -> bool:
+        return bool(_calls.attachment_standing(c, joined_by, thread_id, slug))
+
+    def participant_access_sql(self, c: Any, actor_sql: str) -> str:
+        return str(_meeting_audience.participant_access_sql(c, actor_sql))
+
+    def participant_tasks(self, c: Any, actor: str) -> frozenset[str]:
+        return _meeting_audience.participant_tasks(c, actor)
+
+    def follow_up_reader_sql(self, c: Any, actor: str) -> str:
+        return str(_call_follow_ups.reader_sql(c, actor))
+
+    def follow_up_reader(self, c: Any, actor: str, task_id: str) -> bool:
+        return bool(_call_follow_ups.thread_reader(c, actor, task_id))
+
+    def meeting_task_events(self, c: Any, who: Any, rows: list[Any]) -> tuple[list[Any], dict[Any, Any]]:
+        return _meeting_task_links.event_changes(c, who, rows)
+
+    def check_audience(
+        self,
+        c: Any,
+        auth: Any,
+        who: Any,
+        owner: str,
+        *,
+        live_id: str,
+        roles: Any,
+        readers: Any = (),
+        requester: str | None = None,
+    ) -> Any:
+        return _meeting_audience.check(
+            c, auth, who, owner, live_id=live_id, roles=roles, readers=readers, requester=requester
+        )
+
+    def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
+        _meeting_audience.grant(c, task_id, participants, author)
+
+    def meeting(self, c: Any, rid: str) -> dict[str, Any] | None:
+        return _meetings.get(rid, c)
+
+    def save_meeting(self, c: Any, meta: dict[str, Any], transcript: str, notes: str, *, readable: Any) -> None:
+        _meetings.snapshot(meta, transcript, notes, conn=c, readable=readable)
+
+    def filed_for(self, record: dict[str, Any], who: Any) -> bool:
+        return bool(_meetings.filed_for(record, who))
+
+    def meeting_context(self, record: dict[str, Any]) -> str:
+        return _meetings.context(record)
+
+    def initial_review(self, c: Any, who: Any) -> str:
+        return str(_meetings.initial_review(c, who))
+
+    def announce(self, c: Any, auth: Any, rid: str, meta: dict[str, Any]) -> None:
+        _meetings.announce(c, auth, rid, meta)
+
+    def pending_count(self, c: Any, who: Any) -> int:
+        return int(_meetings.pending_count(c, who))
+
+    def revoke_saved(self, c: Any, rid: str) -> None:
+        _meeting_audience.revoke_saved(c, rid)
+
+    def redact(self, c: Any, who: Any, auth: Any, value: Any) -> Any:
+        return _meeting_items.redact(c, who, auth, value)
+
+    def importers(self) -> dict[str, dict[str, Any]]:
+        return _meeting_importers.IMPORTERS
+
+    def importer_status(self, enabled: bool, health: Any, interval: Any, now: str) -> str:
+        return str(_meeting_importers.status_of(enabled, health, interval, now))
+
+    def importer_error(self, code: str) -> str:
+        return str(_meeting_importers.ERROR_TEXT.get(code, ""))
+
+    def install_importers(self, app: Any, store: Any, auth: Any, execution: Any, mutate: Any, importer: Any) -> None:
+        _meeting_importers.install_meeting_importers(app, store, auth, execution, mutate, importer)
+
+    def turn_config(
+        self,
+        c: Any,
+        settings: Any,
+        config: Any,
+        bot: str,
+        rid: Any,
+        runner_id: Any,
+        job_id: Any,
+        turn_id: Any,
+        *,
+        preview: bool,
+    ) -> Any:
+        return _live_meetings.turn_config(c, settings, config, bot, rid, runner_id, job_id, turn_id, preview=preview)
+
+    def claim_turn(self, c: Any, rid: Any, turn_id: Any, bot: str, *, auth: Any, job: str) -> dict[str, Any]:
+        return _live_meetings.claim_runner_turn(c, rid, turn_id, bot, auth=auth, job=job)
+
+    def drop_turn(self, c: Any, rid: str, turn: Any, reason: str) -> None:
+        _live_meetings._finish_pass(c, rid, turn, reason)
+
+    def complete_turn(self, c: Any, rid: Any, turn_id: Any, bot: str, text: str, outcome: str, **fields: Any) -> None:
+        _live_meetings.complete_runner_turn(c, rid, turn_id, bot, text, outcome, **fields)
+
+    def closed_attempt(self, c: Any, aid: str) -> bool:
+        return _call_sessions.closed_attempt(c, aid)
+
+    def recover(self, c: Any, attempt: Any) -> bool:
+        return _call_sessions.recover(c, attempt)
+
+    def standing(self, c: Any, call_id: str, bot: str, job_id: str) -> Any:
+        return _call_sessions.standing(c, call_id, bot, job_id)
+
+    def dispatch_pending(self, c: Any, rid: str, bot: str) -> None:
+        _call_sessions.dispatch_pending(c, rid, bot)
+
+    def is_voice(self, c: Any, meeting_id: str | None) -> bool:
+        return _call_sessions.is_voice(c, meeting_id)
+
+    def voice_model(self, model: str | None) -> dict[str, Any] | None:
+        return _call_sessions.model_spec(model)
+
+    def accepts_runner(self, spec: dict[str, Any], capabilities: list[str]) -> bool:
+        return _call_sessions.accepts_runner(spec, capabilities)
+
+    def voice_inputs(
+        self, c: Any, attempt: Any, call_id: str, auth: Any, *, phase: channel_hooks.VoicePhase, if_idle: bool
+    ) -> dict[str, Any] | None:
+        return _call_sessions.inputs(c, attempt, call_id, auth, phase=phase, if_idle=if_idle)
+
+    def voice_output(
+        self, c: Any, attempt: Any, origin: dict[str, Any], events: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        _call_sessions.output(c, attempt, origin, events)
+
+    def finish_voice(self, c: Any, rid: str, aid: str) -> None:
+        _call_sessions.finish(c, rid, aid)
+
+    def started(self, c: Any) -> None:
+        # Tico no longer records: a meeting left waiting on audio or transcription is finished with what it has.
+        _meetings.retire_capture(c)
+
+    def add_ring_hook(self, hook: Callable[[Any, str, list[str], dict[str, str]], None]) -> None:
+        if hook not in _call_ring.HOOKS:
+            _call_ring.HOOKS.append(hook)
+
+
 SLACK = Slack()
 CALENDAR = Calendar()
 MAIL = Mail()
+CALLS = Calls()
 
 
 def register() -> None:
     channel_hooks.register_slack(SLACK)
     channel_hooks.register_calendar(CALENDAR)
     channel_hooks.register_mail(MAIL)
+    channel_hooks.register_calls(CALLS)

@@ -11,7 +11,7 @@ from urllib.parse import quote
 from fastapi import Query, Request
 
 from . import documents, market, media, threads
-from .modules.channels.calls import meetings
+from .channel_hooks import calls
 from .store import Problem
 from . import task_privacy as privacy
 from .api_contract import api_v2
@@ -35,7 +35,7 @@ def readable(c, who, rid, *, auth=None):
         if row.get("review_state", "live") != "live":
             raise Problem("not_found", "Meeting not found or unavailable", 404)
         return row
-    row = meetings.get(rid, c)
+    row = calls().meeting(c, rid)
     deleted = c.execute("SELECT deleted_at FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
     if (
         not row

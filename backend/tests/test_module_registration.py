@@ -75,3 +75,53 @@ def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatc
         channel_hooks.calendar()
     with pytest.raises(LookupError, match="register_modules"):
         channel_hooks.mail()
+
+
+def test_core_reaches_calls_and_meetings_through_the_channels_registration():
+    """Calls (with Meetings) registers with the other channels, and its browser ring is added once (task 4720)."""
+    from backend import channel_hooks, web_push
+    from backend.modules.channels import registration as channels
+    from backend.modules.channels.calls import call_ring
+
+    api_routing.register_modules()
+    api_routing.register_modules()
+    assert channel_hooks.calls() is channels.CALLS
+    channel_hooks.calls().add_ring_hook(web_push.ring_hook)
+    channel_hooks.calls().add_ring_hook(web_push.ring_hook)
+    assert call_ring.HOOKS.count(web_push.ring_hook) == 1
+
+
+def test_calls_unregistered_is_an_error_and_its_start_up_step_waits_for_a_registered_start(monkeypatch):
+    """A process that never registered (a backup restore, `manage.py init`) gets a LookupError from calls() and runs
+    no channel start-up step; a registered start runs Calls' retire_capture on the start's connection."""
+    import pytest
+
+    from backend import channel_hooks
+    from backend.modules.channels.calls import meetings
+
+    retired = []
+    monkeypatch.setattr(meetings, "retire_capture", retired.append)
+    monkeypatch.setattr(channel_hooks, "_calls", None)
+    with pytest.raises(LookupError, match="register_modules"):
+        channel_hooks.calls()
+    channel_hooks.started("unregistered")
+    assert retired == []
+    api_routing.register_modules()
+    channel_hooks.started("registered")
+    assert retired == ["registered"]
+
+
+def test_the_boot_routes_tico_meet_signal_with_no_module_registered(monkeypatch):
+    """The boot writes Caddy's configuration before any module registers (backend/boot.py), so the /rtc signal route
+    reads Tico Meet's settings from Core (backend/meet_config.py), never through Calls."""
+    from backend import caddy_assets, channel_hooks
+
+    monkeypatch.setattr(channel_hooks, "_calls", None)
+    env = {
+        "TICO_MEET_URL": "wss://meet.example",
+        "TICO_MEET_INTERNAL_URL": "http://livekit:7880/",
+        "TICO_MEET_API_KEY": "key",
+        "TICO_MEET_API_SECRET": "secret",
+    }
+    assert caddy_assets._signal_dial(env) == "livekit:7880"
+    assert caddy_assets._signal_dial({**env, "TICO_MEET_API_SECRET": ""}) is None

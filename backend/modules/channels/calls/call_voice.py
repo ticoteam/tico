@@ -42,6 +42,7 @@ from contextlib import aclosing
 from typing import Any
 
 from backend import background
+from backend.channel_hooks import GATHERED_SOURCE
 from . import call_media as _call_media
 from . import call_sessions as _call_sessions
 from backend import events as _events
@@ -78,7 +79,6 @@ BARGE_IN_MS = 300
 # A 1:1 call's turn ends at this much silence since the person's last voiced frame: speech is cut at every pause, an
 # "um" too, and the pieces of one turn are asked as one question.
 TURN_END_MS = 1200
-GATHERED_SOURCE = "turn:"  # a gathered 1:1 turn's source_key: "turn:<its last piece's transcript seq>"
 ANSWER_SECONDS = 30  # a bot that has not answered this long after it was asked does not answer
 QUESTION_WAIT_SECONDS = 30  # a question waiting behind another this long is dropped
 NOTE_SECONDS = 10  # how long a note stays on the call view

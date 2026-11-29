@@ -12,7 +12,7 @@ opinion is worked out for and each one a saved opinion is served to, on the same
 
 Worked out on demand, never on a timer or a trigger: the call claims each ask with no fresh opinion (one `ask_opinions`
 row per ask, claimed inside a write transaction, so two callers never work out one ask twice) and starts it on a thread
-once that commits. At most CONCURRENCY run at once in this process (`call_slots.Calls`, with its breaker); an ask that
+once that commits. At most CONCURRENCY run at once in this process (`decision_slots.Calls`, with its breaker); an ask that
 finds every slot taken stays `pending` unclaimed, and a later call claims it.
 
 Shared: one opinion per ask, for everyone who has the ask on their Needs you, so it is written from the task alone (the
@@ -45,7 +45,7 @@ from . import task_calls as task_calls_
 from . import task_requirements as R_
 from . import updates as updates_
 from . import views as views_
-from .modules.channels.calls.call_slots import NEUTRAL, Calls
+from .decision_slots import NEUTRAL, Calls
 from .store import H as H_
 from .api_contract import api_v2
 

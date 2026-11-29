@@ -45,7 +45,7 @@ from .media import (
     upload_contract,
     write_upload,
 )
-from .modules.channels.calls.meetings import get as meeting, initial_review, announce
+from .channel_hooks import calls
 from .store import H, Problem, encode
 from .views import roster
 from .api_contract import api_v2
@@ -432,12 +432,12 @@ def install_imports(app, store, auth, execution, mutate):
                 if person_call and (body.review == "live" or body.source == "manual")
                 else "pending"
                 if body.review == "pending"
-                else initial_review(c, who),
+                else calls().initial_review(c, who),
             )
         rid = meta["id"]
         source_notes = False
         if fill_empty and existing:
-            stored = meeting(rid, c)
+            stored = calls().meeting(c, rid)
             source_notes = body.source == "granola" and meta.get("granola_mcp_notes_hash") == notes_hash(
                 stored.get("notes") or ""
             )
@@ -585,7 +585,7 @@ def install_imports(app, store, auth, execution, mutate):
             },
         )
         if not existing:
-            announce(c, auth, rid, meta)
+            calls().announce(c, auth, rid, meta)
         result = {
             "id": rid,
             "title": meta["title"],
@@ -614,7 +614,7 @@ def install_imports(app, store, auth, execution, mutate):
         ).fetchone()
         if not ref or deleted(c, ref[0]):
             return
-        stored = meeting(ref[0], c) or {}
+        stored = calls().meeting(c, ref[0]) or {}
         meta = dict(authorized(c, who, ref[0], write=True)["metadata"])
         if not stored.get("notes") or meta.get("granola_mcp_notes_hash") != notes_hash(stored["notes"]):
             return
@@ -674,7 +674,7 @@ def install_imports(app, store, auth, execution, mutate):
             created_new = not rid
             existing = not created_new
             if rid:
-                record = meeting(rid, c)
+                record = calls().meeting(c, rid)
                 if deleted(c, rid):
                     return {"id": rid, "status": "deleted", "existing": True, "changed": False}
                 if not record:
@@ -702,7 +702,7 @@ def install_imports(app, store, auth, execution, mutate):
                     recorded_by=person["email"],
                     uploaded_by=runner["id"],
                     private=False,
-                    review_state=initial_review(c, owner) if body.owner_email else "live",
+                    review_state=calls().initial_review(c, owner) if body.owner_email else "live",
                     source=body.source,
                     source_type=body.resource_type,
                     source_context=body.context,
@@ -849,6 +849,4 @@ def install_imports(app, store, auth, execution, mutate):
 
         return mutate(request, body, work)
 
-    from .modules.channels.calls.meeting_importers import install_meeting_importers
-
-    install_meeting_importers(app, store, auth, execution, mutate, importer)
+    calls().install_importers(app, store, auth, execution, mutate, importer)

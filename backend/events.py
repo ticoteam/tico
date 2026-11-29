@@ -2439,11 +2439,10 @@ class _Viewer:
 
 
 def _tasks(view, rows, task_views, tasks=(), parties=()):
-    from . import files, task_reads
-    from .modules.channels.calls import meeting_task_links
+    from . import channel_hooks, files, task_reads
 
     c, who = view.c, view.who
-    rows, meeting_links = meeting_task_links.event_changes(c, who, rows)
+    rows, meeting_links = channel_hooks.calls().meeting_task_events(c, who, rows)
     refs = {row["ref"] for row in rows if row["kind"] == "files" and row["ref"]}
     if refs:
         pages = files.page_rows(c, refs)
@@ -2754,14 +2753,15 @@ def _threads(view, rows, threads_scope=()):
     the reader it names; a thread the viewer cannot read sends nothing, and an `activity` row only for a message the
     viewer reads. A call's `call.*` rows go to the people who may read the call's thread. A `bot_status` row carries
     its root's `bots` only to a stream following a thread under that root: only the open thread shows them."""
-    from . import threads
-    from .modules.channels.calls import calls
+    from . import channel_hooks, threads
 
     out, last, activity, viewed = [], {}, {}, None
     for row in rows:
         if str(row["kind"]).startswith("call."):
             # Tico Meet call changes (backend/modules/channels/calls/calls.py): the call's thread decides who hears each one, and each is sent once.
-            if row["conversation_id"] and calls.readable(view.c, view.who.actor, row["conversation_id"]):
+            if row["conversation_id"] and channel_hooks.calls().call_readable(
+                view.c, view.who.actor, row["conversation_id"]
+            ):
                 out.append(
                     (row, {"kind": row["kind"], "call_id": row["subject_id"], "thread_id": row["conversation_id"]})
                 )

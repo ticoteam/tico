@@ -1,16 +1,26 @@
 # pyright: strict
 """How Core reaches the channels under backend/modules/channels/ without importing them (scripts/landmines.py
 `core-imports-module`). Each channel registers here what Core calls of it (backend/modules/channels/registration.py,
-called by backend/api_routing.py register_modules), and Core reads it with `slack()`, `calendar()` or `mail()`.
+called by backend/api_routing.py register_modules), and Core reads it with `slack()`, `calendar()`, `mail()` or
+`calls()`.
 
 Every process that serves Core registers first: create_app, `manage.py vault-rotate` and the test session. A process
 that did not gets a LookupError naming the missing step, never a silent default, so a channel that is not there cannot
 look connected or empty.
 
-So far Slack, Calendar and Mail register; Calls is still imported by Core and held at its count by the ratchet."""
+Slack, Calendar, Mail and Calls (with Meetings) all register.
 
-from collections.abc import Iterable
-from typing import Any, Protocol
+The few words Core and Calls share (a voice runner's capability, a closed lease's answer, a gathered turn's source key)
+are Core's, here, and Calls imports them: Core reads them at import time, a route's signature included."""
+
+from collections.abc import Callable, Iterable
+from typing import Any, Literal, Protocol
+
+VOICE_CAPABILITY = "voice_sessions_v1"  # a runner that holds a call's resident voice session says so
+CLOSED_COMPLETION: dict[str, Any] = {"outcome": "interrupted", "message": None}  # a closed call lease's answer
+VoicePhase = Literal["ready", "busy", "restart"]  # what the resident voice session asks its inputs for
+MEETING_AUDIENCE_REFUSAL = "Someone who would see this isn't in the meeting"  # a meeting task's audience is wider
+GATHERED_SOURCE = "turn:"  # a gathered 1:1 turn's source_key: "turn:<its last piece's transcript seq>"
 
 MAILBOX_PROVIDER = "google_workspace"  # the `provider` of a Workspace mailbox row (migration 0092), Core's and Mail's
 
@@ -341,12 +351,204 @@ class Mail(Protocol):
 
     def finance_bot(self, c: Any) -> Any:
         """The bot postal mail goes to, or None."""
+
+
+class Calls(Protocol):
+    """What Core needs of Calls and Meetings (backend/modules/channels/calls/)."""
+
+    # Who reads a call, a meeting and the tasks they made (auth, hubdb, events, live_privacy).
+    def auth(self) -> Any:
+        """The Auth the calls routes were installed with, or None before they were."""
+        ...
+
+    def call_readable(self, c: Any, actor: str, thread_id: str) -> bool:
+        """Whether `actor` may read the call's thread, and so hear the call in it."""
+        ...
+
+    def attachment_standing(self, c: Any, joined_by: str, thread_id: str, slug: str) -> bool:
+        """Whether a bot attached by `joined_by` still answers to that person's access."""
+        ...
+
+    def participant_access_sql(self, c: Any, actor_sql: str) -> str:
+        """SQL true for a task a meeting's participant `actor_sql` may read as a participant."""
+        ...
+
+    def participant_tasks(self, c: Any, actor: str) -> frozenset[str]:
+        """The tasks `actor` reads as a meeting's participant."""
+        ...
+
+    def follow_up_reader_sql(self, c: Any, actor: str) -> str:
+        """SQL true for a call follow-up task whose source thread `actor` may read."""
+        ...
+
+    def follow_up_reader(self, c: Any, actor: str, task_id: str) -> bool:
+        """Whether `actor` reads the call follow-up task through its source thread."""
+        ...
+
+    def meeting_task_events(self, c: Any, who: Any, rows: list[Any]) -> tuple[list[Any], dict[Any, Any]]:
+        """The task change rows `who` may see, and the meeting links among them."""
+        ...
+
+    def check_audience(
+        self,
+        c: Any,
+        auth: Any,
+        who: Any,
+        owner: str,
+        *,
+        live_id: str,
+        roles: Any,
+        readers: Any = (),
+        requester: str | None = None,
+    ) -> Any:
+        """A task made from a live meeting: which participants read it (None when nobody is added). Refuses an
+        audience wider than the meeting's (MEETING_AUDIENCE_REFUSAL)."""
+        ...
+
+    def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
+        """The participants `check_audience` passed read the task filed from the meeting."""
+        ...
+
+    # Imported meetings (media, imports, context_search, updates).
+    def meeting(self, c: Any, rid: str) -> dict[str, Any] | None:
+        """The imported meeting `rid`, or None."""
+        ...
+
+    def save_meeting(self, c: Any, meta: dict[str, Any], transcript: str, notes: str, *, readable: Any) -> None:
+        """One meeting row and one immutable version of it."""
+        ...
+
+    def filed_for(self, record: dict[str, Any], who: Any) -> bool:
+        """Whether the meeting was filed for `who` by address."""
+        ...
+
+    def meeting_context(self, record: dict[str, Any]) -> str:
+        """The meeting's calendar and delivery context as text."""
+        ...
+
+    def initial_review(self, c: Any, who: Any) -> str:
+        """'live' when `who` shares new meetings at once, else 'pending'."""
+        ...
+
+    def announce(self, c: Any, auth: Any, rid: str, meta: dict[str, Any]) -> None:
+        """Publish a shared transcript once, in the transaction that makes it live."""
+        ...
+
+    def pending_count(self, c: Any, who: Any) -> int:
+        """The meetings waiting on `who`'s review."""
+        ...
+
+    def revoke_saved(self, c: Any, rid: str) -> None:
+        """A saved meeting's pushed items and tasks lose what they read of its old version."""
+        ...
+
+    def redact(self, c: Any, who: Any, auth: Any, value: Any) -> Any:
+        """A meetings answer with current task access applied, a replayed receipt included."""
+        ...
+
+    def importers(self) -> dict[str, dict[str, Any]]:
+        """{source: its spec (name, interval, ...)} for each meeting importer."""
+        ...
+
+    def importer_status(self, enabled: bool, health: Any, interval: Any, now: str) -> str:
+        """An importer's state from its setting and its service_health row."""
+        ...
+
+    def importer_error(self, code: str) -> str:
+        """The words for an importer's error code, or ''."""
+        ...
+
+    def install_importers(self, app: Any, store: Any, auth: Any, execution: Any, mutate: Any, importer: Any) -> None:
+        """The meeting importers' routes (backend/imports.py installs them)."""
+        ...
+
+    # Live meetings and voice calls on a runner (execution, fleet_runner_routes).
+    def turn_config(
+        self,
+        c: Any,
+        settings: Any,
+        config: Any,
+        bot: str,
+        rid: Any,
+        runner_id: Any,
+        job_id: Any,
+        turn_id: Any,
+        *,
+        preview: bool,
+    ) -> Any:
+        """The model a live-meeting turn runs on."""
+        ...
+
+    def claim_turn(self, c: Any, rid: Any, turn_id: Any, bot: str, *, auth: Any, job: str) -> dict[str, Any]:
+        """Claim a live-meeting turn for a runner job's lease."""
+        ...
+
+    def drop_turn(self, c: Any, rid: str, turn: Any, reason: str) -> None:
+        """A live-meeting turn nobody will answer ends with `reason`."""
+        ...
+
+    def complete_turn(self, c: Any, rid: Any, turn_id: Any, bot: str, text: str, outcome: str, **fields: Any) -> None:
+        """A runner's answer to a live-meeting turn."""
+        ...
+
+    def closed_attempt(self, c: Any, aid: str) -> bool:
+        """Whether a voice call closed the attempt's lease."""
+        ...
+
+    def recover(self, c: Any, attempt: Any) -> bool:
+        """Requeue a resident voice lease after a computer restart; True when it did."""
+        ...
+
+    def standing(self, c: Any, call_id: str, bot: str, job_id: str) -> Any:
+        """The voice call's standing for this bot's job, or None."""
+        ...
+
+    def dispatch_pending(self, c: Any, rid: str, bot: str) -> None:
+        """Unsent resident utterances become durable deliveries."""
+        ...
+
+    def is_voice(self, c: Any, meeting_id: str | None) -> bool:
+        """Whether the live meeting is a Tico Meet call that speaks its replies."""
+        ...
+
+    def voice_model(self, model: str | None) -> dict[str, Any] | None:
+        """The model's spec when it runs voice sessions, else None."""
+        ...
+
+    def accepts_runner(self, spec: dict[str, Any], capabilities: list[str]) -> bool:
+        """Whether a runner with `capabilities` can hold the voice session for `spec`."""
+        ...
+
+    def voice_inputs(
+        self, c: Any, attempt: Any, call_id: str, auth: Any, *, phase: VoicePhase, if_idle: bool
+    ) -> dict[str, Any] | None:
+        """The resident voice session's next inputs."""
+        ...
+
+    def voice_output(
+        self, c: Any, attempt: Any, origin: dict[str, Any], events: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        """The resident voice session's output events."""
+        ...
+
+    def finish_voice(self, c: Any, rid: str, aid: str) -> None:
+        """The voice lease's claimed turns end with the lease."""
+        ...
+
+    # Process wiring (store, web_push).
+    def started(self, c: Any) -> None:
+        """Calls' own step at Store.initialize: a meeting left waiting on capture is finished with what it has."""
+        ...
+
+    def add_ring_hook(self, hook: Callable[[Any, str, list[str], dict[str, str]], None]) -> None:
+        """Add a way to ring a call's people (once, however often it is added)."""
         ...
 
 
 _slack: Slack | None = None
 _calendar: Calendar | None = None
 _mail: Mail | None = None
+_calls: Calls | None = None
 
 
 def register_slack(channel: Slack) -> None:
@@ -362,6 +564,11 @@ def register_calendar(channel: Calendar) -> None:
 def register_mail(channel: Mail) -> None:
     global _mail
     _mail = channel
+
+
+def register_calls(channel: Calls) -> None:
+    global _calls
+    _calls = channel
 
 
 def slack() -> Slack:
@@ -380,3 +587,17 @@ def mail() -> Mail:
     if _mail is None:
         raise LookupError("Mail is not registered: call backend.api_routing.register_modules() first")
     return _mail
+
+
+def calls() -> Calls:
+    if _calls is None:
+        raise LookupError("Calls is not registered: call backend.api_routing.register_modules() first")
+    return _calls
+
+
+def started(c: Any) -> None:
+    """The channels' own steps at Store.initialize. A process that never registered (a backup restore, `manage.py
+    init`, the redesign migration's copy) runs none: each is idempotent, and the server's next start registers first
+    and runs them."""
+    if _calls is not None:
+        _calls.started(c)
