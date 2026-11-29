@@ -80,7 +80,21 @@ SCHEMAS.update(
         "GoalProposalView": obj(
             {
                 "id": "s",
-                "kind": {"enum": ["goal_wording", "goal_kpi", "kpi_definition", "kpi_target", "flag", "goal_why"]},
+                "kind": {
+                    # Every kind backend/goals.py PROPOSALS files: Brand reads brand_draft from this list.
+                    "enum": [
+                        "goal_wording",
+                        "goal_kpi",
+                        "kpi_definition",
+                        "kpi_target",
+                        "flag",
+                        "goal_why",
+                        "recovery",
+                        "strategy_draft",
+                        "strategy_realign",
+                        "brand_draft",
+                    ]
+                },
                 "goal_id": "n",
                 "kpi_id": "n",
                 "payload": "o",

@@ -13,6 +13,10 @@ describe('company search', () => {
   it('finds goals, bets and products by name, each going to its page (pipelines are Tasks’ group)', async () => {
     queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [{ id: 'g1', title: 'Beat the first frost' }, { id: 'g2', title: 'Ship seeds' }] } as never);
     queryClient.setQueryData(strategyQuery.queryKey, {
+      label: 'Strategy',
+      may_edit: false,
+      goals_by_bet: {},
+      health_by_bet: {},
       current: null,
       bets: [
         { id: 'b1', statement: 'Frost guides sell kits', status: 'active' },

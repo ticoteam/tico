@@ -59,7 +59,7 @@ const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana'
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const actors = [ana, pat];
 const byId = Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.slug ?? a.id.slice(6), a]]));
-const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1', bots: ['0190-ana'], people: ['p1'] }];
+const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1', bots: ['0190-ana'], bot_slugs: ['ana'], people: ['p1'], order: 0 }];
 const roster: AgentRow[] = [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3 } as AgentRow];
 
 const defaults: TaskTab[] = [
@@ -283,7 +283,7 @@ describe('Files @s614', () => {
     const cut = file({ id: 'v1', kind: 'video', title: 'Host intro', name: 'intro.mp4', version: 1, poster_blob_id: 'b2', task_id: 't7', task_title: 'Beach clean' });
     serve((url) => {
       if (!url.includes('/bots/ana/files')) return undefined;
-      const media = url.includes('media=1');
+      const media = url.includes('media=true');
       const list = media ? [cut, still] : [notes, cut, still];
       // Made recently is not counted
       return ok({ bot: '0190-ana', files: list, total: media ? null : list.length, has_more: false, next_cursor: null });
@@ -323,7 +323,7 @@ describe('Files @s614', () => {
     // its whole list never answers
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       const u = String(url);
-      if (u.includes('/bots/ana/files') && !u.includes('media=1'))
+      if (u.includes('/bots/ana/files') && !u.includes('media=true'))
         return new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))));
       const r = u.includes('/bots/ana/files') ? media : fallback(u);
       return Promise.resolve(new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } }));
@@ -337,7 +337,7 @@ describe('Files @s614', () => {
   it('shows its first picture as it is made, and drops the section when its last one goes', async () => {
     const still = file({ id: 'i1', kind: 'image', title: 'Frame 2', name: 'frame-2.png', thumb_blob_id: 'b1', task_id: 't7', task_title: 'Beach clean' });
     let now: AgentFile[] = [];
-    serve((url) => (url.includes('/bots/ana/files') ? ok({ bot: '0190-ana', files: now, total: url.includes('media=1') ? null : now.length, has_more: false, next_cursor: null }) : undefined));
+    serve((url) => (url.includes('/bots/ana/files') ? ok({ bot: '0190-ana', files: now, total: url.includes('media=true') ? null : now.length, has_more: false, next_cursor: null }) : undefined));
     installPatchers();
     resetPatchState();
     show(<TeamWho who="ana" />, '/team/ana');

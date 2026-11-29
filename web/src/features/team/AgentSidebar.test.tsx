@@ -27,7 +27,7 @@ const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana'
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const actors = [ana, pat];
 const byId = Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.slug ?? a.id.slice(6), a]]));
-const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1', bots: ['0190-ana'], people: ['p1'] }];
+const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1', bots: ['0190-ana'], bot_slugs: ['ana'], people: ['p1'], order: 0 }];
 const roster: AgentRow[] = [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3 } as AgentRow];
 const w = (id: string, more: Partial<SidebarWidget> = {}): SidebarWidget => ({ id, hidden: false, height: null, ...more });
 

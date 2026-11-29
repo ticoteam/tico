@@ -106,7 +106,7 @@ beforeEach(() => {
   queryClient.setQueryData(directoryQuery.queryKey, { actors: [ana], byId: { [ana.id]: ana, ana } });
   queryClient.setQueryData(agentsQuery.queryKey, roster);
   queryClient.setQueryData(computersQuery.queryKey, [studio]);
-  queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [] });
+  queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [], default: {}, enabled_providers: [] });
 });
 afterEach(() => {
   cleanup();
@@ -231,7 +231,7 @@ describe('A sign-in on a computer', () => {
       if (url.endsWith('/api/v2/computers/r1/logins/l1')) return json({ id: 'l1', runner_id: 'r1', state: 'waiting', url: PAGE, code: CODE, lines: [`Enter ${CODE}`] });
       return undefined;
     });
-    queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [{ id: 'codex', name: 'Codex', capabilities: { browser_sign_in: true } }] });
+    queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [{ id: 'codex', name: 'Codex', capabilities: { browser_sign_in: true } }], default: {}, enabled_providers: [] });
     const c = { ...studio, readiness: { runtimes: { codex: { installed: true, authenticated: 'missing' } } } } as Computer;
     show(<SignIns c={c} />, '/team/computers/r1');
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Codex' }));

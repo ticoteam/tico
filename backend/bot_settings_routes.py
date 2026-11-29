@@ -519,6 +519,7 @@ def register(
             "Bots",
             "getBotPauseState",
             "Pause state and recorded person/time, readable open-task count and company billing pause; no billing amounts",
+            "BotPauseState",
         ),
     )
     def bot_pause_state(request: Request, bot: str):

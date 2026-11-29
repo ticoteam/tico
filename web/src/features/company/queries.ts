@@ -4,7 +4,6 @@ import type {
   CompanyFloor,
   FactoryCreated,
   FactoryMap,
-  FinanceMetric,
   Goal,
   GoalCheckinView,
   GoalCreate,
@@ -21,7 +20,6 @@ import type {
   KpiTarget,
   KpiUpdate,
   LibrarianMarketSetup,
-  LibrarianSetup,
   MatterList,
   MatterRow,
   Product,
@@ -32,12 +30,14 @@ import type {
   RiskList,
   RiskResult,
   RiskUpdate,
+  StrategyBet,
+  StrategyPublished,
+  StrategyVersionRow,
+  StrategyView,
   TaskBrief,
-  Usage,
 } from '@/api/schema';
 import { keys, needsYouItems, queryClient, quietRoot, write } from '@/data';
 import type {
-  FileSearch,
   GetGoalsNeedsYouResponse,
   Matter,
   MatterDate,
@@ -45,9 +45,7 @@ import type {
   MatterDateWrite,
   MatterResult,
   MatterWrite,
-  RepositoryList,
   RiskObligation,
-  TaskFileList,
   TaskFileResult,
   TaskFileView,
   TaskResult,
@@ -60,6 +58,9 @@ import type {
 for (const root of ['company', 'goals', 'kpis', 'strategy', 'brand', 'market', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
 
 const enc = encodeURIComponent;
+/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Market's
+   reads and writes (spend, briefings, value chain, entities and sizes), Listening's stats, Access, the brand and its
+   drafts, Growth's placed KPIs and the contact search (no api_v2 mark on their routes). */
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
@@ -69,15 +70,14 @@ export type Stage = Pipeline['stages'][number];
 
 export const floorQuery = queryOptions({
   queryKey: ['company', 'floor'],
-  queryFn: ({ signal }) => api.get<CompanyFloor>('/api/v2/company/floor', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/company/floor', {}, { signal }),
 });
 
 /** One page of open tasks in a stage. A task-list key, so the stream keeps it current. */
 export const stageParams = (pipeline: string, stage: string) => ({ brief: true, pipeline, stage, status: 'open', snoozed: 'all', limit: 20 });
 type StageTasks = { tasks: TaskBrief[]; cursor?: string; next_after?: string | null };
 function readStageTasks(params: ReturnType<typeof stageParams> & { after?: string }, signal?: AbortSignal) {
-  const search = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  return api.get<StageTasks>(`/api/v2/tasks?${search}`, { signal });
+  return operation('GET /api/v2/tasks', { query: params }, { signal }).then((r) => r as StageTasks);
 }
 
 export const stageTasksQuery = (pipeline: string, stage: string) => {
@@ -103,7 +103,7 @@ export const revenueQuery = queryOptions({
   queryKey: ['finance', 'metric', 'revenue', { days: 7 }],
   queryFn: async ({ signal }) => {
     try {
-      return await api.get<FinanceMetric>('/api/v2/finance/metrics/revenue?days=7', { signal });
+      return await operation('GET /api/v2/finance/metrics/{name}', { path: { name: 'revenue' }, query: { days: 7 } }, { signal });
     } catch {
       return null;
     }
@@ -118,7 +118,7 @@ export const spendQuery = queryOptions({
     const to = new Date();
     const from = new Date(to.getTime() - 29 * 86_400_000);
     try {
-      return await api.get<Usage>(`/api/v2/usage?group=day&from=${day(from)}&to=${day(to)}`, { signal });
+      return await operation('GET /api/v2/usage', { query: { group: 'day', from: day(from), to: day(to) } }, { signal });
     } catch {
       return null;
     }
@@ -127,53 +127,28 @@ export const spendQuery = queryOptions({
 
 // ---------------------------------------------------------------- Strategy
 
-export interface Bet {
-  id: string;
-  statement: string;
-  why?: string;
-  status: 'proposed' | 'active' | 'retired';
-  rank?: number | null;
-}
-export interface StrategyVersion {
-  n: number;
-  summary?: string;
-  vision?: string;
-  sections: Record<string, string> & { extra?: Record<string, { title: string; body: string }> };
-  published_at?: string | null;
-  published_by?: string | null;
-}
-/** GET /api/v2/strategy (backend/strategy.py view); the schema leaves it untyped. */
-export interface Strategy {
-  current: StrategyVersion | null;
-  bets: Bet[];
-  label?: string;
-  may_edit?: boolean;
-  goals_by_bet?: Record<string, { id: string; title: string; owner_id: string; status: string | null }[]>;
-  health_by_bet?: Record<string, string | null>;
-}
+/** A bet, a published version and the Strategy page (GET /api/v2/strategy, backend/strategy.py view). */
+export type Bet = StrategyBet;
+export type StrategyVersion = StrategyPublished;
+export type Strategy = StrategyView;
 
 export const strategyQuery = queryOptions({
   queryKey: ['strategy'],
-  queryFn: ({ signal }) => api.get<Strategy>('/api/v2/strategy', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/strategy', {}, { signal }),
 });
 
 /** One row of the history: every save that changed something is a version (GET /api/v2/strategy/versions). */
-export interface VersionRow {
-  n: number;
-  note?: string | null;
-  published_at?: string | null;
-  published_by?: string | null;
-}
+export type VersionRow = StrategyVersionRow;
 export const strategyVersionsQuery = queryOptions({
   queryKey: ['strategy', 'versions'],
-  queryFn: ({ signal }) => api.get<VersionRow[]>('/api/v2/strategy/versions?limit=50', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/strategy/versions', { query: { limit: 50 } }, { signal }),
 });
 /** One version whole, with its bets as they were. A published version never changes. */
-export type StrategySnapshot = StrategyVersion & { bets: Bet[] };
+export type StrategySnapshot = StrategyPublished;
 export const strategyVersionQuery = (n: number) =>
   queryOptions({
     queryKey: ['strategy', 'version', n],
-    queryFn: ({ signal }) => api.get<StrategySnapshot>(`/api/v2/strategy/versions/${n}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/strategy/versions/{n}', { path: { n } }, { signal }),
     staleTime: Infinity,
   });
 // Market: the latest briefing, the market's spend and players, its value chain, and Listening's posts a day. None of
@@ -299,7 +274,7 @@ export const marketNoteQuery = (id: string) =>
 /** The owner's answers to Market's four set-up questions so far, and the research task they filed. */
 export const marketSetupQuery = queryOptions({
   queryKey: ['market', 'setup'],
-  queryFn: async ({ signal }) => (await api.get<LibrarianSetup>('/api/v2/librarian/setup', { signal })).market,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/librarian/setup', {}, { signal })).market,
 });
 export type MarketSetupState = LibrarianMarketSetup;
 export type MarketAnswer = keyof LibrarianMarketSetup['answers'];
@@ -309,7 +284,7 @@ export function setUpMarket(answers: LibrarianMarketSetup['answers'], step: numb
   return write<LibrarianMarketSetup>({
     key: marketSetupQuery.queryKey,
     optimistic: (m: LibrarianMarketSetup | undefined) => m && { ...m, answers, step, skipped: action === 'skip' },
-    send: (idempotencyKey) => api.post<LibrarianMarketSetup>('/api/v2/librarian/setup/market', { answers, step, action }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/librarian/setup/market', { body: { answers, step, action } }, { idempotencyKey }),
     settle: (_m: LibrarianMarketSetup | undefined, r) => r,
   });
 }
@@ -366,7 +341,7 @@ export const factoriesQuery = queryOptions({
   queryKey: ['company', 'factories'],
   queryFn: async ({ signal }) => {
     try {
-      return await api.get<FactoryMap>('/api/v2/factories?period=7d', { signal });
+      return await operation('GET /api/v2/factories', { query: { period: '7d' } }, { signal });
     } catch {
       return null;
     }
@@ -394,7 +369,7 @@ export function createFactory(name: string, goal: string) {
   return write<FactoryCreated>({
     key: factoriesQuery.queryKey,
     optimistic: (m: FactoryMap | null | undefined) => m && { ...m, factories: [...m.factories, { id, name, goal, manager_id: null, done: 0 }] },
-    send: (idempotencyKey) => api.post<FactoryCreated>('/api/v2/factories', goal ? { name, goal } : { name }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/factories', { body: goal ? { name, goal } : { name } }, { idempotencyKey }),
     settle: (m: FactoryMap | null | undefined, r) => m && { ...m, factories: m.factories.map((f) => (f.id === id ? { ...f, id: r.factory.id } : f)) },
     revert: (m: FactoryMap | null | undefined) => m && { ...m, factories: m.factories.filter((f) => f.id !== id) },
   });
@@ -509,19 +484,19 @@ export type TreeGoal = GoalTree['goals'][number];
 
 export const goalsTreeQuery = queryOptions({
   queryKey: ['goals', 'tree'],
-  queryFn: ({ signal }) => api.get<GoalTree>('/api/v2/goals/tree', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/goals/tree', {}, { signal }),
 });
 
 export const goalQuery = (gid: string) =>
   queryOptions({
     queryKey: ['goals', 'detail', gid],
-    queryFn: ({ signal }) => api.get<GoalResult>(`/api/v2/goals/${enc(gid)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/goals/{gid}', { path: { gid } }, { signal }),
   });
 
 export const kpiQuery = (kid: string) =>
   queryOptions({
     queryKey: ['kpis', 'detail', kid],
-    queryFn: ({ signal }) => api.get<KpiDetail>(`/api/v2/kpis/${enc(kid)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/kpis/{kid}', { path: { kid } }, { signal }),
   });
 
 const treeKey = goalsTreeQuery.queryKey;
@@ -543,7 +518,7 @@ export function decideProposal(id: string, decision: 'confirm' | 'reject') {
     wait: true,
     optimistic: (t: GoalTree | undefined) => t && { ...t, proposals: t.proposals.filter((p) => p.id !== id) },
     send: async (idempotencyKey) => {
-      const out = await api.post<{ proposal: Proposal }>(`/api/v2/proposals/${enc(id)}/decide`, { decision }, { idempotencyKey });
+      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: id }, body: { decision } }, { idempotencyKey });
       void queryClient.invalidateQueries({ queryKey: ['kpis'] });
       void queryClient.invalidateQueries({ queryKey: ['goals', 'detail'] });
       return out;
@@ -579,7 +554,7 @@ export function createGoal(input: GoalCreate) {
   return write<GoalResult>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => t && { ...t, goals: [...t.goals, shown] },
-    send: (idempotencyKey) => api.post<GoalResult>('/api/v2/goals', input, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/goals', { body: input }, { idempotencyKey }),
     settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === id ? { ...g, ...r.goal, kpis: r.goal.kpis } : g)),
     revert: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === id ? null : g)),
   });
@@ -591,7 +566,7 @@ export function updateGoal(gid: string, patch: GoalUpdate) {
     key: [treeKey, goalQuery(gid).queryKey],
     optimistic: (cur: GoalTree | GoalResult | undefined) =>
       cur && ('goals' in cur ? mapGoals(cur, (g) => (g.id === gid ? { ...g, ...fields } : g)) : { goal: { ...cur.goal, ...fields } }),
-    send: (idempotencyKey) => api.post<GoalResult>(`/api/v2/goals/${enc(gid)}`, patch, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}', { path: { gid }, body: patch }, { idempotencyKey }),
   });
 }
 
@@ -600,7 +575,7 @@ export function closeGoal(gid: string, status: 'done' | 'dropped') {
   return write<GoalResult>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === gid ? null : g)),
-    send: (idempotencyKey) => api.post<GoalResult>(`/api/v2/goals/${enc(gid)}/status`, { status, note: '' }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}/status', { path: { gid }, body: { status, note: '' } }, { idempotencyKey }),
   });
 }
 
@@ -614,7 +589,7 @@ export function addReading(kid: string, value: number, by: string | null) {
       ('readings' in cur
         ? { ...cur, readings: [shown, ...cur.readings], kpi: { ...cur.kpi, latest: shown } }
         : mapKpis(cur, (k) => (k.id === kid ? { ...k, latest: shown, spark: [...k.spark, value] } : k))),
-    send: (idempotencyKey) => api.post<KpiReadingResult>(`/api/v2/kpis/${enc(kid)}/readings`, { value }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}/readings', { path: { kid }, body: { value } }, { idempotencyKey }),
   });
 }
 
@@ -659,7 +634,7 @@ export function createKpi(goal: string, f: KpiFields) {
   return write<KpiDetail>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === goal ? { ...g, kpis: [...g.kpis, shown] } : g)),
-    send: (idempotencyKey) => api.post<KpiDetail>('/api/v2/kpis', body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/kpis', { body }, { idempotencyKey }),
     settle: (t: GoalTree | undefined, r) => mapKpis(t, (k) => (k.id === id ? r.kpi : k)),
     revert: (t: GoalTree | undefined) => mapKpis(t, (k) => (k.id === id ? null : k)),
   });
@@ -673,8 +648,8 @@ export function updateKpi(kid: string, goal: string, f: KpiFields) {
     key: [treeKey, kpiQuery(kid).queryKey],
     optimistic: (cur: GoalTree | KpiDetail | undefined) => cur && ('goals' in cur ? mapKpis(cur, (k) => (k.id === kid ? link(k) : k)) : { ...cur, kpi: link(cur.kpi) }),
     send: async (idempotencyKey) => {
-      await api.post<KpiDetail>(`/api/v2/kpis/${enc(kid)}`, update, { idempotencyKey });
-      return api.post<unknown>(`/api/v2/goals/${enc(goal)}/kpis/${enc(kid)}`, target, { idempotencyKey: `${idempotencyKey}:target` });
+      await operation('POST /api/v2/kpis/{kid}', { path: { kid }, body: update }, { idempotencyKey });
+      return operation('POST /api/v2/goals/{gid}/kpis/{kid}', { path: { gid: goal, kid }, body: target }, { idempotencyKey: `${idempotencyKey}:target` });
     },
   });
 }
@@ -683,7 +658,7 @@ export function archiveKpi(kid: string) {
   return write<KpiDetail>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => mapKpis(t, (k) => (k.id === kid ? null : k)),
-    send: (idempotencyKey) => api.post<KpiDetail>(`/api/v2/kpis/${enc(kid)}/archive`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}/archive', { path: { kid }, body: {} }, { idempotencyKey }),
   });
 }
 
@@ -708,7 +683,7 @@ export function placeKpi(kid: string, feeds: string | null, role: GrowthRole | n
     key: placedKpisQuery.queryKey,
     optimistic: (ks: PlacedKpi[] | undefined) =>
       ks?.map((k) => (k.id === kid ? { ...k, parent_kpi_id: feeds, growth_role: role } : role === 'north_star' && k.growth_role === 'north_star' ? { ...k, growth_role: null } : k)),
-    send: (idempotencyKey) => api.post<unknown>(`/api/v2/kpis/${enc(kid)}`, body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}', { path: { kid }, body }, { idempotencyKey }),
   });
 }
 
@@ -718,7 +693,7 @@ export type Checkin = GoalCheckinView;
 
 export const productsQuery = queryOptions({
   queryKey: ['products', 'list'],
-  queryFn: ({ signal }) => api.get<ProductList>('/api/v2/products', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/products', {}, { signal }),
 });
 
 const productsKey = productsQuery.queryKey;
@@ -730,7 +705,7 @@ export function updateProduct(key: string, patch: ProductUpdate) {
   return write<ProductResult>({
     key: productsKey,
     optimistic: (l: ProductList | undefined) => mapProducts(l, (p) => (p.key === key ? ({ ...p, ...patch } as Product) : p)),
-    send: (idempotencyKey) => api.post<ProductResult>(`/api/v2/products/${enc(key)}`, patch, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/products/{key}', { path: { key }, body: patch }, { idempotencyKey }),
     settle: (l: ProductList | undefined, r) => mapProducts(l, (p) => (p.key === key ? r.product : p)),
   });
 }
@@ -741,7 +716,7 @@ export function createProduct(name: string) {
   return write<ProductResult>({
     key: productsKey,
     optimistic: (l: ProductList | undefined) => l && { ...l, products: [...l.products, shown] },
-    send: (idempotencyKey) => api.post<ProductResult>('/api/v2/products', { name, status: 'planned' }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/products', { body: { name, status: 'planned' } }, { idempotencyKey }),
     settle: (l: ProductList | undefined, r) => mapProducts(l, (p) => (p.id === id ? r.product : p)),
     revert: (l: ProductList | undefined) => mapProducts(l, (p) => (p.id === id ? null : p)),
   });
@@ -751,18 +726,20 @@ export function createProduct(name: string) {
 
 export const risksQuery = queryOptions({
   queryKey: ['risks', 'list'],
-  queryFn: ({ signal }) => api.get<RiskList>('/api/v2/risks', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/risks', {}, { signal }),
 });
 
 /** The most a matters page holds (backend/risk.py LIMIT_MAX), and how many pages a list reads before it leaves the rest. */
 const MATTERS = 200;
 const MATTER_PAGES = 50;
+/** Which matters a list reads: one risk's, the open ones, or every dispute. */
+type MatterFilter = { risk: string } | { open: true } | { kind: 'dispute' };
 
 /** A matter list's rows from `offset` on (GET /api/v2/matters, page after page by `next_offset`). */
-async function mattersFrom(filter: string, offset: number | null, signal: AbortSignal): Promise<MatterRow[]> {
+async function mattersFrom(filter: MatterFilter, offset: number | null, signal: AbortSignal): Promise<MatterRow[]> {
   const rows: MatterRow[] = [];
   for (let read = 0; offset != null && read < MATTER_PAGES; read++) {
-    const page = await api.get<MatterList>(`/api/v2/matters?${filter}&limit=${MATTERS}&offset=${offset}`, { signal });
+    const page = await operation('GET /api/v2/matters', { query: { ...filter, limit: MATTERS, offset } }, { signal });
     rows.push(...page.matters);
     offset = page.next_offset;
   }
@@ -774,9 +751,9 @@ export const riskQuery = (id: string) =>
   queryOptions({
     queryKey: ['risks', 'detail', id],
     queryFn: async ({ signal }): Promise<RiskDetail> => {
-      const d = await api.get<RiskDetail>(`/api/v2/risks/${enc(id)}?limit=${MATTERS}`, { signal });
+      const d = await operation('GET /api/v2/risks/{risk_id}', { path: { risk_id: id }, query: { limit: MATTERS } }, { signal });
       if (d.next_offset == null) return d;
-      return { ...d, matters: [...d.matters, ...(await mattersFrom(`risk=${enc(d.risk.id)}`, d.next_offset, signal))], next_offset: null };
+      return { ...d, matters: [...d.matters, ...(await mattersFrom({ risk: d.risk.id }, d.next_offset, signal))], next_offset: null };
     },
   });
 
@@ -784,7 +761,7 @@ export const riskQuery = (id: string) =>
 export const mattersQuery = (which: 'open' | 'disputes') =>
   queryOptions({
     queryKey: ['risks', 'matters', which],
-    queryFn: async ({ signal }): Promise<MatterList> => ({ matters: await mattersFrom(which === 'open' ? 'open=true' : 'kind=dispute', 0, signal), next_offset: null }),
+    queryFn: async ({ signal }): Promise<MatterList> => ({ matters: await mattersFrom(which === 'open' ? { open: true } : { kind: 'dispute' }, 0, signal), next_offset: null }),
   });
 
 export type { MatterRow };
@@ -794,7 +771,7 @@ export function updateRisk(id: string, patch: Omit<RiskUpdate, 'version'>, versi
     key: [risksQuery.queryKey, riskQuery(id).queryKey],
     optimistic: (cur: RiskList | RiskDetail | undefined) =>
       cur && ('risks' in cur ? { ...cur, risks: cur.risks.map((r) => (r.id === id ? { ...r, ...patch } : r)) } : { ...cur, risk: { ...cur.risk, ...patch } }),
-    send: (idempotencyKey) => api.post<RiskResult>(`/api/v2/risks/${enc(id)}`, { ...patch, version }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/risks/{risk_id}', { path: { risk_id: id }, body: { ...patch, version } }, { idempotencyKey }),
   });
 }
 
@@ -802,7 +779,7 @@ export function createRisk(label: string) {
   return write<RiskResult>({
     key: risksQuery.queryKey,
     optimistic: (l: RiskList | undefined) => l,
-    send: (idempotencyKey) => api.post<RiskResult>('/api/v2/risks', { label }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/risks', { body: { label } }, { idempotencyKey }),
     settle: (l: RiskList | undefined, r) => l && { ...l, risks: [...l.risks, r.risk] },
   });
 }
@@ -820,7 +797,7 @@ export interface RecoveryOption {
 
 export const goalNeedsQuery = queryOptions({
   queryKey: ['goals', 'needs'],
-  queryFn: async ({ signal }) => (await api.get<GetGoalsNeedsYouResponse>('/api/v2/goals/needs-you', { signal })).items,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/goals/needs-you', {}, { signal })).items,
 });
 
 /** Yes or no on a suggestion that waits on you (a recovery's chosen `option`): it leaves the list once the server has
@@ -831,7 +808,7 @@ export function decideNeed(proposal: string, decision: 'confirm' | 'reject', opt
     wait: true,
     optimistic: (items: GoalNeed[] | undefined) => items?.filter((i) => (i.proposal as { id?: string } | undefined)?.id !== proposal),
     send: async (idempotencyKey) => {
-      const out = await api.post<{ proposal: Proposal }>(`/api/v2/proposals/${enc(proposal)}/decide`, { decision, ...(option != null && { option }) }, { idempotencyKey });
+      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: proposal }, body: { decision, ...(option != null && { option }) } }, { idempotencyKey });
       for (const root of ['strategy', 'brand', 'kpis']) void queryClient.invalidateQueries({ queryKey: [root] });
       void queryClient.invalidateQueries({ queryKey: treeKey });
       return out;
@@ -864,8 +841,8 @@ export function addMatter(risk: { id: string; key: string }, title: string, kind
     key: riskQuery(risk.id).queryKey,
     optimistic: (d: RiskDetail | undefined) => d,
     send: async (idempotencyKey) => {
-      const made = await api.post<TaskResult>('/api/v2/tasks', { title, labels: [risk.key] }, { idempotencyKey });
-      await api.post<unknown>(`/api/v2/tasks/${enc(made.task.id)}/matter`, { kind }, { idempotencyKey: `${idempotencyKey}:matter` });
+      const made = await operation('POST /api/v2/tasks', { body: { title, labels: [risk.key] } }, { idempotencyKey });
+      await operation('POST /api/v2/tasks/{tid}/matter', { path: { tid: made.task.id }, body: { kind } }, { idempotencyKey: `${idempotencyKey}:matter` });
       return made;
     },
   });
@@ -882,7 +859,7 @@ export function markDate(risk: string, due: string, on: string, mark: DateMark) 
     key: riskQuery(risk).queryKey,
     optimistic: (d: RiskDetail | undefined) =>
       d && { ...d, obligations: d.obligations.map((o) => (o.id === due && o.due_on === on ? { ...o, state, mark: o.mark ?? ({ outcome: state, proof: null, note: '', satisfied_at: new Date().toISOString(), satisfied_by: '' } as unknown as RiskDate['mark']) } : o)) },
-    send: (idempotencyKey) => api.post<unknown>(`/api/v2/rule-due/${enc(due)}/satisfied`, { due_on: on, ...mark }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rule-due/{due_id}/satisfied', { path: { due_id: due }, body: { due_on: on, ...mark } }, { idempotencyKey }),
   });
 }
 
@@ -890,7 +867,7 @@ export function markDate(risk: string, due: string, on: string, mark: DateMark) 
 export const fileSearchQuery = (text: string) =>
   queryOptions({
     queryKey: ['risks', 'file-search', text],
-    queryFn: async ({ signal }) => (await api.get<FileSearch>(`/api/v2/files/search?q=${enc(text)}&limit=6`, { signal })).results.map((r) => ({ id: r.id, title: r.title })),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/files/search', { query: { q: text, limit: 6 } }, { signal })).results.map((r) => ({ id: r.id, title: r.title })),
     enabled: !!text.trim(),
     staleTime: 30_000,
   });
@@ -899,14 +876,14 @@ export const fileSearchQuery = (text: string) =>
 export const matterDatesQuery = (risk: string) =>
   queryOptions({
     queryKey: ['risks', 'dates', risk],
-    queryFn: async ({ signal }) => (await api.get<{ obligations: RiskDate[] }>(`/api/v2/risk/obligations?risk=${enc(risk)}`, { signal })).obligations,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/risk/obligations', { query: { risk } }, { signal })).obligations,
   });
 
 /** The files on a matter's task. */
 export const matterFilesQuery = (task: string) =>
   queryOptions({
     queryKey: ['risks', 'files', task],
-    queryFn: async ({ signal }) => (await api.get<TaskFileList>(`/api/v2/tasks/${enc(task)}/files`, { signal })).files.filter((f) => !f.archived),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: task } }, { signal })).files.filter((f) => !f.archived),
   });
 
 /** A file from the person's disk onto the matter's task (POST /api/v2/tasks/{tid}/files). */
@@ -916,7 +893,7 @@ export function addMatterFile(task: string, file: File) {
   return write<TaskFileResult>({
     key: matterFilesQuery(task).queryKey,
     optimistic: (fs: TaskFileView[] | undefined) => fs,
-    send: (idempotencyKey) => api.post<TaskFileResult>(`/api/v2/tasks/${enc(task)}/files`, fd, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/files', { path: { tid: task }, body: fd }, { idempotencyKey }),
   });
 }
 
@@ -925,7 +902,7 @@ export const repositoriesQuery = queryOptions({
   queryKey: ['products', 'repositories'],
   queryFn: async ({ signal }) => {
     try {
-      return (await api.get<RepositoryList>('/api/v2/repositories', { signal })).repositories.map((r) => r.full_name);
+      return (await operation('GET /api/v2/repositories', {}, { signal })).repositories.map((r) => r.full_name);
     } catch {
       return null;
     }
@@ -946,7 +923,7 @@ export function setProductList(key: string, field: ProductListField, values: str
   return write<ProductResult>({
     key: productsKey,
     optimistic: (l: ProductList | undefined) => mapProducts(l, (p) => (p.key === key ? shown(p) : p)),
-    send: (idempotencyKey) => api.post<ProductResult>(`/api/v2/products/${enc(key)}`, { [field]: values }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/products/{key}', { path: { key }, body: { [field]: values } }, { idempotencyKey }),
     settle: (l: ProductList | undefined, r) => mapProducts(l, (p) => (p.key === key ? r.product : p)),
   });
 }
@@ -964,7 +941,7 @@ export interface BrandProposal {
 }
 export const brandProposalsQuery = queryOptions({
   queryKey: ['brand', 'proposals'],
-  queryFn: async ({ signal }) => (await api.get<{ proposals?: BrandProposal[] }>('/api/v2/proposals', { signal })).proposals?.filter((p) => p.kind === 'brand_draft' && p.may_decide !== false) ?? [],
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/proposals', {}, { signal })).proposals?.filter((p) => p.kind === 'brand_draft' && p.may_decide !== false) ?? [],
 });
 
 /** Add a suggested change to the draft, or decline it; the draft is read again. */
@@ -974,7 +951,7 @@ export function decideBrandProposal(id: string, decision: 'confirm' | 'reject') 
     wait: true,
     optimistic: (ps: BrandProposal[] | undefined) => ps?.filter((p) => p.id !== id),
     send: async (idempotencyKey) => {
-      const out = await api.post<unknown>(`/api/v2/proposals/${enc(id)}/decide`, { decision }, { idempotencyKey });
+      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: id }, body: { decision } }, { idempotencyKey });
       void queryClient.invalidateQueries({ queryKey: brandQuery.queryKey, exact: true });
       return out;
     },
@@ -1033,7 +1010,7 @@ export function setMatter(task: string, facts: MatterFacts, version: number | un
   return write<MatterResult>({
     key: matterKeys(),
     optimistic: (cur: unknown) => eachMatter(task, cur, patch),
-    send: (idempotencyKey) => api.post<MatterResult>(`/api/v2/tasks/${enc(task)}/matter`, { ...facts, ...(version != null && { version }) }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/matter', { path: { tid: task }, body: { ...facts, ...(version != null && { version }) } }, { idempotencyKey }),
     settle: (cur: unknown, r) => (r.matter ? eachMatter(task, cur, () => r.matter) : cur),
   });
 }
@@ -1085,7 +1062,7 @@ export function addMatterDate(task: string, facts: MatterDateFacts) {
   return write<MatterDateResult>({
     key: matterKeys(),
     optimistic: (cur: unknown) => eachMatter(task, cur, (m) => (m ? { ...m, dates: [...(m.dates ?? []), { ...made, primary: !m.dates?.length }].sort(byDate) } : m)),
-    send: (idempotencyKey) => api.post<MatterDateResult>(`/api/v2/tasks/${enc(task)}/matter/dates`, facts, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/matter/dates', { path: { tid: task }, body: facts }, { idempotencyKey }),
     settle: settleDate(task),
   });
 }
@@ -1097,7 +1074,7 @@ export function changeMatterDate(task: string, date: string, facts: MatterDateFa
   return write<MatterDateResult>({
     key: matterKeys(),
     optimistic: (cur: unknown) => eachMatter(task, cur, (m) => (m ? { ...m, dates: (m.dates ?? []).map((d) => (d.id === date ? patch(d) : d)).sort(byDate) } : m)),
-    send: (idempotencyKey) => api.post<MatterDateResult>(`/api/v2/tasks/${enc(task)}/matter/dates/${enc(date)}`, facts, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/matter/dates/{date_id}', { path: { tid: task, date_id: date }, body: facts }, { idempotencyKey }),
     settle: settleDate(task),
   });
 }
@@ -1107,7 +1084,7 @@ export function removeMatterDate(task: string, date: string) {
   return write<MatterDateResult>({
     key: matterKeys(),
     optimistic: (cur: unknown) => eachMatter(task, cur, (m) => (m ? { ...m, dates: (m.dates ?? []).filter((d) => d.id !== date) } : m)),
-    send: (idempotencyKey) => api.delete<MatterDateResult>(`/api/v2/tasks/${enc(task)}/matter/dates/${enc(date)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/tasks/{tid}/matter/dates/{date_id}', { path: { tid: task, date_id: date } }, { idempotencyKey }),
     settle: settleDate(task),
     wait: true,
   });
@@ -1123,5 +1100,5 @@ export interface RuleLink {
 }
 export const ruleLinksQuery = queryOptions({
   queryKey: ['rules', 'links'],
-  queryFn: async ({ signal }) => (await api.get<{ links: RuleLink[] }>('/api/v2/rule-links', { signal })).links,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/rule-links', {}, { signal })).links,
 });

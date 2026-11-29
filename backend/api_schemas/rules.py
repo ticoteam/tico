@@ -63,7 +63,24 @@ SCHEMAS.update(
                 "description": "n",
                 "who": _OBJ_N,
                 "with": _OBJ_N,
-                "source": _OBJ_N,
+                # Who an external rule is from (backend/org_rules.py `_view`, a rule_sources row); null on internal ones.
+                "source": {
+                    "anyOf": [
+                        obj(
+                            {
+                                "id": "s",
+                                "name": "s",
+                                # Read from the organization's stored rule_source (backend/entities/store.py
+                                # _SOURCE_SQL); written only as one of SOURCE_KINDS.
+                                "kind": {
+                                    "type": ["string", "null"],
+                                    "description": "vendor, customer, government or other",
+                                },
+                            }
+                        ),
+                        {"type": "null"},
+                    ]
+                },
                 "if_broken": {"enum": ["block", "escalate", "warn", None]},
                 "reviewer": _OBJ_N,
                 "exact_check": _OBJ_N,
@@ -278,5 +295,49 @@ SCHEMAS.update(
                 "may_suggest": "b",
             }
         ),
+    }
+)
+
+SCHEMAS.update(
+    {
+        # backend/org_rules.py bot_rules: a bot's Rules tab, its settings as sentences, then each kind's page of rules.
+        "BotRules": obj(
+            {
+                "bot": "s",
+                "settings": items(
+                    obj(
+                        {
+                            "text": "s",
+                            "source": "s",
+                            "edit": {"type": ["object", "null"], "description": "Where it is changed"},
+                        },
+                        required=["text", "source"],
+                    )
+                ),
+                "internal": obj(
+                    {"rules": items(ref("RuleView")), "next_cursor": "n"}, required=["rules", "next_cursor"]
+                ),
+                "external": obj(
+                    {"rules": items(ref("RuleView")), "next_cursor": "n"}, required=["rules", "next_cursor"]
+                ),
+            },
+            required=["bot", "settings", "internal", "external"],
+        ),
+        # backend/rule_links.py listing: every way out, its mode, and its checked writes over `days` (null where it is
+        # not covered).
+        "RuleLink": obj(
+            {
+                "id": "s",
+                "name": "s",
+                "mode": {"enum": ["enforced", "informed", "not_covered"]},
+                "counts": {
+                    "anyOf": [
+                        obj({"passed": "i", "refused": "i", "held": "i", "unchecked": "i"}),
+                        {"type": "null"},
+                    ]
+                },
+            },
+        ),
+        "RuleLinkList": obj({"links": items(ref("RuleLink")), "days": "i"}),
     }
 )
