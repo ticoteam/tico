@@ -52,7 +52,7 @@ auth_method = "cached_token"
 api_key_auth_method = "xai.api_key"
 # A message mid-turn: the running tool finishes and Grok reads it at its next step.
 steer_method = "_x.ai/interject"
-request_timeout_s = 120
+request_timeout_s = 90
 stop_wait_s = 5
 # xAI's own JSON-RPC code for a rate limit (T3 Code, packages/provider-grok xaiAcpExtension.ts): a limit whatever the
 # message says.

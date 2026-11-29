@@ -34,7 +34,8 @@ pub enum Reopen {
     Load,
     /// `session/resume`.
     Resume,
-    /// By what the agent's `initialize` answer says it can do (acp::resume_method).
+    /// By what the agent's `initialize` answer says it can do: `session/load` when offered, else `session/resume`
+    /// (T3 Code's order).
     Auto,
 }
 
@@ -102,6 +103,9 @@ pub struct AcpSpec {
     pub initialize_meta: Vec<(String, String)>,
     /// The request that puts a message into a running prompt (Grok: `_x.ai/interject`); empty: no steering.
     pub steer_method: String,
+    /// How long a cancelled turn waits for the agent to end it before the host ends it as interrupted and stops the
+    /// process (T3 Code's cancel timeout).
+    pub cancel_timeout: Duration,
 }
 
 const KEYS: &[&str] = &[
@@ -124,6 +128,7 @@ const KEYS: &[&str] = &[
     "api_key_auth_method",
     "initialize_meta",
     "steer_method",
+    "cancel_timeout_s",
 ];
 
 impl AcpSpec {
@@ -304,7 +309,8 @@ impl AcpSpec {
                 "refuse" => Permissions::Refuse,
                 _ => Permissions::Turn,
             },
-            request_timeout: seconds("request_timeout_s")?.unwrap_or(Duration::from_secs(120)),
+            // T3 Code's startup request timeout (90 s for initialize, session/new, load and resume).
+            request_timeout: seconds("request_timeout_s")?.unwrap_or(Duration::from_secs(90)),
             stop_wait: seconds("stop_wait_s")?.unwrap_or(Duration::from_secs(5)),
             cancel_wait: seconds("cancel_wait_s")?,
             session_model,
@@ -314,6 +320,7 @@ impl AcpSpec {
             api_key_env: vec![],
             initialize_meta,
             steer_method: text("steer_method")?,
+            cancel_timeout: seconds("cancel_timeout_s")?.unwrap_or(Duration::from_secs(15)),
             args,
         })
     }
@@ -383,11 +390,16 @@ struct Running {
     ended: Arc<AtomicBool>,
     /// True once the process is reaped and its error output read.
     exited: tokio::sync::watch::Receiver<bool>,
+    /// Being stopped by the cancel timeout (`give_up_on`): it takes no more turns and is given no permission, and it
+    /// stays here until reaped, so a replacement still waits for it (`configure` and `end`).
+    retiring: Arc<AtomicBool>,
 }
 
 impl Running {
     fn alive(&self) -> bool {
-        !self.ended.load(Ordering::SeqCst) && !*self.exited.borrow()
+        !self.ended.load(Ordering::SeqCst)
+            && !*self.exited.borrow()
+            && !self.retiring.load(Ordering::SeqCst)
     }
 }
 
@@ -425,6 +437,8 @@ struct Shared {
     /// The `messageId` of each turn's last text chunk.
     message: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Held while a cancel timeout marks its process and ends its turn (`give_up_on`).
+    giving_up: Mutex<()>,
     /// Each session a `session/load` is opening with `load_idle`: woken by every update its replay sends.
     loading: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Each running turn's `session/prompt`: the client it went to and its id, retired when the turn ends another way.
@@ -475,6 +489,7 @@ impl AcpHost {
             boundary: Mutex::new(HashSet::new()),
             message: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            giving_up: Mutex::new(()),
             loading: Mutex::new(HashMap::new()),
             prompts: Mutex::new(HashMap::new()),
         }))
@@ -554,13 +569,15 @@ impl AcpHost {
             let _ = reaped_tx.send(true);
         });
         let ended = Arc::new(AtomicBool::new(false));
+        let retiring = Arc::new(AtomicBool::new(false));
         let host = self.clone();
-        let (reader, closed) = (client.clone(), ended.clone());
+        let (reader, closed, stopping) = (client.clone(), ended.clone(), retiring.clone());
         tokio::spawn(async move {
             let mut lines = acp::Reader::new(stdout);
             while let Ok(Some(line)) = lines.next().await {
                 if let acp::Line::Message(msg) = line {
-                    host.on_message(&reader, msg).await;
+                    host.on_message_from(&reader, msg, stopping.load(Ordering::SeqCst))
+                        .await;
                 }
             }
             closed.store(true, Ordering::SeqCst);
@@ -594,6 +611,7 @@ impl AcpHost {
                     stopper,
                     ended,
                     exited,
+                    retiring,
                 });
                 Ok(())
             }
@@ -899,10 +917,22 @@ impl AcpHost {
     }
 
     /// One message from the process whose client is `client`.
+    #[cfg(test)]
     async fn on_message<W: tokio::io::AsyncWrite + Unpin>(
         &self,
         client: &acp::Client<W, Prompt>,
         msg: Value,
+    ) {
+        self.on_message_from(client, msg, false).await
+    }
+
+    /// One message from the process whose client is `client`. One being stopped (`retiring`) is given no permission,
+    /// and its updates reach no turn: a replacement may already run that session's next one.
+    async fn on_message_from<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        client: &acp::Client<W, Prompt>,
+        msg: Value,
+        retiring: bool,
     ) {
         match acp::classify(&msg) {
             Message::Response { id, reply } => {
@@ -912,9 +942,15 @@ impl AcpHost {
             }
             // The agent asks its ACP client something.
             Message::Request { id, method, params } => {
-                let reply = acp::answer(id, &method, &params, self.gives(&params));
+                let give = if retiring {
+                    acp::Permission::Refuse
+                } else {
+                    self.gives(&params)
+                };
+                let reply = acp::answer(id, &method, &params, give);
                 let _ = client.write(&reply).await;
             }
+            Message::Notification { .. } if retiring => {}
             Message::Notification { method, params } => {
                 let p = Some(params).filter(|p| p.is_object()).unwrap_or(json!({}));
                 self.on_notification(&method, &p);
@@ -1066,9 +1102,10 @@ impl AcpHost {
         });
     }
 
-    fn finish(&self, sid: &str, turn: &str, reply: Reply) {
+    /// End `turn` on session `sid` by `reply`; false when it had already ended.
+    fn finish(&self, sid: &str, turn: &str, reply: Reply) -> bool {
         if !self.0.done_turns.lock().unwrap().insert(turn.into()) {
-            return;
+            return false;
         }
         // Ended another way than by its answer: nothing waits for that answer any more.
         if let Some((client, id)) = self.0.prompts.lock().unwrap().remove(turn) {
@@ -1112,7 +1149,7 @@ impl AcpHost {
                 fields["limit"] =
                     json!((class.is_limit() || is_limit(&msg)) && class.retryable != Some(false));
                 self.emit(event("turn_failed", s, t, fields));
-                return;
+                return true;
             }
             Ok(result) => result,
         };
@@ -1145,6 +1182,7 @@ impl AcpHost {
             ));
         }
         self.emit(event("status", s, None, json!({"state": "idle"})));
+        true
     }
 
     /// Session `sid` no longer runs `turn`; a turn started on it since keeps its place.
@@ -1182,12 +1220,19 @@ impl AcpHost {
         match self.0.spec.resume {
             Reopen::Load => Ok("session/load"),
             Reopen::Resume => Ok("session/resume"),
-            Reopen::Auto => acp::resume_method(&self.0.init.lock().unwrap()).ok_or_else(|| {
-                failed(format!(
-                    "{} cannot open a saved conversation (no session/resume or session/load)",
-                    self.label()
-                ))
-            }),
+            Reopen::Auto => {
+                let init = self.0.init.lock().unwrap();
+                // T3 Code prefers session/load; acp::resume_method's order (resume first) stays Antigravity's.
+                if init["agentCapabilities"]["loadSession"] == true {
+                    return Ok("session/load");
+                }
+                acp::resume_method(&init).ok_or_else(|| {
+                    failed(format!(
+                        "{} cannot open a saved conversation (no session/resume or session/load)",
+                        self.label()
+                    ))
+                })
+            }
         }
     }
 
@@ -1272,6 +1317,95 @@ impl AcpHost {
         Ok(turn)
     }
 
+    /// T3 Code's cancel timeout: when `turn` has not ended `cancel_timeout` from now, it ends as interrupted and the
+    /// process that kept it is stopped with its process group. One process serves all the bot's threads, so a turn it
+    /// never ends would refuse that thread's next turn and every restart; the next thread starts a new process and
+    /// opens the bot's saved sessions again.
+    fn give_up_on(&self, thread_id: &str, turn: String) {
+        let (host, sid, client) = (self.clone(), thread_id.to_string(), self.client());
+        let Some(retiring) = self
+            .0
+            .child
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.retiring.clone())
+        else {
+            return;
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(host.0.spec.cancel_timeout).await;
+            #[cfg(test)]
+            let gate = tests::GIVE_UP_GATE.with(|g| g.borrow().clone());
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                let (go, wait) = tokio::sync::oneshot::channel();
+                let _ = gate.send((sid.clone(), Some(go)));
+                let _ = wait.await;
+            }
+            // Marked before the turn ends: from then on the process is given no permission and takes no turn. The
+            // timers of the process's other threads take this step one at a time, and one whose turn had already ended
+            // unmarks only a mark it made itself, never one another thread's stop set.
+            let ended = {
+                let _one_at_a_time = host.0.giving_up.lock().unwrap();
+                let marked = retiring.swap(true, Ordering::SeqCst);
+                let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
+                if !ended && !marked {
+                    retiring.store(false, Ordering::SeqCst);
+                }
+                ended
+            };
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                let _ = gate.send((sid.clone(), None));
+            }
+            if !ended {
+                return;
+            }
+            log(&format!(
+                "{}[{}]: {} did not end a cancelled turn in {}s; stopping it",
+                host.0.runtime,
+                host.0.bot,
+                host.label(),
+                host.0.spec.cancel_timeout.as_secs()
+            ));
+            #[cfg(test)]
+            if let Some(hold) = tests::HOLD_RETIRE.with(|h| h.borrow().clone()) {
+                hold.notified().await;
+            }
+            host.retire(&client).await;
+        });
+    }
+
+    /// Stop the process whose client is `client`, if it is still this host's; a process started since is left alone.
+    /// It stays in `child` until reaped, so `end` (a stop, or `configure`'s restart) waits for the same exit.
+    async fn retire(&self, client: &Arc<Client>) {
+        let ours = |host: &AcpHost| Arc::ptr_eq(&host.client(), client);
+        let exited = match self.0.child.lock().unwrap().as_ref() {
+            Some(running) if ours(self) => running.exited.clone(),
+            _ => return,
+        };
+        // The group is signalled first: a leader that exited on its closed input before the stop was asked would be
+        // reaped with no group stop, and what it started (tool commands, MCP servers) would outlive it.
+        if let Some(running) = self.0.child.lock().unwrap().as_ref().filter(|_| ours(self)) {
+            running.stopper.terminate(STOP_GRACE);
+        }
+        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
+        if !reaped(exited, STOP_GRACE * 2).await {
+            log(&format!(
+                "{}[{}]: {} did not exit after it was stopped",
+                self.0.runtime,
+                self.0.bot,
+                self.label()
+            ));
+            return;
+        }
+        let mut child = self.0.child.lock().unwrap();
+        if ours(self) {
+            child.take();
+        }
+    }
+
     /// Whether a message can go into a running turn: the manifest names the agent's method for it.
     pub fn can_steer(&self) -> bool {
         !self.0.spec.steer_method.is_empty()
@@ -1322,11 +1456,14 @@ impl AcpHost {
     }
 
     /// `session/cancel`, given up after the cancel wait when the agent is not reading its input. The turn counts as
-    /// cancelled from before the notification goes, so no permission it asks for afterwards is given.
+    /// cancelled from before the notification goes, so no permission it asks for afterwards is given. One the agent
+    /// has not ended within the cancel timeout is ended as interrupted, and the process is stopped (`give_up_on`).
     pub async fn interrupt(&self, thread_id: &str) -> Result<(), HostError> {
         self.running()?;
-        if let Some(turn) = self.0.turns.lock().unwrap().get(thread_id) {
+        let turn = self.0.turns.lock().unwrap().get(thread_id).cloned();
+        if let Some(turn) = turn {
             self.0.cancelled.lock().unwrap().insert(turn.clone());
+            self.give_up_on(thread_id, turn);
         }
         let by = tokio::time::Instant::now() + self.0.spec.cancel_wait();
         if self.client().cancel_by(thread_id, by).await {
@@ -1353,7 +1490,21 @@ fn first_text(values: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::OpenOptionsExt;
     use tokio::sync::mpsc;
+
+    thread_local! {
+        /// Set by a test: the cancel timeout's stop waits for it after the turn has ended, before the process stops.
+        pub(super) static HOLD_RETIRE: std::cell::RefCell<Option<Arc<tokio::sync::Notify>>> =
+            const { std::cell::RefCell::new(None) };
+        /// Set by a test: each cancel timer, once due, sends its thread and waits for the go before it marks and ends
+        /// the turn, then sends its thread again (with no go) once it has.
+        pub(super) static GIVE_UP_GATE: std::cell::RefCell<Option<GiveUpGate>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) type GiveUpGate =
+        mpsc::UnboundedSender<(String, Option<tokio::sync::oneshot::Sender<()>>)>;
 
     /// The shipped Grok manifest's `[acp]`.
     fn grok() -> AcpSpec {
@@ -1417,7 +1568,16 @@ mod tests {
             "grok runs with --always-approve"
         );
         assert_eq!(g.mcp_servers, McpServers::Acp);
-        assert_eq!(g.request_timeout, Duration::from_secs(120));
+        assert_eq!(
+            g.request_timeout,
+            Duration::from_secs(90),
+            "T3 Code's startup request timeout"
+        );
+        assert_eq!(
+            g.cancel_timeout,
+            Duration::from_secs(15),
+            "T3 Code's cancel timeout"
+        );
         assert_eq!(g.stop_wait, Duration::from_secs(5));
         assert_eq!(
             g.cancel_wait, None,
@@ -1447,6 +1607,11 @@ default_model = "m1""#,
         assert_eq!(s.permission, Permissions::Turn);
         assert_eq!(s.mcp_servers, McpServers::Acp);
         assert_eq!(
+            (s.request_timeout, s.cancel_timeout),
+            (Duration::from_secs(90), Duration::from_secs(15)),
+            "T3 Code's startup and cancel timeouts"
+        );
+        assert_eq!(
             s.argv("acme", Some("m{effort}2"), None),
             ["acme", "--acp", "--model=m{effort}2"]
         );
@@ -1463,6 +1628,7 @@ mcp_servers = "none"
 request_timeout_s = 7
 stop_wait_s = 2
 cancel_wait_s = 3
+cancel_timeout_s = 4
 [env]
 ACME_NO_TELEMETRY = "1""#,
         )
@@ -1472,11 +1638,17 @@ ACME_NO_TELEMETRY = "1""#,
             (Reopen::Resume, Permissions::Refuse, McpServers::None)
         );
         assert_eq!(
-            (s.request_timeout, s.stop_wait, s.cancel_wait),
+            (
+                s.request_timeout,
+                s.stop_wait,
+                s.cancel_wait,
+                s.cancel_timeout
+            ),
             (
                 Duration::from_secs(7),
                 Duration::from_secs(2),
-                Some(Duration::from_secs(3))
+                Some(Duration::from_secs(3)),
+                Duration::from_secs(4)
             )
         );
         assert_eq!(s.env, [("ACME_NO_TELEMETRY".to_string(), "1".to_string())]);
@@ -1697,8 +1869,11 @@ ACME_NO_TELEMETRY = "1""#,
     /// FAKE_NEEDS_AUTH it refuses to open a session (-32000) until `authenticate`. A `session/load` of a `quiet-`
     /// session replays history and is never answered; `_x.ai/interject` is queued into a `wait` turn. A prompt's text picks the turn: `hi` streams "Hello", asks a tool's
     /// permission and ends with " there" once answered; `wait` ends only on `session/cancel`; `exit` exits mid-turn;
-    /// `ask after cancel` asks a permission once cancelled; `close` closes its output and exits a second later, deaf to
-    /// SIGTERM; anything else answers with an error. FAKE_LIFE records when it starts and exits; while the file
+    /// `ask after cancel` asks a permission once cancelled; `ignore cancel` never answers (`ignore cancel, linger`: and
+    /// outlives its closed input by a second, deaf to SIGTERM; `ignore cancel, spawn`: and starts a child in its group); `close` closes its output and exits a second later,
+    /// deaf to SIGTERM; the notification `_acme/ask` makes it ask a permission (`perm-3`), and `_acme/deaf` stop reading
+    /// and exit once FAKE_GATE is opened; anything else answers with an error. FAKE_LIFE records when it starts (with a
+    /// `beside` line for each agent it started beside, unreaped ones included), its child and when it exits; while the file
     /// FAKE_INIT_FAIL_ONCE exists, `initialize` is refused (once) and the agent keeps running.
     const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys, time
@@ -1706,13 +1881,25 @@ def life(what):
     if os.environ.get("FAKE_LIFE"):
         with open(os.environ["FAKE_LIFE"], "a") as f:
             f.write("%s %d\n" % (what, os.getpid()))
+def started_beside():
+    # An agent started earlier that is still there, reaped or not, ran beside this one.
+    if not os.environ.get("FAKE_LIFE") or not os.path.exists(os.environ["FAKE_LIFE"]):
+        return
+    for line in open(os.environ["FAKE_LIFE"]).read().split("\n"):
+        if line.startswith("start "):
+            try:
+                os.kill(int(line.split()[1]), 0)
+                life("beside %s" % line.split()[1])
+            except OSError:
+                pass
+started_beside()
 life("start")
 def say(m):
     m["jsonrpc"] = "2.0"
     print(json.dumps(m), flush=True)
 def chunk(sid, text, mid):
     say({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}}})
-sessions, waiting, authed = 0, {}, False
+sessions, waiting, authed, linger = 0, {}, False, False
 say({"method": "_acme/banner", "params": {}})
 print("Welcome to acme", flush=True)
 for line in sys.stdin:
@@ -1728,8 +1915,16 @@ for line in sys.stdin:
         elif msg.get("id") == "perm-2" and "perm2" in waiting:
             say({"id": waiting.pop("perm2"), "result": {"stopReason": "cancelled"}})
         continue
+    if method == "_acme/deaf":
+        # Reads no more input until the test opens FAKE_GATE, then exits by itself.
+        open(os.environ["FAKE_GATE"]).close()
+        os._exit(0)
+    if method == "_acme/ask":
+        say({"id": "perm-3", "method": "session/request_permission", "params": {"sessionId": p["sessionId"], "toolCall": {"toolCallId": "t3"}, "options": [{"kind": "allow_once", "optionId": "once"}]}})
+        continue
     if method == "session/cancel":
-        if "cancel" in waiting:
+        # A `wait` prompt ends on a cancel for its own session.
+        if "cancel" in waiting and waiting.get("cancel_sid") == p.get("sessionId"):
             say({"id": waiting.pop("cancel"), "result": {"stopReason": "cancelled"}})
         elif "ask" in waiting:
             # A tool still running when the cancel came asks anyway: the client must answer cancelled.
@@ -1785,9 +1980,17 @@ for line in sys.stdin:
             say({"id": "perm-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t1"}, "options": [{"kind": "allow_once", "optionId": "once"}, {"kind": "reject_once", "optionId": "no"}]}})
             waiting["perm"] = (msg["id"], sid)
         elif text == "wait":
-            waiting["cancel"] = msg["id"]
+            waiting["cancel"], waiting["cancel_sid"] = msg["id"], sid
         elif text == "ask after cancel":
             waiting["ask"] = msg["id"]
+        elif text == "ignore cancel":
+            pass
+        elif text == "ignore cancel, spawn":
+            import subprocess
+            life("child %d" % subprocess.Popen(["sleep", "300"]).pid)
+        elif text == "ignore cancel, linger":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            linger = True
         elif text == "exit":
             sys.exit(3)
         elif text == "close":
@@ -1802,6 +2005,9 @@ for line in sys.stdin:
             say({"id": msg["id"], "error": {"code": -32000, "message": "usage limit reached"}})
     else:
         say({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
+if linger:
+    time.sleep(1)
+    life("exit")
 "#;
 
     struct Fake {
@@ -2055,6 +2261,12 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         .await;
         assert_eq!(
             (got.unwrap(), last.as_str()),
+            ("saved-1".to_string(), "session/load"),
+            "T3 Code's order: session/load when the agent offers both"
+        );
+        let (got, last) = run("auto", r#"{"sessionCapabilities": {"resume": {}}}"#).await;
+        assert_eq!(
+            (got.unwrap(), last.as_str()),
             ("saved-1".to_string(), "session/resume")
         );
         let (got, last) = run("auto", r#"{"loadSession": true}"#).await;
@@ -2126,6 +2338,380 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         assert!(
             matches!(host.interrupt(&thread).await, Err(HostError::Failed(m)) if m == "acme agent is not running")
         );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_ignores_cancel_is_stopped_and_frees_the_bots_next_turn() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let s = settings(&fake, fake.env(r#"{"loadSession": true}"#, &[]));
+        let thread = host.start_thread("acme", &s).await.unwrap();
+        let other = host.start_thread("acme", &s).await.unwrap();
+        let pid: i32 = pid_of(&thread).parse().unwrap();
+        let turn = host.start_turn(&thread, "ignore cancel").await.unwrap();
+        let asked = tokio::time::Instant::now();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        let done = events.last().unwrap();
+        assert_eq!(
+            (
+                &done["kind"],
+                &done["status"],
+                &done["stop_reason"],
+                &done["turn_id"]
+            ),
+            (
+                &json!("turn_completed"),
+                &json!("interrupted"),
+                &json!("cancelled"),
+                &json!(turn)
+            ),
+            "the turn ends as interrupted once the cancel timeout passes"
+        );
+        assert!(
+            asked.elapsed() >= Duration::from_secs(1),
+            "not before the cancel timeout"
+        );
+        assert!(
+            host.0.turns.lock().unwrap().is_empty(),
+            "the thread is free"
+        );
+        for _ in 0..100 {
+            if !exists(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !exists(pid),
+            "the agent that kept the turn is stopped and reaped"
+        );
+        assert!(!host.alive());
+        // The bot's threads open again on a new agent, by session/load, and take turns.
+        for t in [&other, &thread] {
+            assert_eq!(&host.resume_thread(t, &s).await.unwrap(), t);
+        }
+        assert_eq!(
+            fake.methods().iter().filter(|m| *m == "initialize").count(),
+            2
+        );
+        host.start_turn(&thread, "hi").await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "completed");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_permission_asked_after_the_cancel_timeout_ended_the_turn_is_refused() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "allow");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let hold = Arc::new(tokio::sync::Notify::new());
+        HOLD_RETIRE.with(|h| *h.borrow_mut() = Some(hold.clone()));
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "ignore cancel").await.unwrap();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        // The turn is reported interrupted and its agent is not yet stopped: it asks a tool's permission now.
+        host.client()
+            .write(
+                &json!({"jsonrpc": "2.0", "method": "_acme/ask", "params": {"sessionId": thread}}),
+            )
+            .await
+            .unwrap();
+        let mut answer = None;
+        for _ in 0..200 {
+            answer = fake.calls().into_iter().find(|c| c["id"] == "perm-3");
+            if answer.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let answer = answer.expect("the host answered the permission");
+        assert_eq!(
+            answer["result"]["outcome"],
+            json!({"outcome": "cancelled"}),
+            "an agent being stopped is given nothing, even with permission = \"allow\""
+        );
+        hold.notify_one();
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_next_agent_starts_only_once_the_one_the_cancel_timeout_stops_has_exited() {
+        // The attempt ends (stop) and the next starts at once, or the next thread opens on this host (configure).
+        for stop_first in [true, false] {
+            let fake = Fake::new();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut spec = acme("load", "turn");
+            spec.cancel_timeout = Duration::from_secs(1);
+            let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+            let life = fake.dir.join("life");
+            let s = settings(
+                &fake,
+                fake.env(
+                    r#"{"loadSession": true}"#,
+                    &[("FAKE_LIFE", &life.display().to_string())],
+                ),
+            );
+            let thread = host.start_thread("acme", &s).await.unwrap();
+            host.start_turn(&thread, "ignore cancel, linger")
+                .await
+                .unwrap();
+            host.interrupt(&thread).await.unwrap();
+            let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+            assert_eq!(events.last().unwrap()["status"], "interrupted");
+            if stop_first {
+                host.stop().await;
+            }
+            host.resume_thread(&thread, &s).await.unwrap();
+            let new = host.0.child.lock().unwrap().is_some();
+            assert!(new && host.alive(), "a new agent runs");
+            assert_started_after(&life, &pid_of(&thread), &format!("stop first {stop_first}"));
+            host.stop().await;
+        }
+    }
+
+    /// FAKE_LIFE says agent `old` started, and then one more, once `old` was reaped: none started beside it.
+    fn assert_started_after(life: &std::path::Path, old: &str, case: &str) {
+        let starts: Vec<String> = std::fs::read_to_string(life)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("start ") || l.starts_with("beside "))
+            .map(String::from)
+            .collect();
+        assert!(
+            starts.len() == 2
+                && starts[0] == format!("start {old}")
+                && starts[1].starts_with("start "),
+            "{case}: the next agent starts once the old one is reaped, not beside it: {starts:?}"
+        );
+    }
+
+    /// Hold each cancel timer once due (GIVE_UP_GATE); the receiver gets its thread and the go.
+    fn gate_give_ups() -> mpsc::UnboundedReceiver<(String, Option<tokio::sync::oneshot::Sender<()>>)>
+    {
+        let (gate, due) = mpsc::unbounded_channel();
+        GIVE_UP_GATE.with(|g| *g.borrow_mut() = Some(gate));
+        due
+    }
+
+    /// Let the held timer of `thread` mark and end its turn, and wait until it has.
+    async fn give_up(
+        due: &mut mpsc::UnboundedReceiver<(String, Option<tokio::sync::oneshot::Sender<()>>)>,
+        held: &mut Vec<(String, tokio::sync::oneshot::Sender<()>)>,
+        thread: &str,
+    ) {
+        while !held.iter().any(|(t, _)| t == thread) {
+            let (t, go) = tokio::time::timeout(Duration::from_secs(10), due.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            held.push((t, go.expect("a timer is held before it is let go")));
+        }
+        let at = held.iter().position(|(t, _)| t == thread).unwrap();
+        let _ = held.remove(at).1.send(());
+        loop {
+            let (t, go) = tokio::time::timeout(Duration::from_secs(10), due.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match go {
+                None if t == thread => return,
+                None => panic!("{t}'s timer ran without its go"),
+                Some(go) => held.push((t, go)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_answered_on_another_thread_does_not_undo_the_stop_of_a_stuck_one() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let life = fake.dir.join("life");
+        let s = settings(
+            &fake,
+            fake.env(
+                r#"{"loadSession": true}"#,
+                &[("FAKE_LIFE", &life.display().to_string())],
+            ),
+        );
+        let stuck = host.start_thread("acme", &s).await.unwrap();
+        let answers = host.start_thread("acme", &s).await.unwrap();
+        host.start_turn(&stuck, "ignore cancel, linger")
+            .await
+            .unwrap();
+        host.start_turn(&answers, "wait").await.unwrap();
+        let mut due = gate_give_ups();
+        let mut held = Vec::new();
+        host.interrupt(&stuck).await.unwrap();
+        host.interrupt(&answers).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(
+            (
+                &events.last().unwrap()["status"],
+                &events.last().unwrap()["thread_id"]
+            ),
+            (&json!("interrupted"), &json!(answers)),
+            "the agent answers one thread's cancel"
+        );
+        // The stuck thread's timer marks the agent and ends its turn; then the answered thread's finds nothing to end.
+        give_up(&mut due, &mut held, &stuck).await;
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        give_up(&mut due, &mut held, &answers).await;
+        assert!(!host.alive(), "the agent being stopped takes no more turns");
+        host.resume_thread(&answers, &s).await.unwrap();
+        assert_started_after(&life, &pid_of(&stuck), "after a stuck thread");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_cancel_the_agent_answers_keeps_the_agent() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "wait").await.unwrap();
+        let mut due = gate_give_ups();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        // The cancel timer comes due after the agent's answer.
+        give_up(&mut due, &mut Vec::new(), &thread).await;
+        assert!(
+            host.alive(),
+            "a turn that ended in time leaves its agent running"
+        );
+        let late: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            late.iter()
+                .all(|e| e["kind"] != "turn_completed" && e["kind"] != "turn_failed"),
+            "the turn ends once: {late:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_update_from_an_agent_being_stopped_reaches_no_turn() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "acme", &fake.program, acme("load", "turn"), tx);
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "wait").await.unwrap();
+        let update = |text: &str| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": thread,
+                "update": {"sessionUpdate": "agent_message_chunk", "messageId": "late", "content": {"type": "text", "text": text}}}})
+        };
+        // The same session's turn, as a replacement agent would run it, and a message the stopped one had left unread.
+        host.on_message_from(&host.client(), update("from the stopped agent"), true)
+            .await;
+        host.on_message_from(&host.client(), update("from this agent"), false)
+            .await;
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        let said = events.iter().map(|e| e.to_string()).collect::<String>();
+        assert!(said.contains("from this agent"), "{said}");
+        assert!(!said.contains("from the stopped agent"), "{said}");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn what_an_agent_the_cancel_timeout_stops_started_is_stopped_with_it() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let (life, gate) = (fake.dir.join("life"), fake.dir.join("gate"));
+        let fifo = std::ffi::CString::new(gate.display().to_string()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let env = fake.env(
+            "{}",
+            &[
+                ("FAKE_LIFE", &life.display().to_string()),
+                ("FAKE_GATE", &gate.display().to_string()),
+            ],
+        );
+        let thread = host
+            .start_thread("acme", &settings(&fake, env))
+            .await
+            .unwrap();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        HOLD_RETIRE.with(|h| *h.borrow_mut() = Some(hold.clone()));
+        host.start_turn(&thread, "ignore cancel, spawn")
+            .await
+            .unwrap();
+        host.interrupt(&thread).await.unwrap();
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "interrupted");
+        let child: i32 = std::fs::read_to_string(&life)
+            .unwrap()
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("child ")?
+                    .split(' ')
+                    .next()
+                    .map(String::from)
+            })
+            .expect("the agent started a child")
+            .parse()
+            .unwrap();
+        // The agent reads no more, and a write fills its input, so closing that input waits behind the write.
+        let client = host.client();
+        client
+            .write(&json!({"jsonrpc": "2.0", "method": "_acme/deaf", "params": {}}))
+            .await
+            .unwrap();
+        while !fake.methods().iter().any(|m| m == "_acme/deaf") {
+            tokio::task::yield_now().await;
+        }
+        let big = json!({"jsonrpc": "2.0", "method": "_acme/big", "params": {"text": "x".repeat(1 << 20)}});
+        let writer = tokio::spawn(async move { client.write(&big).await });
+        tokio::task::yield_now().await;
+        // The stop starts; then the agent exits by itself, as one does when its input closes.
+        hold.notify_one();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&gate);
+        let _ = writer.await;
+        let mut gone = false;
+        for _ in 0..200 {
+            gone = !exists(child);
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !gone {
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        assert!(gone, "the agent's child outlived its stop");
+        host.stop().await;
     }
 
     fn pid_of(thread: &str) -> String {

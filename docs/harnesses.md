@@ -591,9 +591,9 @@ default_model = "acme-1"       # {model} when the bot names none (needed when ar
 efforts = ["low", "high"]      # the efforts the CLI takes; another is default_effort. Empty: any the bot names
 default_effort = "high"        # needed when args use {effort}
 mcp_servers = "acp"            # acp: the bot's servers in ACP's shape | none
-resume = "auto"                # auto: session/resume or session/load, as initialize says | load | resume
+resume = "auto"                # auto: session/load, else session/resume, as initialize says | load | resume
 permission = "turn"            # turn: given while a turn runs on that session | allow | refuse
-request_timeout_s = 120        # one request's answer, and one write to the agent
+request_timeout_s = 90         # one request's answer, and one write to the agent
 stop_wait_s = 5                # how long a stop waits for the agent's input
 cancel_wait_s = 15             # how long session/cancel may wait (default: the runner's interrupt wait)
 limit_codes = [-32003]         # the agent's own JSON-RPC error codes for a usage limit, whatever the message says
@@ -604,6 +604,7 @@ auth_method = "cached_token"   # asked with `authenticate` (at most 15 s) when o
 api_key_auth_method = "key"    # asked instead when one of auth.api_key_env is set for the turn or in [acp.env]
 steer_method = "_x.ai/interject"  # a message mid-turn ({sessionId, text}, answered result.status "queued"); also set
                                # capabilities.steer. Default: none, so the message waits for the next turn
+cancel_timeout_s = 15          # how long a cancelled turn waits for the agent to end it
 
 [acp.initialize_meta]          # initialize's _meta (Grok: clientType = "extension")
 clientType = "extension"
@@ -626,7 +627,10 @@ yet.
 The host keeps a process only once it has answered `initialize`; one that refuses is stopped and reaped, never reused.
 A restart waits for the old process to be reaped, not just for its output to close, so two never run side by side.
 A session runs one turn at a time: a second `start_turn` on it is refused. Once a turn is cancelled, every permission
-it asks for is answered `cancelled`, whatever `permission` says.
+it asks for is answered `cancelled`, whatever `permission` says. A cancelled turn the agent has not ended within
+`cancel_timeout_s` ends as interrupted and the process is stopped with its process group, so one stuck thread does not
+hold the bot's others; the next thread starts it again. The timeouts and the `session/load`-first order follow T3 Code
+(`packages/provider-acp/src/server/AcpSessionRuntime.ts`).
 
 ## Capabilities
 
