@@ -109,6 +109,7 @@ impl Inputs {
 
 /// One kept session.
 struct Kept {
+    id: u64,
     thread: String,
     key: Inputs,
     used: Instant,
@@ -219,6 +220,7 @@ pub struct Keeper {
     ended: Arc<tokio::sync::Notify>,
     /// Stops `put` set off, joined when the runner stops (`prune` with `close`).
     stopping: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 impl Keeper {
@@ -235,6 +237,7 @@ impl Keeper {
             state: Arc::default(),
             ended: Arc::default(),
             stopping: Mutex::new(Vec::new()),
+            next_id: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -277,6 +280,17 @@ impl Keeper {
     /// Keep `session`, started with `key`, for `thread`'s next turn, with `held` until it goes: its token blanked,
     /// parked until then. One already kept for the thread is stopped; one whose token cannot be blanked is not kept.
     pub async fn put<S: Session>(&self, thread: &str, key: Inputs, session: S, held: Option<Held>) {
+        let _ = self.put_tracked(thread, key, session, held).await;
+    }
+
+    /// Like `put`, returning the kept entry's unique id when parked (or `None` if `lend("")` failed and it was stopped).
+    pub async fn put_tracked<S: Session>(
+        &self,
+        thread: &str,
+        key: Inputs,
+        session: S,
+        held: Option<Held>,
+    ) -> Option<u64> {
         let kill = session.kill();
         if !session.lend("") {
             stopped(
@@ -285,12 +299,16 @@ impl Keeper {
                 tokio::time::Instant::now() + INTERRUPT_WAIT,
             )
             .await;
-            return;
+            return None;
         }
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let background = session.background();
         let (wanted, parked) = oneshot::channel();
         let task = tokio::spawn(Box::new(session).park(parked));
         let kept = Kept {
+            id,
             thread: thread.to_string(),
             key,
             used: Instant::now(),
@@ -303,6 +321,7 @@ impl Keeper {
         };
         // Stopped off the turn's path: the turn that gave this one back does not wait on others' stops.
         self.end_later(self.take_out(Instant::now(), false, Some(kept)));
+        Some(id)
     }
 
     /// `prune` without waiting: the runner's periodic one (Runner::keeper_loop). Its stops are joined at shutdown.
@@ -362,6 +381,32 @@ impl Keeper {
     pub async fn release(&self, thread: &str) {
         if let Some(kept) = self.settled(thread).await {
             kept.end().await;
+        }
+    }
+
+    /// Stop the session kept for `thread` only if it is still entry `id`, leaving any newer session untouched.
+    pub async fn release_if(&self, thread: &str, id: u64) -> bool {
+        let kept = loop {
+            let mut ended = std::pin::pin!(self.ended.notified());
+            ended.as_mut().enable();
+            {
+                let mut state = lock(&self.state);
+                if !state.ending.contains_key(thread) {
+                    let matches = state.kept.get(thread).is_some_and(|k| k.id == id);
+                    break if matches {
+                        state.kept.remove(thread)
+                    } else {
+                        None
+                    };
+                }
+            }
+            ended.await;
+        };
+        if let Some(kept) = kept {
+            kept.end().await;
+            true
+        } else {
+            false
         }
     }
 
@@ -693,6 +738,7 @@ mod tests {
         lock(&k.state).kept.insert(
             "thread-1".into(),
             Kept {
+                id: 99,
                 thread: "thread-1".into(),
                 key: key("a"),
                 used: Instant::now(),
@@ -819,5 +865,31 @@ mod tests {
         k.put("thread-e", key("a"), Fake::default(), None).await;
         k.prune(true).await;
         assert_eq!((k.count(), killed.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn release_if_never_evicts_a_newer_session_for_the_same_thread() {
+        let k = keeper();
+        let first = Fake::default();
+        let id1 = k
+            .put_tracked("thread-1", key("a"), first, None)
+            .await
+            .expect("parked first");
+        // Second attempt takes first, finishes, and parks a newer session on the same thread.
+        let taken = k.take::<Fake>("thread-1", &key("a"), "tok").await;
+        assert!(taken.is_some());
+        let second = Fake::default();
+        let second_stops = second.stops.clone();
+        let id2 = k
+            .put_tracked("thread-1", key("a"), second, None)
+            .await
+            .expect("parked second");
+        assert_ne!(id1, id2);
+        // Stale release_if(id1) must not evict or stop the newer session (id2).
+        assert!(!k.release_if("thread-1", id1).await);
+        assert_eq!((k.count(), second_stops.load(Ordering::SeqCst)), (1, 0));
+        // Matching release_if(id2) stops it cleanly.
+        assert!(k.release_if("thread-1", id2).await);
+        assert_eq!((k.count(), second_stops.load(Ordering::SeqCst)), (0, 1));
     }
 }

@@ -529,6 +529,8 @@ struct Shared {
     done_turns: Mutex<HashSet<String>>,
     /// Held while a cancel timeout marks its process and ends its turn (`give_up_on`).
     giving_up: Mutex<()>,
+    /// Serializes `configure` / `end` / `launch` so two processes never run beside each other.
+    configuring: tokio::sync::Mutex<()>,
     /// Each session a `session/load` is opening with `load_idle`: woken by every update its replay sends.
     loading: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Each running turn's `session/prompt`: the client it went to and its id, retired when the turn ends another way.
@@ -596,6 +598,7 @@ impl AcpHost {
             message: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
             giving_up: Mutex::new(()),
+            configuring: tokio::sync::Mutex::new(()),
             loading: Mutex::new(HashMap::new()),
             prompts: Mutex::new(HashMap::new()),
         }))
@@ -777,22 +780,36 @@ impl AcpHost {
 
     /// Stop the process and wait for it to be reaped, past its output closing; whether it was (or none ran).
     async fn end(&self) -> bool {
+        let client = self.client();
+        let exited = {
+            let child = self.0.child.lock().unwrap();
+            child.as_ref().map(|running| {
+                // Signal the process group BEFORE closing stdin so a leader exiting on EOF still has its
+                // group stopped (matching `retire`), and keep `child` populated until reaped.
+                running.stopper.terminate(STOP_GRACE);
+                running.exited.clone()
+            })
+        };
         // A write the agent is not reading holds its input until the request timeout: the stop does not wait behind
         // it, as ending the process ends that write.
-        let _ = tokio::time::timeout(self.0.spec.stop_wait, self.client().disconnect()).await;
-        let child = self.0.child.lock().unwrap().take();
-        match child {
-            Some(running) => {
-                running.stopper.terminate(STOP_GRACE);
-                // SIGKILL follows the grace, so the reap is due soon after it.
-                reaped(running.exited, STOP_GRACE * 2).await
-            }
-            None => true,
+        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
+        let Some(exited) = exited else {
+            return true;
+        };
+        // SIGKILL follows the grace, so the reap is due soon after it.
+        if !reaped(exited, STOP_GRACE * 2).await {
+            return false;
         }
+        let mut child = self.0.child.lock().unwrap();
+        if Arc::ptr_eq(&self.client(), &client) {
+            child.take();
+        }
+        true
     }
 
     /// The process for these settings: started, or restarted when the bot's command or environment changed.
     async fn configure(&self, settings: &Settings) -> Result<(), HostError> {
+        let _serial = self.0.configuring.lock().await;
         let cmd = self.0.spec.argv(
             &self.0.program,
             settings.model.as_deref(),
@@ -1546,12 +1563,16 @@ impl AcpHost {
             // unmarks only a mark it made itself, never one another thread's stop set.
             let ended = {
                 let _one_at_a_time = host.0.giving_up.lock().unwrap();
-                let marked = retiring.swap(true, Ordering::SeqCst);
-                let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
-                if !ended && !marked {
-                    retiring.store(false, Ordering::SeqCst);
+                if host.0.done_turns.lock().unwrap().contains(&turn) {
+                    false
+                } else {
+                    let marked = retiring.swap(true, Ordering::SeqCst);
+                    let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
+                    if !ended && !marked {
+                        retiring.store(false, Ordering::SeqCst);
+                    }
+                    ended
                 }
-                ended
             };
             #[cfg(test)]
             if let Some(gate) = &gate {

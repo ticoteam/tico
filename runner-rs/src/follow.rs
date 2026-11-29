@@ -826,6 +826,9 @@ struct Inner {
     pending: Option<String>,
     pending_since: Option<Instant>,
     running: bool,
+    /// Monotonic generation bumped when `blocks_claims` launches or updates `running`/`pending`, so a concurrent
+    /// `decide()` whose `.await` started earlier never clobbers an in-progress launch.
+    epoch: u64,
     /// The last disk-full failure seen and the free bytes then: (marker, baseline) (release_update.py space_freed).
     disk_failure: Option<(String, u64)>,
     /// The commit this process runs; a pull that changes no runner code moves it without a restart.
@@ -1275,13 +1278,10 @@ impl Follower {
     }
 
     async fn decide(&self) {
-        let want = self
-            .inner
-            .lock()
-            .unwrap()
-            .desired
-            .clone()
-            .unwrap_or_default();
+        let (want, epoch) = {
+            let s = self.inner.lock().unwrap();
+            (s.desired.clone().unwrap_or_default(), s.epoch)
+        };
         let verdict: Option<(String, String)> = if let Some(error) = self.unsettled().await {
             Some(("updating".into(), error))
         } else if want.is_empty() || !behind(&self.release, &want) {
@@ -1299,6 +1299,9 @@ impl Follower {
             self.outcome(&want).await
         };
         let mut s = self.inner.lock().unwrap();
+        if s.epoch != epoch {
+            return;
+        }
         s.target = want.clone();
         s.pending = None;
         s.running = false;
@@ -1348,6 +1351,17 @@ impl Follower {
             if self.main_busy() {
                 return true;
             }
+            {
+                let mut s = self.inner.lock().unwrap();
+                if s.running || s.pending.as_deref() != Some(pending.as_str()) {
+                    return s.running || s.pending.is_some() || s.restart_due;
+                }
+                s.pending = None;
+                s.pending_since = None;
+                s.running = true;
+                s.state = "updating".into();
+                s.epoch += 1;
+            }
             self.launch(&pending).await;
             return self.draining();
         }
@@ -1372,10 +1386,14 @@ impl Follower {
                 true,
             );
             let mut s = self.inner.lock().unwrap();
+            if s.running {
+                return true;
+            }
             s.pending = None;
             s.pending_since = None;
             s.state = state;
             s.error = error;
+            s.epoch += 1;
             return false;
         }
         drain || since.is_some_and(|t| t.elapsed().as_secs() >= DRAIN_S)
@@ -1404,6 +1422,7 @@ impl Follower {
         let mut s = self.inner.lock().unwrap();
         s.pending = None;
         s.pending_since = None;
+        s.epoch += 1;
         match started {
             Ok(()) => {
                 log(&format!("Tico runner: updating to {want}"));

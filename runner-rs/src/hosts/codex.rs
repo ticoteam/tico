@@ -369,6 +369,9 @@ struct Shared {
     sweep_reports: Mutex<Vec<Value>>,
     active_turn: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Turns failed by `retry_stalled` whose `turn/completed` has not yet arrived from Codex: still active on the
+    /// process so `turn_running` keeps refusing to park/hand off the host until Codex actually ends the turn.
+    stalled_turns: Mutex<HashSet<String>>,
     token_seen: Mutex<HashMap<String, [i64; 3]>>,
     /// A subagent's thread to the thread that started it and the turn it started in, set once when first seen: its tool
     /// calls are reported on that turn, whichever turn of the parent's runs when they come.
@@ -458,6 +461,7 @@ impl CodexHost {
             sweep_reports: Mutex::new(Vec::new()),
             active_turn: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            stalled_turns: Mutex::new(HashSet::new()),
             token_seen: Mutex::new(HashMap::new()),
             children: Mutex::new(HashMap::new()),
             tools_sent: Mutex::new(HashSet::new()),
@@ -809,13 +813,22 @@ impl CodexHost {
                 }
             }
         }
-        keeper
-            .put(thread, key, Kept(Some(self.clone())), held)
-            .await;
-        // A lease lost at any time before it was kept is seen here, once it is in the keeper: taken out and stopped.
+        // A lease already lost before handing off is stopped directly by the caller, never parked.
         if lost.load(Ordering::SeqCst) {
-            keeper.release(thread).await;
             return false;
+        }
+        let Some(id) = keeper
+            .put_tracked(thread, key, Kept(Some(self.clone())), held)
+            .await
+        else {
+            // `put_tracked` already stopped this host when `lend("")` failed.
+            return true;
+        };
+        // A lease lost while handing off releases ONLY our parked entry (never a newer session or one a subsequent
+        // attempt already took out). Ownership now belongs to the keeper/next attempt, so never tell the caller to
+        // stop `self` a second time.
+        if lost.load(Ordering::SeqCst) {
+            keeper.release_if(thread, id).await;
         }
         true
     }
@@ -1493,6 +1506,7 @@ impl CodexHost {
                 }
                 let key = finished.clone().unwrap_or_default();
                 self.0.retrying.lock().unwrap().remove(&key);
+                self.0.stalled_turns.lock().unwrap().remove(&key);
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
@@ -1683,6 +1697,11 @@ impl CodexHost {
         if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
             return;
         }
+        self.0
+            .stalled_turns
+            .lock()
+            .unwrap()
+            .insert(turn.to_string());
         // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
         // process is not kept or handed on while the expired turn may still run there.
         // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
@@ -2567,8 +2586,10 @@ impl CodexHost {
     /// A turn of `thread_id` is running: one begun whose `turn/completed` has not come (it can come before
     /// `start_turn` notes the turn as active).
     fn turn_running(&self, thread_id: &str) -> bool {
-        self.active_turn(thread_id)
-            .is_some_and(|turn| !self.0.done_turns.lock().unwrap().contains(&turn))
+        self.active_turn(thread_id).is_some_and(|turn| {
+            !self.0.done_turns.lock().unwrap().contains(&turn)
+                || self.0.stalled_turns.lock().unwrap().contains(&turn)
+        })
     }
 
     pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), HostError> {
@@ -5419,5 +5440,36 @@ for line in sys.stdin:
         kept.finish_turn().await;
         drop((first, next, kept));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn retry_stalled_keeps_turn_running_until_turn_completed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        host.0
+            .active_turn
+            .lock()
+            .unwrap()
+            .insert("th-1".into(), "turn-1".into());
+        host.0.retrying.lock().unwrap().insert(
+            "turn-1".into(),
+            Retrying {
+                run: 1,
+                thread: "th-1".into(),
+                err: json!({"message": "rate limited"}),
+                text: "rate limited".into(),
+            },
+        );
+        host.retry_stalled("turn-1", 1).await;
+        assert!(
+            host.turn_running("th-1"),
+            "stalled turn must remain running until Codex sends turn/completed"
+        );
+        // Once Codex sends turn/completed, turn_running becomes false.
+        host.on_notification(
+            "turn/completed",
+            &json!({"threadId": "th-1", "turn": {"id": "turn-1", "status": "interrupted"}}),
+        );
+        assert!(!host.turn_running("th-1"));
     }
 }
