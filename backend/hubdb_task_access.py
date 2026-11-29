@@ -18,15 +18,6 @@ import re
 from collections.abc import Callable
 from typing import Any, cast
 
-from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
-
-_core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
-actor_id = _core.actor_id
-bot_actor = _core.bot_actor
-is_bot = _core.is_bot
-is_human = _core.is_human
-
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -132,12 +123,12 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         from . import task_privacy
 
         return cast(Any, task_privacy).principals_read(conn, actor, row)
-    if actor == bot_actor(H.RELATIONSHIP_WORKER) and not isinstance(actor, H.RunPrincipal):
+    if actor == H.bot_actor(H.RELATIONSHIP_WORKER) and not isinstance(actor, H.RunPrincipal):
         return False  # the relationship worker reads only in a run (Auth.relationship_scope)
     row = dict(row)
     nobody = own = False
     if isinstance(actor, H.RunPrincipal) and actor != H.assistant_actor(conn):
-        if actor == bot_actor(H.RELATIONSHIP_WORKER):
+        if actor == H.bot_actor(H.RELATIONSHIP_WORKER):
             from . import channel_hooks, read_cache, relationship_runs
 
             # As Auth.relationship_scope reads it, from the same snapshot cache: a run whose sponsor may no longer read
@@ -198,7 +189,7 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         return False  # a run of the shared Assistant for nobody (above)
     if actor in (row["owner_id"], row["requester_id"]):
         return True
-    if is_human(actor) and (
+    if H.is_human(actor) and (
         actor == row["assignee_id"] if "assignee_id" in row else row["id"] in H.assigned_tasks(conn, actor)
     ):
         return True  # a person assignee reads it as its requester does; an agent assignee or a manager gains nothing
@@ -241,7 +232,7 @@ def stage_read_held(conn: Any, actor: Any, row: Any):
     nobody, and what it files from it stays private with the task's readers (spec: a private task's stage bot can read
     it while it holds the stage)."""
     H = _H()
-    if not row or not is_bot(actor):
+    if not row or not H.is_bot(actor):
         return None
     row = dict(row)
     if "owner_id" not in row or "requester_id" not in row or "stage_id" not in row:
@@ -322,10 +313,10 @@ def reader_names(conn: Any, actor: Any):
         return [actor]
 
     roster: Any = cast(Any, views).roster(conn, shared=True)
-    if is_bot(actor):
-        own = cast(Any, P).team_of(actor_id(actor), cast(Any, views).entries(conn, shared=True), roster) or ""
-    elif is_human(actor):
-        own = cast("dict[str, Any]", cast(Any, P).person(actor_id(actor), roster) or {}).get("team") or ""
+    if H.is_bot(actor):
+        own = cast(Any, P).team_of(H.actor_id(actor), cast(Any, views).entries(conn, shared=True), roster) or ""
+    elif H.is_human(actor):
+        own = cast("dict[str, Any]", cast(Any, P).person(H.actor_id(actor), roster) or {}).get("team") or ""
     else:
         own = ""
     return [actor] + [
@@ -373,7 +364,9 @@ def _reader_target(conn: Any, actor: Any, value: Any):
             H.refuse(conn, actor, "not-found", f"no group {value[6:]}")
         return value
     who = H.resolve_actor(conn, value)
-    if not who or not (is_human(who) and H.human(conn, actor_id(who)) or is_bot(who) and H.bot(conn, actor_id(who))):
+    if not who or not (
+        H.is_human(who) and H.human(conn, H.actor_id(who)) or H.is_bot(who) and H.bot(conn, H.actor_id(who))
+    ):
         H.refuse(conn, actor, "not-found", f"{value} is not a person, bot or group on the team")
     return who
 
@@ -453,7 +446,7 @@ def new_readers(conn: Any, actor: Any, row: Any, names: Any):
     have = set(H.task_readers(row)) | {row.get("owner_id"), row.get("requester_id")}
     added = [r for r in dict.fromkeys(H._reader_target(conn, actor, v) for v in names) if r not in have]
     H.refuse_shared_assistant(conn, actor, *added, task=row.get("id"))
-    if is_bot(actor) and any(r.startswith("group:") for r in added):
+    if H.is_bot(actor) and any(r.startswith("group:") for r in added):
         H.refuse(conn, actor, "identity", "Only a person adds a group to Who can see")
     return added
 
@@ -463,8 +456,8 @@ def may_change_readers(conn: Any, actor: Any, row: Any, mover: Any = None):
     delegates, a party above it, or a task mover."""
     H = _H()
     if mover is None:
-        mover = is_human(actor) and H.can_move(conn, actor)
-    return actor == TICO_ACTOR or H._task_party(conn, actor, row) or bool(H.task_mover(conn, actor, row, mover))
+        mover = H.is_human(actor) and H.can_move(conn, actor)
+    return actor == H.TICO_ACTOR or H._task_party(conn, actor, row) or bool(H.task_mover(conn, actor, row, mover))
 
 
 def set_task_readers(
@@ -546,9 +539,9 @@ def bot_only(row: Any):
     no person is on its reader list."""
     H = _H()
     return (
-        is_bot(row.get("requester_id") or "")
-        and is_bot(row.get("owner_id") or "")
-        and not any(is_human(r) for r in H.task_readers(row))
+        H.is_bot(row.get("requester_id") or "")
+        and H.is_bot(row.get("owner_id") or "")
+        and not any(H.is_human(r) for r in H.task_readers(row))
     )
 
 
@@ -559,11 +552,11 @@ def task_reach_refusal(conn: Any, actor: Any, row: Any, person: Any):
     if not row or not H.task_private(conn, row) or H.task_private_readable(conn, person, row):
         return None
     row = H.task(conn, row["id"]) or row
-    who = actor_id(person)
-    if not is_human(person) or not H.human(conn, who):
+    who = H.actor_id(person)
+    if not H.is_human(person) or not H.human(conn, who):
         return f"{person} is not a person on the team"
-    people = [r for r in H.task_readers(row) if is_human(r)]
-    if people and is_bot(row.get("requester_id") or "") and is_bot(row.get("owner_id") or ""):
+    people = [r for r in H.task_readers(row) if H.is_human(r)]
+    if people and H.is_bot(row.get("requester_id") or "") and H.is_bot(row.get("owner_id") or ""):
         names = ", ".join(H.actor_name(conn, p) for p in people)
         return (
             f"This private task already reached {names}, and {who} cannot read it: hand this to {names}, or ask "
@@ -615,19 +608,19 @@ def task_reach(conn: Any, actor: Any, row: Any, person: Any):
 def _task_private_writer(conn: Any, actor: Any, row: Any):
     # Tico performs internal maintenance; it is never an authenticated task reader.
     H = _H()
-    if actor != TICO_ACTOR and not H.task_private_readable(conn, actor, row):
+    if actor != H.TICO_ACTOR and not H.task_private_readable(conn, actor, row):
         H.refuse(conn, actor, "not-found", "Task not found")
 
 
 def private_tasks_default(conn: Any, actor: Any, declared: Callable[[Any], Any] | None = None):
     """`declared(slug)` answers from bot configurations already read (backend/bot_rows.py)."""
     H = _H()
-    if not is_bot(actor) or not H._has_table(conn, "bot_config"):
+    if not H.is_bot(actor) or not H._has_table(conn, "bot_config"):
         return False
     from .shared_bots import declared as stored, source_of  # pyright: ignore[reportUnknownVariableType]
 
     declared = declared or (lambda slug: cast(Any, stored)(conn, slug))
-    config = declared(actor_id(actor))
+    config = declared(H.actor_id(actor))
     if source_of(config):
         config = declared(source_of(config))
     return config.get("private_tasks_default", config.get("template") in H.PRIVATE_BY_TEMPLATE) is True
@@ -823,9 +816,9 @@ def task_reopen_hint(conn: Any, actor: Any, row: Any):
     """Name a next move the caller is allowed to make; closure retains its own authority."""
     H = _H()
     closer = row.get('closed_by_id') or row['requester_id']
-    if row['status'] == 'closed' and is_bot(actor) and (actor != row['requester_id'] or is_human(closer)):
+    if row['status'] == 'closed' and H.is_bot(actor) and (actor != row['requester_id'] or H.is_human(closer)):
         return f"ask {H.actor_name(conn, closer)} to reopen it, or file a new task"
-    if actor == row['owner_id'] or is_human(actor) or (actor == row['requester_id'] and row['status'] == 'closed'):
+    if actor == row['owner_id'] or H.is_human(actor) or (actor == row['requester_id'] and row['status'] == 'closed'):
         return f"reopen it with `tico task move {row['id']} reopen -m \"why\" --version N`, or file a new task"
     return f"ask the owner to reopen it with `tico task move {row['id']} reopen`, or file a new task"
 
@@ -863,7 +856,7 @@ def _next_number(conn: Any, actor: Any, task_id: Any, pipeline_id: Any, note: An
         number = H._one(conn, "SELECT number FROM tasks WHERE id=?", (task_id,))["number"]
         # Tico gives the number, not whoever filed the task: its history line is the system's (a number a mover gives,
         # `_number_free`, stays theirs).
-        H._task_event(conn, task_id, TICO_ACTOR, "number", None, number, note)
+        H._task_event(conn, task_id, H.TICO_ACTOR, "number", None, number, note)
     elif numbered and H._one(conn, "SELECT 1 FROM tasks WHERE id=? AND number IS NULL", (task_id,)):
         H.refuse(conn, actor, "number", "The team's task numbers have reached 999999999")
 

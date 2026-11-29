@@ -816,3 +816,39 @@ def test_the_author_edits_and_takes_back_a_comment_on_a_private_task(conn):
     assert got.value.detail == "This task is not available to you"
     H.task_comment_delete(conn, ana, row["id"], said["id"])
     assert H.task_comments(conn, row["id"]) == []
+
+
+ACTOR_HELPERS = {"actor_id", "bot_actor", "human_actor", "is_bot", "is_human", "actor_kind", "run_notice", "TICO_ACTOR"}
+
+
+@pytest.mark.parametrize("module", [hubdb_task_access, hubdb_tasks], ids=lambda m: m.__name__)
+def test_moved_task_code_reads_the_actor_helpers_through_hubdb(module):
+    # Before the move these were hubdb globals, so a patch of H.is_bot (or any actor helper) reached every caller. A
+    # bare name bound from hubdb_core at import would not see that patch.
+    import ast
+
+    tree = ast.parse(Path(module.__file__).read_text())
+    bare = sorted(
+        {
+            node.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id in ACTOR_HELPERS and isinstance(node.ctx, ast.Load)
+        }
+    )
+    assert bare == []
+
+
+def test_a_patch_of_hubdb_actor_helpers_reaches_moved_task_access(monkeypatch):
+    row = {"requester_id": H.human_actor("ana"), "owner_id": H.human_actor("ana"), "readers": []}
+    assert not H.bot_only(row)
+    monkeypatch.setattr(H, "is_bot", lambda actor: True)
+    monkeypatch.setattr(H, "is_human", lambda actor: False)
+    assert H.bot_only(row)
+
+
+def test_a_patch_of_hubdb_actor_helpers_reaches_moved_task_operations(conn, monkeypatch):
+    assert H.actor_name(conn, H.TICO_ACTOR) == "Tico"
+    monkeypatch.setattr(H, "TICO_ACTOR", "bot:stand-in")
+    monkeypatch.setattr(H, "actor_id", lambda actor: "ana")
+    assert H.actor_name(conn, "bot:stand-in") == "Tico"
+    assert H.actor_name(conn, H.human_actor("someone-else")) == H.human(conn, "ana")["name"]
