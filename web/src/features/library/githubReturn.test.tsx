@@ -39,7 +39,9 @@ function serve(rows: unknown[], authorized = false) {
       ? { rows }
       : String(url).endsWith('/github/app') && github
         ? { connected: true, org: 'sample-org', installed: github.status?.tone === 'ok', administration: true, authorized }
-        : {};
+        : String(url) === '/api/v2/groups'
+          ? []
+          : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
   return reads;

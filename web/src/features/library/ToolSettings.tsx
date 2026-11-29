@@ -291,9 +291,9 @@ function AgentSending({ bot, name }: { bot: string; name: string }) {
 const num = (v: string) => (v.trim() === '' ? undefined : Math.max(0, Math.round(Number(v))));
 
 function SendingDialog({ was, onClose }: { was: SendPolicy; onClose: () => void }) {
-  const [mode, setMode] = useState(was.mode ?? 'ask_first');
-  const [what, setWhat] = useState(was.what ?? 'replies_only');
-  const [to, setTo] = useState(was.to ?? 'anyone');
+  const [mode, setMode] = useState<string>(was.mode ?? 'ask_first');
+  const [what, setWhat] = useState<string>(was.what ?? 'replies_only');
+  const [to, setTo] = useState<string>(was.to ?? 'anyone');
   const [agent, setAgent] = useState(String(was.daily_cap ?? ''));
   const [box, setBox] = useState(String(was.mailbox_daily_cap ?? ''));
   const [all, setAll] = useState(String(was.company_daily_cap ?? ''));

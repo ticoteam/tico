@@ -1,28 +1,28 @@
 import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData, type QueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, operation, type OperationInput } from '@/api/client';
 import type {
   FinanceAction,
-  FinanceAttributionRules,
-  FinanceBalanceSheet,
   FinanceBills,
   FinanceBillsAddress,
+  FinanceBudgetRow,
+  FinanceBudgetState,
   FinanceChart,
-  FinanceContacts,
   FinanceDocument,
   FinanceLineAttribution,
   FinanceStatementReview,
   FinanceBrief,
   FinanceCards,
-  FinanceInbox,
   FinanceConnectionRequest,
   FinanceConnectionResult,
-  FinanceInvoices,
   FinanceMercuryUsers,
   FinanceMetric,
-  FinancePayFrom,
   FinancePnl,
-  FinanceSalesTax,
+  FinanceReport,
+  FinanceSourceRow,
+  FinanceSources,
+  FinanceAccess,
   FinanceTransactions,
+  Trigger,
 } from '@/api/schema';
 import { directoryQuery, isNetworkError, pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write, type Directory, type PageOwnerRow } from '@/data';
 import { sendToDm } from '@/conversation';
@@ -39,10 +39,9 @@ const enc = encodeURIComponent;
 const qs = (o: Record<string, string | number | undefined>) =>
   new URLSearchParams(Object.entries(o).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)])).toString();
 
-/** A read the owner makes as a teammate (`view_as`, backend as_viewer); it has its own key, so the two views never mix.
-    Every read below that takes `as` is one whose route takes `view_as`. */
-type Path = `/api/${string}`;
-const viewAs = (url: Path, as: string | undefined): Path => (as ? `${url}${url.includes('?') ? '&' : '?'}view_as=${enc(as)}` : url);
+/* A read the owner makes as a teammate passes `view_as` (backend as_viewer), last in the query; it has its own key, so
+   the two views never mix. Every read below that takes `as` is one whose route takes `view_as`. The typed calls
+   (operation, src/api/client.ts) leave it out when it is undefined. */
 const asKey = (as: string | undefined) => (as ? [{ as }] : []);
 
 /** A read that 404s (Finance not set up) or is refused is null, so the page can say so instead of failing. */
@@ -74,141 +73,91 @@ export interface PnlParams {
 export const pnlQuery = (p: PnlParams, as?: string) =>
   queryOptions({
     queryKey: ['finance', 'pnl', p, ...asKey(as)],
-    queryFn: ({ signal }) => api.get<Pnl>(viewAs(`/api/v2/finance/pnl?${qs({ ...p })}`, as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/pnl', { query: { ...p, view_as: as } }, { signal }),
   });
 
-export interface LineGroup {
-  key: string;
-  label: string;
-  amount: number;
-}
-export interface LineEntry {
-  line_id: string;
-  entry_id: string;
-  date: string;
-  amount: number;
-  vendor_name?: string;
-  description?: string;
-  /** A bank row's own words: an entry from a feed often has no vendor or description. */
-  memo?: string;
-  source?: string;
-}
-/** GET /api/v2/finance/lines/{account} (backend/finance/reads.py); the schema leaves it untyped. */
-export interface LineDetail {
-  account: { id: string; code: string; name: string; type: string };
-  total: number;
-  by_vendor?: LineGroup[];
-  by_team?: LineGroup[];
-  by_teammate?: LineGroup[];
-  entries: LineEntry[];
-}
+/** GET /api/v2/finance/lines/{account} (backend/finance/reads.py line_detail): its spend by vendor, team and teammate
+    and its entries. `total` is null when the line is hidden from the reader. */
+export type LineDetail = FinanceReport;
 
 /** One line over one period; no period (the column before the first) reads nothing. */
 export const lineQuery = (account: string, span: { start: string; end: string } | undefined, as?: string) =>
   queryOptions({
     queryKey: ['finance', 'line', account, { start: span?.start, end: span?.end }, ...asKey(as)],
     queryFn: ({ signal }) =>
-      api.get<LineDetail>(viewAs(`/api/v2/finance/lines/${enc(account)}?${qs({ start: span?.start, end: span?.end, top_n: 8, limit: 12 })}`, as), { signal }),
+      operation(
+        'GET /api/v2/finance/lines/{account_id}',
+        { path: { account_id: account }, query: { start: span?.start, end: span?.end, top_n: 8, limit: 12, view_as: as } },
+        { signal },
+      ),
     enabled: !!span,
   });
 
-export interface SourceRow {
-  id: string;
-  kind: string;
-  name: string;
-  provider?: string | null;
-  last4?: string | null;
-  connected?: boolean;
-  entries?: number | null;
-  bills?: number | null;
-  invoices?: number | null;
-  manual?: boolean;
-  sync?: { status?: string | null; last_ok_at?: string | null; last_sync_at?: string | null; last_error?: string | null } | null;
-  /** A books connection: `native`, `mirror` (it is the books), `exporting` or `reconnect` (tab.py _books_mirror). */
-  mirror?: string | null;
-}
-export interface SourceGroup {
-  group: string;
-  name: string;
-  count: number;
-  rows: SourceRow[];
-}
+/** One source: a money account, a connection, Tico's usage, the bills inbox or the journal (backend/finance/tab.py
+    sources). A books connection's `mirror` is `native`, `mirror` (it is the books), `exporting` or `reconnect`. */
+export type SourceRow = FinanceSourceRow;
+export type SourceGroup = FinanceSources['groups'][number];
 /** GET /api/v2/finance/sources: each feed by group (banks, cards, payments, payroll, bills, Tico, books, manual). */
 export const sourcesQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'sources', ...asKey(as)],
-    queryFn: ({ signal }) => orNull(api.get<{ groups: SourceGroup[] }>(viewAs('/api/v2/finance/sources', as), { signal })),
+    queryFn: ({ signal }) => orNull(operation('GET /api/v2/finance/sources', { query: { view_as: as } }, { signal })),
   });
 
 /** After a books sign-in's return: Finance read again, and the sources as the server has them now. */
-export async function rereadSources(as?: string): Promise<{ groups: SourceGroup[] } | null> {
+export async function rereadSources(as?: string): Promise<FinanceSources | null> {
   await queryClient.invalidateQueries({ queryKey: ['finance'] });
   return queryClient.fetchQuery(sourcesQuery(as));
 }
 
-export interface AccessTeammate {
-  teammate: string;
-  kind: string;
-  default: 'everything' | 'team_expenses' | 'own_expenses' | 'none';
-  rights?: string[];
-  grants?: { lines?: string[]; teams?: string[] }[] | unknown[];
-  team?: string | null;
-}
-export interface AccessDefaults {
-  manager: string;
-  manager_payroll: string;
-  member: string;
-}
-export interface Access {
-  can_edit_defaults?: boolean;
-  /** The owner may read Finance as any teammate (`view_as`). */
-  can_view_as?: boolean;
-  defaults?: AccessDefaults;
-  teammates: AccessTeammate[];
-  teams?: { id: string; name: string }[];
-}
+/** Who sees what in Finance (backend/finance/tab.py access); `can_view_as`: the owner may read as any teammate. */
+export type Access = FinanceAccess;
+export type AccessTeammate = FinanceAccess['teammates'][number];
+export type AccessDefaults = FinanceAccess['defaults'];
 export const accessQuery = queryOptions({
   queryKey: ['finance', 'access'],
-  queryFn: ({ signal }) => orNull(api.get<Access>('/api/v2/finance/access', { signal })),
+  queryFn: ({ signal }) => orNull(operation('GET /api/v2/finance/access', {}, { signal })),
 });
 
 export const metricQuery = (name: 'cash', as?: string) =>
   queryOptions({
     queryKey: ['finance', 'metric', name, ...asKey(as)],
-    queryFn: ({ signal }) => orNull(api.get<FinanceMetric>(viewAs(`/api/v2/finance/metrics/${name}`, as), { signal })),
+    queryFn: ({ signal }) => orNull<FinanceMetric>(operation('GET /api/v2/finance/metrics/{name}', { path: { name }, query: { view_as: as } }, { signal })),
   });
 
 /* The open totals cover every visible unpaid document regardless of the row limit. The overview only uses those totals. */
 export const billsQuery = (as?: string, limit = 200) =>
   queryOptions({
     queryKey: ['finance', 'bills', 'unpaid', limit, ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceBills>(viewAs(`/api/v2/finance/bills?status=unpaid&limit=${limit}`, as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/bills', { query: { status: 'unpaid', limit, view_as: as } }, { signal }),
   });
 
 export const invoicesQuery = (as?: string, limit = 200) =>
   queryOptions({
     queryKey: ['finance', 'invoices', 'unpaid', limit, ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceInvoices>(viewAs(`/api/v2/finance/invoices?status=unpaid&limit=${limit}`, as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/invoices', { query: { status: 'unpaid', limit, view_as: as } }, { signal }),
   });
 
 export const inboxQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'inbox', ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceInbox>(viewAs('/api/v2/finance/inbox?limit=20', as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/inbox', { query: { limit: 20, view_as: as } }, { signal }),
   });
 
 export const briefQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'brief', ...asKey(as)],
-    queryFn: ({ signal }) => orNull(api.get<FinanceBrief>(viewAs('/api/v2/finance/brief', as), { signal })),
+    queryFn: ({ signal }) => orNull<FinanceBrief>(operation('GET /api/v2/finance/brief', { query: { view_as: as } }, { signal })),
   });
 
 /** What the Transactions filter holds: the source, a status, a line. */
 interface TxFilter {
   src?: 'feed' | 'entry';
-  status?: string;
+  status?: TxStatus;
   line?: string;
 }
+/** A status the transactions route filters by (its query parameter). */
+export type TxStatus = NonNullable<NonNullable<OperationInput<'GET /api/v2/finance/transactions'>['query']>['status']>;
 
 /** The server filters and pages the list together, keeping the same filter and viewer through each cursor. */
 export const transactionsQuery = (as?: string, f: TxFilter = {}) =>
@@ -216,10 +165,12 @@ export const transactionsQuery = (as?: string, f: TxFilter = {}) =>
     queryKey: ['finance', 'transactions', { src: f.src, status: f.status, line: f.line }, ...asKey(as)],
     initialPageParam: null as string | null,
     getNextPageParam: (page: FinanceTransactions) => page.next ?? undefined,
-    queryFn: ({ signal, pageParam }) => {
-      const params = qs({ limit: 200, cursor: pageParam ?? undefined, source: f.src, status: f.status, account_id: f.line });
-      return api.get<FinanceTransactions>(viewAs(`/api/v2/finance/transactions?${params}`, as), { signal });
-    },
+    queryFn: ({ signal, pageParam }) =>
+      operation(
+        'GET /api/v2/finance/transactions',
+        { query: { limit: 200, cursor: pageParam ?? undefined, source: f.src, status: f.status, account_id: f.line, view_as: as } },
+        { signal },
+      ),
     // another filter keeps the last rows on screen until the answer comes, rather than the list's loading state
     placeholderData: keepPreviousData,
   });
@@ -227,42 +178,34 @@ export const transactionsQuery = (as?: string, f: TxFilter = {}) =>
 export const cardsQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'cards', ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceCards>(viewAs('/api/v2/finance/cards?limit=200', as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/cards', { query: { limit: 200, view_as: as } }, { signal }),
   });
 
 export const balanceQuery = (asOf?: string, as?: string) =>
   queryOptions({
     queryKey: ['finance', 'balance', asOf ?? 'today', ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceBalanceSheet>(viewAs(`/api/v2/finance/balance-sheet${asOf ? `?as_of=${asOf}` : ''}`, as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/balance-sheet', { query: { as_of: asOf || undefined, view_as: as } }, { signal }),
   });
 
 export const taxQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'tax', ...asKey(as)],
-    queryFn: ({ signal }) => api.get<FinanceSalesTax>(viewAs('/api/v2/finance/tax/sales-tax', as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/tax/sales-tax', { query: { view_as: as } }, { signal }),
   });
 
 export const rulesQuery = queryOptions({
   queryKey: ['finance', 'rules'],
-  queryFn: ({ signal }) => api.get<FinanceAttributionRules>('/api/v2/finance/attribution-rules', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/finance/attribution-rules', {}, { signal }),
 });
 
 // ---------------------------------------------------------------- budgets
 
-/** One budget as GET /api/v2/finance/budgets lists it (the schema's row type is narrower than the route's answer). */
-export interface Budget {
-  id: string;
-  name: string;
-  account_id: string | null;
-  parent_id: string | null;
-  catch_all?: boolean;
-  team?: string | null;
-  teammate?: string | null;
-  vendor?: string | null;
-  period: string;
-  active?: boolean;
-  state: { amount: number | null; actual: number | null; pace_end?: number | null; remaining?: number | null; as_of?: string | null };
-}
+/** What the budget pages read of a budget as GET /api/v2/finance/budgets lists it (FinanceBudgetRow): the list's rows
+    and a new budget's pending row, which has only what was chosen, are both one. */
+export type Budget = Pick<FinanceBudgetRow, 'id' | 'name' | 'account_id' | 'parent_id' | 'period'> &
+  Partial<Pick<FinanceBudgetRow, 'catch_all' | 'team' | 'teammate' | 'vendor' | 'active'>> & {
+    state: Pick<FinanceBudgetState, 'amount' | 'actual'> & Partial<Pick<FinanceBudgetState, 'pace_end' | 'remaining' | 'as_of'>>;
+  };
 export interface Budgets {
   budgets: Budget[];
   more?: boolean;
@@ -272,26 +215,33 @@ export const budgetsKey = (at: string) => ['budget', 'list', at] as const;
 export const budgetsQuery = (at: string, as?: string) =>
   queryOptions({
     queryKey: [...budgetsKey(at), ...asKey(as)],
-    queryFn: ({ signal }) => api.get<Budgets>(viewAs(`/api/v2/finance/budgets?at=${at}&limit=500`, as), { signal }),
+    queryFn: ({ signal }): Promise<Budgets> => operation('GET /api/v2/finance/budgets', { query: { at, limit: 500, view_as: as } }, { signal }),
     ...quiet,
   });
 
+/** Budget vs actual: the columns and, per budget, its amount and spend in each (actual null over private lines). */
 export interface BudgetHistory {
   columns: { start: string; end?: string }[];
-  budgets: { id: string; budget: (number | null)[]; actual?: (number | null)[] }[];
+  budgets: { id: string; budget: (number | null)[]; actual?: (number | null)[] | null }[];
 }
 /** Each budget's amount and spend by month, quarter or year over a window (the buckets the window touches, whole). */
 export const budgetHistoryQuery = (start: string, end: string, as?: string, period: 'month' | 'quarter' | 'year' = 'month') =>
   queryOptions({
     queryKey: ['budget', 'history', { start, end, period }, ...asKey(as)],
-    queryFn: ({ signal }) =>
-      api.get<BudgetHistory>(viewAs(`/api/v2/finance/reports/budget_vs_actual?${qs({ period, start, end, top_n: 200 })}`, as), { signal }),
+    queryFn: async ({ signal }): Promise<BudgetHistory> => {
+      const r = await operation(
+        'GET /api/v2/finance/reports/{kind}',
+        { path: { kind: 'budget_vs_actual' }, query: { period, start, end, top_n: 200, view_as: as } },
+        { signal },
+      );
+      return { columns: r.columns ?? [], budgets: r.budgets ?? [] };
+    },
   });
 
 /** A Finance change. Anything but committed is refused here, so `write` takes the change back: an approval is not
     the change yet. It goes through `post`, so a press again after a lost answer reuses the key and acts once. */
-async function act(kind: string, payload: object): Promise<FinanceAction> {
-  const out = await post<FinanceAction>(kind, payload);
+async function act(kind: string, payload: Payload): Promise<FinanceAction> {
+  const out = await post(kind, payload);
   if (out.status === 'committed') return out;
   throw Object.assign(new Error(out.reason || out.status), { code: out.status === 'needs_approval' ? 'needs_approval' : out.code || out.status });
 }
@@ -342,8 +292,8 @@ export const addBudget = (at: string, row: NewBudgetRow) => {
     name: row.name,
     account_id: row.line,
     parent_id: row.parent ?? null,
-    teammate: row.teammate ?? null,
-    vendor: row.vendor ?? null,
+    teammate: row.teammate ?? '',
+    vendor: row.vendor ?? '',
     period: row.period ?? 'month',
     active: true,
     state: { amount: row.cents, actual: 0 },
@@ -378,13 +328,14 @@ export function cachedBudget(qc: QueryClient, at: string, id: string): Budget | 
 // ---------------------------------------------------------------- decisions, sources and access (the old app's dialogs)
 
 /** What a decision waiting for approval would leave in each budget it charges (cents). */
-export interface Impact {
-  budgets?: { name: string; remaining: number | null; remaining_after: number | null }[];
-}
-export type Decided = FinanceAction & { approver?: string | null; impact?: Impact };
+export type Impact = NonNullable<FinanceAction['impact']>;
+/** A decision's answer: its status and, while it waits, its approver and what it would leave in each budget. */
+export type Decided = FinanceAction;
+/** What a Finance action is about (the route's `payload`). */
+type Payload = NonNullable<OperationInput<'POST /api/v2/finance/actions'>['body']['payload']>;
 
 /** A decision, tried first: the rules say whether it goes through or whom it waits for. Nothing is written. */
-export const tryDecision = (kind: string, payload: object) => api.post<Decided>('/api/v2/finance/actions', { kind, payload, dry_run: true });
+export const tryDecision = (kind: string, payload: Payload) => operation('POST /api/v2/finance/actions', { body: { kind, payload, dry_run: true } });
 
 /* The Idempotency-Key of each decision whose answer has not come back: sent and waiting, or lost to the network. The
    same decision sent again within KEY_WINDOW_MS reuses it, so the server acts once (store.py keeps keys 48 hours). Any
@@ -393,14 +344,14 @@ const KEY_WINDOW_MS = 10 * 60_000;
 const unanswered = new Map<string, { key: string; at: number }>();
 
 /** A Finance action sent under the key of its unanswered twin, if any (see above). */
-async function post<T>(kind: string, payload: object): Promise<T> {
+async function post(kind: string, payload: Payload): Promise<FinanceAction> {
   const sig = JSON.stringify([kind, payload]);
   const now = Date.now();
   for (const [s, e] of unanswered) if (now - e.at > KEY_WINDOW_MS) unanswered.delete(s);
   const key = unanswered.get(sig)?.key ?? newId();
   unanswered.set(sig, { key, at: now });
   try {
-    const out = await api.post<T>('/api/v2/finance/actions', { kind, payload }, { idempotencyKey: key });
+    const out = await operation('POST /api/v2/finance/actions', { body: { kind, payload } }, { idempotencyKey: key });
     if (unanswered.get(sig)?.key === key) unanswered.delete(sig);
     return out;
   } catch (err) {
@@ -413,8 +364,8 @@ async function post<T>(kind: string, payload: object): Promise<T> {
 const lostAnswer = (err: unknown) => isNetworkError(err) || (err instanceof ApiError && err.status >= 502 && err.status <= 504);
 
 /** A decision sent: done, or waiting for its approver (said by the caller). Anything else is refused and throws. */
-export async function decide(kind: string, payload: object): Promise<Decided> {
-  const out = await post<Decided>(kind, payload);
+export async function decide(kind: string, payload: Payload): Promise<Decided> {
+  const out = await post(kind, payload);
   void queryClient.invalidateQueries({ queryKey: ['finance'] });
   if (out.status === 'committed' || out.status === 'needs_approval') return out;
   throw Object.assign(new Error(out.reason || out.status), { code: out.code || out.status });
@@ -422,23 +373,19 @@ export async function decide(kind: string, payload: object): Promise<Decided> {
 
 export const payFromQuery = queryOptions({
   queryKey: ['finance', 'pay-from'],
-  queryFn: ({ signal }) => api.get<FinancePayFrom>('/api/v2/finance/pay-from', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/finance/pay-from', {}, { signal }),
 });
 
 export const mercuryUsersQuery = queryOptions({
   queryKey: ['finance', 'mercury-users'],
-  queryFn: ({ signal }) => orNull(api.get<FinanceMercuryUsers>('/api/v2/finance/mercury-users', { signal })),
+  queryFn: ({ signal }) => orNull<FinanceMercuryUsers>(operation('GET /api/v2/finance/mercury-users', {}, { signal })),
 });
 
-export interface Hook {
-  id: string;
-  preset?: string | null;
-  last_received?: string | null;
-}
+export type Hook = Trigger;
 /** The company's webhooks; Finance looks for its Stripe one (preset stripe_finance). */
 export const hooksQuery = queryOptions({
   queryKey: ['finance', 'hooks'],
-  queryFn: ({ signal }) => orNull(api.get<{ triggers?: Hook[] }>('/api/v2/triggers', { signal })),
+  queryFn: ({ signal }) => orNull(operation('GET /api/v2/triggers', {}, { signal })),
 });
 
 export type KeyProvider = 'mercury' | 'brex' | 'stripe';
@@ -458,14 +405,14 @@ export interface ServiceKey {
 /** The service's keys on Tools (GET /api/v2/tool-index, then each API tool). A failed read throws: guessing "none"
     would store a second copy of a key already there. */
 export async function serviceKeys(service: KeyProvider): Promise<{ tools: { id: string; name: string; keys: ToolKey[] }[] }> {
-  const idx = await api.get<{ rows?: { id: string; kind: string; name: string; service?: string | null; requestable?: boolean }[] }>('/api/v2/tool-index');
+  const idx = await operation('GET /api/v2/tool-index');
   // A tool listed by name alone (`requestable`) is not the reader's: its page is a 404.
-  const rows = (idx.rows ?? []).filter((r) => r.kind === 'api' && !r.requestable && String(r.service ?? '').trim().toLowerCase().replace(/_/g, '-') === service);
+  const rows = idx.rows.filter((r) => r.kind === 'api' && !r.requestable && String(r.service ?? '').trim().toLowerCase().replace(/_/g, '-') === service);
   const tools = await Promise.all(
     rows.map(async (r) => {
       const id = String(r.id).replace(/^api:/, '');
-      const t = await api.get<{ keys?: ToolKey[] }>(`/api/v2/api-tools/${enc(id)}`);
-      return { id, name: r.name, keys: t.keys ?? [] };
+      const t = await operation('GET /api/v2/api-tools/{tool_id}', { path: { tool_id: id } });
+      return { id, name: r.name, keys: t.keys };
     }),
   );
   return { tools };
@@ -479,6 +426,7 @@ async function storeKey(service: KeyProvider, name: string, token: string, level
   const { tools } = await serviceKeys(service);
   let tool = tools.find((t) => !t.keys.some((k) => k.access_level === level))?.id;
   let made = false;
+  // The key and tool writes below and the vault's credential are outside the public v2 contract: they stay on `api`.
   const drop = async (key?: string) => {
     if (!tool) return;
     // Best effort: a key left behind shows on Tools.
@@ -510,7 +458,7 @@ export async function connectSource(
 ): Promise<FinanceConnectionResult> {
   const stored = 'id' in key ? { id: key.id, undo: async () => undefined } : await storeKey(provider, name, key.token, key.level);
   try {
-    const out = await api.post<FinanceConnectionResult>('/api/v2/finance/connections', { provider, credential_id: stored.id, name, ...extra });
+    const out = await operation('POST /api/v2/finance/connections', { body: { provider, credential_id: stored.id, name, ...extra } });
     if (out.status !== 'committed' && out.status !== 'needs_approval') throw Object.assign(new Error(out.reason || 'Not connected'), { code: out.code || out.status });
     void queryClient.invalidateQueries({ queryKey: ['finance'] });
     return out;
@@ -521,7 +469,8 @@ export async function connectSource(
   }
 }
 
-/** QuickBooks or Xero: the address of its sign-in page. The server takes the browser's return. */
+/** QuickBooks or Xero: the address of its sign-in page. The server takes the browser's return. Books connect and
+    disconnect are outside the public v2 contract, so they stay on `api`. */
 export async function booksSignIn(provider: 'quickbooks' | 'xero'): Promise<string> {
   const r = await api.post<{ url?: string }>('/api/v2/finance/books/connect', { provider });
   if (!String(r.url ?? '').startsWith('https://')) throw Object.assign(new Error('did not answer'), { code: 'no_answer' });
@@ -535,11 +484,11 @@ export async function disconnectBooks(connection: string): Promise<void> {
 
 /** Stripe's webhook: a Finance trigger. Its address and a made signing secret show once. */
 export async function addStripeHook(secret: string | undefined): Promise<[string, string][]> {
-  const made = (await api.post<{ trigger: { id: string; url: string; replayed?: boolean } }>('/api/v2/triggers', { name: 'Stripe (Finance)' })).trigger;
+  const made = (await operation('POST /api/v2/triggers', { body: { name: 'Stripe (Finance)' } })).trigger;
   const signed = (
-    await api.post<{ trigger: { signing_secret?: string; replayed?: boolean } }>(`/api/v2/triggers/${enc(made.id)}/signing`, {
-      preset: 'stripe_finance',
-      ...(secret ? { secret } : {}),
+    await operation('POST /api/v2/triggers/{trigger_id}/signing', {
+      path: { trigger_id: made.id },
+      body: { preset: 'stripe_finance', ...(secret ? { secret } : {}) },
     })
   ).trigger;
   void queryClient.invalidateQueries({ queryKey: ['finance', 'hooks'] });
@@ -554,7 +503,7 @@ export async function addStripeHook(secret: string | undefined): Promise<[string
 
 /** Sets the address bills are emailed to, or clears it (null). One that is no Tico inbox is kept, with no inbox id. */
 export async function setBillsAddress(address: string | null): Promise<FinanceBillsAddress> {
-  const out = await api.put<FinanceBillsAddress>('/api/v2/finance/bills-address', { address });
+  const out = await operation('PUT /api/v2/finance/bills-address', { body: { address } });
   void queryClient.invalidateQueries({ queryKey: ['finance', 'bills'] });
   return out;
 }
@@ -566,7 +515,7 @@ export const STATEMENT_MAX = 1_000_000;
 
 /** What posting the file would add, the tie-out and a token that posts exactly this (statement_upload.py preview). */
 export const previewStatement = (money: string, file: string, name: string, signs: Signs) =>
-  api.post<StatementReview>('/api/v2/finance/statements/preview', { money_account_id: money, file, file_name: name, signs });
+  operation('POST /api/v2/finance/statements/preview', { body: { money_account_id: money, file, file_name: name, signs } });
 
 /** The file's bytes as base64, built in slices so a large file does not overflow the stack. */
 export async function base64Of(file: Blob): Promise<string> {
@@ -581,23 +530,24 @@ export type LineShare = FinanceLineAttribution;
 export const lineShareQuery = (line: string, as?: string) =>
   queryOptions({
     queryKey: ['finance', 'attribution', line, ...asKey(as)],
-    queryFn: ({ signal }) => api.get<LineShare>(viewAs(`/api/v2/finance/lines/${enc(line)}/attribution`, as), { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/lines/{line_id}/attribution', { path: { line_id: line }, query: { view_as: as } }, { signal }),
   });
 
 /** What a rule can match, by kind: vendors, P&L accounts, or the bank and card accounts. */
 export const vendorsQuery = queryOptions({
   queryKey: ['finance', 'contacts', 'vendor'],
-  queryFn: ({ signal }) => api.get<FinanceContacts>('/api/v2/finance/contacts?kind=vendor&limit=200', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/finance/contacts', { query: { kind: 'vendor', limit: 200 } }, { signal }),
 });
 export const journalChartQuery = queryOptions({
   queryKey: ['finance', 'chart', 'journal'],
-  queryFn: ({ signal }) => api.get<FinanceChart>('/api/v2/finance/chart?for=journal', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/finance/chart', { query: { for: 'journal' } }, { signal }),
 });
 
 // ---------------------------------------------------------------- Growth (dollars; rates are 0 to 1)
 
-/* GET /api/v2/growth/read, typed from backend/modules/growth/growth_core.py `read` and its helpers (the schema leaves it untyped). A
-   figure the read cannot give carries a status and a null value, never 0. */
+/* GET /api/v2/growth/read, typed from backend/modules/growth/growth_core.py `read` and its helpers: Growth's reads are
+   outside the public v2 contract, so they stay on `api`. A figure the read cannot give carries a status and a null
+   value, never 0. */
 
 /** Why a figure has no value, or (`estimate`) how far to trust it. */
 export type GrowthStatus = 'ok' | 'too_few' | 'not_yet' | 'nobody' | 'not_supplied' | 'no_spend' | 'no_customers' | 'not_split' | 'estimate';
@@ -820,9 +770,10 @@ const DOCS = { bill: 'bills', invoice: 'invoices' } as const;
 export const draftsQuery = (kind: DocKind, as?: string) =>
   queryOptions({
     queryKey: ['finance', DOCS[kind], 'draft', ...asKey(as)],
-    queryFn: async ({ signal }) => {
-      const d = await api.get<{ bills?: DocRow[]; invoices?: DocRow[] }>(viewAs(`/api/v2/finance/${DOCS[kind]}?status=draft&limit=200`, as), { signal });
-      return (kind === 'bill' ? d.bills : d.invoices) ?? [];
+    queryFn: async ({ signal }): Promise<DocRow[]> => {
+      const query = { status: 'draft', limit: 200, view_as: as };
+      if (kind === 'bill') return (await operation('GET /api/v2/finance/bills', { query }, { signal })).bills;
+      return (await operation('GET /api/v2/finance/invoices', { query }, { signal })).invoices;
     },
   });
 
@@ -830,20 +781,23 @@ export const draftsQuery = (kind: DocKind, as?: string) =>
 export const docQuery = (kind: DocKind, id: string, as?: string) =>
   queryOptions({
     queryKey: ['finance', DOCS[kind], 'one', id, ...asKey(as)],
-    queryFn: ({ signal }) => api.get<Doc>(viewAs(`/api/v2/finance/${DOCS[kind]}/${enc(id)}`, as), { signal }),
+    queryFn: ({ signal }): Promise<Doc> =>
+      kind === 'bill'
+        ? operation('GET /api/v2/finance/bills/{bill_id}', { path: { bill_id: id }, query: { view_as: as } }, { signal })
+        : operation('GET /api/v2/finance/invoices/{invoice_id}', { path: { invoice_id: id }, query: { view_as: as } }, { signal }),
   });
 
 /** Customers, as vendorsQuery reads vendors. */
 export const customersQuery = queryOptions({
   queryKey: ['finance', 'contacts', 'customer'],
-  queryFn: ({ signal }) => api.get<FinanceContacts>('/api/v2/finance/contacts?kind=customer&limit=200', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/finance/contacts', { query: { kind: 'customer', limit: 200 } }, { signal }),
 });
 
 /** The lines the person may put a bill or an invoice on (GET /api/v2/finance/chart?for=bill|invoice). */
 export const docChartQuery = (kind: DocKind) =>
   queryOptions({
     queryKey: ['finance', 'chart', kind],
-    queryFn: ({ signal }) => api.get<FinanceChart>(`/api/v2/finance/chart?for=${kind}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/finance/chart', { query: { for: kind } }, { signal }),
   });
 
 /** A card as the cards list last read it, in any view. */

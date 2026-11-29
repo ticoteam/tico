@@ -721,6 +721,7 @@ def install(app, store, auth, mutate):
             "Skills",
             "proposeSkill",
             "Propose a skill or an update as its whole folder of text files; an admin approves it after screening",
+            "SkillProposalResult",
         ),
     )
     def skill_propose(request: Request, body: M.SkillPropose):
@@ -735,6 +736,7 @@ def install(app, store, auth, mutate):
             "Skills",
             "listSkillProposals",
             "Proposals waiting for an OK (status=all or a status for history): admins see all, anyone else their own",
+            "SkillProposals",
         ),
     )
     def skill_proposals(request: Request, status: str = Query(default="pending")):
@@ -763,6 +765,7 @@ def install(app, store, auth, mutate):
             "Skills",
             "getSkillProposal",
             "A proposal with its files, its diff, whether the skill moved on, and its latest screening",
+            "SkillProposalDetail",
         ),
     )
     def skill_proposal(request: Request, pid: str):
@@ -795,7 +798,12 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/skills/proposals/{pid}/approve",
-        **api_v2("Skills", "approveSkillProposal", "Admins approve a screened proposal as the skill's next version"),
+        **api_v2(
+            "Skills",
+            "approveSkillProposal",
+            "Admins approve a screened proposal as the skill's next version",
+            "SkillApproved",
+        ),
     )
     def skill_approve(request: Request, pid: str, body: M.SkillApprove):
         """An admin approves a screened proposal (409 not_screened or stale otherwise): the next version of the skill."""
@@ -804,7 +812,9 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/skills/proposals/{pid}/decline",
-        **api_v2("Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason"),
+        **api_v2(
+            "Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason", "SkillProposalResult"
+        ),
     )
     def skill_decline(request: Request, pid: str, body: M.SkillDecline):
         who = reader(request)
@@ -812,7 +822,7 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/skills/proposals/{pid}/withdraw",
-        **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal"),
+        **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal", "SkillProposalResult"),
     )
     def skill_withdraw(request: Request, pid: str, body: M.Empty):
         who = reader(request)
@@ -820,7 +830,12 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/skills/proposals/{pid}/rescreen",
-        **api_v2("Skills", "rescreenSkillProposal", "Admins or the proposer send a pending proposal back to screening"),
+        **api_v2(
+            "Skills",
+            "rescreenSkillProposal",
+            "Admins or the proposer send a pending proposal back to screening",
+            "SkillProposalResult",
+        ),
     )
     def skill_rescreen(request: Request, pid: str, body: M.Empty):
         """Screen the proposal again (an admin or its proposer): approval waits for the new screen."""
@@ -856,7 +871,12 @@ def install(app, store, auth, mutate):
 
     @app.delete(
         "/api/v2/skills/installs/{iid}",
-        **api_v2("Skills", "uninstallSkill", "Take a skill off a bot or person, with the rights to install it"),
+        **api_v2(
+            "Skills",
+            "uninstallSkill",
+            "Take a skill off a bot or person, with the rights to install it",
+            "SkillUninstalled",
+        ),
     )
     def skill_uninstall(request: Request, iid: str):
         """Take a skill off a bot or person: the same rights as installing it."""
@@ -885,6 +905,7 @@ def install(app, store, auth, mutate):
             "Skills",
             "listSkills",
             "Every skill the company has, the directory's and the ones Tico ships with its roles, by job function and words",
+            "SkillList",
         ),
     )
     def skills_list(
@@ -962,6 +983,7 @@ def install(app, store, auth, mutate):
             "Skills",
             "getSkill",
             "One skill: its versions and the installs the caller may see, or the roles and bots of one Tico ships",
+            "SkillDetail",
         ),
     )
     def skill_detail(request: Request, name: str):
@@ -1017,7 +1039,7 @@ def install(app, store, auth, mutate):
 
     @app.get(
         "/api/v2/skills/{name}/versions/{number}",
-        **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files"),
+        **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files", "SkillVersionResult"),
     )
     def skill_version(request: Request, name: str, number: int):
         """One approved version, with its files."""

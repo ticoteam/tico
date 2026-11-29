@@ -130,9 +130,11 @@ def body_type(op):
     if not body:
         return 'never'
     content = body.get('content', {})
-    if 'application/json' in content:
-        return ts_type(content['application/json'].get('schema', {}))
-    return 'FormData | Blob'
+    if 'application/json' not in content:
+        return 'FormData | Blob'
+    json_body = ts_type(content['application/json'].get('schema', {}))
+    # A route that also takes a form (a task's file upload) is called with either; the client sends FormData as is.
+    return json_body + ' | FormData' if 'multipart/form-data' in content else json_body
 
 
 def params_type(op):
