@@ -724,7 +724,7 @@ def postal_task(c, who, letter):
 
 def postal_scan(c, auth, who, ident, rest, query):
     """Only bytes that are a readable letter's scan, at the exact requested file version."""
-    from .modules.channels.mail import postal_mail
+    from . import channel_hooks
 
     file = c.execute("SELECT current_version FROM bot_files WHERE id=?", (ident,)).fetchone()
     if file:
@@ -740,7 +740,7 @@ def postal_scan(c, auth, who, ident, rest, query):
         ident = version[0] if version else ""
     elif rest:
         return False
-    return postal_mail.scan_access(c, auth, who, ident) is True
+    return channel_hooks.mail().scan_access(c, auth, who, ident) is True
 
 
 # Every call the Rules Owner may make, as (methods, path under /api/v2/), and nothing else: an allowlist, so a transport added

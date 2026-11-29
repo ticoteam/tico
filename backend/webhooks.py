@@ -393,9 +393,9 @@ def publishable(c, type_, subject, data, actor, only):
     if _is_strategy_bot(actor):
         raise Refused("The Strategy Owner does not send webhooks")
     if H.is_bot(actor):
-        from .modules.channels.mail.email_sending import sends_on_own
+        from . import channel_hooks
 
-        if not sends_on_own(c, H.actor_id(actor)):
+        if not channel_hooks.mail().sends_on_own(c, H.actor_id(actor)):
             raise Refused("This bot may not send outside: its send switch is off")
     name = canonical(type_)
     if not name:
@@ -629,9 +629,9 @@ def may_send(c, who, hook, name):
         return
     if who.role != "bot" or _is_strategy_bot(who.actor):
         raise Problem("forbidden", "Only people and bots with sending switched on send webhooks", 403)
-    from .modules.channels.mail.email_sending import sends_on_own
+    from . import channel_hooks
 
-    if not sends_on_own(c, H.actor_id(who.actor)):
+    if not channel_hooks.mail().sends_on_own(c, H.actor_id(who.actor)):
         raise Problem("forbidden", "Sending is off for this bot; a person turns it on in its mail settings", 403)
     if not subscribed(json.loads(hook["events"]), name):
         raise Problem("forbidden", "That endpoint does not listen for this event", 403)

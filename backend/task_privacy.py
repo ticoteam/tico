@@ -1758,7 +1758,7 @@ LETTER_BLOBS_SQL = (
 
 
 def letter_content_readable(c, principals, row):
-    from .modules.channels.mail import letters
+    from . import channel_hooks
     from .auth import bot_identity
 
     for principal in principals if isinstance(principals, tuple) else (principals,):
@@ -1767,7 +1767,7 @@ def letter_content_readable(c, principals, row):
                 bot_identity(c, principal)
             except Problem:
                 return False
-            if not letters.bot_reader(c, principal, row):
+            if not channel_hooks.mail().letter_bot_reader(c, principal, row):
                 return False
     return blob_readable(c, principals, row["source_blob_id"])
 
@@ -1782,7 +1782,7 @@ def has_letters(c):
 
 
 def letter_blob_readable(c, principals, row, seen, memo):
-    from .modules.channels.mail import letters
+    from . import channel_hooks
     from .auth import bot_identity
 
     for principal in principals if isinstance(principals, tuple) else (principals,):
@@ -1791,7 +1791,7 @@ def letter_blob_readable(c, principals, row, seen, memo):
                 bot_identity(c, principal)
             except Problem:
                 return False
-            if not letters.bot_reader(c, principal, row):
+            if not channel_hooks.mail().letter_bot_reader(c, principal, row):
                 return False
     sources = H._json(row["source_provenance"], {}) or {}
     tasks = set(sources.get("tasks", [])) | ({row["task_id"]} if row["task_id"] else set())
@@ -1904,12 +1904,12 @@ def _prime_blob_links(c, bids):
         read_cache.prime_rows(c, BLOB_FILES_SQL, {(bid, bid, bid, bid): files[bid] for bid in part})
         read_cache.prime_rows(c, BLOB_MESSAGES_SQL, {(bid,): messages[bid] for bid in part})
         read_cache.prime(c, BLOB_TRASHED_SQL, {(bid,): (1,) if bid in trashed else None for bid in part})
-        from .modules.channels.mail import postal_mail
+        from . import channel_hooks
 
         scans = {bid: [] for bid in part}
         for row in c.execute(f"SELECT * FROM mail_items WHERE blob_id IN ({marks})", part):
             scans[row["blob_id"]].append(row)
-        read_cache.prime_rows(c, postal_mail.SCANS_SQL, {(bid,): scans[bid] for bid in part})
+        read_cache.prime_rows(c, channel_hooks.mail().scans_sql(), {(bid,): scans[bid] for bid in part})
         if has_letters(c):
             links = {bid: [] for bid in part}
             rows = c.execute(
@@ -1947,10 +1947,10 @@ def blob_readable(c, actor, bid, seen=None, memo=None):
     snapshot(c)
     # A scan's explicit Read grant exempts only that principal from its private task's attachment fence.
     # Every other principal still passes the normal provenance checks below.
-    from .modules.channels.mail import postal_mail
+    from . import channel_hooks
 
     principals = actor if isinstance(actor, tuple) else (actor,)
-    principals = tuple(person for person in principals if not postal_mail.scan_granted(c, person, bid))
+    principals = tuple(person for person in principals if not channel_hooks.mail().scan_granted(c, person, bid))
     if not principals:
         return True
     actor = principals[0] if len(principals) == 1 else principals

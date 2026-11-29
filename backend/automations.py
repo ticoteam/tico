@@ -3414,10 +3414,8 @@ def _workspace_mail(store, row):
     """Recheck the owner's current rights, then change Gmail under a read connection, never a write lock. Archive,
     label and leave are done here; a draft, send, forward or unsubscribe by backend/modules/channels/mail/mail_actions.py."""
     from . import gmail_live
-    from .modules.channels.mail import mail_actions
     from . import channel_hooks
-    from .modules.channels.mail.mail_lib import Refused
-    from .modules.channels.mail.mail_lib.labels import NEEDS_OWNER, label_name
+    from .channel_hooks import NEEDS_OWNER_LABEL as NEEDS_OWNER, Refused
 
     with store.read() as c:
         if store.settings.rehearsal or store.settings.demo:
@@ -3443,7 +3441,7 @@ def _workspace_mail(store, row):
             name = (
                 NEEDS_OWNER
                 if row["action"] == "leave"
-                else label_name(args.get("label") or args.get("tag") or args.get("name"))
+                else channel_hooks.mail().label_name(args.get("label") or args.get("tag") or args.get("name"))
             )
             label = gmail_live.resolve_label(c, row["mailbox"], name, create=True)
             gmail_live.organize(c, row["mailbox"], [row["msg_id"]], add=(label,))
@@ -3451,7 +3449,7 @@ def _workspace_mail(store, row):
     via = H.VIA.set("automation:" + row["automation_id"])
     try:
         hub = getattr(store, "automations", None)
-        return mail_actions.perform(store, row, actor, getattr(hub, "app", None))
+        return channel_hooks.mail().perform_action(store, row, actor, getattr(hub, "app", None))
     finally:
         H.VIA.reset(via)
 
@@ -3462,7 +3460,7 @@ def drain_workspace_mail(store, limit=200, budget=None):
     Each row is tried at most once per pass. Candidates include chained rows; their predecessor is checked at the
     lease, so a successful first action allows the next in this pass, while a retry leaves its successors waiting.
     """
-    from .modules.channels.mail.mail_lib import Refused
+    from .channel_hooks import Refused
 
     with store.read() as c:
         candidates, picked = [], set()

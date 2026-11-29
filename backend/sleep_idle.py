@@ -248,14 +248,15 @@ def later_sends(c, at):
 def email_due(c):
     """When each queued email may go (backend/modules/channels/mail/email_sending.py): its undo deadline, or its matter's not before when
     that is later; now for one being handed to Gmail."""
-    from .modules.channels.mail import email_sending
+    from . import channel_hooks
 
+    mail = channel_hooks.mail()
     rows = c.execute(
-        "SELECT s.state, s.send_after, " + email_sending.DATES_SQL + " FROM outbound_email s "
+        "SELECT s.state, s.send_after, " + mail.send_dates_sql() + " FROM outbound_email s "
         "WHERE s.queue_state IN ('queued','attempting')"
     ).fetchall()
     return [
-        0.0 if r[0] == "dispatching" else epoch(max(r[1], email_sending.latest_bound((r[2] or "").split(",")))) or 0.0
+        0.0 if r[0] == "dispatching" else epoch(max(r[1], mail.latest_bound((r[2] or "").split(",")))) or 0.0
         for r in rows
     ]
 

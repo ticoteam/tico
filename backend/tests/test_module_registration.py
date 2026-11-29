@@ -45,6 +45,22 @@ def test_core_reaches_slack_calendar_and_mail_through_the_channels_registration(
     assert channel_hooks.mail() is channels.MAIL
 
 
+def test_what_core_reads_of_mail_before_it_registers_is_mails_own():
+    """Mail's errors Core raises and catches (automations' mail actions), and the values Core reads when it loads (the
+    largest raw email, postal mail's relay trigger, the needs-owner label), live in Core and Mail reads them back: one
+    class and one value each, so a Mail refusal is still caught as a refusal."""
+    from backend import channel_hooks, gmail_live, hook_relay, system_routines
+    from backend.modules.channels.mail import email_content, mail_lib, postal_mail
+    from backend.modules.channels.mail.mail_lib import labels
+
+    assert mail_lib.Refused is channel_hooks.Refused and mail_lib.Failure is channel_hooks.Failure
+    assert labels.Refused is channel_hooks.Refused  # what label_name raises is what automations catches
+    assert system_routines.failure_words(mail_lib.Refused("no")) == "Failed: Tico refused it"
+    assert email_content.MAX_RAW == channel_hooks.MAX_RAW_EMAIL == gmail_live.MAX_RAW
+    assert postal_mail.TRIGGER == channel_hooks.POSTAL_TRIGGER and postal_mail.TRIGGER in hook_relay.SYSTEM_TRIGGERS
+    assert labels.NEEDS_OWNER == channel_hooks.NEEDS_OWNER_LABEL
+
+
 def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatch):
     import pytest
 

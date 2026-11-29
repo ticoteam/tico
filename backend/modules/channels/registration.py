@@ -6,7 +6,9 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
 - Slack: its state (Settings' connections, Health, Diagnostics), its channel list (who may read which channel, for
   automations and the messaging pages) and a reply in a task's Slack thread (release close-out).
 - Mail: who may use which mailbox (mailbox_access.py), for every Core check on a mailbox: automations, intake,
-  connectors, access, threads, sql, the Directory.
+  connectors, access, threads, sql, the Directory. Reading mail (live messages, the Gmail normalizer, Settings' mailbox
+  list), Mail settings, sending (the send policy, the queue and its worker, an automation's mail action, a calendar
+  invitation), letters and postal mail (who may read a scan or letter, the system relay's deliveries).
 - Calendar: the appointment routes' live read and booking on Google (backend/connectors.py), the calendar_watch
   worker (backend/drains.py), the daily purge of cancelled events and a person's working hours for routing.
 
@@ -21,7 +23,9 @@ from typing import Any
 from backend import channel_hooks
 
 from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
-from .mail import mailbox_access
+from .mail import email_sending, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access, mailboxes
+from .mail import postal_mail
+from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
 
 _calendar_api: Any = calendar_api  # untyped or loosely typed modules, used with the types they have
@@ -29,7 +33,18 @@ _calendar_events: Any = calendar_events
 _calendar_store: Any = calendar_store
 _gcal_live: Any = gcal_live
 _gcal_watch: Any = gcal_watch
+_compose: Any = compose
+_email_sending: Any = email_sending
+_gmail: Any = gmail
+_labels: Any = labels
+_letters: Any = letters
+_mail: Any = mail
+_mail_actions: Any = mail_actions
+_mail_facts: Any = mail_facts
+_mail_settings: Any = mail_settings
 _mailbox_access: Any = mailbox_access
+_mailboxes: Any = mailboxes
+_postal_mail: Any = postal_mail
 _slack_app: Any = slack_app
 _slack_bots: Any = slack_bots
 _slack_channels: Any = slack_channels
@@ -158,6 +173,127 @@ class Mail:
 
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         _mailbox_access.message_bot_changed(c, person, old_bot, old_address, bot)
+
+    def visible_addresses(self, c: Any, who: Any) -> list[str]:
+        return list(_mail.visible_addresses(c, who))
+
+    def can_access(self, c: Any, who: Any) -> bool:
+        return bool(_mail.can_access(c, who))
+
+    def live_message_public(self, mailbox: str, item: Any, domains: Any) -> dict[str, Any]:
+        return _mail.live_message_public(mailbox, item, domains)
+
+    def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
+        return _mailboxes.listing(c, who)
+
+    def sent_to(self, c: Any, mailbox: str, address: str) -> bool:
+        return bool(_mail_facts.sent_to(c, mailbox, address))
+
+    def normalize(self, msg: Any) -> dict[str, Any]:
+        return _gmail.normalize(msg)
+
+    def dkim_tags(self, value: str) -> dict[str, str]:
+        return _gmail.dkim_tags(value)
+
+    def label_name(self, name: object) -> str:
+        return str(_labels.label_name(name))
+
+    def require_person(self, who: Any) -> None:
+        _mail_settings.require_person(who)
+
+    def message_sender_can_approve_send(self, c: Any, auth: Any, row: Any) -> bool:
+        return bool(_mail_settings.message_sender_can_approve_send(c, auth, row))
+
+    def sends_on_own(self, c: Any, bot: str) -> bool:
+        return bool(_email_sending.sends_on_own(c, bot))
+
+    def send_policy(self, c: Any, mailbox: str = "", bot: str = "") -> dict[str, Any]:
+        return _email_sending.effective(c, mailbox, bot)
+
+    def compose(self, to: Any, subject: str, text: str, *, from_addr: str) -> str:
+        return str(_compose.build(to, subject, text, from_addr=from_addr))
+
+    def with_invitation(
+        self, raw: str, event: Any, organizer: str, attendees: Any, start: Any, end: Any, summary: str
+    ) -> str:
+        return str(_compose.with_invitation(raw, event, organizer, attendees, start, end, summary))
+
+    def classify(self, app: Any, store: Any, raw: str, mailbox: str) -> dict[str, Any]:
+        return _email_sending.classify(app, store, _email_sending.snapshot(raw, mailbox))
+
+    def enqueue(
+        self, c: Any, auth: Any, actor: Any, fields: dict[str, Any], classification: Any, **options: Any
+    ) -> dict[str, Any]:
+        return _email_sending.enqueue(c, auth, actor, _email_sending.Enqueue(**fields), classification, **options)
+
+    def drain_sends(self, store: Any, auth: Any, budget: Any) -> Any:
+        return _email_sending.drain(store, auth, budget=budget)
+
+    def record_bounces(self, c: Any, mailbox: str, sender: str, body: Any) -> Any:
+        return _email_sending.record_bounces(c, mailbox, sender, body)
+
+    def email_ok_given(self, c: Any, grant: Any, ctx: Any) -> object:
+        return _email_sending.ok_given(c, grant, ctx)
+
+    def turn_task(self, c: Any, who: Any) -> str | None:
+        return _email_sending.turn_task(c, who)
+
+    def held_changed(self, c: Any, task_id: str) -> None:
+        _email_sending.held_changed(c, task_id)
+
+    def task_closed(self, c: Any, task_id: str) -> None:
+        _email_sending.task_closed(c, task_id)
+
+    def sends_for_tasks(self, c: Any, ids: Any) -> dict[str, Any]:
+        return _email_sending.for_tasks(c, ids)
+
+    def send_dates_sql(self) -> str:
+        return str(_email_sending.DATES_SQL)
+
+    def latest_bound(self, values: Any) -> str:
+        return _email_sending.latest_bound(values)
+
+    def perform_action(self, store: Any, row: Any, actor: str, app: Any) -> dict[str, Any]:
+        return _mail_actions.perform(store, row, actor, app)
+
+    def letter_ok_given(self, c: Any, grant: Any, ctx: Any) -> object:
+        return _letters.ok_given(c, grant, ctx)
+
+    def letter_blob_access(self, c: Any, auth: Any, who: Any, blob_id: str) -> bool | None:
+        return _letters.blob_access(c, auth, who, blob_id)
+
+    def letter_outbox_access(self, c: Any, auth: Any, who: Any, row: Any = None) -> bool:
+        return bool(_letters.outbox_access(c, auth, who, row))
+
+    def letter(self, c: Any, auth: Any, who: Any, ident: str, *, metadata: bool = False) -> dict[str, Any]:
+        return _letters.get(c, auth, who, ident, metadata=metadata)
+
+    def letter_public(self, row: Any) -> dict[str, Any]:
+        return _letters.public(row)
+
+    def letter_bot_reader(self, c: Any, actor: str, row: Any) -> bool:
+        return bool(_letters.bot_reader(c, actor, row))
+
+    def scan_access(self, c: Any, auth: Any, who: Any, blob_id: str) -> bool | None:
+        return _postal_mail.scan_access(c, auth, who, blob_id)
+
+    def scan_granted(self, c: Any, actor: str, blob_id: str) -> bool:
+        return bool(_postal_mail.scan_granted(c, actor, blob_id))
+
+    def scans_sql(self) -> str:
+        return str(_postal_mail.SCANS_SQL)
+
+    def letter_arrived(self, c: Any, body: Any, delivery: str) -> Any:
+        return _postal_mail.arrived(c, body, delivery)
+
+    def scan_emailed(self, c: Any, item: Any) -> bool:
+        return bool(_postal_mail.emailed(c, item))
+
+    def finance_templates(self) -> tuple[str, ...]:
+        return tuple(_postal_mail.FINANCE_TEMPLATES)
+
+    def finance_bot(self, c: Any) -> Any:
+        return _postal_mail.finance_bot(c)
 
 
 SLACK = Slack()

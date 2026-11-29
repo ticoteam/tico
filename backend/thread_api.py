@@ -2100,9 +2100,9 @@ def register_messages(
                 raise Problem("not_found", "Message not found", 404)
             who = request.state.identity
             require_message_read(c, auth, who, row)
-            from .modules.channels.mail.mail_settings import message_sender_can_approve_send
+            from . import channel_hooks
 
-            row["sender_can_approve_send"] = message_sender_can_approve_send(c, auth, row)
+            row["sender_can_approve_send"] = channel_hooks.mail().message_sender_can_approve_send(c, auth, row)
             return visual_view(c, who, [row])[0]
 
     @app.post(

@@ -19,8 +19,8 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from . import google_tokens, outbound_http
-from .modules.channels.mail.email_content import MAX_RAW
-from .modules.channels.mail.mail_lib.gmail import normalize
+from . import channel_hooks
+from .channel_hooks import MAX_RAW_EMAIL as MAX_RAW
 from .store import Problem
 
 BASE = "https://gmail.googleapis.com/gmail/v1/users/"
@@ -123,7 +123,7 @@ def _token(c, mailbox, write=False):
 def _message(raw):
     if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-    return normalize(raw)
+    return channel_hooks.mail().normalize(raw)
 
 
 def _bounded(value, cap):

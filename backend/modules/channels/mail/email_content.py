@@ -9,9 +9,10 @@ from email.parser import BytesParser
 from email.utils import getaddresses
 from html.parser import HTMLParser
 
+from backend.channel_hooks import MAX_RAW_EMAIL
 from backend.store import Problem
 
-MAX_RAW = 24 * 1024 * 1024
+MAX_RAW = MAX_RAW_EMAIL
 MAX_PREVIEW = 256 * 1024
 TEXT_MARKUP = frozenset(
     "a abbr address article aside b big blockquote body br caption center cite code col colgroup "
