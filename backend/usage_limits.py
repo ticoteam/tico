@@ -32,6 +32,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from . import area_hooks
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -531,9 +532,7 @@ def budget_cutoff(c, bot, at=None, default=None):
         if memo is not None and "finance_cutoffs" in memo:
             cuts = memo["finance_cutoffs"]
         else:
-            from .finance import reads as finance_reads
-
-            cuts = finance_reads.cutoffs(c, at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if at else None)
+            cuts = area_hooks.finance().cutoffs(c, at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if at else None)
             if memo is not None:
                 memo["finance_cutoffs"] = cuts
         cut = cuts.of(bot)

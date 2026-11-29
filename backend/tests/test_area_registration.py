@@ -1,6 +1,6 @@
-"""Core reaches Finance (its reads and the Finance Owner) and Market only through backend/area_hooks.py, which
-backend/modules/areas/registration.py fills from api_routing.register_modules. That the scheduler, the automation
-steps and the vault rotation import neither is scripts/tests/test_landmines.py's to check."""
+"""Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
+which backend/modules/areas/registration.py fills from api_routing.register_modules. That no Core file but
+backend/app.py and backend/store.py imports any of them is scripts/tests/test_landmines.py's to check."""
 
 import pytest
 
@@ -14,15 +14,19 @@ def test_each_area_hook_holds_its_registration_once_however_often_it_registers()
     api_routing.register_modules()
     assert area_hooks.finance() is areas.FINANCE
     assert area_hooks.market() is areas.MARKET
+    assert area_hooks.lenses() is areas.LENSES
 
 
 def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
     monkeypatch.setattr(area_hooks, "_finance", None)
     monkeypatch.setattr(area_hooks, "_market", None)
+    monkeypatch.setattr(area_hooks, "_lenses", None)
     with pytest.raises(LookupError, match="register_modules"):
         area_hooks.finance()
     with pytest.raises(LookupError, match="register_modules"):
         area_hooks.market()
+    with pytest.raises(LookupError, match="register_modules"):
+        area_hooks.lenses()
 
 
 def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
@@ -134,3 +138,138 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         ("emailed", {"id": 1}),
         ("drain", "service", "store", "blobs", "files"),
     ]
+
+
+def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_when_they_run(monkeypatch):
+    """CI build time, the turn's Finance lines, the budget cutoffs, Finance's triggers, the Directory's read rule and
+    erase, and the Finance Owner's state and slug (C-5e) reach Finance through the hooks: stand-ins swapped in after
+    register_modules are what Core calls."""
+    from types import SimpleNamespace
+
+    from backend import updates
+    from backend.entities import visible
+    from backend.modules.areas import registration as areas
+
+    api_routing.register_modules()
+    calls: list[tuple[object, ...]] = []
+    ci = SimpleNamespace(
+        current_book=lambda c: "book",
+        ci_budget=lambda c, book: ("budget", book),
+        day_share=lambda c, at: ("budget", 500),
+        day_spent=lambda c, book, found, at: 120,
+        reserve=lambda c, found, book, remote_id, cents, at, expires_at: (True, f"hold:{remote_id}:{cents}"),
+        release_unused=lambda c, hold_id, at: calls.append(("release", hold_id, at)),
+        post_run=lambda c, book, at, **kw: f"entry:{kw['github_run_id']}:{kw['cost_cents']}",
+    )
+    monkeypatch.setattr(areas, "_finance_ci", ci)
+    monkeypatch.setattr(areas, "_finance_brief", SimpleNamespace(for_turn=lambda c, reader: {"reader": reader}))
+    monkeypatch.setattr(
+        areas,
+        "_finance_reads",
+        SimpleNamespace(
+            cutoffs=lambda c, at: ("cutoffs", at),
+            video_cutoff=lambda c, actor: ("video", actor),
+            hook_admin=lambda c, viewer: viewer == "human:owner",
+        ),
+    )
+    view = SimpleNamespace(everything=False)
+    monkeypatch.setattr(
+        areas,
+        "_finance_context",
+        SimpleNamespace(is_set_up=lambda c: c == "books", load=lambda c: SimpleNamespace(view=lambda actor: view)),
+    )
+    monkeypatch.setattr(
+        areas,
+        "_finance_visible",
+        SimpleNamespace(named_all_time=lambda ctx, v, ids: {i: i == "contact-a" for i in ids} if v is view else {}),
+    )
+    monkeypatch.setattr(
+        areas,
+        "_finance_directory",
+        SimpleNamespace(
+            link_self=lambda c: calls.append(("link_self", c)),
+            kept_for_books=lambda c, ids, handled: [f"bills:{i}" for i in sorted(set(ids) - set(handled))],
+        ),
+    )
+    monkeypatch.setattr(areas, "_bookkeeper", SimpleNamespace(active=lambda c: c == "on", SLUG="books-bot"))
+    finance = area_hooks.finance()
+    assert finance.ci_book(None) == "book"
+    assert finance.ci_budget(None, "book") == ("budget", "book")
+    assert finance.ci_day_share(None, "t") == ("budget", 500)
+    assert finance.ci_day_spent(None, "book", "budget", "t") == 120
+    assert finance.ci_reserve(None, "budget", "book", "run-1", 40, "t", "later") == (True, "hold:run-1:40")
+    finance.ci_release(None, "hold-1", "t")
+    assert finance.ci_post_run(None, "book", "t", github_run_id="9", kind="pr", cost_cents=7, hold_id="") == "entry:9:7"
+    assert finance.turn_brief(None, "bot:x") == {"reader": "bot:x"}
+    assert finance.cutoffs(None, "t") == ("cutoffs", "t")
+    assert finance.video_cutoff(None, "bot:x") == ("video", "bot:x")
+    assert finance.hook_admin(None, "human:owner") is True and finance.hook_admin(None, "bot:x") is False
+    assert finance.reader("no books", "human:a") is None
+    reader = finance.reader("books", "human:a")
+    assert reader is not None and reader.everything is False
+    assert reader.names_shown(["contact-a", "contact-b"]) == {"contact-a": True, "contact-b": False}
+    finance.link_self("conn")
+    assert finance.kept_for_books(None, ["e1", "e2"], iter(["e2"])) == ["bills:e1"]
+    assert finance.owner_active("on") is True and finance.owner_active("off") is False
+    assert finance.owner_slug() == "books-bot"
+    assert calls == [("release", "hold-1", "t"), ("link_self", "conn")]
+    # Core's own callers read the same stand-ins: the Updates tree leaves the Finance Owner out by its slug, and the
+    # Directory's read rule asks Finance's reader which book contacts a reader may see.
+    assert "books-bot" in updates.off_tree()
+    fin = visible._finance("books", "human:a")
+    assert visible._finance_book(None, None, fin, ["contact-a", "contact-b"]) == ("contact-a",)
+    view.everything = True
+    assert visible._finance_book(None, None, fin, ["contact-a"]) is None
+
+
+def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_when_they_run(monkeypatch):
+    """Context search, the market notes, the Librarian's market history and setup text, the daily curate routine's
+    skip and a lens's name (C-5e) reach Market and the lenses through the hooks: stand-ins swapped in after
+    register_modules are what Core calls."""
+    from types import SimpleNamespace
+
+    from backend import goal_asks, routines, strategy, strategy_bot
+    from backend.modules.areas import registration as areas
+
+    api_routing.register_modules()
+    note = {"id": "doc-1", "title": "Coverage"}
+    monkeypatch.setattr(
+        areas,
+        "_market",
+        SimpleNamespace(
+            page_doc_ids=lambda c: ["doc-1"],
+            list_pages=lambda c: [note],
+            read_page=lambda c, doc_id: note if doc_id == "doc-1" else None,
+            find=lambda c, text, limit=20: {"entities": [{"q": text, "limit": limit}], "evidence": []},
+            EVENT_COLUMNS="id, note",
+            entity=lambda c, entity_id: {"id": entity_id},
+            edge=lambda c, edge_id: {"src": "e-" + edge_id},
+            _for_task=lambda text: text.replace("!", "."),
+            CURATOR="bot:librarian",
+            CURATE_TEXT="Curate the market.",
+            nothing_to_curate=lambda c, settings, local: "Nothing new to curate",
+        ),
+    )
+    monkeypatch.setattr(
+        areas, "_lenses", SimpleNamespace(lens=lambda lens_id: {"name": "Pre-mortem"} if lens_id == "pm" else None)
+    )
+    market = area_hooks.market()
+    assert market.page_doc_ids(None) == frozenset({"doc-1"})
+    assert market.notes(None) == [note]
+    assert market.note(None, "doc-1") is note and market.note(None, "doc-2") is None
+    assert market.find(None, "acme", 5) == {"entities": [{"q": "acme", "limit": 5}], "evidence": []}
+    assert market.event_columns() == "id, note"
+    assert market.entity(None, "e1") == {"id": "e1"}
+    assert market.edge(None, "1") == {"src": "e-1"}
+    assert market.for_task("Look for Acme!") == "Look for Acme."
+    curate = {"bot": "librarian", "routine_key": "curate-the-market", "playbook": " Curate the market.\n"}
+    assert market.routine_skip(None, None, curate, None) == "Nothing new to curate"
+    assert market.routine_skip(None, None, {**curate, "playbook": "Curate it my way."}, None) is None
+    assert market.routine_skip(None, None, {**curate, "bot": "general-manager"}, None) is None
+    assert area_hooks.lenses().name("pm") == "Pre-mortem" and area_hooks.lenses().name("nope") is None
+    # Core's own callers read the same stand-ins.
+    monkeypatch.setattr(strategy_bot, "held_routine", lambda c, schedule: None)
+    assert routines.no_input(None, None, curate, None) == "Nothing new to curate"
+    lens_card = {"kind": "strategy_draft", "payload": {"source": strategy.LENS, "lens": "pm"}}
+    assert goal_asks._lens_name(lens_card) == "Pre-mortem"
+    assert strategy.card_view(None, lens_card)["lens_name"] == "Pre-mortem"

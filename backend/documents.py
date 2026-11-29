@@ -4,13 +4,13 @@ backend/market.py narrative pages). Company docs are `backend/docs.py`, served f
 
 from fastapi import Request
 
-from . import market
+from . import area_hooks
 from .store import Problem
 
 
 def document(c, auth, who, doc_id):
     auth.domain(who)
-    page = market.read_page(c, doc_id)
+    page = area_hooks.market().note(c, doc_id)
     if not page:
         raise Problem("not_found", "Document not found or unavailable to this account", 404)
     return page
@@ -25,7 +25,7 @@ def install_documents(app, store, auth, mutate):
         if collection != "market":
             raise Problem("collection", "Company docs moved to /api/v2/docs; this lists the market notes only", 422)
         with store.read() as c:
-            pages = market.list_pages(c)
+            pages = area_hooks.market().notes(c)
             return {
                 "collection": collection,
                 "collection_counts": {"market": len(pages)},

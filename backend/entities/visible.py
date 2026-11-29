@@ -9,8 +9,9 @@ An entity shows to a reader when the reader can see at least one thing it is kno
 - a source with visibility company shows to everyone (a sync, a Market seed, a mail sender at company level);
 - a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a mailbox the reader
   holds a level on (backend/modules/channels/mail/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
-  for (backend/finance/visible.py named_all_time), or the reader's own `me` note. A mailbox switched off stops counting, so
-  what came only from it hides from everyone, its owner included, until it is switched back on.
+  for (Finance's `reader`, backend/area_hooks.py; backend/finance/visible.py named_all_time), or the reader's own
+  `me` note. A mailbox switched off stops counting, so what came only from it hides from everyone, its owner included,
+  until it is switched back on.
 
 Sensitive attributes (tax, payment) show to Finance's owner and to the system only. A note with audience `me` shows to its
 author only. The system (jobs that run without a reader) sees everything; no other reader does.
@@ -24,10 +25,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend import channel_hooks
+from backend import area_hooks, channel_hooks
 from backend.hubdb_core import TICO_ACTOR
-from backend.finance import context as FC
-from backend.finance.visible import named_all_time
 
 SYSTEM = "system"
 
@@ -60,12 +59,9 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
     return ""
 
 
-def _finance(c: sqlite3.Connection, actor: str) -> tuple[FC.Ctx, Any] | None:
-    """(ctx, view) for this reader when Finance is set up, else None."""
-    if not FC.is_set_up(c):
-        return None
-    ctx = FC.load(c)
-    return ctx, ctx.view(actor)
+def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | None:
+    """What this reader sees of Finance's book when Finance is set up, else None."""
+    return area_hooks.finance().reader(c, actor)
 
 
 def _feeds(c: sqlite3.Connection, mailbox_id: str) -> bool:
@@ -81,12 +77,11 @@ def _mailboxes(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str]
 
 
 def _finance_book(
-    c: sqlite3.Connection, r: Reader, fin: tuple[FC.Ctx, Any] | None, ids: Sequence[str] | None
+    c: sqlite3.Connection, r: Reader, fin: area_hooks.FinanceReader | None, ids: Sequence[str] | None
 ) -> tuple[str, ...] | None:
     if fin is None:
         return ()
-    ctx, view = fin
-    if view.everything:
+    if fin.everything:
         return None
     if ids is None:
         ids = [
@@ -95,7 +90,7 @@ def _finance_book(
         ]
     if not ids:
         return ()
-    named = named_all_time(ctx, view, ids)
+    named = fin.names_shown(ids)
     return tuple(sorted(contact for contact, shown in named.items() if shown))
 
 
@@ -132,7 +127,7 @@ def reader(c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None 
         return Reader(actor, key, system=True, sensitive=True, grants={t: None for t in CHECKERS})
     sources = _restricted_sources(c, entity_ids) if entity_ids is not None else None
     fin = _finance(c, actor) if sources is None or sources.get("finance_book") else None
-    sensitive = bool(fin and fin[1].everything)
+    sensitive = bool(fin and fin.everything)
     subject = Reader(actor, key, False, sensitive, {})
     grants = {
         source_type: check(c, subject, fin, None if sources is None else sources.get(source_type, ()))

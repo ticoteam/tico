@@ -24,6 +24,7 @@ the bot on the org chart, as only a person decides one."""
 
 import logging
 
+from . import area_hooks
 from .batch_work import isolated
 from . import needs_shape, person_asks, question_marks, strategy_bot
 from . import goals as G
@@ -263,11 +264,8 @@ def urgent(item):
 
 def _lens_name(p):
     """The lens a strategy proposal came from (`source: lens`, backend/lenses.py), by name, or None."""
-    from . import lenses
-
     payload = p.get("payload") or {}
-    found = lenses.lens(payload.get("lens")) if payload.get("source") == S.LENS else None
-    return found["name"] if found else None
+    return area_hooks.lenses().name(payload.get("lens")) if payload.get("source") == S.LENS else None
 
 
 def _short_reason(kpi):

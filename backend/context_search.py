@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from fastapi import Query, Request
 
-from . import documents, market, media, threads
+from . import area_hooks, documents, media, threads
 from .channel_hooks import calls
 from .store import Problem
 from . import task_privacy as privacy
@@ -225,7 +225,7 @@ def install_context_search(app, store, auth):
             if source in ("all", "docs"):
                 # The company's own docs: internal ones (written or imported in Tico) and linked ones. A market page is
                 # a Core doc too; with every source it is listed once, as the market page below.
-                pages = market.page_doc_ids(c) if source == "all" else frozenset()
+                pages = area_hooks.market().page_doc_ids(c) if source == "all" else frozenset()
                 for hit in app.state.docs.find(c, q, limit, skip=pages):
                     if not privacy.content_readable(c, privacy.actor(who), hit):
                         continue
@@ -264,7 +264,7 @@ def install_context_search(app, store, auth):
                             }
                         )
             if source in ("all", "market"):
-                for doc in market.list_pages(c):
+                for doc in area_hooks.market().notes(c):
                     if not privacy.content_readable(c, privacy.actor(who), doc):
                         continue
                     title, content = doc.get("title", ""), doc.get("content", "")
@@ -283,7 +283,7 @@ def install_context_search(app, store, auth):
                             }
                         )
             if source in ("all", "market"):
-                matches = market.find(c, q, limit=limit)
+                matches = area_hooks.market().find(c, q, limit)
                 for kind, rows in (("market_entity", matches["entities"]), ("market_evidence", matches["evidence"])):
                     for row in rows:
                         if not privacy.content_readable(c, privacy.actor(who), row):

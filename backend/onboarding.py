@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import yaml
 
 from clients.manifest import group_of, manifest_path, routines_of
+from . import area_hooks
 from . import goals as G
 from . import models as M
 from . import providers, runner_online
@@ -1307,7 +1308,7 @@ class Onboarding:
 
         Each step runs in its own savepoint. `failed(step, exc)` takes a step's failure and the next step runs; with no
         `failed` the failure is raised (the caller's transaction then keeps nothing)."""
-        from . import bookkeeper, org_rules, pipeline_settings, plan_models
+        from . import org_rules, pipeline_settings, plan_models
 
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
@@ -1318,7 +1319,7 @@ class Onboarding:
             ("constitution", lambda c: org_rules.ensure_constitution(c) if load(c)["completed"] else None),
             ("brand_owner", self.ensure_brand_owner),
             ("tools_owner", self.ensure_tools_owner),
-            ("bookkeeper", lambda c: bookkeeper.ensure(c, self, self.auth)),
+            ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),

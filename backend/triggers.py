@@ -47,6 +47,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field
 
+from . import area_hooks
 from . import hook_relay
 from . import hubdb as H
 from . import models as M
@@ -196,9 +197,7 @@ def _consumer_for(preset):
 
 
 def _finance_admin(c, who):
-    from .finance import reads as finance_reads
-
-    return finance_reads.hook_admin(c, who.actor)
+    return area_hooks.finance().hook_admin(c, who.actor)
 
 
 def _finance_only(c, who, what):

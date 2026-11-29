@@ -1,23 +1,46 @@
 # pyright: strict
-"""How Core reaches Finance and Market, the Non-Core areas still at the top of backend/, without importing them
-(scripts/landmines.py `core-imports-app`). Each area registers here what Core calls of it
+"""How Core reaches Finance, Market and the lenses, the Non-Core areas still at the top of backend/, without importing
+them (scripts/landmines.py `core-imports-app`). Each area registers here what Core calls of it
 (backend/modules/areas/registration.py, called by backend/api_routing.py register_modules), and Core reads it with
-`finance()` or `market()`.
+`finance()`, `market()` or `lenses()`. Only backend/app.py and backend/store.py, which build and start the app, still
+import an area themselves.
 
 - Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): the scheduler's Finance tick and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline, a payee's fingerprint in the vault rotation,
   and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
+  Also the CI budget and its holds (backend/ci_runs.py), the Finance lines a bot is handed at its turn start
+  (execution), the budget cutoffs that hold a bot or refuse a video (usage_limits, providers_routes), who may edit a
+  Finance trigger (triggers), what a reader sees of a book's contacts (the Directory's read rule,
+  backend/entities/visible.py), the contacts linked to self and the ones the books keep from an erase (the Directory's
+  store), and whether the Finance Owner runs and its slug (system routines, Updates, onboarding).
   Finance's own jobs and setup still go through backend/finance/actions.py, the one bridge Core imports.
 - Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
-  research request names (the Librarian).
+  research request names (the Librarian); the market notes (context search, `/api/company-docs`), the Librarian's
+  market history (learnings), a market claim readable in a task (Librarian setup) and when the daily curate routine has
+  nothing to read (routines).
+- Lenses (backend/lenses.py): a lens's name, for a strategy proposal a lens filed (goal asks, strategy cards).
 
 Every process that serves Core registers first: create_app, `manage.py` commands and the test session. A process that
 did not gets a LookupError naming the missing step, never a silent default, so an area that is not there cannot look
 set up or empty."""
 
+from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
+
+
+class FinanceReader(Protocol):
+    """What one reader sees of Finance's book, for the Directory's read rule."""
+
+    @property
+    def everything(self) -> bool:
+        """Whether the reader sees every line of the book (Finance's owner)."""
+        ...
+
+    def names_shown(self, contact_ids: Sequence[str]) -> dict[str, bool]:
+        """Whether each contact's name shows to the reader, from every line the book holds for it."""
+        ...
 
 
 class Finance(Protocol):
@@ -62,6 +85,74 @@ class Finance(Protocol):
 
     def bills_drain(self, service: Any, store: Any, blobs: Any, files: Any) -> None:
         """Fetch the waiting emailed bills' bytes from HQ and file them as draft bills."""
+        ...
+
+    def ci_book(self, c: Any) -> Any:
+        """The book CI spend posts to, or None while Finance is not set up."""
+        ...
+
+    def ci_budget(self, c: Any, book: Any) -> Any:
+        """The CI budget (account 6150) of `book`, or None."""
+        ...
+
+    def ci_day_share(self, c: Any, at: str) -> tuple[Any, int | None]:
+        """(the CI budget, today's share of it in cents): the share is None when there is no daily gate."""
+        ...
+
+    def ci_day_spent(self, c: Any, book: Any, budget: Any, at: str) -> int:
+        """What CI posted today plus the holds on its budget not posted yet, in cents."""
+        ...
+
+    def ci_reserve(
+        self, c: Any, budget: Any, book: Any, remote_id: str, cents: int, at: str, expires_at: str
+    ) -> tuple[bool, str]:
+        """Hold `cents` on the CI budget for one remote run: (allowed, hold id)."""
+        ...
+
+    def ci_release(self, c: Any, hold_id: str, at: str) -> None:
+        """Free a run's hold that is still held."""
+        ...
+
+    def ci_post_run(
+        self, c: Any, book: Any, at: str, *, github_run_id: str, kind: str, cost_cents: int, hold_id: str
+    ) -> str:
+        """Post one priced workflow run to CI against Accrued expenses; its entry id, or "" when it cannot post."""
+        ...
+
+    def turn_brief(self, c: Any, reader: str) -> Any:
+        """The Finance lines handed to `reader` at its turn start, or None."""
+        ...
+
+    def cutoffs(self, c: Any, at: str | None) -> Any:
+        """The AI budgets' cutoffs at `at` (now when None): `.of(bot)` is a bot's."""
+        ...
+
+    def video_cutoff(self, c: Any, actor: str) -> Any:
+        """The video production budget's cutoff for `actor`, or None."""
+        ...
+
+    def hook_admin(self, c: Any, viewer: str) -> bool:
+        """Whether `viewer` may change Finance's triggers."""
+        ...
+
+    def reader(self, c: Any, actor: str) -> FinanceReader | None:
+        """What `actor` sees of the book, or None while Finance is not set up."""
+        ...
+
+    def link_self(self, c: Any) -> None:
+        """Link every contact to self (vendor_to / customer_of), once self is made or flagged."""
+        ...
+
+    def kept_for_books(self, c: Any, entity_ids: Sequence[str], handled: Iterable[str]) -> list[str]:
+        """What the books keep of these entities from an erase: a label per table that names one of them."""
+        ...
+
+    def owner_active(self, c: Any) -> bool:
+        """Whether the Finance Owner is built and active."""
+        ...
+
+    def owner_slug(self) -> str:
+        """The Finance Owner bot's slug."""
         ...
 
 
@@ -125,9 +216,54 @@ class Market(Protocol):
         """Refuse (403) anyone but the owner and the market's writers."""
         ...
 
+    def page_doc_ids(self, c: Any) -> frozenset[str]:
+        """The Core doc ids that are market pages."""
+        ...
+
+    def notes(self, c: Any) -> list[dict[str, Any]]:
+        """Every market note (the market pages) as the Market page lists it, its content included."""
+        ...
+
+    def note(self, c: Any, doc_id: str) -> dict[str, Any] | None:
+        """One market note by its doc id, or None."""
+        ...
+
+    def find(self, c: Any, text: str, limit: int) -> dict[str, list[dict[str, Any]]]:
+        """The market entities and evidence matching `text`: {entities, evidence}."""
+        ...
+
+    def event_columns(self) -> str:
+        """The SELECT columns that read a market history event from history_events."""
+        ...
+
+    def entity(self, c: Any, entity_id: str) -> dict[str, Any] | None:
+        """One market entity, or None."""
+        ...
+
+    def edge(self, c: Any, edge_id: str) -> dict[str, Any] | None:
+        """One market edge (src, dst, ...), or None."""
+        ...
+
+    def for_task(self, text: str) -> str:
+        """A claim or a look-for, readable in a task, without the spellings that refuse the write."""
+        ...
+
+    def routine_skip(self, c: Any, settings: Any, schedule: Any, local: Any) -> str | None:
+        """Why a run of this routine has nothing to read when it is Market's daily curate as shipped, else None."""
+        ...
+
+
+class Lenses(Protocol):
+    """What Core needs of the lenses."""
+
+    def name(self, lens_id: Any) -> str | None:
+        """A lens's name, or None for no such lens."""
+        ...
+
 
 _finance: Finance | None = None
 _market: Market | None = None
+_lenses: Lenses | None = None
 
 
 def register_finance(area: Finance) -> None:
@@ -140,6 +276,11 @@ def register_market(area: Market) -> None:
     _market = area
 
 
+def register_lenses(area: Lenses) -> None:
+    global _lenses
+    _lenses = area
+
+
 def finance() -> Finance:
     if _finance is None:
         raise LookupError("Finance is not registered: call backend.api_routing.register_modules() first")
@@ -150,3 +291,9 @@ def market() -> Market:
     if _market is None:
         raise LookupError("Market is not registered: call backend.api_routing.register_modules() first")
     return _market
+
+
+def lenses() -> Lenses:
+    if _lenses is None:
+        raise LookupError("Lenses is not registered: call backend.api_routing.register_modules() first")
+    return _lenses

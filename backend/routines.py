@@ -13,6 +13,7 @@ import re
 
 from clients.manifest import tools_of
 from clients.routines import DEFAULT_ZONE, validate_schedules
+from . import area_hooks
 from . import people as P
 from .scheduler import next_due, stamp
 from .store import H, Problem
@@ -330,18 +331,11 @@ def of_bot(c, bot):
 def no_input(c, settings, schedule, local):
     """Why a built-in routine's run would have nothing to work on, or None: such a run is skipped rather than
     opening a task its bot can only close."""
-    from . import strategy_bot, market
+    from . import strategy_bot
 
     if held := strategy_bot.held_routine(c, schedule):
         return held  # the Strategy Owner's KPI pass, while the owner has its regular checks off
-    # Only the routine as shipped: a team that changed its text may have given it other work.
-    if (
-        schedule["bot"] == market.CURATOR.split(":", 1)[1]
-        and schedule["routine_key"] == "curate-the-market"
-        and (schedule["playbook"] or "").strip() == market.CURATE_TEXT.strip()
-    ):
-        return market.nothing_to_curate(c, settings, local)
-    return None
+    return area_hooks.market().routine_skip(c, settings, schedule, local)  # Market's daily curate, as shipped
 
 
 def _roster(c):

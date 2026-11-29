@@ -45,6 +45,7 @@ import yaml
 from fastapi import Request
 from fastapi.responses import PlainTextResponse
 
+from . import area_hooks
 from . import hubdb as H
 from . import models as M
 from .store import Problem
@@ -1168,10 +1169,7 @@ def card_view(c, proposal):
     card's goals finished, dropped or deleted since it was filed (`closed_goals`), which it lists with no choice."""
     payload = proposal.get("payload") or {}
     if proposal.get("kind") == "strategy_draft" and payload.get("source") == LENS and payload.get("lens"):
-        from . import lenses
-
-        found = lenses.lens(payload["lens"])
-        proposal["lens_name"] = found["name"] if found else None
+        proposal["lens_name"] = area_hooks.lenses().name(payload["lens"])
     elif proposal.get("kind") == REALIGN:
         ids = [g.get("goal_id") for g in payload.get("goals") or [] if isinstance(g, dict) and g.get("goal_id")]
         live = (

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Request
 
 from clients import judge as J
+from . import area_hooks
 from . import models as M
 from . import task_privacy as privacy
 from .harnesses import is_external
@@ -1048,12 +1049,11 @@ def doc_subjects(c, delivery, saw_text):
 
 
 def market_subjects(c, delivery, saw_text):
-    from . import market
-
+    market = area_hooks.market()
     begin, end = window(c, delivery)
     out = {}
     for e in c.execute(
-        f"SELECT {market.EVENT_COLUMNS} FROM history_events WHERE actor_id=? AND created_at>=? "
+        f"SELECT {market.event_columns()} FROM history_events WHERE actor_id=? AND created_at>=? "
         "AND created_at<=? AND subject_type IN ('market_entity','market_edge') ORDER BY created_at",
         ("bot:" + LIBRARIAN, begin, end),
     ).fetchall():
