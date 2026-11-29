@@ -996,6 +996,14 @@ fn manifest_for(runtime: &str) -> Option<&'static Manifest> {
     manifests().values().find(|m| m.runtime == runtime)
 }
 
+/// The oldest supported and the known-broken releases of `runtime`'s CLI (`[version]`), none for a runtime with no
+/// manifest.
+pub fn compat_for(runtime: &str) -> crate::cli_compat::Compat {
+    manifest_for(runtime)
+        .map(|m| m.compat.clone())
+        .unwrap_or_default()
+}
+
 /// How the generic ACP host runs `runtime`, when its manifest says `protocol = "acp"`.
 pub fn acp_spec(runtime: &str) -> Option<crate::hosts::acp_host::AcpSpec> {
     manifest_for(runtime).and_then(|m| m.acp.clone())
