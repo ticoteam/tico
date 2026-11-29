@@ -12,10 +12,13 @@ from backend import hubdb as H
 from backend import task_calls
 from backend import (
     hubdb_audit,
+    hubdb_conversations,
     hubdb_history,
     hubdb_identity,
     hubdb_message_refs,
+    hubdb_messages,
     hubdb_quiet_notes,
+    hubdb_reads,
     hubdb_schedules,
     hubdb_severity,
     hubdb_status,
@@ -213,6 +216,85 @@ MOVED = {
         "_held_labels",
         "_create_labels",
     ),
+    hubdb_conversations: (
+        "open_conversation",
+        "chat_home",
+        "_pair_conversation",
+        "_opener",
+    ),
+    hubdb_messages: (
+        "NOTICE_DAYS",
+        "check_message_refs",
+        "say",
+        "_say",
+        "_held_queue_drains",
+        "_held_queue_settled_sql",
+        "_held_queue_pending",
+        "_held_queue_admit",
+        "held_queue_recheck",
+        "unless_queue_full",
+        "session_of",
+        "session_stamp",
+        "_write_message",
+        "feed",
+        "notice",
+        "_secondary_recipient",
+        "mark_delivered",
+        "mark_read",
+    ),
+    hubdb_reads: (
+        "BOT_SQL",
+        "bot",
+        "resolve_bot",
+        "rename_bot",
+        "bots",
+        "HUMAN_ACCOUNT_COLUMNS",
+        "human",
+        "humans",
+        "CONVERSATION_SQL",
+        "conversation",
+        "prime_conversations",
+        "conversation_rows",
+        "conversations_for",
+        "chats_with",
+        "MESSAGE_SQL",
+        "message",
+        "prime_messages",
+        "_prime_message_lookups",
+        "MESSAGE_PARENT_DEPTH",
+        "prime_message_rows",
+        "message_view",
+        "messages",
+        "undelivered",
+        "inbox_pages",
+        "mark_answered",
+        "inbox",
+        "notices",
+        "TASK_ROW_SQL",
+        "prime_task_rows",
+        "prime_tasks",
+        "task",
+        "task_untagged",
+        "task_labels",
+        "labels_in_use",
+        "FINISHED_WHEN",
+        "KEYSET_SQL",
+        "TASK_ORDERS",
+        "task_sort_key",
+        "tasks",
+        "_kept_task_rows",
+        "task_flow",
+        "status",
+        "status_live",
+        "status_all",
+        "status_history",
+        "turns",
+        "refusals_for",
+        "events",
+        "TASK_ORIGIN_SQL",
+        "prime_task_origins",
+        "task_origin",
+    ),
 }
 
 # The task calls live in backend/task_calls.py; hubdb_task_calls is the one place hubdb takes them from, under the
@@ -407,7 +489,11 @@ def test_moved_identity_reads_resolve_and_reach(conn):
     assert H.recruiting(conn, H.bot_actor("cmo")) is None
 
 
-@pytest.mark.parametrize("module", [hubdb_audit, hubdb_severity, hubdb_identity, hubdb_tags], ids=lambda m: m.__name__)
+@pytest.mark.parametrize(
+    "module",
+    [hubdb_audit, hubdb_severity, hubdb_identity, hubdb_tags, hubdb_conversations, hubdb_messages, hubdb_reads],
+    ids=lambda m: m.__name__,
+)
 def test_every_hubdb_name_a_moved_module_reads_is_on_hubdb(module):
     # The moved code reaches hubdb's names at call time (`H.isolated`, `H.LINT_CODES`): an import hubdb no longer
     # uses itself must stay, or the moved code fails only when it runs.
@@ -415,3 +501,71 @@ def test_every_hubdb_name_a_moved_module_reads_is_on_hubdb(module):
 
     read = set(re.findall(r"\bH\.(\w+)", Path(module.__file__).read_text()))
     assert sorted(name for name in read if not hasattr(H, name)) == []
+
+
+def test_moved_conversation_opener_reads_hubdb_now_and_new_id(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T06:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: "fixed-room")
+    ana = H.human_actor("ana")
+    room = H.open_conversation(conn, ana, [H.bot_actor("cmo")], subject="Renewals")
+    assert (room["id"], room["created_at"], room["scope"]) == ("fixed-room", "2026-11-29T06:00:00.000000Z", "direct")
+    assert H._opener(conn, "fixed-room") == ana
+
+
+def test_a_moved_conversation_opener_still_refuses_through_hubdb(conn):
+    with pytest.raises(H.Refused) as got:
+        H.open_conversation(conn, H.human_actor("ana"), [H.bot_actor("cmo")], kind="gossip")
+    assert got.value.rule == "kind"
+
+
+def test_moved_say_reads_and_marks_round_trip(conn):
+    ana, cmo = H.human_actor("ana"), H.bot_actor("cmo")
+    said = H.say(conn, ana, cmo, "Are Acme's renewal terms ready?")
+    assert H.message(conn, said["id"])["body"] == "Are Acme's renewal terms ready?"
+    assert [m["id"] for m in H.messages(conn, said["conversation_id"])] == [said["id"]]
+    assert said["conversation_id"] in [c["id"] for c in H.conversations_for(conn, ana)]
+    assert said["id"] in [m["id"] for m in H.undelivered(conn, cmo)]
+    H.mark_delivered(conn, H.TICO_ACTOR, said["id"])
+    assert H.message(conn, said["id"])["delivered_at"]
+    H.mark_read(conn, cmo, said["id"])
+    assert H.message(conn, said["id"])["read_at"]
+
+
+def test_a_moved_notice_keeps_its_default_expiry_and_reads_hubdb_say(conn, monkeypatch):
+    # `notice` takes NOTICE_DAYS as its default at load, so the constant moved with it; it still writes through H.say.
+    assert H.NOTICE_DAYS == hubdb_messages.NOTICE_DAYS == 14
+    said = []
+    real = H.say
+    monkeypatch.setattr(H, "say", lambda *a, **k: said.append(k["kind"]) or real(*a, **k))
+    sent = H.notice(conn, H.TICO_ACTOR, H.human_actor("ana"), "Acme renewal moved to Review.")
+    assert said == ["notice"]
+    assert sent["expires_at"] == H.shift(sent["created_at"], days=14)
+
+
+def test_moved_session_of_sets_and_resets_hubdbs_session():
+    before = H.SESSION.get()
+    with H.session_of("cmo", sender=H.bot_actor("cmo")):
+        assert H.SESSION.get() == ("cmo", H.bot_actor("cmo"))
+    assert H.SESSION.get() == before
+
+
+def test_moved_task_reads_list_and_page(conn):
+    ana = H.human_actor("ana")
+    first = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    second = H.task_create(conn, ana, "Acme pricing page", "", ana)
+    assert H.task(conn, first["id"])["title"] == "Acme renewal terms"
+    listed = [t["id"] for t in H.tasks(conn, owner=ana)]
+    assert sorted(listed) == sorted([first["id"], second["id"]])
+    [page_one] = H.tasks(conn, owner=ana, limit=1)
+    [page_two] = H.tasks(conn, owner=ana, limit=1, after=H.task_sort_key(page_one))
+    assert {page_one["id"], page_two["id"]} == {first["id"], second["id"]}
+    assert H.bot(conn, "cmo")["id"] == "cmo"
+    assert H.human(conn, "ana")["id"] == "ana"
+
+
+def test_reads_constants_that_read_hubdb_at_load_stay_on_hubdb():
+    # Each reads a hubdb name at load (delivery_counts_sql, TASKS), so it stays in hubdb.py beside the moved reads.
+    for name in ("WAITING_TERMS", "UNREAD_PAGE_SQL", "TASK_SQL", "_TASK_ROW_READS"):
+        assert not hasattr(hubdb_reads, name), name
+    assert H.delivery_counts_sql("m", "d.recipient", "d.reason") in H.UNREAD_PAGE_SQL
+    assert H._TASK_ROW_READS[1] == H.TASK_SQL
