@@ -867,7 +867,10 @@ impl Runner {
                 self.events.ask(&["sync", "claim"]);
             }
             let restarting = self.restart.lock().unwrap().is_some();
-            follower.follow_main(restarting).await;
+            // In the background: this heartbeat carries the last check's checkout, and the one asked for when this
+            // check ends carries its own (follow.rs follow_main_soon).
+            let events = self.events.clone();
+            follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
             if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
                 self.drain.begin_update(
@@ -1454,6 +1457,8 @@ impl Runner {
             };
             let shutdown = *self.shutdown.lock().unwrap();
             let idle = workers.is_empty() && !self.has_unanswered_claim();
+            // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
+            let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
             if shutdown.is_some() && idle {
                 log("Tico runner: no turn running; stopping");
                 break;
@@ -1462,11 +1467,11 @@ impl Runner {
                 log("Tico runner: turns still running at the stop deadline; interrupting them");
                 break;
             }
-            if self.restart.lock().unwrap().is_some() && idle {
+            if self.restart.lock().unwrap().is_some() && may_restart {
                 log("Tico runner: no turn running; exiting so the supervisor starts the runner again");
                 break;
             }
-            if crate::follow::shared().is_some_and(|f| f.restart_due()) && idle {
+            if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
                 log("Tico runner: no turn running; exiting so the supervisor starts the updated runner");
                 break;
             }
