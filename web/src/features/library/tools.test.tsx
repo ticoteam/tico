@@ -42,6 +42,7 @@ import {
   vaultQuery,
   websiteToolQuery,
   type GoogleState,
+  type Inbox,
   type SendPolicy,
 } from './queries';
 import { loadDocs, loadTools } from './routing';
@@ -97,7 +98,8 @@ function serve(reply: (url: string, method: string) => unknown = () => undefined
     const r = reply(u, method);
     if (r instanceof Response) return r.clone();
     const key = r === undefined && method === 'GET' ? READS.find(([p]) => u === p || u.startsWith(`${p}?`))?.[1]() : undefined;
-    const body = r ?? (key && queryClient.getQueryData(key)) ?? {};
+    // The groups list is an array (GroupList); every other unanswered read is an object.
+    const body = r ?? (key && queryClient.getQueryData(key)) ?? (u === '/api/v2/groups' ? [] : {});
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
   return sent;
@@ -131,6 +133,18 @@ const open = (tool: string) => at(tool ? `/library/tools?tool=${encodeURICompone
 const page = (name: string) => screen.findByRole('region', { name });
 const indexRow = (o: Record<string, unknown>) =>
   ({ kind: 'api', vendor: null, vendor_name: null, who: [], who_total: 0, detail: '', way: '', needs_you: false, status: { tone: 'ok', text: 'Working' }, ...o }) as unknown as ToolIndexRow;
+/** A Tico address or number as the inboxes list answers it (inbound_inboxes' row). */
+const inboxRow = (o: Pick<Inbox, 'inbox_id' | 'name' | 'address'> & Partial<Inbox>): Inbox => ({
+  kind: 'email',
+  state: 'active',
+  created_by: 'human:ana',
+  period_end: null,
+  cancel_pending: 0,
+  used_for: '',
+  audience: 'company',
+  group_id: null,
+  ...o,
+});
 const tools = (rows: ToolIndexRow[] = []) => queryClient.setQueryData(toolsQuery.queryKey, { rows } as never);
 /** Opens a menu (in `inside`, else anywhere) and picks from it. */
 async function pick(menu: string, item: string, inside?: HTMLElement) {
@@ -425,7 +439,7 @@ describe('a mailbox', () => {
     const router = at('/library/tools?tool=mailbox%3Am1', <ToolsPage search={{ tool: 'mailbox:m1' }} />);
     const box = await page('desk@example.com');
     await pick('More', 'Make shared inbox', box);
-    await waitFor(() => expect(writes(sent)).toEqual([{ url: '/api/v2/mailboxes/m1/share', method: 'POST', body: {} }]));
+    await waitFor(() => expect(writes(sent)).toEqual([{ url: '/api/v2/mailboxes/m1/share', method: 'POST', body: null }]));
     await pick('More', 'Stop using', box);
     const sure = await screen.findByRole('alertdialog', { name: 'Stop using desk@example.com?' });
     fireEvent.click(within(sure).getByRole('button', { name: 'Stop using' }));
@@ -438,7 +452,7 @@ describe('a mailbox', () => {
 
 describe('a Tico address', () => {
   it('chooses who reads it and checks the connection; Tico may only narrow it @s867', async () => {
-    const box = { inbox_id: 'i1', kind: 'email', name: 'Front desk', address: 'desk@example.test', state: 'ready', audience: 'company' };
+    const box = inboxRow({ inbox_id: 'i1', name: 'Front desk', address: 'desk@example.test', state: 'ready' });
     const sent = serve((url) => (url === '/api/v2/inbound/inboxes' ? { configured: true, error: null, inboxes: [box] } : undefined));
     queryClient.setQueryData(toolsQuery.queryKey, { rows: [indexRow({ id: 'tico:i1', kind: 'mailbox', name: 'Front desk' })] } as never);
     queryClient.setQueryData(inboxesQuery.queryKey, [box]);
@@ -449,7 +463,7 @@ describe('a Tico address', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
     expect(await screen.findByText('Connected')).toBeTruthy();
     expect(await run('tools.setInboxReaders', { inbox: 'i1', audience: 'team', group: 'g1' }, { via: 'tico' })).toMatchObject({ ok: true });
-    queryClient.setQueryData(inboxesQuery.queryKey, [{ ...box, audience: 'team' }]);
+    queryClient.setQueryData(inboxesQuery.queryKey, [{ ...box, audience: 'team' as const }]);
     expect(await run('tools.setInboxReaders', { inbox: 'i1', audience: 'company' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.checkInbox', {}, { via: 'tico' })).toMatchObject({ ok: true });
   });
@@ -611,8 +625,8 @@ const openAddress = (out: unknown[]) => {
 /* ---------------------------------------------------------------- Messages, and a message's code */
 
 const INBOXES = [
-  { inbox_id: 'i1', kind: 'email', name: 'Logins', address: 'logins@in.example.test', state: 'active', audience: 'company' },
-  { inbox_id: 'i2', kind: 'sms', name: 'Mobile', address: '+15550100', state: 'active', audience: 'company' },
+  inboxRow({ inbox_id: 'i1', name: 'Logins', address: 'logins@in.example.test' }),
+  inboxRow({ inbox_id: 'i2', kind: 'sms', name: 'Mobile', address: '+15550100' }),
 ];
 const MESSAGES = [
   { message_id: 'm1', inbox_id: 'i1', kind: 'email', from: 'bank@example.test', subject: 'Your code', received_at: 1763500000, has_code: true },
@@ -1097,7 +1111,7 @@ describe('number requests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
     await waitFor(() => expect(list(sent)).toEqual([['POST', '/api/v2/inbound/phone-requests/r1/accept', { price_micros: 2_500_000 }]]));
     expect((await run('tools.cancelNumberRequest', { request: 'r3' }, { via: 'tico' })).ok).toBe(true);
-    expect(list(sent)[1]).toEqual(['POST', '/api/v2/inbound/phone-requests/r3/cancel', {}]);
+    expect(list(sent)[1]).toEqual(['POST', '/api/v2/inbound/phone-requests/r3/cancel', null]);
   });
 
   it('never accepts a quote for Tico: it is paid', async () => {
@@ -1714,7 +1728,7 @@ describe('a website’s dialogs', () => {
   });
 });
 
-const box = { inbox_id: 'i1', kind: 'email', name: 'Logins', address: 'logins@in.example.test', state: 'active', audience: 'company', used_for: 'Bank sign-in codes' };
+const box = inboxRow({ inbox_id: 'i1', name: 'Logins', address: 'logins@in.example.test', used_for: 'Bank sign-in codes' });
 const openInbox = () => {
   queryClient.setQueryData(toolsQuery.queryKey, { rows: [indexRow({ id: 'tico:i1', kind: 'tico', name: 'Logins', detail: box.address })] } as never);
   queryClient.setQueryData(inboxesQuery.queryKey, [box]);
@@ -1857,7 +1871,7 @@ describe('the mailing address and letters', () => {
     expect(screen.getAllByRole('button', { name: 'Stop this letter' })).toHaveLength(1);
     fireEvent.click(within(waiting).getByRole('button', { name: 'Stop this letter' }));
     expect(await within(waiting).findByText('Stopped')).toBeTruthy();
-    expect(writes(sent)).toEqual([{ url: '/api/v2/letters/L2/cancel', method: 'POST', body: {} }]);
+    expect(writes(sent)).toEqual([{ url: '/api/v2/letters/L2/cancel', method: 'POST', body: null }]);
   });
 });
 
