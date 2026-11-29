@@ -184,6 +184,10 @@ from .hubdb_message_refs import (
     in_person_name_sql as in_person_name_sql,
     typed_by_person_sql as typed_by_person_sql,
 )
+from .hubdb_task_updates import (
+    shows_on_task as shows_on_task,
+    bump_task as bump_task,
+)
 from .hubdb_task_wakes import (
     tasks_only as tasks_only,
     parked_bots as parked_bots,
@@ -1368,6 +1372,7 @@ def _write_message(
         ":restricted, :legacy_audience, :channel, :direction, :connection_id, :source_message_id, :session_agent_id)",
         row,
     )
+    bump_task(conn, actor, conv, row, refs)  # a message that shows on an open task is an update to it
     if outside:
         conn.execute("UPDATE conversations SET last_message_at=? WHERE id=?", (row["created_at"], conv["id"]))
         written = message(conn, row["id"])
@@ -3099,8 +3104,6 @@ def task_comment(
         actor,
         revision=msg["id"],
     )
-    if actor != TICO_ACTOR:
-        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), task_id))
     if is_human(actor) and (wake if delegate is None else delegate):
         delegate_woken(conn, task_id, actor, msg)
     if is_human(actor) and is_bot(owner) and owner in (bot for bot, _ in _woken_bots(conn, msg)):
@@ -3236,14 +3239,14 @@ def comment_delivery(conn, msg, *, since=0):
     return {"woke": queued, "delivered": delivered}
 
 
-def task_comments(conn, task_id, *, actor=None, session=None, comments=False):
+def task_comments(conn, task_id, *, actor=None, session=None, comments=False, limit=None):
     """Every comment and ask on this task, oldest first, with who wrote it. A deleted comment is not
     listed; an edited one carries `edited_at`. `session` (an agent) keeps only that agent's session and `comments`
     only the comments (threads.session_sql); neither, everything, which is what a writer reads its own write back
-    from."""
+    from. `limit`: only the newest that many that pass every check, newest first."""
     from . import task_privacy as privacy
 
-    row = task(conn, task_id)
+    row = task_untagged(conn, task_id)
     if not row or not row.get("conversation_id"):
         return []
     # A person's old chat with the bot moved into its Home, comments and all: read from where it was written and from
@@ -3273,24 +3276,35 @@ def task_comments(conn, task_id, *, actor=None, session=None, comments=False):
     if actor is not None:
         # The rows below are read in the snapshot their checks use, so each check takes the row as stored.
         privacy.snapshot(conn)
-    rows = _rows(
-        conn.execute("SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at", args)
-    )
-    for m in rows:
-        m["refs"] = _json(m.get("refs"), {}) or {}
-    if actor is not None:
-        privacy.prime_messages(conn, rows)
-    for m in rows:
-        if message_task_id(m, conv) == task_id and m.get("kind") in ("say", "ask", "answer"):
-            if actor is not None and not privacy.message_readable(conn, actor, m, current=True):
-                continue
-            if m["kind"] == "ask" and m["refs"].get("questions"):
-                m["ask"] = {**{k: m["refs"].get(k) for k in ("questions", "who")}, "by": m["sender_id"]}
-                m["answers"] = review_answers(conn, m["id"], actor=actor)
-            if m["refs"].get("answer"):
-                m["answer"] = m["refs"]["answer"]
-            m.pop("wake_key", None)  # the engine's (message_view)
-            out.append(m)
+    query = "SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at"
+    # With a limit, newest first in bounded chunks, so a long task is not read and primed whole for a few rows.
+    chunk = max(limit * 8, 16) if limit else 0
+    offset = 0
+    while True:
+        if limit:
+            rows = _rows(conn.execute(query + " DESC, rowid DESC LIMIT ? OFFSET ?", [*args, chunk, offset]))
+            offset += chunk
+        else:
+            rows = _rows(conn.execute(query, args))
+        for m in rows:
+            m["refs"] = _json(m.get("refs"), {}) or {}
+        if actor is not None:
+            privacy.prime_messages(conn, rows)
+        for m in rows:
+            if limit and len(out) >= limit:
+                break
+            if shows_on_task(m, conv, task_id):
+                if actor is not None and not privacy.message_readable(conn, actor, m, current=True):
+                    continue
+                if m["kind"] == "ask" and m["refs"].get("questions"):
+                    m["ask"] = {**{k: m["refs"].get(k) for k in ("questions", "who")}, "by": m["sender_id"]}
+                    m["answers"] = review_answers(conn, m["id"], actor=actor)
+                if m["refs"].get("answer"):
+                    m["answer"] = m["refs"]["answer"]
+                m.pop("wake_key", None)  # the engine's (message_view)
+                out.append(m)
+        if not limit or len(out) >= limit or len(rows) < chunk:
+            break
     return out
 
 
@@ -3485,7 +3499,7 @@ def task_comment_edit(conn, actor, task_id, message_id, text, approval_id=None):
     ts = now()
     conn.execute("UPDATE messages SET body=?, edited_at=? WHERE id=?", (text, ts, message_id))
     _task_event(conn, task_id, actor, "comment", message_id, message_id)
-    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=? AND status='open'", (ts, task_id))
     event(conn, actor, "message.edited", message_id, {"task": task_id})
     edited = message(conn, message_id)
     _withdraw_queued_comment_copies(conn, message_id, redact=False)
@@ -3540,7 +3554,7 @@ def task_comment_delete(conn, actor, task_id, message_id):
         > 0
     )
     _task_event(conn, task_id, actor, "comment", message_id, None)
-    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=? AND status='open'", (ts, task_id))
     row = task(conn, task_id)
     recount(conn, [row["owner_id"], row["requester_id"]])
     event(conn, actor, "message.deleted", message_id, {"task": task_id, "reopened": reopened, "canceled_run": canceled})

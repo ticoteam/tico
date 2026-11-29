@@ -148,6 +148,21 @@ def test_payloads_stay_under_their_budgets(api):
     assert not [r.request.url for r in lists if MARKER in r.text] and MARKER not in encode([whole, changes])
 
 
+def test_the_status_dots_latest_lines_stay_one_short_line_a_comment(api):
+    """The status dots' open list reads up to 100 tasks' newest lines: each is cut to 120 characters, however long the
+    comment, so 100 tasks at three lines each stay under 64 KB."""
+    with api.app.state.store.transaction() as c:
+        ids = [H.task_create(c, "human:ana", f"Plan {i}", BODY, "human:ana", lint=False)["id"] for i in range(100)]
+        for tid in ids:
+            for _ in range(3):
+                H.task_comment(c, "human:ana", tid, BODY, wake=False)
+    for n, budget in ((1, 24 * KB), (3, 64 * KB)):
+        r = api.get("/api/v2/tasks/latest", params={"ids": ",".join(ids), "n": n}, headers=headers())
+        assert r.status_code == 200 and len(r.json()["latest"]) == 100, r.text[:200]
+        assert all(len(lines) == n for lines in r.json()["latest"].values())
+        assert len(r.content) <= budget, (n, len(r.content))
+
+
 def test_a_thread_timeline_reads_its_branches_in_a_query_count_that_ignores_how_many_there_are(api):
     """The whole tree comes in queries per level, so 40 branches read in as many as 5, and a page stays under its bytes."""
     from backend import threads

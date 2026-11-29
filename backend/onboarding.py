@@ -464,6 +464,9 @@ def config_view(c, settings, who=None):
         value["team_icon"] = team_icon.current_digest(c) or ""
         # Where a runner sends a turn whose subscription hit its limit, when the bot names no fallback.
         value["fallback_models"] = providers.default_fallbacks(chosen)
+        from . import team_rules
+
+        value["task_stale_hours"] = team_rules.load(c)["task_stale_hours"]  # when a status dot shows a task stale
         if getattr(who, "runner_id", None):
             # The Gateway also runs turns before subscription sign-in under the recommended choice,
             # even when automatic quota fallback is off. Its harness must be installed before a claim

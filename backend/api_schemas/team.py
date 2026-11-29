@@ -92,6 +92,13 @@ SCHEMAS.update(
                     "description": "Signed-in callers: bucket -> https base an s3://bucket/key opens at "
                     "(base + '/' + key, each segment URL-encoded; TICO_S3_VIEW_URLS)",
                 },
+                "task_stale_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "Signed-in callers: hours without an update before an open task's status dot "
+                    "shows it stale (team rule, default 6)",
+                },
             },
             required=[
                 "company_name",

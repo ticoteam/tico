@@ -2480,7 +2480,8 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         for row in rows:
             was = H._json(row["ref"], None) if row["kind"] != "bulk" and row["ref"] else None
             if isinstance(was, list):
-                had.setdefault(row["subject_id"], set()).update(was[:2])
+                # Owner, requester and (index 6, on snapshots that carry it) assignee.
+                had.setdefault(row["subject_id"], set()).update(was[:2] + was[6:7])
 
         def wanted(task_id, task):
             return (
@@ -2488,7 +2489,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
                 or bool(parties)
                 and any(
                     actor in parties
-                    for actor in (*had.get(task_id, ()), *((task["owner_id"], task["requester_id"]) if task else ()))
+                    for actor in (
+                        *had.get(task_id, ()),
+                        *((task["owner_id"], task["requester_id"], task["assignee_id"]) if task else ()),
+                    )
                 )
             )
 
@@ -3534,6 +3538,8 @@ def read_in(
 ):
     """`read` inside a transaction its caller holds, with that transaction's _Snapshot. `screens`
     (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent."""
+    # party= is checked on every read, not once at connect: a teammate hidden mid-stream stops matching at once.
+    parties = seen_parties(c, auth, who, parties)
     newest, first = snapshot.newest, snapshot.first
     floor = (first - 1) if first is not None else newest
     if after > newest or after < floor or newest - after > BACKLOG_MAX:
@@ -3719,6 +3725,31 @@ def _list(value, name):
     if len(items) > MAX_FILTER:
         raise Problem("validation", f"At most {MAX_FILTER} values for {name}", 422)
     return tuple(dict.fromkeys(items))
+
+
+UNSEEN_PARTY = "\0"  # stands for a party= actor the viewer may not see: no task names it
+
+
+def seen_parties(c, auth, who, parties):
+    """party= as the task list's assignee filter takes an actor (task_list_routes seen): one the viewer may not see
+    matches nothing, like one that is not there, so the stream never says whose tasks a hidden teammate's are. It is
+    replaced, not dropped, so a stream naming only hidden actors does not widen to every task."""
+    if not parties:
+        return parties
+    from . import teammate_access
+
+    hidden = teammate_access.Known(c, who, auth).people
+    slugs = [H.actor_id(actor) for actor in parties if H.is_bot(actor) and actor != who.actor]
+    bots = auth.bot_accesses(c, who, slugs) if slugs else {}
+
+    def seen(actor):
+        if actor == who.actor:
+            return True
+        if H.is_bot(actor):
+            return bool(bots.get(H.actor_id(actor), {}).get("see"))
+        return actor not in hidden
+
+    return tuple(dict.fromkeys(actor if seen(actor) else UNSEEN_PARTY for actor in parties))
 
 
 def keepalive_seconds(store):
