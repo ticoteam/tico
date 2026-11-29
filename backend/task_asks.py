@@ -197,6 +197,11 @@ def register_on_ok(kind: str, step: Callable[..., object]) -> None:
     ON_OK[kind] = step
 
 
+# Kinds whose OK is its module's registered step (register_on_ok): a Growth proposal is added only by its step. With
+# that step not registered, the OK is refused, never recorded with nothing done.
+NEEDS_STEP = ("growth",)
+
+
 # Subject kinds whose module asks and uses its OKs itself: a bot's generic ask (POST /api/v2/tasks/{id}/oks) and use
 # (POST /api/v2/oks/{id}/use) never name one.
 OWNED = (
@@ -980,6 +985,8 @@ def give_ok(
     if not own_click or not is_human(person):
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
     step = ON_OK.get(kind_of(row["subject"]))
+    if step is None and kind_of(row["subject"]) in NEEDS_STEP:
+        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
     if step and ctx is None:
         # Its own step acts as the person who OK'd it (a page rebuilt, a letter sent): without them, nothing is given.
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")

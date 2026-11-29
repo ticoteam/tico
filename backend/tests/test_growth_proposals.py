@@ -155,3 +155,20 @@ def test_a_source_for_the_bots_own_channel_is_named_on_it(api):
 def test_a_bot_never_proposes_finance_ad_spend(api):
     refused = propose(api, bot(api, "ops"), {"source": {**SOURCE, "sync_kind": "finance_ad_spend"}}, expected=403)
     assert "A person connects Finance ad spend" in str(refused)
+
+
+def test_an_ok_with_growth_not_registered_is_refused_and_gives_nothing(api, monkeypatch):
+    """A Growth proposal's OK is its step: with Growth's step not registered, the OK is refused, never recorded without
+    the channel it was for. Once Growth registers, the same ask is still open and its OK adds the channel."""
+    from backend import task_asks
+
+    ops = bot(api, "ops")
+    asked = propose(api, ops, {"channel": CHANNEL})
+    step = task_asks.ON_OK["growth"]
+    monkeypatch.delitem(task_asks.ON_OK, "growth")
+    refused = give_ok(api, asked["requirement_id"], expected=409)
+    assert "not running" in json.dumps(refused)
+    assert channels(api) == {}
+    monkeypatch.setitem(task_asks.ON_OK, "growth", step)
+    give_ok(api, asked["requirement_id"])
+    assert channels(api)["linkedin"]["owner_ref"] == "bot:ops"

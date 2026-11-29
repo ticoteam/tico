@@ -40,7 +40,8 @@ TREE_FIELDS = ("parent_kpi_id", "growth_role", "stage", "loop_name", "loop_step"
 # Growth fills these at registration (backend/modules/growth/registration.py); Core imports no module under
 # backend/modules/ (scripts/landmines.py core-imports-module).
 # - After a reading is recorded, as fn(conn, kpi_id, actor): a Growth channel whose KPI or guardrail this is may have
-#   crossed a line, and its owner is told. A check never undoes the reading.
+#   crossed a line, and its owner is told. A check never undoes the reading: it catches its own failure (Growth's runs
+#   in growth_brief.safely), because one it raises refuses the reading. Without Growth, a reading has no check.
 AFTER_READING = []
 # - Saving TREE_FIELDS, as fn(conn, actor, kpi_id, fields): Growth's rule (one North Star at a time, no loops).
 _tree_rule = []
