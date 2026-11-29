@@ -17,6 +17,10 @@ from contextlib import contextmanager
 from collections.abc import Callable
 from typing import Any, NoReturn, cast
 
+from . import sources
+
+SRC: Any = sources  # untyped: read through Any, as strict modules read it
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -175,7 +179,7 @@ def event(conn: Any, actor: Any, action: Any, target: Any = "", detail: Any = No
         detail = {**cast("dict[str, Any]", detail or {}), "via": H.VIA.get()}
         if H.VIA.get() in ("botops", "assistant", "tools-owner") and H.DELEGATION.get():
             detail["delegation"] = H.DELEGATION.get()
-    detail = H.SRC.stamp_data(detail, actor)  # what a Tico event was for (backend/sources.py), when a scope names it
+    detail = SRC.stamp_data(detail, actor)  # what a Tico event was for (backend/sources.py), when a scope names it
     row = {
         "id": H.new_id(),
         "created_at": H.now(),
