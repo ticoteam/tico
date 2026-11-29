@@ -2,7 +2,7 @@
 // Messages themselves reach the timeline through live/patch.ts (the built-in `messages` patcher); this file adds
 // what only a conversation knows: a pending send giving way to its echo, and a reply being written (`runs`).
 import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
 import type { Assistant, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, queryClient, quietRoot, rangeText, transient, write } from '@/data';
 import { onTopic, type TimelineView } from '@/live';
@@ -761,13 +761,10 @@ export const doneTasksQuery = (role: DotRole, who: string) => {
   return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal }) });
 };
 
-/** A task's newest comments, as its own page shows them (GET /api/v2/tasks/latest): the first line, its author (null
-    when masked) and when. */
-export interface LatestLine {
-  line: string;
-  by: string | null;
-  at: string;
-}
+type Latest = OperationAnswer<'GET /api/v2/tasks/latest'>['latest'];
+/** One of a task's newest comments, as its own page shows them (GET /api/v2/tasks/latest): the first line, its author
+    (null when masked) and when. */
+export type LatestLine = Latest[string][number];
 const LATEST_IDS = 100;
 
 /** The newest `n` comments of each task, read in chunks of 100 ids. `stamp` names each row's last change, so a row
@@ -783,8 +780,8 @@ export const latestQuery = (ids: readonly string[], n: 1 | 3, stamp: string) =>
       const chunks: string[][] = [];
       for (let i = 0; i < ids.length; i += LATEST_IDS) chunks.push(ids.slice(i, i + LATEST_IDS));
       const answers = await Promise.all(
-        chunks.map((c) => api.get<{ latest: Record<string, LatestLine[]> }>(`/api/v2/tasks/latest?ids=${c.map(enc).join(',')}&n=${n}`, { signal })),
+        chunks.map((c) => operation('GET /api/v2/tasks/latest', { query: { ids: c.join(','), n } }, { signal })),
       );
-      return Object.assign({}, ...answers.map((a) => a.latest)) as Record<string, LatestLine[]>;
+      return Object.assign({}, ...answers.map((a) => a.latest)) as Latest;
     },
   });
