@@ -2481,7 +2481,8 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         for row in rows:
             was = H._json(row["ref"], None) if row["kind"] != "bulk" and row["ref"] else None
             if isinstance(was, list):
-                had.setdefault(row["subject_id"], set()).update(was[:2])
+                # Owner, requester and (index 6, on snapshots that carry it) assignee.
+                had.setdefault(row["subject_id"], set()).update(was[:2] + was[6:7])
 
         def wanted(task_id, task):
             return (
@@ -2489,7 +2490,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
                 or bool(parties)
                 and any(
                     actor in parties
-                    for actor in (*had.get(task_id, ()), *((task["owner_id"], task["requester_id"]) if task else ()))
+                    for actor in (
+                        *had.get(task_id, ()),
+                        *((task["owner_id"], task["requester_id"], task["assignee_id"]) if task else ()),
+                    )
                 )
             )
 

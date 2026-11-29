@@ -572,6 +572,37 @@ def test_a_reader_taken_off_a_private_task_is_sent_its_id_alone_and_a_stranger_n
         assert E.read(c, auth, dan, cursor, topics=("tasks",), task_views=_task_views)[0] == []
 
 
+def test_a_party_stream_sends_a_task_its_actor_is_or_was_the_assignee_of(api):
+    """An assignee's list stays live: a task assigned to them reaches their party stream, and so does the change that
+    assigns it away (the old snapshot's assignee)."""
+    from backend.tests.helpers.meeting_task_links import task
+
+    t = task(api, title="Order the lunch", owner="human:ben", requester="human:ben")
+    store, auth = api.app.state.store, api.app.state.auth
+    ben = Identity("human:ben", "human", "ben@acme.example")
+
+    def sent(cursor):
+        with store.read() as c:
+            events = E.read(c, auth, ben, cursor, topics=("tasks",), parties=("human:cara",), task_views=_task_views)
+        return [d["id"] for _, _, d in events[0]]
+
+    with store.read() as c:
+        cursor = E.latest(c)
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET assignee_id='human:cara' WHERE id=?", (t["id"],))
+    assert sent(cursor) == [t["id"]]
+    with store.read() as c:
+        cursor = E.latest(c)
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET assignee_id='human:dan' WHERE id=?", (t["id"],))
+    assert sent(cursor) == [t["id"]]
+    with store.read() as c:
+        cursor = E.latest(c)
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Order the dinner' WHERE id=?", (t["id"],))
+    assert sent(cursor) == []
+
+
 def test_one_read_sends_its_byte_budget_and_the_rest_comes_on_the_next_read(api, monkeypatch):
     """A busy team's backlog is sent in bounded reads, each one's events in order, none lost or repeated."""
     auth, store = api.app.state.auth, api.app.state.store
