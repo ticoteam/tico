@@ -448,6 +448,18 @@ describe('Built in', () => {
     expect(sent[1]!.url).toContain('/api/v2/maintenance/run');
   });
 
+  it('Maintenance: says Failed for a run whose ok is 0, as the server sends it', async () => {
+    const m: Maintenance = { settings: { schedule: 'daily', paused: false }, steps: [], can_change: false };
+    queryClient.setQueryData(maintenanceQuery.queryKey, m);
+    const run = { started_at: '2026-11-28T03:00:00Z', finished_at: '2026-11-28T03:00:05Z', result: null, steps: [] };
+    queryClient.setQueryData(maintenanceRunsQuery.queryKey, [{ ...run, id: 'r1', ok: 0 }, { ...run, id: 'r2', ok: 1 }] as never);
+    const p = await builtIn('maintenance', 'Maintenance');
+    const runs = [...p.querySelectorAll('.prun')];
+    expect(runs.map((r) => r.getAttribute('title'))).toEqual(['Failed', '0 steps']);
+    expect(within(runs[0] as HTMLElement).getAllByText('Failed')).toHaveLength(2);
+    expect(within(runs[1] as HTMLElement).queryByText('Failed')).toBeNull();
+  });
+
   it('Heartbeat: changes how often it beats @s512', async () => {
     const sent = record((url, method) => (method === 'PUT' && url.endsWith('/heartbeat') ? ok({}) : nothing()));
     queryClient.setQueryData(heartbeatQuery.queryKey, {

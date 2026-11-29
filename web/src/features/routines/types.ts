@@ -114,7 +114,8 @@ export interface MaintenanceRun {
   id: string;
   started_at: string;
   finished_at?: string | null;
-  ok?: boolean | null;
+  /** 1 when it went well, 0 when it failed, null while running (the declared MaintenanceRun schema). */
+  ok?: number | null;
   result?: string | null;
   steps?: unknown[];
 }
