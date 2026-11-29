@@ -110,9 +110,9 @@ CORE_BRIDGE = ("finance", "actions")
 # Core files may import from backend/modules/.
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
-# Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
-# and the scheduler runs its sync. The scheduler's other module imports stay on core-imports-module.
-GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
+# Growth (backend/modules/growth/) registers through these two only: the demo entry point registers other modules.
+GROWTH_REGISTRARS = {"backend/app.py", "backend/api_routing.py"}
+GROWTH = "growth"
 MODULE_RULE = "core-imports-module"
 APP_RULE = "core-imports-app"
 
@@ -224,15 +224,7 @@ def imports_matching(path, text, wanted):
     return lines
 
 
-def non_core_package(parts):
-    """Whether an absolute target is in a package under backend/modules/ that NON_CORE names (backend.modules.growth):
-    an area that was Non-Core before it moved keeps its Core imports on core-imports-app, one hit per module."""
-    return len(parts) > 2 and parts[:2] == ["backend", MODULES] and bool(NON_CORE.fullmatch(parts[2]))
-
-
 def non_core_module(parts):
-    if non_core_package(parts):
-        return ".".join(parts[1:4])
     if len(parts) < 2 or parts[0] != "backend" or not NON_CORE.fullmatch(parts[1]):
         return None
     if tuple(parts[1:3]) == CORE_BRIDGE:
@@ -240,26 +232,25 @@ def non_core_module(parts):
     return parts[1]
 
 
-def app_target(path):
-    """What core-imports-app counts in `path`: Growth's wiring (GROWTH_WIRING) may import backend/modules/growth/;
-    every other Core file counts it."""
-    wiring = path in GROWTH_WIRING
-    return lambda parts: None if wiring and non_core_package(parts) else non_core_module(parts)
-
-
 def core_imports_app(path, text):
-    return imports_matching(path, text, app_target(path))
+    return imports_matching(path, text, non_core_module)
 
 
 def module_package(parts):
     """The package under backend/modules/ an absolute import target names ("support" for backend.modules.support.x),
     or "modules" for backend.modules itself."""
-    if len(parts) < 2 or parts[:2] != ["backend", MODULES] or non_core_package(parts):
-        return None  # a package NON_CORE names is counted once, by core-imports-app
+    if len(parts) < 2 or parts[:2] != ["backend", MODULES]:
+        return None
     return parts[2] if len(parts) > 2 else MODULES
 
 
 def core_imports_module(path, text):
+    """A registrar (MODULE_REGISTRARS) may import every module it registers; the demo command does not register Growth,
+    so its Growth imports count. Every other Core file counts them all."""
+    if path in GROWTH_REGISTRARS:
+        return []
+    if path in MODULE_REGISTRARS:
+        return imports_matching(path, text, lambda parts: GROWTH if module_package(parts) == GROWTH else None)
     return imports_matching(path, text, module_package)
 
 
@@ -817,9 +808,9 @@ RULES = [
     Rule(
         "core-imports-module",
         "ratchet",
-        core_without_registrars,
+        core_backend,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo, and the channels: Mail, Calls, "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Growth, and the channels: Mail, Calls, "
         "Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
         "the only Core files that may import from backend/modules/.",
@@ -1130,10 +1121,7 @@ def moved_imports(root, ref, renames, paths):
                 statements.add(index)
         if not had:
             continue
-        counted = app_target(old)  # the same filter as core-imports-app, Growth's wiring included
-        kept = imports_matching(
-            old, text, lambda parts, counted=counted: None if named(parts, moved) else counted(parts)
-        )
+        kept = imports_matching(old, text, lambda parts: None if named(parts, moved) else non_core_module(parts))
         change = {APP_RULE: len(kept) - len(core_imports_app(old, text))}
         current = root / path
         here = current.read_text(encoding="utf-8") if current.is_file() else ""

@@ -89,12 +89,6 @@ def _proposal_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") 
     return module.ok_given(conn, grant, ctx)
 
 
-def _growth_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from .modules.growth import growth_proposals
-
-    return growth_proposals.ok_given(conn, grant, ctx)
-
-
 def _outbound_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
     from . import outbound_actions
 
@@ -114,12 +108,6 @@ def _rule_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> o
 
     module: Any = org_rules  # its functions are typed loosely
     return module.ok_given(conn, grant, ctx)
-
-
-def _growth_may_ok(conn: "sqlite3.Connection", person: str, grant: Row) -> str | None:
-    from .modules.growth import growth_proposals
-
-    return growth_proposals.may_ok(conn, person, grant)
 
 
 def _proposal_may_ok(conn: "sqlite3.Connection", person: str, grant: Row) -> str | None:
@@ -196,7 +184,6 @@ def _file_may_see(conn: "sqlite3.Connection", auth: object, who: object, grant: 
 ON_OK: dict[str, Callable[..., object]] = {
     "email_send": _email_ok,
     "finance": _finance_ok,
-    "growth": _growth_ok,
     "letter": _letter_ok,
     "outbound": _outbound_ok,
     "proposal": _proposal_ok,
@@ -205,7 +192,8 @@ ON_OK: dict[str, Callable[..., object]] = {
 
 
 def register_on_ok(kind: str, step: Callable[..., object]) -> None:
-    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py)."""
+    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Growth
+    proposal: backend/modules/growth/registration.py)."""
     ON_OK[kind] = step
 
 
@@ -231,11 +219,18 @@ OWNED = (
 # step and again before it acts: CHECKS_ITSELF.
 MAY_OK: dict[str, Callable[..., str | None]] = {
     "proposal": _proposal_may_ok,
-    "growth": _growth_may_ok,
     "file": _file_may_ok,
     "outbound": _outbound_may_ok,
 }
 CHECKS_ITSELF = ("email_send", "letter")
+
+
+def register_may_ok(kind: str, check: Callable[..., str | None]) -> None:
+    """A module's own rule for who may OK its kind (a Growth proposal's: backend/modules/growth/registration.py). Until
+    it registers, its kind is OK'd only by the person it was asked of."""
+    MAY_OK[kind] = check
+
+
 # Kinds whose OK anyone its MAY_OK rule lets OK it may give, not only the person it waits on: a bot's Growth proposal is
 # asked of the owner, and any admin may OK it (backend/modules/growth/growth_proposals.py). Shown, own click and used once still hold.
 ANY_ALLOWED = ("growth",)

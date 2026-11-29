@@ -587,7 +587,9 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         assert "core-imports-module" not in hits(path, text), path
 
 
-def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app():
+def test_a_core_import_of_growth_under_backend_modules_counts_on_core_imports_module():
+    """Growth is a module like the others (task 4702): a Core import of it counts on core-imports-module, one hit per
+    statement, and no longer on core-imports-app."""
     text = (
         "from .modules.growth import growth_sync as GS\n"
         "from .modules.growth.growth_setup import attach\n"
@@ -596,34 +598,49 @@ def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app
         "import backend.modules.growth.growth_line\n"
         "from .modules import growth\n"
     )
-    assert hits(CORE, text) == {"core-imports-app": 7}  # one rule, one hit per module, as before the move
+    assert hits(CORE, text) == {"core-imports-module": 6}
     assert hits(CORE, "from .modules.growth import growth\nfrom .modules.support import support\n") == {
-        "core-imports-app": 1,
-        "core-imports-module": 1,
+        "core-imports-module": 2
     }
 
 
-def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_else_non_core():
+def test_only_app_and_api_routing_may_import_growth_under_backend_modules():
+    """Growth registers through backend/app.py and backend/api_routing.py only. The scheduler is not a registrar, and
+    the demo command registers other modules, not Growth."""
     growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
-    for path in ("backend/app.py", "backend/scheduler.py", "backend/api_routing.py"):
+    for path in ("backend/app.py", "backend/api_routing.py"):
         assert hits(path, growth) == {}, path
         assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
-    # The demo entry point registers other modules, not Growth; the scheduler wires Growth and nothing else.
-    for path in ("backend/demo/__main__.py", "backend/cards.py"):
-        assert hits(path, growth) == {"core-imports-app": 2}, path
-    assert hits("backend/scheduler.py", "from backend.modules.support import support\n") == {"core-imports-module": 1}
+    for path in ("backend/scheduler.py", "backend/demo/__main__.py", "backend/cards.py"):
+        assert hits(path, growth) == {"core-imports-module": 2}, path
+    assert hits("backend/demo/__main__.py", "from backend.modules.support import support\n") == {}
     for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
 
 
+@pytest.mark.parametrize(
+    "path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py", "backend/kpis.py"]
+)
+def test_a_new_growth_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
+    """Against the baselines in this tree, one more Core import of backend/modules/growth/ in a Core file is a
+    problem, the scheduler included (task 4702)."""
+    root = Path(__file__).resolve().parents[2]
+    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.growth import growth\n"
+    found = landmines.hits_in(path, text, landmines.RULES)
+    baseline = {k: v for k, v in landmines.read_baseline().items() if k == path}
+    problems = landmines.compare({path: found}, baseline)
+    assert [p for p in problems if p.startswith(f"core-imports-module: {path} has ")], problems
+
+
 def test_core_imports_no_registered_module_outside_the_registrars():
-    """Support, Feedback and Demo reach Core only through their registrations (task 4543): no Core file outside the
-    registrars imports them. The channels' imports that predate C-4c stay held by the core-imports-module ratchet."""
+    """Support, Feedback and Demo (task 4543) and Growth (task 4702) reach Core only through their registrations: no
+    Core file outside the registrars imports them. The channels' imports that predate C-4c stay held by the
+    core-imports-module ratchet."""
     root = Path(__file__).resolve().parents[2]
     tracked = subprocess.run(
         ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
     ).stdout.split()
-    registered = {"support", "feedback", "demo"}
+    registered = {"support", "feedback", "demo", "growth"}
 
     def registered_package(parts):
         package = landmines.module_package(parts)
@@ -952,10 +969,10 @@ def test_a_moved_module_added_to_a_carried_import_statement_is_new(tmp_path):
     assert len(problems) == 1 and "core-imports-module" in problems[0] and "grew from 0 to 1" in problems[0]
 
 
-def test_a_growth_wiring_file_loses_exactly_its_moved_imports_from_core_imports_app(tmp_path):
-    """backend/app.py may import Growth (GROWTH_WIRING), so core-imports-app skips those imports there. The allowance a
-    move takes away is counted the same way: one Growth import and one moved Mail import take away one slot, not
-    zero, so no spare slot is left for a new Non-Core import."""
+def test_a_registrar_loses_exactly_its_moved_imports_from_core_imports_app(tmp_path):
+    """core-imports-app does not count backend/app.py's import of Growth under backend/modules/. The allowance a move
+    takes away is counted the same way: one Growth import and one moved Mail import take away one slot, not zero, so
+    no spare slot is left for a new Non-Core import."""
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "user.email", "t@example.com")
     git(tmp_path, "config", "user.name", "t")
