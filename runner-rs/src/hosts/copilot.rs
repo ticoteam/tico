@@ -20,9 +20,21 @@ pub fn prepare_agent(home: &Path, env: &mut Env) -> Result<(), String> {
             "GitHub Copilot needs this bot's own {KEY} credential"
         ));
     }
-    std::fs::create_dir_all(home)
-        .map_err(|e| format!("could not make the bot's Copilot home: {e}"))?;
+    make_home(home).map_err(|e| format!("could not make the bot's Copilot home: {e}"))?;
     env.insert("COPILOT_HOME".into(), home.display().to_string());
+    Ok(())
+}
+
+/// The home is private to the bot, and under runner isolation it is the bot user's, as Gemini's is: Copilot writes
+/// its sessions and history there. The mode is set first, while the folder is still the supervisor's (it has no
+/// CAP_FOWNER for one the bot user owns, from a turn before).
+fn make_home(home: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    std::fs::create_dir_all(home)?;
+    if std::fs::symlink_metadata(home)?.mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+    }
+    crate::isolation::adopt_store(&[home.to_path_buf()]);
     Ok(())
 }
 
@@ -103,5 +115,44 @@ mod tests {
             assert!(!bare.contains_key("COPILOT_HOME"));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn under_isolation_the_bot_user_owns_and_writes_its_copilot_home() {
+        if !super::super::isolationtests::child(
+            "hosts::copilot::tests::under_isolation_the_bot_user_owns_and_writes_its_copilot_home",
+        ) {
+            return;
+        }
+        let f = super::super::isolationtests::Fixture::new();
+        let home = f.root.join("copilot/acme");
+        let argv = f.argv();
+        // As the generic ACP host starts the agent (hosts/acp_host.rs launch).
+        let command = |env: &Env| {
+            let mut c = super::super::harness_command(None, &argv[0]);
+            c.args(&argv[1..]).env_clear().envs(env);
+            c
+        };
+        let mut env = f.settings().env;
+        env.insert(KEY.into(), "copilot-synthetic-fixture-token".into());
+        super::super::isolationtests::prefix(&command(&env), &argv);
+        if !f.actual() {
+            return;
+        }
+        prepare_agent(&home, &mut env).unwrap();
+        let session = home.join("session-state.json");
+        f.run(command(&env), &[], &[&session]).await;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = home.metadata().unwrap();
+        assert_eq!(meta.uid(), 10003, "the bot user's home");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            home.parent().unwrap().metadata().unwrap().uid(),
+            0,
+            "parent stays with supervisor"
+        );
+        // A second turn finds the bot user's home and leaves it so.
+        prepare_agent(&home, &mut env).unwrap();
+        f.run(command(&env), &[&session], &[&session]).await;
     }
 }
