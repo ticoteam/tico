@@ -316,7 +316,7 @@ def authority(c, mailbox):
 
 def workspace_mailboxes(c):
     """Known active Workspace mailboxes that need a sync even without a message bot. Awaiting people stay private."""
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
     row, live = active(c), _live_mailboxes(c)
     if not row:
@@ -327,7 +327,7 @@ def workspace_mailboxes(c):
         for box in c.execute(
             "SELECT address,person_id,kind FROM mailboxes WHERE status='active' AND provider=? "
             "AND (kind='shared' OR person_id IS NOT NULL) ORDER BY address",
-            (mailbox_access.PROVIDER,),
+            (channel_hooks.MAILBOX_PROVIDER,),
         )
         if (box["kind"] == "shared" or box["person_id"] in people) and _decide(box["address"], row, live) == "workspace"
     ]

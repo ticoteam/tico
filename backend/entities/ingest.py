@@ -28,7 +28,7 @@ from typing import TypeVar, cast
 
 from backend import access as A
 from backend import hubdb as H
-from backend.modules.channels.mail import mailbox_access as MA
+from backend import channel_hooks
 from backend.entities import store as ES
 
 log = logging.getLogger("tico.entities.ingest")
@@ -42,22 +42,22 @@ BULK = ("bulk", "list", "junk")
 SECOND_LEVEL = ("co", "com", "org", "net", "gov", "ac", "edu")  # acme.co.uk names Acme, not Co
 
 
-# The access and mailbox modules predate the strict check, so their functions are untyped here. These wrappers make the same
+# The access module predates the strict check, so its functions are untyped here. These wrappers make the same
 # calls and keep the untyped access in one place (store.py does the same for hubdb's helpers).
 def _domain(address: str) -> str:
     return str(A.domain_of(address))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
 
 def _company_domains(c: sqlite3.Connection) -> set[str]:
-    return set(MA.company_domains(c))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportUnknownVariableType]
+    return set(channel_hooks.mail().company_domains(c))
 
 
 def _row(c: sqlite3.Connection, mailbox_id: str) -> dict[str, object] | None:
-    return MA.row_by_id(c, mailbox_id)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return channel_hooks.mail().row_by_id(c, mailbox_id)
 
 
 def _feeds(c: sqlite3.Connection, box: dict[str, object] | None) -> bool:
-    return bool(MA.feeds_directory(c, box))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return channel_hooks.mail().feeds_directory(c, box)
 
 
 def safely(c: sqlite3.Connection, what: str, work: Callable[..., T], *args: object, **kwargs: object) -> T | None:

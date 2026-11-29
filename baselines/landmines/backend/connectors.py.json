@@ -1,6 +1,6 @@
 {
   "backend/connectors.py": {
-    "core-imports-module": 7,
+    "core-imports-module": 4,
     "no-install-closure": 1
   }
 }

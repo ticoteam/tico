@@ -33,7 +33,7 @@ def test_without_support_a_watcher_event_is_never_a_help_ticket():
     assert supported.foreign_ref(support_hq.ORIGIN_PREFIX + "x") is True
 
 
-def test_core_reaches_slack_and_calendar_through_the_channels_registration():
+def test_core_reaches_slack_calendar_and_mail_through_the_channels_registration():
     """backend/channel_hooks.py holds the channels' registration once register_modules ran, however often."""
     from backend import channel_hooks
     from backend.modules.channels import registration as channels
@@ -42,6 +42,7 @@ def test_core_reaches_slack_and_calendar_through_the_channels_registration():
     api_routing.register_modules()
     assert channel_hooks.slack() is channels.SLACK
     assert channel_hooks.calendar() is channels.CALENDAR
+    assert channel_hooks.mail() is channels.MAIL
 
 
 def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatch):
@@ -51,7 +52,10 @@ def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatc
 
     monkeypatch.setattr(channel_hooks, "_slack", None)
     monkeypatch.setattr(channel_hooks, "_calendar", None)
+    monkeypatch.setattr(channel_hooks, "_mail", None)
     with pytest.raises(LookupError, match="register_modules"):
         channel_hooks.slack()
     with pytest.raises(LookupError, match="register_modules"):
         channel_hooks.calendar()
+    with pytest.raises(LookupError, match="register_modules"):
+        channel_hooks.mail()

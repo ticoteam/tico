@@ -1,15 +1,19 @@
 # pyright: strict
 """How Core reaches the channels under backend/modules/channels/ without importing them (scripts/landmines.py
 `core-imports-module`). Each channel registers here what Core calls of it (backend/modules/channels/registration.py,
-called by backend/api_routing.py register_modules), and Core reads it with `slack()` or `calendar()`.
+called by backend/api_routing.py register_modules), and Core reads it with `slack()`, `calendar()` or `mail()`.
 
 Every process that serves Core registers first: create_app, `manage.py vault-rotate` and the test session. A process
 that did not gets a LookupError naming the missing step, never a silent default, so a channel that is not there cannot
 look connected or empty.
 
-So far Slack and Calendar register; Mail and Calls are still imported by Core and held at their count by the ratchet."""
+So far Slack, Calendar and Mail's mailbox access register; Mail's sending and postal mail, and Calls, are still imported
+by Core and held at their count by the ratchet."""
 
+from collections.abc import Iterable
 from typing import Any, Protocol
+
+MAILBOX_PROVIDER = "google_workspace"  # the `provider` of a Workspace mailbox row (migration 0092), Core's and Mail's
 
 
 class Slack(Protocol):
@@ -78,8 +82,84 @@ class Calendar(Protocol):
         ...
 
 
+class Mail(Protocol):
+    """What Core needs of Mail (backend/modules/channels/mail/): who may use which mailbox (mailbox_access.py).
+    `who` is an auth Identity, an actor string or a mailbox principal, as mailbox_access reads it."""
+
+    def principal(self, c: Any, who: Any) -> Any:
+        """The mailbox principal behind `who`: its `kind` ("person", "bot" or "none") and `id`."""
+        ...
+
+    def level(self, c: Any, who: Any, address: str) -> str:
+        """ "none", "read" or "read_write": what `who` holds on this mailbox now."""
+        ...
+
+    def may(self, c: Any, who: Any, address: str) -> dict[str, bool]:
+        """{read, organize, send, change_calendar, draft}: the level capped by the company's What Tico may do."""
+        ...
+
+    def mailboxes_for(self, c: Any, who: Any, min_level: str = "read") -> list[dict[str, Any]]:
+        """The mailboxes `who` holds at least `min_level` on: [{id, address, kind, person_id, level, may}]."""
+        ...
+
+    def levels_for(self, c: Any, who: Any, min_level: str = "read") -> dict[str, str]:
+        """{address: level} for `mailboxes_for`."""
+        ...
+
+    def row(self, c: Any, address: str) -> Any:
+        """The mailbox row at `address`, or None."""
+        ...
+
+    def row_by_id(self, c: Any, mailbox_id: str) -> Any:
+        """The mailbox row with this id, or None."""
+        ...
+
+    def intake_readers(self, who: Any) -> tuple[str, ...]:
+        """The actors a saved intake automation needs inbox access for: the person and any delegated actor."""
+        ...
+
+    def readable_intake_inboxes(self, c: Any, who: Any) -> set[str]:
+        """The mailbox ids every intake reader of `who` may read."""
+        ...
+
+    def action_refusal(
+        self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
+    ) -> str | None:
+        """Why an automation of `owner` may not have Tico carry out `action` on `mailbox`, or None when it may."""
+        ...
+
+    def company_domains(self, c: Any) -> list[str]:
+        """The company's email domains."""
+        ...
+
+    def feeds_directory(self, c: Any, row: Any) -> bool:
+        """Whether this mailbox row's mail feeds the Directory."""
+        ...
+
+    def directory_mailboxes(self, c: Any, who: str, ids: Iterable[str]) -> list[str]:
+        """Which of the requested mailbox ids feed Contacts and are readable by `who`."""
+        ...
+
+    def bot_mailboxes(self, c: Any) -> dict[str, list[str]]:
+        """{bot id: [address]}: the addresses `mailboxes_for` lists for every bot at once."""
+        ...
+
+    def link_person(self, c: Any, person_id: str, email: str) -> Any:
+        """A person joined with verified `email`: a personal mailbox awaiting them becomes theirs; the row or None."""
+        ...
+
+    def message_bot_mailbox(self, c: Any, person: Any, bot: str) -> str:
+        """The address `bot` reads for `person` as their message bot."""
+        ...
+
+    def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
+        """A person's message bot was set: the new bot gets its grant, a bot that stopped loses the one it had."""
+        ...
+
+
 _slack: Slack | None = None
 _calendar: Calendar | None = None
+_mail: Mail | None = None
 
 
 def register_slack(channel: Slack) -> None:
@@ -92,6 +172,11 @@ def register_calendar(channel: Calendar) -> None:
     _calendar = channel
 
 
+def register_mail(channel: Mail) -> None:
+    global _mail
+    _mail = channel
+
+
 def slack() -> Slack:
     if _slack is None:
         raise LookupError("Slack is not registered: call backend.api_routing.register_modules() first")
@@ -102,3 +187,9 @@ def calendar() -> Calendar:
     if _calendar is None:
         raise LookupError("Calendar is not registered: call backend.api_routing.register_modules() first")
     return _calendar
+
+
+def mail() -> Mail:
+    if _mail is None:
+        raise LookupError("Mail is not registered: call backend.api_routing.register_modules() first")
+    return _mail

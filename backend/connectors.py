@@ -19,8 +19,7 @@ from fastapi import Request
 from pydantic import Field, field_validator, model_validator
 
 from . import models as M
-from . import connectors_floor, routines
-from . import channel_hooks
+from . import channel_hooks, connectors_floor, routines
 from . import google_workspace as workspace
 from .store import H, P, Problem, encode
 
@@ -178,9 +177,7 @@ def human_of(c, address):
     row = c.execute("SELECT id,email FROM humans WHERE lower(email)=?", (address,)).fetchone()
     if row:
         return row
-    from .modules.channels.mail import mailbox_access
-
-    mailbox = mailbox_access._row(c, address)
+    mailbox = channel_hooks.mail().row(c, address)
     if mailbox and mailbox["status"] == "active":
         if mailbox["person_id"]:
             return c.execute("SELECT id,email FROM humans WHERE id=?", (mailbox["person_id"],)).fetchone()
@@ -199,11 +196,9 @@ def calendar_allowed(c, who, address, person=None, change=False):
     """A calendar follows its mailbox (backend/modules/channels/mail/mailbox_access.py): reading needs a level on it, changing it Read and
     write (the company's Change calendar is checked by the caller). Either the calendar's address or its person's
     email counts. A bot also reads, never changes, its operator's calendar, as before."""
-    from .modules.channels.mail import mailbox_access
-
     email = str(person["email"] or "").strip().lower() if person else ""
     named = list(dict.fromkeys(a for a in (address, email) if a))
-    levels = [mailbox_access.level(c, who, a) for a in named]
+    levels = [channel_hooks.mail().level(c, who, a) for a in named]
     if change:
         if "read_write" in levels:
             return
@@ -277,12 +272,11 @@ def install(app, store, execution, mutate):
             if not workspace.permissions(c)["change_calendar"]:
                 raise Problem("company_off", CALENDAR_OFF, 403)
             if body.attendees:
-                from .modules.channels.mail import mailbox_access
                 from .modules.channels.mail.email_sending import effective
 
                 if effective(c, address, H.actor_id(who.actor) if who.role == "bot" else "")["mode"] == "never":
                     raise Problem("policy", "Never blocks this inbox's invitations", 403)
-                if not mailbox_access.may(c, who.actor, address)["send"]:
+                if not channel_hooks.mail().may(c, who.actor, address)["send"]:
                     # The invitation is an email from this inbox: one that could not be queued is refused now, before
                     # anything is made on Google.
                     raise Problem("forbidden", "Inviting people from that calendar needs Send on its inbox", 403)

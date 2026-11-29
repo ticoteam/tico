@@ -172,10 +172,10 @@ class Reader:
     """One check's reads under no write lock: each message once, with what hearing it needs."""
 
     def __init__(self, c: Conn, address: str, budget: Left | None) -> None:
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
         self.c, self.address, self.budget = c, address, budget
-        self.domains = cast("list[str]", cast("Callable[[Conn], Any]", mailbox_access.company_domains)(c))
+        self.domains = channel_hooks.mail().company_domains(c)
         self.labels: dict[str, str] | None = None
         self.known: dict[str, bool | None] = {}
         self.read = 0

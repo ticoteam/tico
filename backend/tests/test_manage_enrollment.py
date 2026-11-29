@@ -116,3 +116,21 @@ def test_a_first_import_s_agents_read_every_repository_in_use_unless_the_registr
         read = BS.read(c, H.resolve_bot(c, first)["id"])
         assert (read["repo_access_mode"], read["repo_all_access"]) == ("all", "read")
         assert BS.read(c, H.resolve_bot(c, second)["id"])["repo_access_mode"] == "own"
+
+
+def test_every_command_registers_the_modules_before_it_runs(tmp_path, monkeypatch):
+    """An offline command reaches Core's mailbox checks (backend/channel_hooks.py `mail()`) with no create_app: it
+    registers the modules itself, so a person it adds or an owner email it changes never meets an empty hook."""
+    from backend import channel_hooks
+
+    registry = seed_registry(
+        tmp_path, "Ana", "ana@acme.example", {"company_name": "Acme", "app_name": "Acme", "assistant_name": "Assistant"}
+    )
+    monkeypatch.setenv("TICO_REGISTRY_DIR", str(registry))
+    store = Store(Settings(db_path=tmp_path / "hub.sqlite", registry_dir=registry))
+    store.initialize()
+    store.seed()
+    for hook in ("_slack", "_calendar", "_mail"):
+        monkeypatch.setattr(channel_hooks, hook, None)
+    manage.main(["enrollment", str(store.settings.db_path), "--owner", "ana", "--out", str(tmp_path / "code.json")])
+    channel_hooks.mail()

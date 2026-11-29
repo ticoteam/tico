@@ -1210,11 +1210,10 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "json_extract(detail,'$.task_id') IN (SELECT id FROM tasks))"
     )
     if want("events"):
-        from . import threads
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks, threads
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
-        inboxes = mailbox_access.readable_intake_inboxes(c, who)
+        inboxes = channel_hooks.mail().readable_intake_inboxes(c, who)
         events += (
             f" AND (coalesce(target,'') NOT GLOB {q(INTAKE_AUTOMATION + '*')} "
             f"OR target IN {qlist(sorted(readable_intake_ids(c, who, inboxes=inboxes)))})"
