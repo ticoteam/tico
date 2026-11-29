@@ -574,13 +574,27 @@ describe('the Agent bar @4857', () => {
     show('/tasks/eng');
     await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    // no line of its own over the chat: the ask is the amber dot in the head
-    expect(screen.queryByRole('link', { name: 'A question waits on you' })).toBeNull();
+    // a question with no task, waiting in the agent's Home: no dot stands for it, so one line goes to it
+    expect((await screen.findByRole('link', { name: 'A question waits on you' })).getAttribute('href')).toBe('/threads/home-qa');
     act(() => foldSheet('chat', true));
     await waitFor(() => expect(edge()).toBeTruthy());
-    // folded away, it does not open by itself again @4857-S9
+    // folded away, it does not open by itself again; opened by hand while the question waits, the line is there @4857-S9
     await act(async () => {});
     expect(bar()?.dataset.shut).toBe('true');
+    fireEvent.click(edge()!);
+    expect(await screen.findByRole('link', { name: 'A question waits on you' })).toBeTruthy();
+  });
+
+  it('draws no line to a question on a task: the amber dot in the head stands for it', async () => {
+    at(1100);
+    people(MAYA, QA);
+    owners.tasks = { bot: 'bot:qa', own: true };
+    asks.push({ id: 'n2', kind: 'question', by: 'bot:qa', pipeline: null, href: '/threads/task-t1', task: 't1' });
+    show('/tasks/eng');
+    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
+    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
+    expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'A question waits on you' })).toBeNull();
   });
 
   it('opens by itself again for a new question after one was folded away, as each is its own Needs you item @4857-S9', async () => {

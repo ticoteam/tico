@@ -11,7 +11,7 @@ import { MenuItem, MenuRule } from '@/kit/Menu';
 import { ItemHead, PageMore } from '@/pagekinds';
 import { Browse } from './Browse';
 import { AddPeople, Members } from './Members';
-import { agentOf, isDm, isTaskThread, othersOf } from './model';
+import { isDm, othersOf, tasksAgentOf } from './model';
 import { Face, press, useMe, useTitle } from './people';
 import { threadQuery } from './queries';
 import { Settings } from './Settings';
@@ -29,8 +29,7 @@ export function ThreadHead({ id }: { id: string }) {
   const people = t ? othersOf(t, me) : [];
   const manage = t?.me?.can_manage !== false;
   const other = t && isDm(t) ? people[0] : undefined;
-  // an agent's own chat (your DM with it, its Home), never a task's: its tasks as dots after the name
-  const tasksOf = t && !isTaskThread(t) ? agentOf(t, me) : undefined;
+  const tasksOf = tasksAgentOf(t, me);
 
   const more = (
     <PageMore>

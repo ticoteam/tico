@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
-import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
+import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
@@ -664,7 +664,7 @@ function SecondChat({ chat }: { chat: string }) {
 
 /* ---------------------------------------------------------------- the Agent bar */
 
-type OwnerBarState = AgentBar & { owner: string };
+type OwnerBarState = AgentBar & { owner: string; askHref: string | null; askKind: 'question' | 'ask' | null };
 
 /** The open page's owner for the Agent bar (shell/pageOwner.ts): a pipeline's own agent while one is shown, else the
     page's (backend/page_owners.py, which falls back to the General Manager); none on a personal page (Tico is its chat)
@@ -695,6 +695,9 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const waitingHere = (owner ? asks?.filter((a) => (a.by === owner || a.by === who?.id) && (a.pipeline ? a.pipeline === pipe : ownPage)) : undefined) ?? [];
   const fresh = waitingHere.find((a) => !dismissed.has(a.id));
+  // one on a task is an amber dot in the chat's head; one with no task that waits elsewhere (its Home) gets a line to it
+  const loose = waitingHere.filter((a) => !a.task && a.href);
+  const waiting = loose.find((a) => !dismissed.has(a.id)) ?? loose[0];
   const [fold, setFold] = useBarFold(me, place.page);
   if (!owner) return null;
   const name = who?.name ?? 'Agent';
@@ -706,6 +709,8 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
     address,
     fold,
     ask: !!fresh,
+    askHref: waiting?.href ?? null,
+    askKind: waiting?.kind ?? null,
     onFold: (folded) => {
       setFold(folded);
       if (folded && fresh) setDismissed(new Set([...dismissed, ...waitingHere.map((a) => a.id)]));
@@ -725,6 +730,12 @@ function OwnerBar({ bar, place }: { bar: OwnerBarState; place: PageAt }) {
   const here = file ? pageAt(location.pathname, `?file=${encodeURIComponent(file)}`) : place;
   return (
     <Sheet kind="chat" label={`Chat with ${bar.name}`}>
+      {/* shown while the question waits, whether the bar opened for it or was folded and opened by hand */}
+      {shown && bar.askHref && (
+        <Link className="bar-ask" to={bar.askHref as never}>
+          {bar.askKind === 'ask' ? 'An OK waits on you' : 'A question waits on you'}
+        </Link>
+      )}
       {shown && (
         <Suspense fallback={null}>
           <ChatSheet

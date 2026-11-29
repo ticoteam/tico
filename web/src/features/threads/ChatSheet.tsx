@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
-import { agentOf, dmAgentOf, isDm, isTaskThread, othersOf } from './model';
+import { dmAgentOf, isDm, othersOf, tasksAgentOf } from './model';
 import { useMe, useNameOf, useTitle } from './people';
 import { chatQuery } from './queries';
 import { chatActor } from '@/lib';
@@ -29,9 +29,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   const actor = chatActor(chat) ?? (t && isDm(t) ? othersOf(t, me)[0] : undefined);
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const approvals = useApprovalCards({ agent: actor }, chat);
-  // an agent's own chat (your DM with it, its Home), never a task's: its tasks as dots in the head, the finished ones
-  // as ✓ lines among its messages
-  const tasksOf = t && !isTaskThread(t) ? agentOf(t, me) : undefined;
+  const tasksOf = tasksAgentOf(t, me);
   const done = useDoneLines(tasksOf);
   if (isError)
     return (

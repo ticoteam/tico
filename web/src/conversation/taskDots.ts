@@ -60,13 +60,14 @@ const MORE_PX = 28;
 /** Spots on a line while the head's width is not measured yet. */
 const UNMEASURED = 10;
 
-/** How the dots fill `width`: one line, then two; when both are full, the last spot gives way to "+N". */
-export function fit(n: number, width: number): { lines: 1 | 2; shown: number; more: number } {
-  const per = (w: number) => (width > 0 ? Math.max(1, Math.floor((w + GAP_PX) / (DOT_PX + GAP_PX))) : UNMEASURED);
+/** How the dots fill `width` (null: not measured yet): one line, then two; when both are full, the last spot gives
+    way to "+N". No room at all still shows a dot or two, never more. */
+export function fit(n: number, width: number | null): { lines: 1 | 2; shown: number; more: number } {
+  const per = (w: number | null) => (w === null ? UNMEASURED : Math.max(1, Math.floor((Math.max(0, w) + GAP_PX) / (DOT_PX + GAP_PX))));
   const cols = per(width);
   if (n <= cols) return { lines: 1, shown: n, more: 0 };
   if (n <= cols * 2) return { lines: 2, shown: n, more: 0 };
-  const shown = Math.max(1, per(width - MORE_PX) * 2 - 1);
+  const shown = Math.max(1, per(width === null ? null : width - MORE_PX) * 2 - 1);
   return { lines: 2, shown, more: n - shown };
 }
 

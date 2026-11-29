@@ -60,7 +60,9 @@ describe("Tico's head", () => {
               : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const page = await show(() => <TicoSheet />, false, 'room1');
     await waitFor(() => expect(page.querySelectorAll('.tico-head > .head-status .sd-dot')).toHaveLength(1));
     expect(page.querySelector('.tracker')).toBeNull();

@@ -249,10 +249,15 @@ export function SideHead({ actor, name, session, status }: { actor?: string; nam
   );
 }
 
-/** `extra` less each finished task's ✓ line whose task a loaded message already reports back on (Tico's "Back on …"). */
-function withoutReported(rows: ChatMessage[], extra: ChatMessage[] | undefined): ChatMessage[] | undefined {
-  const reported = new Set(rows.filter((m) => m.refs?.report_back && typeof m.refs.task === 'string').map((m) => m.refs!.task as string));
-  return reported.size && extra ? extra.filter((m) => !(m.refs?.done === true && reported.has(String(m.refs.task)))) : extra;
+/** `extra` less each finished task's ✓ line that a loaded "Back on …" in Tico's chat reports on: one about that task,
+    sent at or after it finished (a report on an earlier finish leaves a later one's ✓). */
+function withoutReported(rows: ChatMessage[], extra: ChatMessage[] | undefined, tico: boolean): ChatMessage[] | undefined {
+  if (!tico || !extra) return extra;
+  const reported = new Map<string, number>();
+  for (const m of rows)
+    if (m.refs?.report_back && typeof m.refs.task === 'string') reported.set(m.refs.task, Math.max(reported.get(m.refs.task) ?? -Infinity, Date.parse(m.created_at ?? '')));
+  if (!reported.size) return extra;
+  return extra.filter((m) => !(m.refs?.done === true && (reported.get(String(m.refs.task)) ?? -Infinity) >= Date.parse(m.created_at ?? '')));
 }
 
 /** The thread's rows with `extra` among them by time; while older pages are left, none from before the oldest loaded. */
@@ -281,7 +286,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
   const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
-  const shown = withoutReported(own, extra);
+  const shown = withoutReported(own, extra, variant === 'tico');
   const rows = withExtra(own, shown, !!timeline.hasNextPage);
   const extraIds = new Set(shown?.map((m) => m.id));
 

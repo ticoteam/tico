@@ -62,7 +62,8 @@ export function useDoneLines(who: string | undefined): ChatMessage[] {
 export function StatusDots({ who }: { who: string }) {
   const template = useActor(who)?.template;
   if (isAssistant(who, template)) return null;
-  return <Dots who={who} />;
+  // a fresh count per agent: switching agents in the same head neither keeps the list open nor flies old tasks up
+  return <Dots key={who} who={who} />;
 }
 
 function Dots({ who }: { who: string }) {
@@ -95,9 +96,10 @@ function Dots({ who }: { who: string }) {
     return () => document.removeEventListener('visibilitychange', seen);
   }, []);
 
-  // The head's free width: one line of dots, then two.
+  // The head's free width: one line of dots, then two; null until measured.
   const box = useRef<HTMLSpanElement>(null);
-  const [width, setWidth] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -107,25 +109,33 @@ function Dots({ who }: { who: string }) {
     return () => ro.disconnect();
   }, [ready]);
 
-  const [open, setOpen] = useState(false);
+  const list = rows && needs ? ordered(rows, needs) : [];
+  const [picked, setOpen] = useState(false);
+  // the list is open only while it has rows: emptied while open, it shuts and stays shut when a task comes
+  const open = picked && list.length > 0;
+  if (picked && !list.length) setOpen(false);
   useEffect(() => {
     if (!open) return;
-    // tapping the chat (anywhere off the dots and the list) closes it, and so does Escape
+    // tapping the chat (anywhere off the dots and the list) closes it, and so does Escape, which goes no further (a
+    // phone's card would tuck on it) and leaves focus on the dots
     const off = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !box.current?.contains(e.target)) setOpen(false);
     };
     const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
     };
     document.addEventListener('pointerdown', off, true);
-    document.addEventListener('keydown', esc);
+    document.addEventListener('keydown', esc, true);
     return () => {
       document.removeEventListener('pointerdown', off, true);
-      document.removeEventListener('keydown', esc);
+      document.removeEventListener('keydown', esc, true);
     };
   }, [open]);
 
-  const list = rows && needs ? ordered(rows, needs) : [];
   const layout = fit(list.length, width);
   const shown = list.slice(0, layout.shown);
   useFlyUp(box, ready, shown.map((t) => t.id).join(','));
@@ -150,6 +160,7 @@ function Dots({ who }: { who: string }) {
   return (
     <span className="sd-box" ref={box}>
       <button
+        ref={button}
         type="button"
         className="sd"
         aria-expanded={open}
@@ -226,7 +237,12 @@ function DotList({ rows, who, needs, now, staleMs, onOpen }: { rows: DotTask[]; 
               <span className="sd-t1">{t.title}</span>
               <span className="sd-age">{ageOf(t.updated_at, now)}</span>
               <span className="sd-t2">
-                {t.owner_id !== who && <span className="sd-owner">{t.owner_id ? <OwnerName id={t.owner_id} /> : 'No owner'} · </span>}
+                {t.owner_id !== who && (
+                  <span className="sd-owner">
+                    {t.owner_id ? <OwnerName id={t.owner_id} /> : 'No owner'}
+                    {line ? ' · ' : ''}
+                  </span>
+                )}
                 {line}
               </span>
             </button>

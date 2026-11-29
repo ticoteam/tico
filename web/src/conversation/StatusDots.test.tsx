@@ -265,11 +265,36 @@ describe('the list under the dots', () => {
     await waitFor(() => expect(document.querySelector('.sd-drop')).toBeNull());
   });
 
+  it('closes on Escape, which goes no further (a phone card would tuck on it), focus back on the dots', async () => {
+    lists = { 'owner:open': [task('t1', { title: 'Fix the login bug' })] };
+    const outer = vi.fn();
+    wrap(
+      <div onKeyDown={outer}>
+        <StatusDots who={QA} />
+      </div>,
+    );
+    const button = await screen.findByRole('button', { name: /1 open task/ });
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: /Fix the login bug/ }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.sd-drop')).toBeNull());
+    expect(outer).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
   it('fills one line, then two, sized to the head; when both are full the last spot is "+N"', async () => {
     expect(fit(8, 116)).toEqual({ lines: 1, shown: 8, more: 0 });
     expect(fit(14, 116)).toEqual({ lines: 2, shown: 14, more: 0 });
     // 10 spots a line; with room kept for "+N", 7 a line, the last spot giving way
     expect(fit(25, 116)).toEqual({ lines: 2, shown: 13, more: 12 });
+    // not measured yet: 10 a line
+    expect(fit(14, null)).toEqual({ lines: 2, shown: 14, more: 0 });
+    // no room, or next to none: a dot or two, else one dot and "+N", never the unmeasured 10
+    expect(fit(2, 0)).toEqual({ lines: 2, shown: 2, more: 0 });
+    expect(fit(5, 0)).toEqual({ lines: 2, shown: 1, more: 4 });
+    expect(fit(5, 20)).toEqual({ lines: 2, shown: 1, more: 4 });
+    // the slot's least width while dots show (48px): 3 dots and "+N"
+    expect(fit(9, 48)).toEqual({ lines: 2, shown: 3, more: 6 });
     // drawn: a head 116px wide
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(116);
     vi.stubGlobal(

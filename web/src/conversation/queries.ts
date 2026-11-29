@@ -775,9 +775,10 @@ const LATEST_IDS = 100;
 export const latestQuery = (ids: readonly string[], n: 1 | 3, stamp: string) =>
   queryOptions({
     queryKey: ['task-latest', n, ids, stamp] as const,
-    // read again each time the list opens
+    // read again each time the list opens, and kept no longer than it is open: a reopened list never shows the last
+    // opening's lines (a comment since deleted or no longer readable) while it reads
     staleTime: 0,
-    gcTime: 60_000,
+    gcTime: 0,
     queryFn: async ({ signal }) => {
       const chunks: string[][] = [];
       for (let i = 0; i < ids.length; i += LATEST_IDS) chunks.push(ids.slice(i, i + LATEST_IDS));
