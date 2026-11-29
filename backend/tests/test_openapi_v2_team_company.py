@@ -6,13 +6,48 @@ import pytest
 
 from backend import goals, strategy
 from backend.api_schemas.strategy import SECTION_KEYS
-from backend.tests.helpers.api import headers
+from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.org_rules import org, rule
 
 
 @pytest.fixture
 def document(api):
     return api.get("/api/v2/openapi.json", headers=headers()).json()
+
+
+def declares(schema, path, document):
+    """Whether the schema names every step of `path` (`$.a[0].b`), whatever the answer holds: following $ref, array
+    items, anyOf/oneOf branches and an object's additionalProperties. An empty list in the answer cannot hide an
+    undeclared field read under it."""
+    import re
+
+    def resolve(s):
+        while "$ref" in s:
+            s = document["components"]["schemas"][s["$ref"].rsplit("/", 1)[1]]
+        return s
+
+    def step(s, token):
+        s = resolve(s)
+        found = []
+        for branch in s.get("anyOf", []) + s.get("oneOf", []):
+            found += step(branch, token)
+        if token == "[]":
+            if "items" in s:
+                found.append(s["items"])
+        elif token in s.get("properties", {}):
+            found.append(s["properties"][token])
+        elif isinstance(s.get("additionalProperties"), dict):
+            found.append(s["additionalProperties"])
+        return found
+
+    tokens = re.findall(r"\.(\w+)|\[-?\d+\]", path)
+    level = [schema]
+    for name in tokens:
+        level = [n for s in level for n in step(s, name or "[]")]
+        if not level:
+            return False
+    return True
 
 
 @pytest.fixture
@@ -26,6 +61,8 @@ def call(api, document):
         assert response.status_code == 200, (operation, path, response.text[:400])
         schema = by_id[operation]["responses"]["200"]["content"]["application/json"]["schema"]
         answer = response.json()
+        unnamed = [r for r in reads if not declares(schema, r, document)]
+        assert unnamed == [], (operation, unnamed)
         problem = conforms(answer, schema, document)
         assert problem is None, (operation, problem, response.text[:400])
         loose = undeclared(answer, schema, document)
@@ -109,15 +146,33 @@ def test_a_proposal_kind_is_any_the_server_files(document):
 
 
 def test_an_agent_page_reads_declared_answers(api, call):
+    org(api)
+    source = post(api, "rule-sources", {"name": "Acme Tax Office", "kind": "government"})["source"]["id"]
+    rule(
+        api,
+        {"kind": "external", "text": "Keep receipts for seven years.", "who": {"bots": ["ops"]}, "source_id": source},
+    )
+    rule(api, {"kind": "internal", "text": "Answer within a day.", "who": {"bots": ["ops"]}})
     detail = call("getBot", "get", "/api/v2/bots/ops", ["$.revision", "$.compact_at", "$.status", "$.cant_run"])
     assert isinstance(detail["revision"], int)
     call("getBotPauseState", "get", "/api/v2/bots/ops/pause-state", ["$.state", "$.revision", "$.can_control"])
-    call(
+    rules = call(
         "getBotRules",
         "get",
         "/api/v2/bots/ops/rules",
-        ["$.settings[0].text", "$.internal.rules", "$.external.rules", "$.internal.next_cursor"],
+        [
+            "$.settings[0].text",
+            "$.internal.rules[0].source",
+            "$.internal.next_cursor",
+            "$.external.rules[0].id",
+            "$.external.rules[0].text",
+            "$.external.rules[0].source.name",
+            "$.external.rules[0].due[0].due_on",
+        ],
     )
+    outside = {"id": source, "name": "Acme Tax Office", "kind": "government"}
+    assert [r["source"] for r in rules["external"]["rules"]] == [outside]
+    assert None in [r["source"] for r in rules["internal"]["rules"]]
     models = call(
         "listModels",
         "get",

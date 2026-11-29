@@ -7,6 +7,7 @@ import type {
   BotDreamView,
   BotSidebar,
   Group as ApiGroup,
+  RuleView,
   BotRepositories,
   BotFileList,
   BrowserInput,
@@ -171,14 +172,8 @@ export const instructionsQuery = (slug: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/instructions', { path: { bot: slug } }, { signal }),
   });
 
-export interface Rule {
-  id: string;
-  kind: 'internal' | 'external';
-  text: string;
-  status?: string;
-  source?: { name?: string } | null;
-  due?: { due_on?: string }[];
-}
+/** A company or outside rule as the agent's rules list it: `source` is who an outside rule is from, null on its own. */
+export type Rule = RuleView;
 export interface RuleLine {
   key: string;
   text: string;
@@ -750,7 +745,7 @@ export const agentToolsQuery = (slug: string) =>
     getNextPageParam: (last) => last.next || undefined,
   });
 /** Every row of the pages read so far. */
-export const toolRows = (data: { pages: BotToolGuideList[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides) ?? [];
+export const toolRows = (data: { pages: Partial<BotToolGuideList>[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides ?? []) ?? [];
 
 /** The company's tools matching the words (GET /api/v2/tool-guides?q=), for Add tool: 20 at a time. */
 export type FoundTool = ToolGuideRow;

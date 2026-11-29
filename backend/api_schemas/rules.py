@@ -63,7 +63,24 @@ SCHEMAS.update(
                 "description": "n",
                 "who": _OBJ_N,
                 "with": _OBJ_N,
-                "source": _OBJ_N,
+                # Who an external rule is from (backend/org_rules.py `_view`, a rule_sources row); null on internal ones.
+                "source": {
+                    "anyOf": [
+                        obj(
+                            {
+                                "id": "s",
+                                "name": "s",
+                                # Read from the organization's stored rule_source (backend/entities/store.py
+                                # _SOURCE_SQL); written only as one of SOURCE_KINDS.
+                                "kind": {
+                                    "type": ["string", "null"],
+                                    "description": "vendor, customer, government or other",
+                                },
+                            }
+                        ),
+                        {"type": "null"},
+                    ]
+                },
                 "if_broken": {"enum": ["block", "escalate", "warn", None]},
                 "reviewer": _OBJ_N,
                 "exact_check": _OBJ_N,

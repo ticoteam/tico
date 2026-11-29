@@ -213,7 +213,7 @@ describe('teammate writes', () => {
     await listTool('scout', 'mail/send', 'For invoices');
     await listTool('scout', 'mail', '');
     await unlistTool('scout', 'mail send');
-    await setAgentRepos('scout', { mode: 'chosen', chosen: ['acme/app'] } as never);
+    await setAgentRepos('scout', { mode: 'chosen', chosen: [{ full_name: 'acme/app', access: 'read' }] });
     await setPaidBy('scout', 'claude', { subscription: 's1' } as never);
     await setProfile('scout', 'doer');
     await setProfile('scout', 'custom', true);
@@ -227,7 +227,7 @@ describe('teammate writes', () => {
         "PUT /api/v2/bots/scout/tool-guides/mail%2Fsend {"note":"For invoices"} key",
         "PUT /api/v2/bots/scout/tool-guides/mail {} key",
         "DELETE /api/v2/bots/scout/tool-guides/mail%20send null key",
-        "PUT /api/v2/bots/scout/repositories {"mode":"chosen","chosen":["acme/app"]} key",
+        "PUT /api/v2/bots/scout/repositories {"mode":"chosen","chosen":[{"full_name":"acme/app","access":"read"}]} key",
         "PUT /api/v2/bots/scout/subscriptions {"subscriptions":{"claude":{"subscription":"s1"}}} key",
         "POST /api/v2/bots/scout/profile {"profile":"doer","expected_revision":1} key",
         "POST /api/v2/bots/scout/profile {"profile":"custom","expected_revision":1,"confirm_drop_rules":true} key",

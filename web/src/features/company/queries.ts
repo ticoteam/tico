@@ -60,8 +60,7 @@ for (const root of ['company', 'goals', 'kpis', 'strategy', 'brand', 'market', '
 const enc = encodeURIComponent;
 /* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Market's
    reads and writes (spend, briefings, value chain, entities and sizes), Listening's stats, Access, the brand and its
-   drafts, Growth's placed KPIs and the contact search (no api_v2 mark on their routes); a matter's file upload is a
-   form the contract does not describe. */
+   drafts, Growth's placed KPIs and the contact search (no api_v2 mark on their routes). */
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
@@ -894,7 +893,7 @@ export function addMatterFile(task: string, file: File) {
   return write<TaskFileResult>({
     key: matterFilesQuery(task).queryKey,
     optimistic: (fs: TaskFileView[] | undefined) => fs,
-    send: (idempotencyKey) => api.post<TaskFileResult>(`/api/v2/tasks/${enc(task)}/files`, fd, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/files', { path: { tid: task }, body: fd }, { idempotencyKey }),
   });
 }
 
