@@ -6342,7 +6342,7 @@ class Execution:
         )
         # The mailboxes this turn may ask its runner for mail access to (backend/modules/channels/mail/mailbox_access.py): the bot's own, or
         # for a person's own Assistant turn, exactly that person's. `mailboxes` is the list older runners read.
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
@@ -6354,7 +6354,7 @@ class Execution:
         if making_page:
             # Receipts outlive the lease and must retain the person whose rights admitted this request.
             c.execute("UPDATE attempts SET acting_person=? WHERE id=?", (acting.actor, aid))
-        mail_levels = {} if relationship else mailbox_access.levels_for(c, acting or ("bot:" + row["bot_id"]))
+        mail_levels = {} if relationship else channel_hooks.mail().levels_for(c, acting or ("bot:" + row["bot_id"]))
         subscriptions = model_subscriptions.hand_out(c, aid, subscribed, who.runner_id)
         parked = c.execute("SELECT onboarding_state FROM bot_config WHERE bot=?", (row["bot_id"],)).fetchone()
         from .chat_goals import current

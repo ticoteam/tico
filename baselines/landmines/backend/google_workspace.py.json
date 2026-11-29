@@ -1,6 +1,6 @@
 {
   "backend/google_workspace.py": {
-    "core-imports-module": 2,
+    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

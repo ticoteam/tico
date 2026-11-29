@@ -72,6 +72,9 @@ def resolved_registry(projects, registry_dir):
     return entries
 
 
+FILE_COMMANDS = ("inspect", "snapshot", "checkpoint", "compact", "restore", "backup")  # copy or check the file only
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,11 +167,15 @@ def main(argv=None):
     storage.add_argument("--blob-dir", type=Path)
     storage.add_argument("--blob-bucket")
     args = parser.parse_args(argv)
-    if args.command == "vault-rotate":
+    if args.command not in FILE_COMMANDS:
         from . import api_routing
+
+        # A command that runs Core reaches the modules as the server does, through their hooks (backend/channel_hooks.py:
+        # Mail's access for a person added or an owner email changed; the modules' sealed columns for vault-rotate).
+        api_routing.register_modules()
+    if args.command == "vault-rotate":
         from .vault_rotate import run
 
-        api_routing.register_modules()  # the modules' sealed columns (Support's ticket secrets) join the registry
         # The environment's settings, as the server reads them (TICO_DB, TICO_CREDENTIAL_KMS_*). Never a secret printed.
         try:
             settings = Settings.from_env()

@@ -1033,7 +1033,7 @@ def entity_scope(c, v, root, inner=lambda name: name):
 
 
 def _entity_scope(c, v, root, inner):
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
     from .entities import visible
 
     if not v.is_person or not v.in_good_standing(c):
@@ -1043,7 +1043,7 @@ def _entity_scope(c, v, root, inner):
         return "0"
     terms = [f"{root}.deleted_at IS NULL", f"{root}.entity_id IS NOT NULL"]
     for actor in readers:
-        boxes = [box["id"] for box in mailbox_access.mailboxes_for(c, actor) if box["id"]]
+        boxes = [box["id"] for box in channel_hooks.mail().mailboxes_for(c, actor) if box["id"]]
         if not boxes:
             return "0"
         terms.append(f"{root}.connection_id IN {_qlist(boxes)}")

@@ -441,9 +441,9 @@ def _file_row(c, ref):
 
 
 def _email_readable(c, who, row):
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
-    return row["actor"] == who.actor or bool(mailbox_access.may(c, who, row["mailbox"])["read"])
+    return row["actor"] == who.actor or bool(channel_hooks.mail().may(c, who, row["mailbox"])["read"])
 
 
 def check_proof(c, auth, who, kind, ref):

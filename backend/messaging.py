@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import Request
 
 from . import outbound_slack as OS
-from .modules.channels.mail import mailbox_access
 from .api_contract import api_v2, error
 from .modules.channels.mail.mail import live_message_public, visible_addresses
 from . import channel_hooks
@@ -175,7 +174,7 @@ def _draft(c, who, auth, settings):
     ):
         configs.setdefault(row["bot"], row)
     statuses = {row["bot"]: dict(row) for row in c.execute("SELECT * FROM bot_status")}
-    inboxes = mailbox_access.bot_mailboxes(c)
+    inboxes = channel_hooks.mail().bot_mailboxes(c)
     shown = []
     covered_mail, covered_slack = set(), set()
     readable = auth.bot_accesses(c, who)
@@ -331,9 +330,8 @@ def install_messaging(app, store, auth):
             mail = []
             if mailboxes:
                 from . import gmail_live
-                from .modules.channels.mail import mailbox_access
 
-                domains = mailbox_access.company_domains(c)
+                domains = channel_hooks.mail().company_domains(c)
                 for address in mailboxes:
                     try:
                         page = gmail_live.list(c, address, limit=MAIL_SHOWN)["messages"]
