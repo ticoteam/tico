@@ -5,7 +5,6 @@ The accounts come from a stand-in for backend/website_tools.py with the same sig
 `secret`, `expires_in`, `site_matches`, `log`), so these tests need no vault; the computers are runners on their own
 routes, with their own tokens."""
 
-import sys
 import threading
 import time
 import types
@@ -24,11 +23,10 @@ ACCOUNT = "website-tools/tool1/accounts/acct1/browser"
 JPEG = b"\xff\xd8\xff\xc0\x00\x11\x08\x00\x10\x00\x20\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xd9"
 
 
-class Tools(types.ModuleType):
+class Tools:
     """backend/website_tools.py's interface over one account, acct1 on tool1 (acme.example)."""
 
     def __init__(self):
-        super().__init__("backend.website_tools")
         self.central_only = False
         self.has_password = True
         self.logs = []
@@ -85,11 +83,8 @@ class Tools(types.ModuleType):
 
 @pytest.fixture
 def tools(monkeypatch):
-    import backend
-
     fake = Tools()
-    monkeypatch.setitem(sys.modules, "backend.website_tools", fake)
-    monkeypatch.setattr(backend, "website_tools", fake, raising=False)
+    monkeypatch.setattr(bc, "_wt", lambda: fake)  # double: browser commands use an account without a vault.
     return fake
 
 
