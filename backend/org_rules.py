@@ -2631,6 +2631,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "getBotRules",
             "A bot's Rules tab: its settings as sentences, then internal and external rules, each paged by its own cursor",
+            "BotRules",
         ),
     )
     def bot_rules_show(

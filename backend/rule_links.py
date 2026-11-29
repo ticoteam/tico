@@ -374,6 +374,7 @@ def install(app: FastAPI, store: Any, auth: Any) -> None:
             "listRuleLinks",
             "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
             "Not covered",
+            "RuleLinkList",
         ),
     )
     def rule_links(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]

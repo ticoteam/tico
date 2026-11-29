@@ -1409,6 +1409,7 @@ def install(app, store, auth, mutate):
             "Strategy",
             "getStrategy",
             "The live strategy, its bets with their goals and colour, the website; the owner also gets the draft",
+            "StrategyView",
         ),
     )
     def strategy_show(request: Request):
@@ -1480,7 +1481,12 @@ def install(app, store, auth, mutate):
 
     @app.get(
         "/api/v2/strategy/versions",
-        **api_v2("Strategy", "listStrategyVersions", "Versions, newest first: each save that changed something is one"),
+        **api_v2(
+            "Strategy",
+            "listStrategyVersions",
+            "Versions, newest first: each save that changed something is one",
+            "StrategyVersionList",
+        ),
     )
     def strategy_versions(request: Request, limit: int = VERSIONS_PAGE):
         """The versions, newest first (each save that changed something is one): n, note, published_at, published_by,
@@ -1489,7 +1495,10 @@ def install(app, store, auth, mutate):
         with store.read() as c:
             return versions(c, limit)
 
-    @app.get("/api/v2/strategy/versions/{n}", **api_v2("Strategy", "getStrategyVersion", "One version whole"))
+    @app.get(
+        "/api/v2/strategy/versions/{n}",
+        **api_v2("Strategy", "getStrategyVersion", "One version whole", "StrategyPublished"),
+    )
     def strategy_version(request: Request, n: int):
         """One version, whole: its sections and its bets as they were."""
         reader(request.state.identity)

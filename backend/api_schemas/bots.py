@@ -109,6 +109,14 @@ SCHEMAS.update(
                 "owners": "a",
                 "goals": "s",
                 "turns_at_once": {"type": ["integer", "null"]},
+                "revision": {
+                    "type": ["integer", "null"],
+                    "description": "Its settings' revision (null with none saved): a definition write sends it back",
+                },
+                "compact_at": {
+                    "type": ["integer", "null"],
+                    "description": "For a caller who can read it: where its conversation compacts, in tokens",
+                },
                 "task_flow": ref("TaskFlow"),
                 "routines": {
                     "type": "array",
@@ -474,5 +482,73 @@ SCHEMAS["BotSidebar"] = obj(
         "can_edit": "b",
         "updated_at": "n",
         "updated_by": "n",
+    }
+)
+
+SCHEMAS.update(
+    {
+        # backend/bot_settings_routes.py bot_pause_state: the pause banner, without billing amounts.
+        "BotPauseState": obj(
+            {
+                "state": "s",
+                "revision": {
+                    "type": ["integer", "null"],
+                    "description": "Its settings' revision (null with none saved): a pause or resume sends it back",
+                },
+                "can_control": "b",
+                "owner_id": {"type": "string", "description": "Its operator's name (or id) for the banner"},
+                "paused_by": {
+                    "type": ["object", "null"],
+                    "properties": {"name": {"type": "string"}, "at": {"type": "string"}},
+                    "description": "The person who paused it and when, or null",
+                },
+                "open_tasks": "i",
+                "company_paused": "b",
+            },
+            required=["state", "revision", "can_control", "open_tasks", "company_paused"],
+        ),
+        # backend/people_routes.py models: the model catalog (providers.MODEL_CATALOG with harnesses attached) and the
+        # harnesses (harnesses.HARNESS_CATALOG).
+        "ModelChoice": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "runtime": "s",
+                "provider": "s",
+                "context_tokens": "i",
+                "efforts": items("s"),
+                "default_effort": "s",
+                "deprecated": "b",
+                "recommended": "b",
+                "harnesses": items("s"),
+                "compact_default": {"type": ["integer", "null"]},
+            },
+            required=["id", "label"],
+        ),
+        "ModelHarness": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "name": "s",
+                "runtime": "s",
+                "offered": "b",
+                "external": "b",
+                "capabilities": {
+                    "type": "object",
+                    "properties": {"browser_sign_in": {"type": "boolean"}, "sign_out": {"type": "boolean"}},
+                },
+            },
+            required=["id", "name"],
+        ),
+        "ModelChoices": obj(
+            {
+                "models": items(ref("ModelChoice")),
+                "harnesses": items(ref("ModelHarness")),
+                "gateway": {"type": ["object", "null"]},
+                "enabled_providers": items("s"),
+                "default": obj({"runtime": "n", "model": "n"}, required=[]),
+            },
+            required=["models", "harnesses", "enabled_providers", "default"],
+        ),
     }
 )

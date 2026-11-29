@@ -139,7 +139,7 @@ def register(app, auth, mutate, settings, store, visual_view):
 
         return mutate(request, body, work)
 
-    @app.get("/api/v2/models", **api_v2("Bots", "listModels", "Models a bot can be set to"))
+    @app.get("/api/v2/models", **api_v2("Bots", "listModels", "Models a bot can be set to", "ModelChoices"))
     def models(request: Request):
         auth.domain(request.state.identity)
         with store.read() as c:
@@ -357,7 +357,10 @@ def register_profile(app, auth, delegated_identity, mutate, settings, store, vis
 
         return mutate(request, body, work)
 
-    @app.post("/api/v2/humans/{pid}", **api_v2("Team chart", "updatePerson", "Edit a person's profile or reports_to"))
+    @app.post(
+        "/api/v2/humans/{pid}",
+        **api_v2("Team chart", "updatePerson", "Edit a person's profile or reports_to", "PersonProfile"),
+    )
     def person_update(request: Request, pid: str, body: M.PersonUpdate):
         caller = request.state.identity
 

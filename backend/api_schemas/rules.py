@@ -280,3 +280,47 @@ SCHEMAS.update(
         ),
     }
 )
+
+SCHEMAS.update(
+    {
+        # backend/org_rules.py bot_rules: a bot's Rules tab, its settings as sentences, then each kind's page of rules.
+        "BotRules": obj(
+            {
+                "bot": "s",
+                "settings": items(
+                    obj(
+                        {
+                            "text": "s",
+                            "source": "s",
+                            "edit": {"type": ["object", "null"], "description": "Where it is changed"},
+                        },
+                        required=["text", "source"],
+                    )
+                ),
+                "internal": obj(
+                    {"rules": items(ref("RuleView")), "next_cursor": "n"}, required=["rules", "next_cursor"]
+                ),
+                "external": obj(
+                    {"rules": items(ref("RuleView")), "next_cursor": "n"}, required=["rules", "next_cursor"]
+                ),
+            },
+            required=["bot", "settings", "internal", "external"],
+        ),
+        # backend/rule_links.py listing: every way out, its mode, and its checked writes over `days` (null where it is
+        # not covered).
+        "RuleLink": obj(
+            {
+                "id": "s",
+                "name": "s",
+                "mode": {"enum": ["enforced", "informed", "not_covered"]},
+                "counts": {
+                    "anyOf": [
+                        obj({"passed": "i", "refused": "i", "held": "i", "unchecked": "i"}),
+                        {"type": "null"},
+                    ]
+                },
+            },
+        ),
+        "RuleLinkList": obj({"links": items(ref("RuleLink")), "days": "i"}),
+    }
+)
