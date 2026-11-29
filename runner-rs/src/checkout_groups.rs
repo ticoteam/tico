@@ -330,14 +330,17 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
     let dot_git = std::ffi::CString::new(".git").unwrap();
     let mut probe = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: fstatat on a descriptor this process owns, without following a link.
-    let checkout = unsafe {
+    let probed = unsafe {
         libc::fstatat(
             fd.as_raw_fd(),
             dot_git.as_ptr(),
             probe.as_mut_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
         )
-    } == 0
+    } == 0;
+    // A probe that failed other than for a missing `.git` cannot say whether this is a checkout.
+    let maybe_checkout = !probed && probe_unknown(std::io::Error::last_os_error().raw_os_error());
+    let checkout = probed
         || (fresh
             && std::fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd()))
                 .is_ok_and(|mut d| d.next().is_none()));
@@ -355,7 +358,10 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
         g.lost,
         &existing_acl,
     );
-    if checkout && !interrupted && unresolved(info.st_uid, me, g.lost, &existing_acl) {
+    if (checkout || maybe_checkout)
+        && !interrupted
+        && unresolved(info.st_uid, me, g.lost, &existing_acl)
+    {
         return Err(std::io::Error::other(
             "held by the runner and its ACL cannot be read; kept as it is until it can",
         ));
@@ -426,6 +432,11 @@ fn interrupted(uid: u32, gid: u32, me: u32, recorded: bool, lost: bool, acl: &Ac
         Acl::Unknown => false,
     };
     uid == me && ((FIRST..=LAST).contains(&gid) || recorded || (lost && ours))
+}
+
+/// Whether a failed `.git` probe leaves it unknown if the root is a checkout: anything but a missing entry.
+fn probe_unknown(errno: Option<i32>) -> bool {
+    errno != Some(libc::ENOENT)
 }
 
 /// A root the runner holds while the map is lost, whose ACL cannot be read: it may be one left mid-borrow, so the
@@ -972,6 +983,10 @@ mod tests {
         assert!(!unresolved(SUPERVISOR, SUPERVISOR, false, &Acl::Unknown));
         assert!(!unresolved(BOT, SUPERVISOR, true, &Acl::Unknown));
         assert!(!unresolved(SUPERVISOR, SUPERVISOR, true, &Acl::Absent));
+        // Nor can it be told when the `.git` probe failed for any reason but a missing entry.
+        assert!(!probe_unknown(Some(libc::ENOENT)));
+        assert!(probe_unknown(Some(libc::EIO)));
+        assert!(probe_unknown(Some(libc::EACCES)));
     }
 
     #[test]
