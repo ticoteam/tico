@@ -22,7 +22,8 @@ A rule the --base ref's copy of this script does not have yet may bring its own 
 
 Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
 Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home; a ban, as every module there registers)
-outside backend/app.py and backend/api_routing.py, backend/ and clients/ import no more runner_support, and
+outside backend/app.py, backend/api_routing.py and the demo command (backend/demo/__main__.py, every module but
+Growth), backend/ and clients/ import no more runner_support, and
 runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a
 statement imports). The new-file rule compares the tracked paths with the --base ref's tree, so it runs only with
 --base, as CI runs it. Two bans keep retired things out: no-flight-in-hub (the flight recorder's tables are made only in
@@ -809,10 +810,11 @@ RULES = [
         "ban",
         core_backend,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Growth, and the channels: Mail, Calls, "
-        "Meetings, Slack, Calendar). Core never imports one: the module "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Growth, Market, and the channels: Mail, "
+        "Calls, Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
-        "the only Core files that may import from backend/modules/.",
+        "the only Core files that may import from backend/modules/, besides the demo command "
+        "(backend/demo/__main__.py), which may import every module but Growth.",
         "L37",
         find=core_imports_module,
     ),

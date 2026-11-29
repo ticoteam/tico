@@ -4,8 +4,8 @@ modules here. The boundary: Core imports nothing from here, and a module reaches
 backend/app.py or backend/api_routing.py: Core has a hook where it needs the module, and the module's registration
 fills it (Support: backend/modules/support/registration.py; Growth: backend/modules/growth/registration.py; Slack and
 Calendar: backend/modules/channels/registration.py through backend/channel_hooks.py; each called by
-api_routing.register_modules). Core imports nothing of Support, Feedback, Demo, Growth, Slack or Calendar. Core
-imports that predate a later move (Mail's and Calls' in channels/) are held at their count by scripts/landmines.py
-`core-imports-module`: none may be added, and each one turned into a registration lowers it.
+api_routing.register_modules). Every module registers, so a Core import of one is banned by scripts/landmines.py
+`core-imports-module`. The one exception besides backend/app.py and backend/api_routing.py is the demo command,
+backend/demo/__main__.py, which may import every module but Growth.
 
 Nothing is imported in this file, so `python -m backend.demo` still loads demo_clock before any other module."""
