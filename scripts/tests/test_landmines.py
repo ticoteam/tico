@@ -661,6 +661,27 @@ def test_core_imports_no_registered_channel_outside_the_registrars():
     assert found == []
 
 
+def test_core_reaches_mailbox_access_only_through_the_mail_registration():
+    """Who may use which mailbox (backend/modules/channels/mail/mailbox_access.py) reaches Core only through Mail's
+    registration (backend/channel_hooks.py `mail()`, task 4719): no Core file outside the registrars imports it. Mail's
+    sending and postal mail stay held by the core-imports-module ratchet until they register too."""
+    root = Path(__file__).resolve().parents[2]
+    tracked = subprocess.run(
+        ["git", "ls-files", "backend"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split()
+
+    def mailbox_access(parts):
+        return "mailbox_access" if parts[:5] == ["backend", "modules", "channels", "mail", "mailbox_access"] else None
+
+    found = [
+        f"{path}:{line}"
+        for path in tracked
+        if landmines.core_without_registrars(path)
+        for line in landmines.imports_matching(path, (root / path).read_text(encoding="utf-8"), mailbox_access)
+    ]
+    assert found == []
+
+
 def test_a_module_under_backend_modules_is_not_core():
     text = "from backend import mail\nfrom backend.finance import reads\nfrom backend import growth\n"
     for path in ("backend/modules/demo/demo.py", "backend/modules/demo/demo_sections/finance.py"):

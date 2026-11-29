@@ -13,6 +13,7 @@ import re
 
 from fastapi import Request
 
+from backend import channel_hooks
 from backend import hubdb as H
 from . import mailbox_access as MA
 from backend import people as P
@@ -21,7 +22,7 @@ from backend.store import Problem
 from backend.api_contract import api_v2
 
 PATH = "/api/v2/mailboxes"
-PROVIDER = "google_workspace"
+PROVIDER = channel_hooks.MAILBOX_PROVIDER
 ADDRESS = re.compile(r"^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 USED_BY_NAMES = 3
 

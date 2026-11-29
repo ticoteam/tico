@@ -409,9 +409,9 @@ def add_person(c, actor, roster, *, name, email, title="", team="", reports_to="
     _allow(c, email)
     H.event(c, actor, event, row["id"], {"email": email})
     # A personal mailbox awaiting this address becomes theirs; joining never connects one (backend/modules/channels/mail/mailbox_access.py).
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks
 
-    mailbox_access.link_person(c, row["id"], email)
+    channel_hooks.mail().link_person(c, row["id"], email)
     return {**roster, "people": [*roster["people"], row]}, row
 
 
@@ -533,11 +533,10 @@ def assign_message_bot(c, roster, row, body):
     """Name `row`'s message bot, and the address it reads for them when that is not their own email. This is the
     one thing that gives a bot a grant on that mailbox (backend/modules/channels/mail/mailbox_access.py message_bot_changed), so
     it is an owner's or admin's word: a bot cannot claim a mailbox by describing itself in its own repository."""
-    from . import inbox_isolation, routines
-    from .modules.channels.mail import mailbox_access
+    from . import channel_hooks, inbox_isolation, routines
 
     old_bot = row.get("inbox_bot") or None
-    old_address = mailbox_access.message_bot_mailbox(c, row, old_bot) if old_bot else ""
+    old_address = channel_hooks.mail().message_bot_mailbox(c, row, old_bot) if old_bot else ""
     bot = row.get("inbox_bot") if body.inbox_bot is None else P._clean(body.inbox_bot)
     bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
     if bot:
@@ -563,7 +562,7 @@ def assign_message_bot(c, roster, row, body):
     else:
         row = {**row, "inbox_bot": None}
     # The grant that lets the bot use the mailbox (backend/modules/channels/mail/mailbox_access.py); a bot replaced loses its own.
-    mailbox_access.message_bot_changed(c, row, old_bot, old_address, row.get("inbox_bot") or None)
+    channel_hooks.mail().message_bot_changed(c, row, old_bot, old_address, row.get("inbox_bot") or None)
     return row
 
 

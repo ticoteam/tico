@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend.modules.channels.mail import mailbox_access as MA
+from backend import channel_hooks
 from backend.hubdb_core import TICO_ACTOR
 from backend.finance import context as FC
 from backend.finance.visible import named_all_time
@@ -43,10 +43,8 @@ class Reader:
     ]  # source type -> None (every source of the type) or a tuple of the source ids the reader can read
 
 
-# mailbox_access is not in the strict set, so its functions are untyped at the call. These wrappers make the same calls
-# and give the result a type the strict checks can read.
 def _mailbox_rows(c: sqlite3.Connection, who: str) -> list[dict[str, object]]:
-    return cast(list[dict[str, object]], MA.mailboxes_for(c, who))  # pyright: ignore[reportUnknownMemberType]
+    return cast(list[dict[str, object]], channel_hooks.mail().mailboxes_for(c, who))
 
 
 def actor_key(c: sqlite3.Connection, who: object) -> str:
@@ -54,7 +52,7 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
     text = str(who or "").strip()
     if text == SYSTEM:
         return SYSTEM
-    p = MA.principal(c, text)  # pyright: ignore[reportUnknownMemberType]
+    p = channel_hooks.mail().principal(c, text)
     if p.kind == "person":
         return f"human:{p.id}"
     if p.kind == "bot":
@@ -71,12 +69,13 @@ def _finance(c: sqlite3.Connection, actor: str) -> tuple[FC.Ctx, Any] | None:
 
 
 def _feeds(c: sqlite3.Connection, mailbox_id: str) -> bool:
-    return bool(MA.feeds_directory(c, MA.row_by_id(c, mailbox_id)))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    mail = channel_hooks.mail()
+    return mail.feeds_directory(c, mail.row_by_id(c, mailbox_id))
 
 
 def _mailboxes(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] | None) -> tuple[str, ...]:
     if ids is not None:
-        return tuple(MA.directory_mailboxes(c, r.actor, ids)) if ids else ()
+        return tuple(channel_hooks.mail().directory_mailboxes(c, r.actor, ids)) if ids else ()
     feeding = [str(m["id"]) for m in _mailbox_rows(c, r.actor) if m.get("id") and _feeds(c, str(m["id"]))]
     return tuple(sorted(feeding))
 

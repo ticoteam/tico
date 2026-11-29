@@ -131,9 +131,9 @@ def _queue_mail(c, auto, run_id, action, message, args, result=None, step=None, 
     if not refused and mailbox:
         # The owner's level on the mailbox now (backend/modules/channels/mail/mailbox_access.py); the server's drain checks it again. A message
         # with no mailbox (a test run's sample) skips this check, and the drain fails it with why: no credential covers it.
-        from .modules.channels.mail import mailbox_access
+        from . import channel_hooks
 
-        refused = mailbox_access.action_refusal(
+        refused = channel_hooks.mail().action_refusal(
             c, ((auto.get("flow") or {}).get("owner") or auto.get("owner_id")), mailbox, action, args, queued=True
         )
     if prev and prev["state"] in ("failed", "skipped", "canceled"):

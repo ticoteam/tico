@@ -147,5 +147,5 @@ def register_modules() -> None:
     from .modules.channels import registration as channels
     from .modules.support import registration as support
 
-    channels.register()  # Slack and Calendar, as Core reads them (backend/channel_hooks.py)
+    channels.register()  # Slack, Calendar and Mail's mailbox access, as Core reads them (backend/channel_hooks.py)
     support.register()
