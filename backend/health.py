@@ -65,6 +65,7 @@ QUEUE_WAITS = (
     "lane_held",
     "cooling_off",
     "task_wait",
+    "verify_wait",
     "task_turn_out",
     "draft_wait",
     "draft_needs_plan",
