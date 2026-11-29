@@ -904,3 +904,15 @@ class PullRequest(TypedDict):
 class PullRequestList(TypedDict):
     prs: list[PullRequest]
     next_offset: int | None
+
+
+@answer
+class TaskLatestLine(TypedDict):
+    line: str
+    by: str | None
+    at: DateTime
+
+
+@answer
+class TaskLatest(TypedDict):
+    latest: dict[str, list[TaskLatestLine]]

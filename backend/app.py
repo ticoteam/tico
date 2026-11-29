@@ -95,6 +95,7 @@ from . import (
 )
 from .api_contract import api_v2
 from backend.task_actions_routes import register_core as register_task_routes
+from backend import task_latest_routes
 
 
 # Gateway image calls in flight per process (each holds a thread up to 130 s); more answer 429 with Retry-After.
@@ -298,6 +299,7 @@ def _configure_app(
         visual_view,
     )
 
+    api_routing.include(app, task_latest_routes.router)  # before /api/v2/tasks/{tid} would take "latest" for an id
     cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = register_task_routes(
         app,
         assistant_direct,
