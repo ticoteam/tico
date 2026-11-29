@@ -11,6 +11,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub(crate) mod codex_limits;
+pub mod codex_models;
 pub mod copilot;
 pub mod failure;
 pub mod gemini;

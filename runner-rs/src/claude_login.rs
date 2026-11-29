@@ -518,15 +518,30 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
         .join(uuid::Uuid::new_v4().simple().to_string());
     let result = if keep(&home.join("config.toml"), "").is_ok() {
         let login = crate::hosts::codex::external_login(&job["token"], &job["account_id"]);
-        codex_rpc(&home, Some(login), "account/rateLimits/read", json!({})).await
+        let list = job["models"] == true;
+        codex_session(
+            &home,
+            Some(login),
+            "account/rateLimits/read",
+            json!({}),
+            list,
+        )
+        .await
     } else {
         Err(())
     };
     let _ = std::fs::remove_dir_all(home);
-    let Ok(reply) = result else {
+    let Ok((reply, models)) = result else {
         return json!({"state": "failed"});
     };
-    crate::subscription_refresh::codex_plan_windows(&reply)
+    let mut out = crate::subscription_refresh::codex_plan_windows(&reply);
+    // The plan's own models, as its Codex lists them (hosts::codex_models): the server's model pickers offer these.
+    // An empty list is sent too (the plan runs none); one past the report's cap is not, since a cut list hides models.
+    let fits = |m: &Vec<Value>| m.len() <= crate::hosts::codex_models::MAX_MODELS;
+    if let Some(models) = models.filter(|m| fits(m) && out["state"] == "succeeded") {
+        out["codex_models"] = json!(models);
+    }
+    out
 }
 
 async fn codex_rpc(
@@ -535,11 +550,26 @@ async fn codex_rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, ()> {
+    codex_session(home, login, method, params, false)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+/// `method` on a fresh app-server in `home`, signed in with `login`, and with `list_models` the login's models after
+/// it (hosts::codex_models, None when listing failed; it never fails the call).
+async fn codex_session(
+    home: &Path,
+    login: Option<Value>,
+    method: &str,
+    params: Value,
+    list_models: bool,
+) -> Result<(Value, Option<Vec<Value>>), ()> {
     use crate::subscription_refresh::rpc;
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let exe = crate::env::which("codex", &std::env::var("PATH").unwrap_or_default()).ok_or(())?;
+    let spawned_ms = (crate::util::epoch_s() * 1000.0) as i64;
     let mut child = tokio::process::Command::new(exe);
     let env = std::env::vars().filter(|(key, _)| !crate::env::competing_codex_env(key));
     let store = if login.is_some() {
@@ -569,6 +599,10 @@ async fn codex_rpc(
         .envs(env)
         .env("HOME", home)
         .env("CODEX_HOME", home)
+        .env(
+            crate::hosts::codex_models::ORIGINATOR_ENV,
+            crate::hosts::codex_models::CLIENT_NAME,
+        )
         .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -580,15 +614,25 @@ async fn codex_rpc(
     let mut lines = BufReader::new(child.stdout.take().ok_or(())?).lines();
     let result = async {
         rpc(&mut stdin, &mut lines, 1, "initialize", json!({
-            "clientInfo": {"name": "tico-keeper", "version": "0.1"}, "capabilities": {"experimentalApi": true}
+            "clientInfo": {"name": crate::hosts::codex_models::CLIENT_NAME, "version": "0.1"}, "capabilities": {"experimentalApi": true}
         })).await?;
         stdin.write_all(b"{\"method\":\"initialized\",\"params\":{}}\n").await.map_err(|_| ())?;
+        let chatgpt = login.is_some();
         if let Some(login) = login {
             if rpc(&mut stdin, &mut lines, 2, "account/login/start", login).await?["type"] != "chatgptAuthTokens" {
                 return Err(());
             }
         }
-        rpc(&mut stdin, &mut lines, 3, method, params).await
+        let reply = rpc(&mut stdin, &mut lines, 3, method, params).await?;
+        let mut id = 3;
+        let models = if !list_models {
+            None
+        } else if chatgpt {
+            crate::hosts::codex_models::list_chatgpt(&mut stdin, &mut lines, &mut id, home, spawned_ms).await.ok()
+        } else {
+            crate::hosts::codex_models::list_all(&mut stdin, &mut lines, &mut id).await.ok()
+        };
+        Ok((reply, models))
     }.await;
     let _ = child.kill().await;
     result
@@ -1094,6 +1138,177 @@ mod tests {
         assert!(USAGE_URL.ends_with("/api/oauth/usage?cedar_ember=1&skip_spend=1"));
         assert_eq!(cli_agent("2.1.332"), "claude-cli/2.1.332 (external, cli)");
         assert_eq!(cli_agent(""), "claude-cli (external, cli)");
+    }
+
+    fn model(slug: &str, hidden: bool) -> Value {
+        json!({"id": slug, "model": slug, "hidden": hidden, "defaultReasoningEffort": "low",
+               "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""},
+                                             {"reasoningEffort": "high", "description": ""}]})
+    }
+
+    /// T3 Code lists a ChatGPT login's models through every page of model/list, without hidden ones, and lists again
+    /// once the app-server's online refresh has rewritten models_cache.json. The plan's usage read does the same when
+    /// its job asks (`models`), with Tico's originator set at spawn.
+    #[tokio::test]
+    async fn a_plan_usage_read_lists_the_plans_codex_models_after_the_catalog_refresh() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::readiness::probe_tests::PATH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Before the refresh the cache still has an old catalog; after it, the plan's own.
+        for (name, data) in [
+            ("r1p1", json!([model("gpt-old", false)])),
+            ("r1p2", json!([])),
+            (
+                "r2p1",
+                json!([
+                    model("gpt-6.2-sol", false),
+                    model("codex-auto-review", true)
+                ]),
+            ),
+            ("r2p2", json!([model("gpt-6.1-terra", false)])),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), data.to_string()).unwrap();
+        }
+        let reset = crate::util::epoch_s() as i64 + 2 * 86400;
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = app-server ] || exit 2
+echo "$CODEX_INTERNAL_ORIGINATOR_OVERRIDE" > '{dir}/originator'
+round=1
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+    *'"account/login/start"'*) echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptAuthTokens\"}}}}";;
+    *'"account/rateLimits/read"'*)
+      echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":{reset}}}}}}}}}"
+      printf '{{"fetched_at":"%s","models":[]}}' "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" > "$CODEX_HOME/models_cache.json";;
+    *'"model/list"'*'"cursor"'*)
+      printf '{{"id":%s,"result":{{"nextCursor":null,"data":' "$id"; cat '{dir}'/r${{round}}p2.json; echo '}}}}'; round=2;;
+    *'"model/list"'*)
+      printf '{{"id":%s,"result":{{"nextCursor":"p2","data":' "$id"; cat '{dir}'/r${{round}}p1.json; echo '}}}}';;
+  esac
+done
+"#,
+            dir = dir.display()
+        );
+        let exe = bin.join("codex");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let asked = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a", "models": true}),
+        )
+        .await;
+        let plain = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a"}),
+        )
+        .await;
+        std::env::set_var("PATH", before);
+        let originator = std::fs::read_to_string(dir.join("originator")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(asked["state"], "succeeded", "{asked}");
+        assert_eq!(asked["seven_day"]["used_percent"], 42.0);
+        let efforts = json!(["low", "high"]);
+        assert_eq!(
+            asked["codex_models"],
+            json!([{"slug": "gpt-6.2-sol", "efforts": efforts, "default_effort": "low"},
+                   {"slug": "gpt-6.1-terra", "efforts": efforts, "default_effort": "low"}])
+        );
+        assert_eq!(originator.trim(), crate::hosts::codex_models::CLIENT_NAME);
+        assert_eq!(plain["state"], "succeeded");
+        assert!(plain.get("codex_models").is_none(), "{plain}");
+    }
+
+    /// A plan usage read whose `model/list` is answered by `answer` (shell, with `$id` and `$round`, 1 before the
+    /// catalog refresh and 2 after it; it sets `round=2` itself once the first list ends).
+    async fn usage_listing(answer: &str) -> Value {
+        let _guard = crate::readiness::probe_tests::PATH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let reset = crate::util::epoch_s() as i64 + 2 * 86400;
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = app-server ] || exit 2
+round=1
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+    *'"account/login/start"'*) echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptAuthTokens\"}}}}";;
+    *'"account/rateLimits/read"'*)
+      echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":{reset}}}}}}}}}"
+      printf '{{"fetched_at":"%s","models":[]}}' "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" > "$CODEX_HOME/models_cache.json";;
+    *'"model/list"'*) {answer};;
+  esac
+done
+"#
+        );
+        crate::util::write_script(&bin.join("codex"), &script);
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let got = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a", "models": true}),
+        )
+        .await;
+        std::env::set_var("PATH", before);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got["state"], "succeeded", "{got}");
+        got
+    }
+
+    fn page_of(id: &str, page: &Value) -> String {
+        format!("printf '{{\"id\":%s,\"result\":%s}}\\n' \"{id}\" '{page}'")
+    }
+
+    /// A model/list whose pages never end is no list: the usage still goes, the cut catalog does not.
+    #[tokio::test]
+    async fn a_model_list_that_never_ends_sends_no_models() {
+        let page = json!({"nextCursor": "again", "data": [model("gpt-6.2-sol", false)]});
+        let got = usage_listing(&page_of("$id", &page)).await;
+        assert!(got.get("codex_models").is_none(), "{got}");
+    }
+
+    /// A plan that lists no model it can run says so: the server then offers none of its Codex models.
+    #[tokio::test]
+    async fn a_plan_that_lists_no_visible_model_sends_an_empty_list() {
+        let page = json!({"nextCursor": null, "data": [model("codex-auto-review", true)]});
+        let got = usage_listing(&format!("{}; round=2", page_of("$id", &page))).await;
+        assert_eq!(got["codex_models"], json!([]), "{got}");
+    }
+
+    /// When the list after the catalog refresh fails, the list from before it is not sent in its place.
+    #[tokio::test]
+    async fn a_failed_list_after_the_refresh_sends_no_models() {
+        let page = json!({"nextCursor": null, "data": [model("gpt-old", false)]});
+        let answer = format!(
+            r#"if [ $round = 1 ]; then {}; round=2; else echo "{{\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"down\"}}}}"; fi"#,
+            page_of("$id", &page)
+        );
+        let got = usage_listing(&answer).await;
+        assert!(got.get("codex_models").is_none(), "{got}");
+    }
+
+    /// A list longer than the report takes is left out whole, never cut, so the server never refuses the usage.
+    #[tokio::test]
+    async fn a_list_past_the_report_cap_is_left_out() {
+        let many: Vec<Value> = (0..=crate::hosts::codex_models::MAX_MODELS)
+            .map(|n| model(&format!("gpt-{n}"), false))
+            .collect();
+        let page = json!({"nextCursor": null, "data": many});
+        let got = usage_listing(&format!("{}; round=2", page_of("$id", &page))).await;
+        assert!(got.get("codex_models").is_none(), "{got}");
     }
 
     fn scratch() -> PathBuf {

@@ -932,7 +932,13 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
         if codex:
             if not (access := _MS().codex_access(secret)):
                 continue
-            auth = {"provider": "codex", "token": access["access_token"], "account_id": access["account_id"]}
+            # `models`: the computer also lists the plan's Codex models (model/list), kept by `usage_result`.
+            auth = {
+                "provider": "codex",
+                "token": access["access_token"],
+                "account_id": access["account_id"],
+                "models": True,
+            }
         else:
             auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"]}
         out.append(
@@ -1074,6 +1080,8 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["models"] = models
             credits = body.reset_credits
             value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
+            if body.codex_models is not None and sub["kind"] == "codex_login":
+                value["codex_models"] = [m.model_dump() for m in body.codex_models]
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1097,6 +1105,42 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     SR = _SR()
 
     return SR.plan_view(value)
+
+
+def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
+    """`rows` (the model table) as a ChatGPT plan can run them. Once any connected plan's computer has listed its Codex
+    models (`usage_result`), a Codex row is offered only if one of them lists it, with the efforts both that list and
+    the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it, else
+    the row's, else the first offered. A row no connected plan lists, or none of whose efforts it lists, is marked
+    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is; an empty list offers no Codex row. Other runtimes' rows are
+    left alone."""
+    listed: dict[str, Row] = {}
+    reported = False  # a plan that listed no model it runs still says so: then no Codex row is offered
+    connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
+    for sub in c.execute(connected).fetchall():
+        kept: list[Row] | None = _usage_meta(c, sub["id"]).get("codex_models")
+        if kept is None:
+            continue
+        reported = True
+        for m in kept:
+            seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
+            efforts: list[str] = m.get("efforts") or []
+            seen["efforts"] += [e for e in efforts if e not in seen["efforts"]]
+    if not reported:
+        return list(rows)
+    out: list[Row] = []
+    for row in rows:
+        if row.get("runtime") != "codex":
+            out.append(row)
+            continue
+        plan = listed.get(row["id"])
+        takes = tuple(e for e in row.get("efforts") or () if plan and e in plan["efforts"])
+        if plan is None or not takes:
+            out.append({**row, "deprecated": True})
+            continue
+        default = next(e for e in (plan["default_effort"], row.get("default_effort"), takes[0]) if e in takes)
+        out.append({**row, "efforts": takes, "default_effort": default})
+    return out
 
 
 def reset_usage(c: Any, sid: str) -> None:
@@ -1162,6 +1206,14 @@ class ResetCredits(M.Contract):
     options: list[ResetOption] = Field(default_factory=list, max_length=100)
 
 
+class CodexModel(M.Contract):
+    """One model a ChatGPT plan's Codex lists (model/list, hidden ones left out), with the efforts it takes."""
+
+    slug: M.ID
+    efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
+    default_effort: str | None = Field(default=None, max_length=20)
+
+
 class UsageResult(M.Contract):
     id: M.ID
     state: Literal["succeeded", "failed", "limited"]
@@ -1169,6 +1221,8 @@ class UsageResult(M.Contract):
     five_hour: Window | None = None
     models: list[ModelWindow] = Field(default_factory=list, max_length=20)
     reset_credits: ResetCredits | None = None
+    # A codex read's model list, sent only when its job asked (`models`); None from a computer that did not list.
+    codex_models: list[CodexModel] | None = Field(default=None, max_length=100)
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 

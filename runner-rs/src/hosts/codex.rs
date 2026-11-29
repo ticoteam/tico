@@ -886,6 +886,11 @@ impl CodexHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear()
+            // Before the thread's own environment, which may name another (codex_models::ORIGINATOR_ENV).
+            .env(
+                super::codex_models::ORIGINATOR_ENV,
+                super::codex_models::CLIENT_NAME,
+            )
             .envs(&self.0.env);
         if let Some(plan) = &self.0.plan {
             command
@@ -1012,7 +1017,7 @@ impl CodexHost {
                 let _ = reaped_tx.send(true);
             }
         });
-        let info = json!({"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"});
+        let info = json!({"name": super::codex_models::CLIENT_NAME, "title": "Tico keeper", "version": "0.1"});
         // No `turn/diff/updated`: the runner reads file changes from their items, and a turn's whole diff, sent again
         // after each edit, is the largest message the app server sends.
         let caps =

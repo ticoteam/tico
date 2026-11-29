@@ -4,7 +4,7 @@ import { useState, type Ref } from 'react';
 import { refusal, run } from '@/actions';
 import { meQuery, useDirectory, type Directory } from '@/data';
 import { ModelPicker, PaidBy } from '@/features/team/exports';
-import { agentsQuery, computersQuery, effortLabel, modelName, pickable, type AgentRow } from '@/features/team/routing';
+import { agentsQuery, computersQuery, effortLabel, modelName, pickable, startEffort, type AgentRow } from '@/features/team/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -141,7 +141,7 @@ function ModelsDialog({ agents, onClose, onDone }: { agents: string[]; onClose: 
           options={shown.map((m) => ({ value: m.id, label: modelName(m.label), ...(m.id === v?.default?.model ? { meta: 'Default' } : {}) }))}
           onValueChange={(m) => {
             setModel(m);
-            if (!usable.find((x) => x.id === m)?.efforts?.includes(effort)) setEffort('');
+            setEffort(startEffort(usable.find((x) => x.id === m)));
           }}
         />
         {efforts.length > 0 && (
@@ -524,7 +524,7 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
           options={[{ value: '', label: 'Same as the agent' }, ...usable.map((m) => ({ value: m.id, label: modelName(m.label) }))]}
           onValueChange={(m) => {
             setModel(m);
-            if (!usable.find((x) => x.id === m)?.efforts?.includes(effort)) setEffort('');
+            setEffort(startEffort(usable.find((x) => x.id === m), { model: now?.model, effort: now?.reasoning_effort }));
           }}
         />
         {efforts.length > 0 && (
