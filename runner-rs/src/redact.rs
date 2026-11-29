@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
 use base64::Engine;
 use serde_json::Value;
 
@@ -198,8 +198,22 @@ fn build(secrets: &[String]) -> Built {
     build_values(values(secrets))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many matchers this thread has built (`build_values`), for the tests that count them.
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The automaton every matcher is. Left to choose, aho-corasick builds a DFA for under 100 patterns, and a turn's
+/// secrets are a few long ones whose forms (JSON escapes, UTF-16) add up to tens of KB: about 1.5 s per build in a
+/// debug build against 50 ms for a contiguous NFA, at every process start. The contiguous NFA searches a little slower;
+/// it is what aho-corasick picks itself past 100 patterns.
+const KIND: AhoCorasickKind = AhoCorasickKind::ContiguousNFA;
+
 /// A matcher for values already chosen (`values` or `login_values`), not filtered again.
 fn build_values(chosen: BTreeSet<String>) -> Built {
+    #[cfg(test)]
+    BUILDS.with(|n| n.set(n.get() + 1));
     let mut vals: Vec<String> = chosen.into_iter().collect();
     vals.sort_by_key(|b| std::cmp::Reverse(b.len()));
     let mut forms = BTreeSet::new();
@@ -212,6 +226,7 @@ fn build_values(chosen: BTreeSet<String>) -> Built {
     } else {
         AhoCorasickBuilder::new()
             .match_kind(MatchKind::LeftmostLongest)
+            .kind(Some(KIND))
             .build(forms.iter())
             .ok()
     };
@@ -225,6 +240,7 @@ fn build_values(chosen: BTreeSet<String>) -> Built {
     } else {
         AhoCorasickBuilder::new()
             .match_kind(MatchKind::LeftmostLongest)
+            .kind(Some(KIND))
             .build(wide_forms.iter())
             .ok()
     };
@@ -333,6 +349,16 @@ impl Redactor {
 
     pub fn is_empty(&self) -> bool {
         self.inner.read().unwrap().matcher.is_none() && self.codes.read().unwrap().is_empty()
+    }
+
+    /// The kinds of automaton the matchers are, text first (tests).
+    #[cfg(test)]
+    fn kinds(&self) -> Vec<Option<aho_corasick::AhoCorasickKind>> {
+        let inner = self.inner.read().unwrap();
+        vec![
+            inner.matcher.as_ref().map(|m| m.kind()),
+            inner.wide.as_ref().map(|m| m.kind()),
+        ]
     }
 
     #[allow(dead_code)]
@@ -804,11 +830,11 @@ pub fn scrub_credentials(text: &str, secrets: &[String]) -> String {
 }
 
 /// The secret values in a git environment: its tokens, by name and in TICO_GITHUB_TOKENS (redact.py env_secrets).
+/// Only lists them, longest first as `Redactor::values` does: the caller builds the one masker it needs.
 pub fn env_secrets(env: &std::collections::BTreeMap<String, String>) -> Vec<String> {
-    let pairs: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for_turn(&pairs, &[])
-        .map(|r| r.values())
-        .unwrap_or_default()
+    let mut found: Vec<String> = values(&turn_secrets(env.iter(), &[])).into_iter().collect();
+    found.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    found
 }
 
 /// Why a git command failed, in git's words and safe to show (redact.py git_failure): the last meaningful lines
@@ -890,6 +916,15 @@ pub fn head(root: &Path) -> String {
 /// The turn's redactor, or None when it holds nothing worth hiding: the granted values, any variable whose
 /// name says it is a secret, and the GitHub tokens handed to the turn.
 pub fn for_turn(env: &[(String, String)], vault_values: &[String]) -> Option<Arc<Redactor>> {
+    let r = Redactor::new(&turn_secrets(env.iter().map(|(k, v)| (k, v)), vault_values));
+    (!r.is_empty()).then(|| Arc::new(r))
+}
+
+/// The values a turn's masker hides: the vault's, and the environment's tokens, by name and in TICO_GITHUB_TOKENS.
+fn turn_secrets<'a>(
+    env: impl Iterator<Item = (&'a String, &'a String)>,
+    vault_values: &[String],
+) -> Vec<String> {
     let mut secrets: Vec<String> = vault_values.to_vec();
     for (k, v) in env {
         let upper = k.to_uppercase();
@@ -909,8 +944,7 @@ pub fn for_turn(env: &[(String, String)], vault_values: &[String]) -> Option<Arc
             }
         }
     }
-    let r = Redactor::new(&secrets);
-    (!r.is_empty()).then(|| Arc::new(r))
+    secrets
 }
 
 #[allow(clippy::type_complexity)]
@@ -1048,6 +1082,50 @@ pub fn scrub_log(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three synthetic secrets as long as a turn's real ones (a JWT, a JSON token list): a few hundred characters each.
+    fn long_secrets() -> Vec<String> {
+        [
+            "synthetic-hub-jwt.",
+            "synthetic-gh-token-",
+            "synthetic-sentry-",
+        ]
+        .iter()
+        .map(|head| format!("{head}{}", "aB3_xY9-".repeat(60)))
+        .collect()
+    }
+
+    #[test]
+    fn listing_a_turns_secrets_builds_no_masker() {
+        // A process start lists its environment's secrets and builds one masker from them (Stderr::capture_with):
+        // listing them must not build one of its own, which doubled a Claude start's cost (task 4691).
+        let env: std::collections::BTreeMap<String, String> = long_secrets()
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (format!("SYNTHETIC_{i}_TOKEN"), v))
+            .collect();
+        let before = BUILDS.with(|n| n.get());
+        let listed = env_secrets(&env);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 0);
+        let r = Redactor::new(&listed);
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 1);
+        assert_eq!(
+            r.scrub_text(&format!("x {} y", listed[0])),
+            format!("x {MASK} y")
+        );
+    }
+
+    #[test]
+    fn a_masker_over_long_secrets_is_a_contiguous_nfa_not_a_dfa() {
+        // Left to choose, aho-corasick builds a DFA for under 100 patterns: about 1.5 s in a debug build for a turn's
+        // 54 KB of forms, against 50 ms for a contiguous NFA, at every process start (task 4691).
+        use aho_corasick::AhoCorasickKind::ContiguousNFA;
+        let r = Redactor::new(&long_secrets());
+        assert_eq!(r.kinds(), vec![Some(ContiguousNFA), Some(ContiguousNFA)]);
+        r.add_login(&["site-password".into()]);
+        assert_eq!(r.kinds(), vec![Some(ContiguousNFA), Some(ContiguousNFA)]);
+    }
 
     #[test]
     fn both_github_token_formats_are_masked_in_gits_words() {
