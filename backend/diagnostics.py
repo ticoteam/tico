@@ -543,7 +543,7 @@ def build(store, settings, auth, who, census, github=None, config=None, performa
     page runs in ({version, lines, mac}: support.AppShell), whose version and log go in labelled `app`. `report` is what
     the person reports (support.Report), redacted with the rest."""
     from . import beta, health, onboarding, replication, runner_versions, setup_failures
-    from .modules.channels.slack import slack_app
+    from . import channel_hooks
     from . import runner_online
     from .views import roster
 
@@ -567,7 +567,7 @@ def build(store, settings, auth, who, census, github=None, config=None, performa
         routines = c.execute("SELECT count(*) FROM schedules").fetchone()[0]
         migration = c.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
         backup = replication.status()
-        slack = slack_app.status(c)["configured"]
+        slack = channel_hooks.slack().status(c)["configured"]
         assistant = H.bot(c, settings.assistant_bot)
         librarian = H.bot(c, "librarian")
         github_on = bool(github and github.row(c) and github.row(c)["installation_id"])

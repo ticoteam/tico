@@ -114,16 +114,15 @@ def slack(v, after, n):
 
 
 def slack_rows(v):
-    from .modules.channels.slack import slack_app
+    from . import channel_hooks
 
-    state = slack_app.status(v.c)
+    slack = channel_hooks.slack()
+    state = slack.status(v.c)
     if not state["configured"] and not v.admin:
         return []
     readers = []
     if table(v.c, "slack_channels"):
-        from .modules.channels.slack import slack_channels as SC
-
-        readers = [bot for entry in SC.listing(v.c, None) for bot in entry["readers"]]
+        readers = [bot for entry in slack.listing(v.c) for bot in entry["readers"]]
     bots, more = v.bots(readers)
     status = {"off": "off", "waiting": "waiting", "connected": "on"}.get(state["state"], "error")
     return [

@@ -31,3 +31,27 @@ def test_without_support_a_watcher_event_is_never_a_help_ticket():
     supported = registration.SupportDesk()
     assert supported.help_event(support_triage.WATCHER, support_triage.KEY_PREFIX + "1") is True
     assert supported.foreign_ref(support_hq.ORIGIN_PREFIX + "x") is True
+
+
+def test_core_reaches_slack_and_calendar_through_the_channels_registration():
+    """backend/channel_hooks.py holds the channels' registration once register_modules ran, however often."""
+    from backend import channel_hooks
+    from backend.modules.channels import registration as channels
+
+    api_routing.register_modules()
+    api_routing.register_modules()
+    assert channel_hooks.slack() is channels.SLACK
+    assert channel_hooks.calendar() is channels.CALENDAR
+
+
+def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatch):
+    import pytest
+
+    from backend import channel_hooks
+
+    monkeypatch.setattr(channel_hooks, "_slack", None)
+    monkeypatch.setattr(channel_hooks, "_calendar", None)
+    with pytest.raises(LookupError, match="register_modules"):
+        channel_hooks.slack()
+    with pytest.raises(LookupError, match="register_modules"):
+        channel_hooks.calendar()
