@@ -1,4 +1,4 @@
-"""What an automation queues for mail, before the server carries it out (backend/mail_actions.py,
+"""What an automation queues for mail, before the server carries it out (backend/modules/channels/mail/mail_actions.py,
 test_mail_server_actions.py): a sample message names the trigger's inbox, and a Slack reply delivered after the
 inbox's send switch went off is held as a draft task."""
 
@@ -9,7 +9,8 @@ from backend.tests.helpers.automation_mail_actions import automate
 
 
 def test_redesign_promo_sample_queues_danas_archive_without_a_mailbox_row():
-    from backend import automations, mailbox_access
+    from backend import automations
+    from backend.modules.channels.mail import mailbox_access
     from evals.redesign import seeds
     from evals.redesign.harness import DANA_REF, Org
 
@@ -60,7 +61,7 @@ def test_a_sample_naming_no_mailbox_is_mail_in_the_trigger_inbox():
 
 def test_a_slack_reply_delivered_after_the_switch_went_off_is_held_as_a_draft_task(api):
     from backend import automation_actions as A
-    from backend import slack_gateway as G
+    from backend.modules.channels.slack import slack_gateway as G
     from backend.tests.helpers.slack_gateway import FakeSlack
 
     store = api.app.state.store

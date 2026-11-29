@@ -387,8 +387,8 @@ def test_a_message_bot_keeps_reading_the_old_mailbox_both_ways(environment):
         roster = Access._load_json(c, "people")
         roster["people"] = [{**p, "inbox_bot": "assistant"} if p["id"] == "morgan" else p for p in roster["people"]]
         Access._save_roster(c, roster)
-        # Set as morgan's message bot (People): its grant on the mailbox it reads (backend/mailbox_access.py).
-        from backend import mailbox_access
+        # Set as morgan's message bot (People): its grant on the mailbox it reads (backend/modules/channels/mail/mailbox_access.py).
+        from backend.modules.channels.mail import mailbox_access
 
         mailbox_access.message_bot_changed(
             c, next(p for p in roster["people"] if p["id"] == "morgan"), None, "", "assistant"

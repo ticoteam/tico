@@ -1210,7 +1210,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "json_extract(detail,'$.task_id') IN (SELECT id FROM tasks))"
     )
     if want("events"):
-        from . import mailbox_access, threads
+        from . import threads
+        from .modules.channels.mail import mailbox_access
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
         inboxes = mailbox_access.readable_intake_inboxes(c, who)

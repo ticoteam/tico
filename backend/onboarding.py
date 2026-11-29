@@ -423,7 +423,7 @@ def running_in_docker():
 
 def client_features(app):
     """What this server can do that a client draws differently: in GET /api/me's config and GET /api/v2/config alike,
-    so a page drawn at start already knows. tico_meet: whether this server runs Tico Meet (backend/calls.py), the only
+    so a page drawn at start already knows. tico_meet: whether this server runs Tico Meet (backend/modules/channels/calls/calls.py), the only
     calls a bot can join."""
     return {
         "task_files_multipart": True,

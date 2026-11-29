@@ -11,11 +11,12 @@ import json
 import uuid
 
 from .. import demo_content as D
-from backend import gateway_connection, hubdb, slack_app
+from backend import gateway_connection, hubdb
+from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from ..demo_seed import NAMESPACE, RUNNER_VERSION, SEED_SHA, fixed, version
 from backend.inbound import save_inbox
-from backend.postal_mail import arrived
+from backend.modules.channels.mail.postal_mail import arrived
 from backend.store import H
 
 CONTENT = {
@@ -257,8 +258,8 @@ def mail_access(b):
 
 
 def _email_sending(b):
-    from backend import email_sending, mailbox_access
-    from backend.mail_lib import compose
+    from backend.modules.channels.mail import email_sending, mailbox_access
+    from backend.modules.channels.mail.mail_lib import compose
 
     b.at(hours=0.1)
 
@@ -386,7 +387,7 @@ def _letters(b):
 
 def _letters_out(b):
     """A saved provider receipt and proof, without asking HQ or submitting anything to a printer."""
-    from backend import letters
+    from backend.modules.channels.mail import letters
 
     address = {"name": "Acme", "line1": "1200 Example Way", "city": "Dover", "state": "DE", "postal_code": "19901"}
     recipient = {**address, "name": "Acme Customer", "line1": "1202 Example Way"}

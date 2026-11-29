@@ -130,7 +130,7 @@ const slackHref = (m: ChatMessage) => {
 const slackChannel = (m: ChatMessage) => (m.refs?.slack?.channel_name ? `#${m.refs.slack.channel_name.replace(/^#/, '')}` : '');
 
 /** Said in Slack: where, as a link to the message there. The owner reads the whole Slack thread here instead. A message
-    carried by a linked Slack channel keeps only its channel and time there (backend/slack_threads.py): the mark then
+    carried by a linked Slack channel keeps only its channel and time there (backend/modules/channels/slack/slack_threads.py): the mark then
     stands without a link. */
 function FromSlack({ m, onRead }: { m: ChatMessage; onRead: () => void }) {
   const { data: me } = useQuery(meQuery);

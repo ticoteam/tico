@@ -12,8 +12,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from backend import hubdb as H
-from backend import slack_app
-from backend import slack_gateway as G
+from backend.modules.channels.slack import slack_app
+from backend.modules.channels.slack import slack_gateway as G
 from backend.app import create_app
 from backend.auth import Identity
 from backend.config import Settings
@@ -92,6 +92,16 @@ def api(tmp_path):
             )
         client.app_state = app.state
         yield client
+
+
+def test_the_manifest_route_serves_the_committed_manifest(api):
+    """Settings > Slack hands the owner connectors/slack-app-manifest.json to paste into Slack. slack_app.py finds it
+    from its own path, so a move of the module must still reach the repository's connectors/ folder."""
+    committed = json.loads((ROOT / "connectors" / "slack-app-manifest.json").read_text())
+    got = api.get("/api/v2/slack/manifest", headers=h())
+    assert got.status_code == 200, got.text
+    assert got.json()["display_information"] == committed["display_information"]
+    assert got.json()["settings"]["socket_mode_enabled"] is True
 
 
 def h(who="owner-test"):

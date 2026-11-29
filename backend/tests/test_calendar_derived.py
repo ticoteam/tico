@@ -1,11 +1,11 @@
-"""Calendar's derived occurrences (backend/calendar_derived.py): bot runs, scheduled automations and due dates, read from
+"""Calendar's derived occurrences (backend/modules/channels/calendar/calendar_derived.py): bot runs, scheduled automations and due dates, read from
 the tables that hold them, and the grouping and counts over them. Rows go straight into those tables on the company
 fixture, so the tests state the schema they rely on."""
 
 from datetime import datetime, timedelta, timezone
 
 from backend import bot_hours, scheduler
-from backend import calendar_derived as D
+from backend.modules.channels.calendar import calendar_derived as D
 from backend.bot_hours import stamp
 from backend.store import H, encode
 

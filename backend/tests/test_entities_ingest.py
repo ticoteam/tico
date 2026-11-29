@@ -11,7 +11,7 @@ restricted one; a failing step is undone and the action goes on; an entity's las
 import pytest
 
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import ingest as ING
 from backend.entities import store as ES
 from backend.entities import visible as V

@@ -1,6 +1,6 @@
 {
   "backend/org_rule_check.py": {
-    "core-imports-app": 1,
+    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

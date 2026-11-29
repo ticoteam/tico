@@ -13,11 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import Request
 
 from . import outbound_slack as OS
-from . import mailbox_access
+from .modules.channels.mail import mailbox_access
 from .api_contract import api_v2, error
-from .mail import live_message_public, visible_addresses
-from . import slack_channels as SC
-from .slack_gateway import permalink
+from .modules.channels.mail.mail import live_message_public, visible_addresses
+from .modules.channels.slack import slack_channels as SC
+from .modules.channels.slack.slack_gateway import permalink
 from .store import H, P, Problem
 from .views import human_only, roster
 from . import bot_settings as BS
@@ -330,7 +330,8 @@ def install_messaging(app, store, auth):
             ]
             mail = []
             if mailboxes:
-                from . import gmail_live, mailbox_access
+                from . import gmail_live
+                from .modules.channels.mail import mailbox_access
 
                 domains = mailbox_access.company_domains(c)
                 for address in mailboxes:

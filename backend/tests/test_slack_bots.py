@@ -1,4 +1,4 @@
-"""Bots use Slack through the server (backend/slack_bots.py) and the gateway (backend/slack_requests.py), never with a
+"""Bots use Slack through the server (backend/modules/channels/slack/slack_bots.py) and the gateway (backend/modules/channels/slack/slack_requests.py), never with a
 token of their own: every gate on the server, history and files answered by the gateway's request thread, posts in the
 gateway's outbox, DMs as the bot's message to a person, and a clear 503 when the gateway is not running.
 
@@ -19,9 +19,9 @@ from backend import outbound_actions as OA, outbound_slack as OS
 from backend import hubdb as H
 from backend import org_rule_check as OR
 from backend import screening
-from backend import slack_bots as SB
-from backend import slack_gateway as SG
-from backend import slack_requests as SR
+from backend.modules.channels.slack import slack_bots as SB
+from backend.modules.channels.slack import slack_gateway as SG
+from backend.modules.channels.slack import slack_requests as SR
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401  (fixture)
 from backend.tests.helpers.bot_tools import configure, report
 from backend.tests.helpers.wait import wait_for
@@ -298,7 +298,7 @@ def test_every_reply_of_a_long_thread_is_read(slack):
 
 
 def test_slack_api_pages_a_thread(monkeypatch):
-    from backend import slack_gateway as G
+    from backend.modules.channels.slack import slack_gateway as G
 
     api = G.SlackAPI("xoxb-test", "xapp-test")
     asked = []
@@ -797,7 +797,7 @@ def test_a_held_post_replays_as_the_bot_while_its_channel_is_still_listed(slack)
 # ----------------------------------------------------------------------------- the gateway's side
 @pytest.fixture
 def post_gateway(gateway, monkeypatch):
-    from backend import slack_channels as SC
+    from backend.modules.channels.slack import slack_channels as SC
     from backend.auth import Identity
 
     monkeypatch.setattr(SB, "slack_entry", lambda *_: {"can": ["post"]})
@@ -834,7 +834,7 @@ def test_slack_connect_is_asked_on_every_post_so_a_channel_shared_since_is_refus
     """Codex P2-2: a channel that starts being shared outside the workspace is refused at the very next post, and a
     rate-limited check leaves the post for the next pass instead of canceling it."""
     gateway = post_gateway
-    from backend import slack_gateway as G
+    from backend.modules.channels.slack import slack_gateway as G
 
     store = gateway.store
     with store.transaction() as c:
@@ -870,7 +870,7 @@ def test_a_bots_post_reaches_slack_whole(post_gateway):
     """Codex P2-4: a bot's post is never cut by the renderer (an org rule warning can make it longer than the route's
     limit); a mirrored reply still is, with its link to Tico."""
     gateway = post_gateway
-    from backend import slack_gateway as G
+    from backend.modules.channels.slack import slack_gateway as G
 
     text = "Warning line\n" + "y" * G.POST_CHARS
     with gateway.store.transaction() as c:
@@ -884,7 +884,7 @@ def test_the_gateway_skips_a_post_when_slack_cannot_be_asked_and_gives_a_reason_
     post_gateway, monkeypatch
 ):
     gateway = post_gateway
-    from backend import slack_gateway as G
+    from backend.modules.channels.slack import slack_gateway as G
 
     store = gateway.store
     with store.transaction() as c:

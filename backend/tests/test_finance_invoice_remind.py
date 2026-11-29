@@ -5,7 +5,7 @@ refused with the reason. A stage is for an invoice that is that many days past i
 day: no due date, a due date not yet passed, and a stage not yet reached are each refused before any stage is used."""
 
 from backend import bot_settings as BS
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.finance.core.errors import CONFLICT
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store
 

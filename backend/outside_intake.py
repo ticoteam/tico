@@ -12,10 +12,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
-from . import auth, mailbox_access, threads
+from . import auth, threads
+from .modules.channels.mail import mailbox_access
 from .entities.ingest import automated
 from .entities import store as entities
-from .mail_lib.gmail import dkim_tags
+from .modules.channels.mail.mail_lib.gmail import dkim_tags
 from .store import H
 
 if TYPE_CHECKING:

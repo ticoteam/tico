@@ -10,7 +10,7 @@ Notices from Tico Team ride the same queue (backend/tico_notices.py): HQ keeps a
 `_tico`, so a Gateway key alone is enough to receive them. The loop then pulls every minute instead of every 15
 seconds. That relay is recorded only from HQ's list of relays (`system: true`, asked at most hourly, and at once when a
 delivery names a relay not recorded yet); a delivery naming `_tico` from any other relay is dropped and acked. Physical
-mail (backend/postal_mail.py) and the QuickBooks and Xero calls (backend/finance/books_link.py) each have a system relay of
+mail (backend/modules/channels/mail/postal_mail.py) and the QuickBooks and Xero calls (backend/finance/books_link.py) each have a system relay of
 their own, for the triggers `_mail` and `_finance`, under the same rule.
 
 The pull follows the mail loop (backend/inbound.py): `wait=0`, a cursor kept here, an ack after the work is committed,
@@ -48,7 +48,7 @@ from clients.gateway import user_agent
 from . import gateway_connection as GC
 from . import hubdb as H
 from . import outbound_tls
-from . import postal_mail
+from .modules.channels.mail import postal_mail
 from . import tico_notices
 from .auth import validate_identity
 from .models import Contract, Empty
@@ -497,7 +497,7 @@ class HookRelay:
         trigger_id, relay_id = str(item.get("trigger_id") or ""), str(item.get("relay_id") or "")
         kick = False
         if trigger_id == postal_mail.TRIGGER:
-            # A letter (backend/postal_mail.py) rides the system relay too and is only kept here: the download and the
+            # A letter (backend/modules/channels/mail/postal_mail.py) rides the system relay too and is only kept here: the download and the
             # model calls run in the mail drain, never inside this transaction.
             with self.store.transaction() as c:
                 if system_accepts(c, postal_mail.TRIGGER, relay_id):

@@ -257,8 +257,8 @@ def queue_email(
     asks, else "send:" and the queued send's id."""
     from pathlib import Path
     from ...auth import Auth
-    from ... import email_sending
-    from ...mail_lib import compose
+    from ...modules.channels.mail import email_sending
+    from ...modules.channels.mail.mail_lib import compose
     from ...store import Problem
 
     sending: Any = email_sending

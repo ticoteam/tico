@@ -104,7 +104,7 @@ SLACK_CHANNELS = {
 
 
 class FakeSlack:
-    """The Slack Web API as the gateway (backend/slack_gateway.py Gateway) calls it: the workspace and app it verifies,
+    """The Slack Web API as the gateway (backend/modules/channels/slack/slack_gateway.py Gateway) calls it: the workspace and app it verifies,
     the people and channels the recordings name, and every post it made."""
 
     def __init__(self):
@@ -117,7 +117,7 @@ class FakeSlack:
         return {"id": bot_id, "app_id": APP, "user_id": BOT_USER, "name": "Tico"}
 
     def users_info(self, user_id):
-        from backend.slack_gateway import SlackError
+        from backend.modules.channels.slack.slack_gateway import SlackError
 
         self.calls.append(("users.info", user_id))
         for name, (uid, email) in SLACK_PEOPLE.items():
@@ -126,7 +126,7 @@ class FakeSlack:
         raise SlackError("users.info", "user_not_found")
 
     def conversations_info(self, channel):
-        from backend.slack_gateway import SlackError
+        from backend.modules.channels.slack.slack_gateway import SlackError
 
         self.calls.append(("conversations.info", channel))
         if channel not in SLACK_CHANNELS:

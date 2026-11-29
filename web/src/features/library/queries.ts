@@ -1743,7 +1743,7 @@ export const disconnectGoogle = () => api.delete<unknown>('/api/v2/google/worksp
 export const connectMyGoogle = () => api.post<{ auth_url: string }>('/api/v2/mail/google/connect', {});
 export const disconnectMyGoogle = () => api.post<unknown>('/api/v2/mail/google/disconnect', {}).then(() => toolChanged(myGoogleQuery.queryKey));
 
-/** A sending policy, effective or as stored: what agents may send and when they ask first (backend/email_sending.py). */
+/** A sending policy, effective or as stored: what agents may send and when they ask first (backend/modules/channels/mail/email_sending.py). */
 export interface SendPolicy {
   mode?: string | null;
   what?: string;

@@ -268,7 +268,7 @@ def calendar_status(api, args):
 
 
 # The Calendar (events, bookings, free times): the occurrence is the instance on the grid, and its id is what the
-# edit tools take (backend/calendar_api.py).
+# edit tools take (backend/modules/channels/calendar/calendar_api.py).
 CALENDAR_SCOPE = _s(
     "For a repeated event: this occurrence, this one and the later ones, or the whole series",
     enum=["this", "following", "all"],

@@ -8,7 +8,7 @@ Five doors, each with its own mode (off, warn or hold; Settings > Security > Scr
   watcher  a watcher's new task (backend/watchers.py), except the Support Agent's HQ tickets, which support triage
            checks (backend/modules/support/support_triage.py)
   document a document's text as the Rules Owner reads it (backend/counsel.py)
-  slack    an inbound Slack message (backend/slack_threads.py, backend/slack_gateway.py)
+  slack    an inbound Slack message (backend/modules/channels/slack/slack_threads.py, backend/modules/channels/slack/slack_gateway.py)
 
 Layers, each on its own: the fencing of outside text as data, which every door already does and is not a switch; then
 two detectors, each switched on or off for all doors (`layers`, on by default); then the door's mode. Patterns first:

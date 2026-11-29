@@ -1,5 +1,5 @@
 {
   "backend/task_privacy.py": {
-    "core-imports-app": 4
+    "core-imports-module": 4
   }
 }

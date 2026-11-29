@@ -1,5 +1,5 @@
 {
   "backend/caddy_assets.py": {
-    "core-imports-app": 1
+    "core-imports-module": 1
   }
 }

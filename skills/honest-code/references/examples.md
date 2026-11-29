@@ -228,7 +228,7 @@ A patch that is never reached checks nothing. Two `advance` patches in
 patched path once and watch the test fail through it.
 
 Bad: a fake shaped like the code under test instead of the contract. The fake judge answered `value`, as
-`backend/email_sending.py` `classify` read it; the judge answers `choice` (`clients/judge.py` `_project`). The test
+`backend/modules/channels/mail/email_sending.py` `classify` read it; the judge answers `choice` (`clients/judge.py` `_project`). The test
 passed while every real email was held for a person (L07).
 
 Allowed: a spy that wraps the real function and still calls it (`backend/tests/test_billing_check.py:174`).
@@ -277,7 +277,7 @@ Put a `# double:` reason on its own line above a `with mock.patch...(` that span
 the end of the first line onto the closing parenthesis.
 
 Fake drift to watch: the `EMPTY` table in `ui/tests/support/mailboxes-fake.cts` copies the response shapes of
-`backend/postal_mail.py` by hand. No check compares them (L07).
+`backend/modules/channels/mail/postal_mail.py` by hand. No check compares them (L07).
 
 ## Assertions
 
@@ -337,7 +337,7 @@ container that will not start or a database that never answers fails with the st
 Good: `<tool comment> - <reason>`, where the reason names the case.
 
 - `backend/api_tools.py:978`: `except Exception as exc:  # noqa: BLE001 - every network failure is one answer: the check failed`
-- `backend/mail_lib/gmail.py:64`: `# pragma: no cover - latin-1 decodes every byte, so the loop always returns`
+- `backend/modules/channels/mail/mail_lib/gmail.py:64`: `# pragma: no cover - latin-1 decodes every byte, so the loop always returns`
 - `runner-rs/src/client.rs:227`: `#[allow(dead_code)] // the status and doctor reads with a query come in step 2`
 
 Bad: no reason.

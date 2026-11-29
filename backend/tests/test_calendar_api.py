@@ -1,4 +1,4 @@
-"""The Calendar's routes (backend/calendar_api.py, docs/dev/calendar-contract.md HTTP): the merge of Google, Tico and
+"""The Calendar's routes (backend/modules/channels/calendar/calendar_api.py, docs/dev/calendar-contract.md HTTP): the merge of Google, Tico and
 derived calendars for one viewer, who may write where, and the live topic. Google is a fake in this file: gcal_live's
 calls are replaced, so nothing here reaches Google or a browser."""
 
@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import calendar_api, calendar_store, gcal_live
+from backend.modules.channels.calendar import gcal_live
+from backend.modules.channels.calendar import calendar_api, calendar_store
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot

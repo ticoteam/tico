@@ -1,7 +1,7 @@
 """The calendar appointment routes: a person's or bot's appointments, read live, and a booking made on Google.
 
 The appointment routes (`/calendar/appointments`, `/calendar/upcoming`) read a calendar live on the server
-(backend/gcal_live.py, a 60 s cache) with the server's credential for it (backend/google_tokens.py, the one door: the
+(backend/modules/channels/calendar/gcal_live.py, a 60 s cache) with the server's credential for it (backend/google_tokens.py, the one door: the
 Workspace key or the person's own Connect Google grant). A booking is made on Google in the request, its
 `calendar_actions` row the receipt. No computer reads, books or holds a key for a calendar or a mailbox.
 """
@@ -19,7 +19,8 @@ from fastapi import Request
 from pydantic import Field, field_validator, model_validator
 
 from . import models as M
-from . import connectors_floor, gcal_live, routines
+from . import connectors_floor, routines
+from .modules.channels.calendar import gcal_live
 from . import google_workspace as workspace
 from .store import H, P, Problem, encode
 
@@ -175,7 +176,7 @@ def human_of(c, address):
     row = c.execute("SELECT id,email FROM humans WHERE lower(email)=?", (address,)).fetchone()
     if row:
         return row
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
 
     mailbox = mailbox_access._row(c, address)
     if mailbox and mailbox["status"] == "active":
@@ -193,10 +194,10 @@ def human_of(c, address):
 
 
 def calendar_allowed(c, who, address, person=None, change=False):
-    """A calendar follows its mailbox (backend/mailbox_access.py): reading needs a level on it, changing it Read and
+    """A calendar follows its mailbox (backend/modules/channels/mail/mailbox_access.py): reading needs a level on it, changing it Read and
     write (the company's Change calendar is checked by the caller). Either the calendar's address or its person's
     email counts. A bot also reads, never changes, its operator's calendar, as before."""
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
 
     email = str(person["email"] or "").strip().lower() if person else ""
     named = list(dict.fromkeys(a for a in (address, email) if a))
@@ -274,8 +275,8 @@ def install(app, store, execution, mutate):
             if not workspace.permissions(c)["change_calendar"]:
                 raise Problem("company_off", CALENDAR_OFF, 403)
             if body.attendees:
-                from . import mailbox_access
-                from .email_sending import effective
+                from .modules.channels.mail import mailbox_access
+                from .modules.channels.mail.email_sending import effective
 
                 if effective(c, address, H.actor_id(who.actor) if who.role == "bot" else "")["mode"] == "never":
                     raise Problem("policy", "Never blocks this inbox's invitations", 403)
@@ -399,8 +400,8 @@ def install(app, store, execution, mutate):
             error = "Tico did not hear back from Google; check the calendar before booking again"
         classification = raw_mail = None
         if status == "succeeded" and attendees and raw is not None:
-            from .mail_lib import compose
-            from . import email_sending
+            from .modules.channels.mail.mail_lib import compose
+            from .modules.channels.mail import email_sending
 
             start, end = instant(row["start"]), instant(row["end"])
             text = row["description"] or row["summary"]
@@ -415,7 +416,7 @@ def install(app, store, execution, mutate):
             current = c.execute("SELECT status FROM calendar_actions WHERE id=?", (action_id,)).fetchone()
             if current and current["status"] == "running":
                 if raw_mail is not None:
-                    from . import email_sending
+                    from .modules.channels.mail import email_sending
 
                     try:
                         send = email_sending.enqueue(
@@ -446,7 +447,7 @@ def install(app, store, execution, mutate):
                     {"calendar": address, "event_id": result.get("event_id", "")},
                 )
                 if result.get("event_id"):
-                    from . import calendar_events, gcal_watch
+                    from .modules.channels.calendar import calendar_events, gcal_watch
 
                     written = raw or {}
                     gcal_watch.own_write(

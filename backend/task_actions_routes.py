@@ -634,7 +634,7 @@ def register_core(
             body = body.model_copy(update={"owner": who.actor})
         original = auth.target(c, who, body.owner, need="write")
         owner = auth.target(c, who, route(c, who.actor, original), need="write")
-        from . import meeting_audience
+        from .modules.channels.calls import meeting_audience
 
         meeting_participants = (
             meeting_audience.check(c, auth, who, owner, live_id=body.live_meeting_id, roles=body.roles)

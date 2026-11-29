@@ -5,7 +5,7 @@ What these pin is privacy: a column, a count or a filter never shows a source, a
 reader cannot see. ana is the owner, ben and cara are members (the API fixture's team).
 """
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.entities.places import pack
 from backend.entities.places.adapter import directory_adapter

@@ -1758,7 +1758,7 @@ LETTER_BLOBS_SQL = (
 
 
 def letter_content_readable(c, principals, row):
-    from . import letters
+    from .modules.channels.mail import letters
     from .auth import bot_identity
 
     for principal in principals if isinstance(principals, tuple) else (principals,):
@@ -1782,7 +1782,7 @@ def has_letters(c):
 
 
 def letter_blob_readable(c, principals, row, seen, memo):
-    from . import letters
+    from .modules.channels.mail import letters
     from .auth import bot_identity
 
     for principal in principals if isinstance(principals, tuple) else (principals,):
@@ -1904,7 +1904,7 @@ def _prime_blob_links(c, bids):
         read_cache.prime_rows(c, BLOB_FILES_SQL, {(bid, bid, bid, bid): files[bid] for bid in part})
         read_cache.prime_rows(c, BLOB_MESSAGES_SQL, {(bid,): messages[bid] for bid in part})
         read_cache.prime(c, BLOB_TRASHED_SQL, {(bid,): (1,) if bid in trashed else None for bid in part})
-        from . import postal_mail
+        from .modules.channels.mail import postal_mail
 
         scans = {bid: [] for bid in part}
         for row in c.execute(f"SELECT * FROM mail_items WHERE blob_id IN ({marks})", part):
@@ -1947,7 +1947,7 @@ def blob_readable(c, actor, bid, seen=None, memo=None):
     snapshot(c)
     # A scan's explicit Read grant exempts only that principal from its private task's attachment fence.
     # Every other principal still passes the normal provenance checks below.
-    from . import postal_mail
+    from .modules.channels.mail import postal_mail
 
     principals = actor if isinstance(actor, tuple) else (actor,)
     principals = tuple(person for person in principals if not postal_mail.scan_granted(c, person, bid))

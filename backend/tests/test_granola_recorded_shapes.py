@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend.granola_mcp import GranolaMCP
+from backend.modules.channels.calls.granola_mcp import GranolaMCP
 from backend.tests.helpers.granola_mcp import BASE, Provider, headers  # noqa: F401
 from scripts import granola_live_check
 

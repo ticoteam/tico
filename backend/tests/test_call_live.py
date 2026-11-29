@@ -18,7 +18,7 @@ from array import array
 import httpx
 import pytest
 
-from backend import call_media, calls
+from backend.modules.channels.calls import call_media, calls
 from backend.store import H
 from backend.tests.helpers.api import assign, runner
 from backend.tests.helpers.call_media import wait_until

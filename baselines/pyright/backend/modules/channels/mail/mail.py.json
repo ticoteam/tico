@@ -1,0 +1,14 @@
+{
+    "files": {
+        "./backend/modules/channels/mail/mail.py": [
+            {
+                "code": "reportOptionalMemberAccess",
+                "range": {
+                    "startColumn": 34,
+                    "endColumn": 43,
+                    "lineCount": 1
+                }
+            }
+        ]
+    }
+}

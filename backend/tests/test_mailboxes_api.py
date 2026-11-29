@@ -1,13 +1,14 @@
-"""Tools (backend/mailboxes.py): the admin's table of every mailbox and a member's own and shared ones;
+"""Tools (backend/modules/channels/mail/mailboxes.py): the admin's table of every mailbox and a member's own and shared ones;
 Connect mailbox (a person's address is theirs, any other is a shared inbox or waits for its person); Make shared inbox;
 who can use one mailbox (Read / Read and write), granted and revoked by its owner, or an admin for a shared inbox, and
 nobody else; Stop using in Tico. Every write is a person acting as themselves: the Assistant, a bot and a task actor are
 refused, and the Assistant's turn never admits these routes (backend/assistant.py NEVER). The rule and the events of
-grant, revoke, share and stop are backend/mailbox_access.py's; these routes write no second copy."""
+grant, revoke, share and stop are backend/modules/channels/mail/mailbox_access.py's; these routes write no second copy."""
 
 import pytest
 
-from backend import mailboxes, openapi_v2
+from backend import openapi_v2
+from backend.modules.channels.mail import mailboxes
 from backend.assistant import admits_on_turn
 from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)

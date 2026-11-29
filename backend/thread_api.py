@@ -2100,7 +2100,7 @@ def register_messages(
                 raise Problem("not_found", "Message not found", 404)
             who = request.state.identity
             require_message_read(c, auth, who, row)
-            from .mail_settings import message_sender_can_approve_send
+            from .modules.channels.mail.mail_settings import message_sender_can_approve_send
 
             row["sender_can_approve_send"] = message_sender_can_approve_send(c, auth, row)
             return visual_view(c, who, [row])[0]

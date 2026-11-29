@@ -1359,7 +1359,7 @@ def cert_not_after(path: Path) -> float | None:
 
 
 def meet_token(key: str, secret: str, now: float) -> str:
-    """A one-minute HS256 token for LiveKit's server API that may only list rooms (backend/call_media.py signs alike)."""
+    """A one-minute HS256 token for LiveKit's server API that may only list rooms (backend/modules/channels/calls/call_media.py signs alike)."""
 
     def b64(data: bytes) -> str:
         return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")

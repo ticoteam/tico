@@ -1,7 +1,6 @@
 {
   "backend/assistant.py": {
-    "core-imports-app": 2,
-    "core-imports-module": 1,
+    "core-imports-module": 3,
     "no-install-closure": 1
   }
 }

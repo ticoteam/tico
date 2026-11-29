@@ -175,7 +175,7 @@ def test_a_migration_written_after_the_baseline_runs_on_a_new_file(tmp_path, mon
 
 
 def test_native_hub_participant_access_observes_meeting_deletion_without_cloud_boot(tmp_path):
-    from backend import meeting_audience
+    from backend.modules.channels.calls import meeting_audience
 
     c = H.connect(tmp_path / 'native.sqlite')
     try:

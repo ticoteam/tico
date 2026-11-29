@@ -98,7 +98,7 @@ def refused(status: int, code: str) -> bool:
 
 def _turn(c: Any, who: Any) -> tuple[str | None, str | None]:
     """(task id, its open visit's id) for a bot's turn, else (None, None)."""
-    from . import email_sending as _sending
+    from .modules.channels.mail import email_sending as _sending
 
     sending: Any = _sending
     task_id: str | None = sending.turn_task(c, who)

@@ -1033,7 +1033,7 @@ def entity_scope(c, v, root, inner=lambda name: name):
 
 
 def _entity_scope(c, v, root, inner):
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
     from .entities import visible
 
     if not v.is_person or not v.in_good_standing(c):
@@ -2363,7 +2363,7 @@ def quiet_notice(message):
     if not isinstance(refs, dict):
         return False
     call = refs.get("call")
-    # A call's card and its record after it (transcript, action items: backend/calls.py) are the call's place in the
+    # A call's card and its record after it (transcript, action items: backend/modules/channels/calls/calls.py) are the call's place in the
     # thread, not something said to its bots.
     return any(refs.get(k) for k in NO_WAKE_REF_KEYS) or (
         isinstance(call, dict) and bool(call.get("card") or call.get("record"))
@@ -5136,7 +5136,7 @@ def brief(c, principal, row):
 
 
 def live_calls(c, ids):
-    """{thread id: {"id", "live_count"}} for the threads among `ids` with a live call (backend/calls.py), one query a
+    """{thread id: {"id", "live_count"}} for the threads among `ids` with a live call (backend/modules/channels/calls/calls.py), one query a
     chunk. A call whose End was pressed (ending) is not live here: nobody can join it. A Tico Meet call counts the people in it; a Google Meet call, what its status source last said."""
     out = {}
     for part in H.chunks(list(dict.fromkeys(ids))):

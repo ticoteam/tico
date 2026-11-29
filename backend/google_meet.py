@@ -1,5 +1,5 @@
 # pyright: strict
-"""Google Meet's REST API (v2), for Google Meet calls in threads (backend/calls.py, docs/meet.md).
+"""Google Meet's REST API (v2), for Google Meet calls in threads (backend/modules/channels/calls/calls.py, docs/meet.md).
 
 Five requests, each with an access token the Workspace key minted for one mailbox and the Meet scope
 (`google_workspace.mint(c, mailbox, "meet")`): make a space, read a space (its active conference, when someone is in

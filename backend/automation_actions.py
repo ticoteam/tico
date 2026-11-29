@@ -5,7 +5,7 @@ the rules' task and event runners (backend/rules.py), outgoing webhooks, updates
 for an ordinary refusal; it answers {"ok": False, "detail": ...} and the run records it.
 
 Mail actions are queued in `automation_mail_actions`, and the server carries each out for any mailbox it holds a
-credential for (backend/automations.py `drain_workspace_mail`, backend/mail_actions.py). The step waits until the
+credential for (backend/automations.py `drain_workspace_mail`, backend/modules/channels/mail/mail_actions.py). The step waits until the
 result comes back. On a Slack message, send_reply posts in the thread (the outbound queue) and draft_reply
 leaves the draft with the owner as a task.
 
@@ -129,9 +129,9 @@ def _queue_mail(c, auto, run_id, action, message, args, result=None, step=None, 
     )
     after, state = (prev["id"] if prev else None), "queued"
     if not refused and mailbox:
-        # The owner's level on the mailbox now (backend/mailbox_access.py); the server's drain checks it again. A message
+        # The owner's level on the mailbox now (backend/modules/channels/mail/mailbox_access.py); the server's drain checks it again. A message
         # with no mailbox (a test run's sample) skips this check, and the drain fails it with why: no credential covers it.
-        from . import mailbox_access
+        from .modules.channels.mail import mailbox_access
 
         refused = mailbox_access.action_refusal(
             c, ((auto.get("flow") or {}).get("owner") or auto.get("owner_id")), mailbox, action, args, queued=True

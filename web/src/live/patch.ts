@@ -377,7 +377,7 @@ interface RowSend {
   not_before?: string | null;
 }
 
-/** A send moved (backend/email_sending.py `moved` sends its tasks again): wherever the send itself is shown (the toast
+/** A send moved (backend/modules/channels/mail/email_sending.py `moved` sends its tasks again): wherever the send itself is shown (the toast
     after Approve, the email's tab), its state is taken from the row, not read again. Only a send something holds. */
 function patchSends(batch: TaskEvent<TaskRow & { email_send?: RowSend | null }>[]): void {
   for (const e of batch) {

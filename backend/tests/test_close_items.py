@@ -10,7 +10,7 @@ import pytest
 from backend import egress
 from backend import hubdb as H
 from backend import item_metadata as IM
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_engine
 from backend.entities import store as ES
 from backend.item_sources import close as CS

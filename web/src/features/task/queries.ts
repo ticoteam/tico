@@ -694,7 +694,7 @@ export async function deletePage(task: string, file: string) {
 
 import type { EmailSendDetail } from '@/api/schema';
 
-/** A frozen file of the email (backend/email_content.py `attachments`): `part` names it in its download address. */
+/** A frozen file of the email (backend/modules/channels/mail/email_content.py `attachments`): `part` names it in its download address. */
 export interface EmailFile {
   part: number;
   name: string;
@@ -708,7 +708,7 @@ export interface EmailFile {
 const withHeld = (r: { send: MailSend; not_before?: string | null }): MailSend => ({ ...r.send, not_before: r.not_before ?? null });
 
 /** The send as its preview gives it. `reply_to_id` (the Gmail message it answers) is read when the server gives it:
-    backend/email_sending.py `public` keeps it on the row but leaves it out today. */
+    backend/modules/channels/mail/email_sending.py `public` keeps it on the row but leaves it out today. */
 export type MailSend = EmailSendDetail['send'] & { reply_to_id?: string | null; thread_id?: string | null; not_before?: string | null };
 
 /** The preview's answer: what the schema has, and what the server adds when it carries them (PR #4540): the hash the
@@ -755,7 +755,7 @@ export function addressesOf(d: Pick<EmailPreview, 'send' | 'to' | 'cc' | 'bcc'>)
   return split ? { to: d.to ?? [], cc: d.cc ?? [], bcc: d.bcc ?? [] } : { to: d.send.recipients, cc: [], bcc: [] };
 }
 
-/** One received email (backend/mail.py `message_public`, with its body). */
+/** One received email (backend/modules/channels/mail/mail.py `message_public`, with its body). */
 export interface Letter {
   msg_id: string;
   thread_id?: string;

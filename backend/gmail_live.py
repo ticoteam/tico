@@ -2,7 +2,7 @@
 
 Callers check mailbox access before asking for a token. Every token comes from the one door, backend/google_tokens.py:
 the Workspace key or the person's own Connect Google grant. `send` delivers one frozen email the send queue has already
-permitted (backend/email_sending.py `drain`); it never retries. Only the token caches survive a call;
+permitted (backend/modules/channels/mail/email_sending.py `drain`); it never retries. Only the token caches survive a call;
 the connector's pure normalizer supplies the same message fields without loading Google client libraries.
 
 Drafts are found again by the Message-ID Tico gave them (`draft_find`, Gmail's `rfc822msgid:` search over drafts), so a
@@ -19,8 +19,8 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from . import google_tokens, outbound_http
-from .email_content import MAX_RAW
-from .mail_lib.gmail import normalize
+from .modules.channels.mail.email_content import MAX_RAW
+from .modules.channels.mail.mail_lib.gmail import normalize
 from .store import Problem
 
 BASE = "https://gmail.googleapis.com/gmail/v1/users/"

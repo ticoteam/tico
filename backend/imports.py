@@ -45,7 +45,7 @@ from .media import (
     upload_contract,
     write_upload,
 )
-from .meetings import get as meeting, initial_review, announce
+from .modules.channels.calls.meetings import get as meeting, initial_review, announce
 from .store import H, Problem, encode
 from .views import roster
 from .api_contract import api_v2
@@ -849,6 +849,6 @@ def install_imports(app, store, auth, execution, mutate):
 
         return mutate(request, body, work)
 
-    from .meeting_importers import install_meeting_importers
+    from .modules.channels.calls.meeting_importers import install_meeting_importers
 
     install_meeting_importers(app, store, auth, execution, mutate, importer)

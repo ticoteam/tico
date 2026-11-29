@@ -27,7 +27,7 @@ export interface CallState {
   me: string | null;
   /** Everyone else in the room, in the order they came: people (their actor ids). */
   others: string[];
-  /** The call's agents speak through one participant of their own (backend/call_media.py RECORDER_PREFIX); its level is theirs. */
+  /** The call's agents speak through one participant of their own (backend/modules/channels/calls/call_media.py RECORDER_PREFIX); its level is theirs. */
   voice: string | null;
   speaking: string[];
   mutedIds: string[];

@@ -95,7 +95,7 @@ def test_refresh_failure_needs_signin_and_health_privacy(api):
 
 
 def test_structured_and_xml_notes_exclude_private_fields_and_keep_provider_id():
-    from backend.granola_mcp import GranolaMCP
+    from backend.modules.channels.calls.granola_mcp import GranolaMCP
 
     value = GranolaMCP.content(
         {
@@ -224,7 +224,7 @@ def test_untrusted_verification_urls_rejected(api):
 def test_two_refreshes_of_one_granola_connection_send_its_rotated_refresh_token_once(api, monkeypatch):
     """Granola rotates its refresh token and refuses a used one. Two services on one database (as two processes run)
     refresh the same connection at once: one refresh reaches Granola, and the other takes the tokens it stored."""
-    from backend.granola_mcp import GranolaMCP
+    from backend.modules.channels.calls.granola_mcp import GranolaMCP
 
     provider = Provider(api)
     provider.connect()

@@ -242,7 +242,7 @@ def drain(service, store, blobs, files):
     """Fetch and file waiting bills that are due (the inbound loop, after its sync). Network first, then one short
     transaction per bill; a fetch that fails counts a try, waits out its backoff and stops at `failed` after
     MAX_TRIES."""
-    from .postal_mail import Unavailable, _get_bytes
+    from .modules.channels.mail.postal_mail import Unavailable, _get_bytes
 
     if blobs is None or files is None or getattr(service, "off", True):
         return 0

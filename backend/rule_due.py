@@ -441,7 +441,7 @@ def _file_row(c, ref):
 
 
 def _email_readable(c, who, row):
-    from . import mailbox_access
+    from .modules.channels.mail import mailbox_access
 
     return row["actor"] == who.actor or bool(mailbox_access.may(c, who, row["mailbox"])["read"])
 

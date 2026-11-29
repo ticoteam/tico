@@ -309,7 +309,7 @@ def slack_actor(conn: "sqlite3.Connection", task_id: str) -> str:
 
 
 def _slack_reply(conn: "sqlite3.Connection", task_id: str, key: str, text: str) -> int:
-    from . import slack_bots as SB
+    from .modules.channels.slack import slack_bots as SB
 
     H = _h()
     task: Row = H.task(conn, task_id) or {}

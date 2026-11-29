@@ -56,7 +56,8 @@ def _route(world, path, fn, methods):
 
 def mail(world):
     """The fake Gmail behind Dana's inbox, her letters, the lead's write access and a held email from the lead."""
-    from backend import email_sending as S, gmail_live, gmail_watch, google_tokens, mailbox_access as MA
+    from backend import gmail_live, gmail_watch, google_tokens
+    from backend.modules.channels.mail import email_sending as S, mailbox_access as MA
     from backend.auth import Identity
     from backend.tests.helpers.fake_gmail import FakeGmail, forget_caches
 

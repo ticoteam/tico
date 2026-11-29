@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 
-from backend import call_media as media
+from backend.modules.channels.calls import call_media as media
 from backend.tests.helpers.call_media import (
     CONFIG,
     KIND_VIDEO,

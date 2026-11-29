@@ -28,7 +28,7 @@ from typing import TypeVar, cast
 
 from backend import access as A
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 
 log = logging.getLogger("tico.entities.ingest")

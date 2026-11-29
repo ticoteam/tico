@@ -8,7 +8,7 @@ message is for. The reply comes back in the same thread or DM under that bot's n
 stored, and a channel bots read comes into its Tico thread, where its readers catch up
 within the hour. One Slack app, one process on the server,
 and the decision model deciding who a DM or a mention is for. The code is
-`backend/slack_gateway.py`.
+`backend/modules/channels/slack/slack_gateway.py`.
 
 ## What wakes a bot
 
@@ -194,7 +194,7 @@ grant no bot any posting right there; a bot's own posts go through `connectors/s
 
 ## Bots on computers
 
-A bot never holds the Slack token. `connectors/slack.py` on its computer asks Tico (`backend/slack_bots.py`), which
+A bot never holds the Slack token. `connectors/slack.py` on its computer asks Tico (`backend/modules/channels/slack/slack_bots.py`), which
 checks the bot's `service: slack` entry, onboarding, the channel list, the 3,800-character limit (what the gateway sends whole), the recipient, the
 org's rules and screening, and then has the gateway act:
 

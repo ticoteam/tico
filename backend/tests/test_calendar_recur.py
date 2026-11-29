@@ -1,11 +1,11 @@
-"""Recurrence maths for Tico's calendar (backend/calendar_recur.py): wall time across clock changes, the RFC 5545 rule
+"""Recurrence maths for Tico's calendar (backend/modules/channels/calendar/calendar_recur.py): wall time across clock changes, the RFC 5545 rule
 subset, exceptions keyed by original start, and the bounds."""
 
 from datetime import datetime, timezone
 
 import pytest
 
-from backend import calendar_recur as CR
+from backend.modules.channels.calendar import calendar_recur as CR
 from backend.store import Problem
 
 

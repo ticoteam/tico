@@ -5,7 +5,7 @@ computer for a token is the roster: the person's `inbox_bot` names the bot, and 
 address (routines.token_mailboxes). `link` writes both wherever a message bot is made (Settings' add from template,
 the team builder, Agent Ops registering one for the person who asked), and `backfill` does it once at start for the
 bots made before that, when there is no doubt whose they are. Either gives the bot a grant on the mailbox
-(backend/mailbox_access.py), so only for a mailbox the asker may grant: their own email, or any for an owner or admin.
+(backend/modules/channels/mail/mailbox_access.py), so only for a mailbox the asker may grant: their own email, or any for an owner or admin.
 
 Where the mailbox is written varies: a `Mailbox:` line, the `gmail` tool in the stored config, the same tool as the
 bot's computer reports it from bot.yaml (Agent Ops writes it there), or plain words in the instructions ("for my mailbox
@@ -120,7 +120,7 @@ def _link(c, actor, roster, bot, person, mailbox):
 
 
 def may_link(c, actor, person, mailbox):
-    """Linking gives the bot a grant on `mailbox` (backend/mailbox_access.py message_bot_changed), so only whoever may
+    """Linking gives the bot a grant on `mailbox` (backend/modules/channels/mail/mailbox_access.py message_bot_changed), so only whoever may
     give one: an owner or admin, or the person themselves for their own email. A member who makes a bot naming someone
     else's mailbox, or a shared inbox, gets no link; an admin links it in People or Mailboxes."""
     who = str(actor or "")

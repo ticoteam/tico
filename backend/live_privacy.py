@@ -34,9 +34,9 @@ def member(c, actor, meeting):
         return False
     thread = meeting["thread_id"]
     if thread:
-        # A call's meeting follows its thread (backend/calls.py): whoever can read the thread may hear it, and a bot is
+        # A call's meeting follows its thread (backend/modules/channels/calls/calls.py): whoever can read the thread may hear it, and a bot is
         # in only while a person with Write attached it (calls.Calls.detach_bot and the sweep remove the row otherwise).
-        from . import calls  # lazy: calls reads this module's neighbours
+        from .modules.channels.calls import calls  # lazy: calls reads this module's neighbours
 
         if H.is_human(actor):
             return calls.readable(c, actor, thread)

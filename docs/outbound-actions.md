@@ -99,7 +99,7 @@ a row in flight or due within 15 minutes and wakes for a later one. A dev copy e
 
 ## Email
 
-`backend/email_sending.py` applies mailbox policy, pacing, bounce suppression, and the undo window before dispatch.
+`backend/modules/channels/mail/email_sending.py` applies mailbox policy, pacing, bounce suppression, and the undo window before dispatch.
 Its Gmail adapter writes the provider attempt and consumes the exact-content OK in the same transaction.
 The queue wipes frozen MIME when a send ends and keeps its recipients, subject, and delivery receipt.
 Use the [email routes and commands](mail.md#turning-sending-on) for the mailbox-scoped audit, preview, approval and undo.

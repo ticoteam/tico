@@ -555,7 +555,7 @@ def test_a_runner_with_no_resident_voice_answers_your_private_call_as_you(meet):
 
 
 def test_the_private_calls_claim_reads_your_mail_as_your_own_chat_does(meet):
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
 
     call, session, _ = _private_call(meet)
     ana = Identity("human:ana", "human", "ana@acme.example")
@@ -682,7 +682,7 @@ def test_taking_yourself_out_of_your_calls_meeting_and_back_keeps_it_yours(meet)
 
 def _says(monkeypatch, words):
     """What the recorder hears Ana say next."""
-    from backend import call_media
+    from backend.modules.channels.calls import call_media
 
     monkeypatch.setattr(call_media, "transcribe", lambda base, key, audio, **kw: words)
 

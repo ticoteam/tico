@@ -486,7 +486,8 @@ def test_claimable_pages_include_team_and_unstaffed_support_only(api):
 
 
 def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
-    from backend import mailbox_access, task_list_routes
+    from backend import task_list_routes
+    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
 
     store, auth = api.app.state.store, api.app.state.auth
@@ -519,7 +520,7 @@ def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
 
 
 def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
     from backend.tests.helpers.mcp import call
 

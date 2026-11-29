@@ -41,7 +41,7 @@ import threading
 import weakref
 
 from clients import judge as J
-from .call_slots import NEUTRAL, REFUSED, Calls
+from .modules.channels.calls.call_slots import NEUTRAL, REFUSED, Calls
 from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
 from .store import H, Problem
 

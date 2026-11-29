@@ -14,7 +14,7 @@ a read is never counted. A caller checks first, reading only, that the write wou
 so no call is spent on a write that will not happen; the write's own checks still run inside it.
 
 Nothing here stops a write. `would` in an event's detail says the outcome was not carried out: the write went anyway.
-Email's own held path (backend/email_sending.py `rule_gate`) does stop a mail, so email is the one Enforced link and
+Email's own held path (backend/modules/channels/mail/email_sending.py `rule_gate`) does stop a mail, so email is the one Enforced link and
 its event says what happened, with the rules the mail's decision applied. The event is written in a savepoint: a
 failure to log never changes the write or its answer; the proxy writes it with the call's own row, after forwarding.
 

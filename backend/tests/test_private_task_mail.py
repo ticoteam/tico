@@ -5,7 +5,8 @@ requester) and cara (the named approver)."""
 
 import pytest
 
-from backend import email_sending as S, task_asks
+from backend import task_asks
+from backend.modules.channels.mail import email_sending as S
 from backend.store import H
 from backend.tests.helpers.api import give_ok, headers, post
 from backend.tests.helpers.email_sending import BOX, CONTACT, dispatch, inbox, policy  # noqa: F401

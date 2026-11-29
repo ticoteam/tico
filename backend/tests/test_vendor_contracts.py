@@ -21,7 +21,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend import company_billing, github, outbound_http, slack_gateway, slack_requests, tico_storage
+from backend import company_billing, github, outbound_http, tico_storage
+from backend.modules.channels.slack import slack_gateway, slack_requests
 from backend.finance import stripe_sync
 from backend.finance.mercury import Answer
 from backend.github_app import GitHubApp
@@ -143,7 +144,7 @@ def test_a_stripe_refusal_is_said_without_echoing_the_body():
     assert "sk_test" not in why
 
 
-# -- Slack: the gateway's Web API call and its error (backend/slack_gateway.py SlackAPI; bots' reads, slack_requests) --
+# -- Slack: the gateway's Web API call and its error (backend/modules/channels/slack/slack_gateway.py SlackAPI; bots' reads, slack_requests) --
 
 
 class FakeSlack:

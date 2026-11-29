@@ -79,7 +79,7 @@ def email_cancel(api, args):
     return _send_answer(api.post(f"email/sends/{quote(str(args['id']), safe='')}/cancel", {}, key=_key(args)))
 
 
-# ----------------------------------------------------------------------------- letters out (backend/letters.py)
+# ----------------------------------------------------------------------------- letters out (backend/modules/channels/mail/letters.py)
 LETTER_ADDRESS = {
     "type": "object",
     "description": "The US address: name, line1, line2 (optional), city, state, postal_code",
@@ -170,7 +170,7 @@ def letter_cancel(api, args):
     return api.post("letters/" + quote(args["letter_id"], safe="") + "/cancel", {}, key=_key(args))
 
 
-# ----------------------------------------------------------------------------- email (backend/mail.py)
+# ----------------------------------------------------------------------------- email (backend/modules/channels/mail/mail.py)
 @tool(
     'tico_email_mailboxes',
     'The email mailboxes you may read, including shared mailboxes. Whole Workspace reads '
@@ -1127,7 +1127,7 @@ CLI = (
 )
 
 
-# ----------------------------------------------------------------------------- physical mail (backend/postal_mail.py)
+# ----------------------------------------------------------------------------- physical mail (backend/modules/channels/mail/postal_mail.py)
 @tool(
     'tico_mail_list',
     "Physical mail the company received, newest first: kind (legal, government_tax, bill, check, "

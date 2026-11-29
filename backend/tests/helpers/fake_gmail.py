@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from backend import gmail_live, gmail_watch, google_tokens, mail_facts, messaging
+from backend import gmail_live, gmail_watch, google_tokens, messaging
+from backend.modules.channels.mail import mail_facts
 from backend.tests.helpers.gmail_live import masked
 
 CURRENT = {}  # the fixture's fake, for put_mail

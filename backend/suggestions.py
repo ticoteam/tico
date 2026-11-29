@@ -8,7 +8,8 @@ import re
 import httpx
 
 from clients import gateway as G
-from . import gateway_connection, postal_mail, usage_limits
+from . import gateway_connection, usage_limits
+from .modules.channels.mail import postal_mail
 from .store import H, Problem
 
 KEY = "suggestions-settings"

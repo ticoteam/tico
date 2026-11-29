@@ -149,7 +149,7 @@ def test_an_ok_of_one_copy_cannot_authorize_an_added_internal_bcc(inbox):
     original = mime(to=["ben@acme.example"], body="Sensitive legal reply")
     first = queue(inbox, actor="bot:ops", raw=original)
     approved(inbox, first)
-    from backend.email_content import parsed
+    from backend.modules.channels.mail.email_content import parsed
 
     expanded = parsed(original)
     expanded["Bcc"] = "cara@acme.example"

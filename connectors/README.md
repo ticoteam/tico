@@ -9,13 +9,13 @@ log, and the retry handling live in the tools (for mail and calendar, on the ser
 skips all three and is a policy violation, not a shortcut.
 
 - `slack.py` - read and post to Slack, and DM the team. It holds no token: it asks Tico
-  (`backend/slack_bots.py`), and Tico's Slack gateway does the Slack calls.
+  (`backend/modules/channels/slack/slack_bots.py`), and Tico's Slack gateway does the Slack calls.
 - `slack-app-manifest.yaml` - the Slack app definition the owner installs, with exactly the scopes
   the server's Slack gateway uses, Socket Mode on, and the events the gateway
-  subscribes to (`app_mention`, `message.im`, `message.channels`, `message.groups`, `link_shared`). The gateway itself is `backend/slack_gateway.py`
+  subscribes to (`app_mention`, `message.im`, `message.channels`, `message.groups`, `link_shared`). The gateway itself is `backend/modules/channels/slack/slack_gateway.py`
   on the API host (`docs/slack-gateway.md`); it is the one thing that holds the token.
-- Mail and calendar are not here: they run on the Tico server (`backend/gmail_live.py`, `backend/gcal_live.py`,
-  `backend/gmail_watch.py`, shared helpers in `backend/mail_lib/`). Bots and people use them through `tico email` and
+- Mail and calendar are not here: they run on the Tico server (`backend/gmail_live.py`, `backend/modules/channels/calendar/gcal_live.py`,
+  `backend/gmail_watch.py`, shared helpers in `backend/modules/channels/mail/mail_lib/`). Bots and people use them through `tico email` and
   `tico calendar`. The Google key and each person's Connect Google grant stay sealed on the server, so no computer
   holds one. Employee guide and the owner's Google setup: `docs/mail.md`.
 

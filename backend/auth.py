@@ -1138,8 +1138,8 @@ class Auth:
         inherited_private = A.qlist(sorted(private_subjects(c, who.actor)))
         parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
-        from . import call_follow_ups
-        from .meeting_audience import participant_access_sql
+        from .modules.channels.calls import call_follow_ups
+        from .modules.channels.calls.meeting_audience import participant_access_sql
 
         participant = participant_access_sql(c, me)
         # A person assignee reads the task as its requester does (hubdb.task_private_readable); an agent assignee gains

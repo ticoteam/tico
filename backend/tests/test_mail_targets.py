@@ -4,7 +4,8 @@ A message bot's mailbox is the address its `gmail` tool declares in bot.yaml (Ag
 `Mailbox:` line). Only when it declares none does its person's own email stand in.
 """
 
-from backend import mailbox_access, routines
+from backend import routines
+from backend.modules.channels.mail import mailbox_access
 from backend.tests.helpers.api import post
 from backend.tests.helpers.mail_api import seed_org
 from backend.tests.helpers.mail_targets import declare

@@ -2,7 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { decisionOf, emailOf } from './model';
 import { taskDetailQuery, type TaskData } from './queries';
 
-/* An email's OK waits on the matter itself now (backend/email_sending.py request_approval), in its own requirements.
+/* An email's OK waits on the matter itself now (backend/modules/channels/mail/email_sending.py request_approval), in its own requirements.
    An older send's OK is a task of its own ("Send: …"): a sub-task of the matter, or a task on its own the agent linked
    to it; these rules keep those answerable. Plain rules here, so the route can open the matter on the email before the
    page's code loads. */

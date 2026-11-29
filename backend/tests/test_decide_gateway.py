@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from backend import judge as B
-from backend import slack_gateway as G
+from backend.modules.channels.slack import slack_gateway as G
 from backend.config import Settings
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.judge import QUESTIONS

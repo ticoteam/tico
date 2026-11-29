@@ -1,5 +1,5 @@
 # pyright: strict
-"""What Tico does as the client of a remote MCP server and of its OAuth server, shared by Granola (backend/granola_mcp.py,
+"""What Tico does as the client of a remote MCP server and of its OAuth server, shared by Granola (backend/modules/channels/calls/granola_mcp.py,
 a person's own account) and by MCP tools (backend/mcp_connect.py, a company's server in Tools): JSON-RPC messages and
 answers (plain JSON or server-sent events), the WWW-Authenticate challenge an MCP server sends without a sign-in,
 dynamic client registration (RFC 7591), PKCE (RFC 7636) and token answers. Nothing here sends a request: each caller

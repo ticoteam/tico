@@ -5,7 +5,8 @@ import threading
 
 import httpx
 
-from backend import call_media, call_notes, hubdb as H, run_failures, task_privacy
+from backend import hubdb as H, run_failures, task_privacy
+from backend.modules.channels.calls import call_media, call_notes
 from backend.agent_subscriptions import CAPABILITY as PAYER_CAPABILITY
 from backend.tests.helpers.api import assign, get, post, runner, unrelated_task_managers
 from backend.tests.helpers.calls import (

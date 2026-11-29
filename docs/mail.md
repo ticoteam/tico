@@ -123,7 +123,7 @@ tico automation recent-runs --trigger message --range 24h   # what it did to new
 Its rules run on the server on every new message, before any model. Marketing, notification senders and the
 senders the person has settled are filed and never opened by a bot. Each person's inbox has its own.
 
-Who may use a mailbox is Tico's answer, never the run's (backend/mailbox_access.py; Tools > Settings > Email):
+Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Tools > Settings > Email):
 - a person has Read and write on their own mailbox, and admins on a shared inbox;
 - a person's Assistant has exactly that person's access;
 - everyone else, bots included, needs a grant: Read, or Read and write (organize, draft, send). Only the mailbox's

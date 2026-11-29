@@ -8,7 +8,7 @@ An entity shows to a reader when the reader can see at least one thing it is kno
 - an entity with no source rows shows to everyone (an organization typed in by hand, and self);
 - a source with visibility company shows to everyone (a sync, a Market seed, a mail sender at company level);
 - a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a mailbox the reader
-  holds a level on (backend/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
+  holds a level on (backend/modules/channels/mail/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
   for (backend/finance/visible.py named_all_time), or the reader's own `me` note. A mailbox switched off stops counting, so
   what came only from it hides from everyone, its owner included, until it is switched back on.
 
@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.hubdb_core import TICO_ACTOR
 from backend.finance import context as FC
 from backend.finance.visible import named_all_time

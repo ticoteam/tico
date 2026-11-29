@@ -427,7 +427,7 @@ TRIGGERS = [
     ),
     ("changes_proposal_roles_insert", "INSERT", "task_roles", None, _item_task_refs("NEW.task_id", "proposed_task_id")),
     ("changes_proposal_roles_delete", "DELETE", "task_roles", None, _item_task_refs("OLD.task_id", "proposed_task_id")),
-    # Calendar (backend/calendar_api.py): a Tico event, an attendee's reply, a person's time away. The row names the
+    # Calendar (backend/modules/channels/calendar/calendar_api.py): a Tico event, an attendee's reply, a person's time away. The row names the
     # calendar row (or `human:<id>` for time away); a reader refetches the window it shows. A Google write adds its
     # own row (calendar_api._record_google): Google itself pushes nothing.
     *(
@@ -971,7 +971,7 @@ RUNNER_KINDS = (
     "voice_inputs",
     "browser_exit",
     "pushed",  # only to a computer that takes it (backend/github.py tell_pushed)
-    "importers",  # only to a computer that takes relay hints (RELAY_HINTS; backend/meeting_importers.py)
+    "importers",  # only to a computer that takes relay hints (RELAY_HINTS; backend/modules/channels/calls/meeting_importers.py)
 )
 # A computer that advertises this capability is told when its meeting importers change (`importers`), and trusts the
 # `config` rows below to cover the company config its harness relay reads (the Gateway connection too:
@@ -2439,7 +2439,8 @@ class _Viewer:
 
 
 def _tasks(view, rows, task_views, tasks=(), parties=()):
-    from . import files, meeting_task_links, task_reads
+    from . import files, task_reads
+    from .modules.channels.calls import meeting_task_links
 
     c, who = view.c, view.who
     rows, meeting_links = meeting_task_links.event_changes(c, who, rows)
@@ -2753,12 +2754,13 @@ def _threads(view, rows, threads_scope=()):
     the reader it names; a thread the viewer cannot read sends nothing, and an `activity` row only for a message the
     viewer reads. A call's `call.*` rows go to the people who may read the call's thread. A `bot_status` row carries
     its root's `bots` only to a stream following a thread under that root: only the open thread shows them."""
-    from . import calls, threads
+    from . import threads
+    from .modules.channels.calls import calls
 
     out, last, activity, viewed = [], {}, {}, None
     for row in rows:
         if str(row["kind"]).startswith("call."):
-            # Tico Meet call changes (backend/calls.py): the call's thread decides who hears each one, and each is sent once.
+            # Tico Meet call changes (backend/modules/channels/calls/calls.py): the call's thread decides who hears each one, and each is sent once.
             if row["conversation_id"] and calls.readable(view.c, view.who.actor, row["conversation_id"]):
                 out.append(
                     (row, {"kind": row["kind"], "call_id": row["subject_id"], "thread_id": row["conversation_id"]})
@@ -3616,7 +3618,7 @@ def read_in(
             lambda: _threads(view, by_topic["threads"], threads_scope),
         )
     if by_topic.get("letters"):
-        from . import letters
+        from .modules.channels.mail import letters
 
         invalidations = [r for r in by_topic["letters"] if r["kind"] == "invalidate"]
         if invalidations and letters.outbox_access(c, auth, who):

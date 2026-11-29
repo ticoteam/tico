@@ -246,9 +246,9 @@ def later_sends(c, at):
 
 
 def email_due(c):
-    """When each queued email may go (backend/email_sending.py): its undo deadline, or its matter's not before when
+    """When each queued email may go (backend/modules/channels/mail/email_sending.py): its undo deadline, or its matter's not before when
     that is later; now for one being handed to Gmail."""
-    from . import email_sending
+    from .modules.channels.mail import email_sending
 
     rows = c.execute(
         "SELECT s.state, s.send_after, " + email_sending.DATES_SQL + " FROM outbound_email s "

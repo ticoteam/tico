@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from backend.auth import Identity
-from backend.granola_mcp import GranolaMCP
+from backend.modules.channels.calls.granola_mcp import GranolaMCP
 from backend.tests.helpers.granola_mcp import Provider, headers  # noqa: F401
 
 
@@ -150,7 +150,7 @@ def test_regenerated_summary_keeps_human_notes_and_other_fields(api):
     assert edit.status_code == 200
     with api.app.state.store.transaction() as c:
         from backend.media import save
-        from backend.meetings import get
+        from backend.modules.channels.calls.meetings import get
 
         stored = get(rid, c)
         save(c, stored["metadata"], notes="Human summary")
@@ -275,7 +275,7 @@ def test_granola_summary_a_person_edited_is_kept_when_granola_has_none(api):
     rid = stored_meeting(api)["id"]
     with api.app.state.store.transaction() as c:
         from backend.media import save
-        from backend.meetings import get
+        from backend.modules.channels.calls.meetings import get
 
         save(c, get(rid, c)["metadata"], notes="Edited by hand")
     answer_with(provider, summary=PLACEHOLDER)

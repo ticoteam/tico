@@ -7,7 +7,8 @@ import re
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any, cast
 
-from backend import auth as _auth, batch_work as _batch_work, email_sending as _email_sending, outbound_http
+from backend import auth as _auth, batch_work as _batch_work, outbound_http
+from backend.modules.channels.mail import email_sending as _email_sending
 from . import support as _support
 from backend.entities import store as entities
 from backend.store import H as _H, Problem

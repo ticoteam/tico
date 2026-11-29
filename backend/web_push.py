@@ -35,7 +35,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Request
 from pydantic import Field
 
-from . import call_ring, egress
+from . import egress
+from .modules.channels.calls import call_ring
 from . import models as M
 from .store import H as _H
 from .store import Problem

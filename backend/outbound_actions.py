@@ -65,7 +65,7 @@ RESERVED = "closeout:"  # occurrence keys only Tico itself queues (backend/relea
 ENDED = ("done", "failed", "canceled")  # terminal: the payload is wiped
 OPEN = ("waiting_approval", "queued", "blocked")  # a person may cancel these; an unknown one may have gone
 AUDIENCES = ("internal", "external")
-# The policy's choices, spelled as the email policy spells them (backend/email_sending.py MODES): strictest last.
+# The policy's choices, spelled as the email policy spells them (backend/modules/channels/mail/email_sending.py MODES): strictest last.
 CHOICES = ("on_their_own", "ask_first", "never")
 DEFAULTS = {"internal": "on_their_own", "external": "ask_first"}
 POLICY_KEY = "outbound_policy"
@@ -172,7 +172,7 @@ def _mod(name: str) -> Any:
     elif name == "ask_ingest":
         from . import ask_ingest as found
     elif name == "mail_settings":
-        from . import mail_settings as found
+        from .modules.channels.mail import mail_settings as found
     elif name == "api_tools":
         from . import api_tools as found
     else:

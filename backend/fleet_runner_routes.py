@@ -2,7 +2,7 @@
 
 from . import built_on
 from . import cloud_machines
-from .call_sessions import CLOSED_COMPLETION, VoicePhase, closed_attempt
+from .modules.channels.calls.call_sessions import CLOSED_COMPLETION, VoicePhase, closed_attempt
 from . import runner_online
 from . import runner_versions
 from . import run_header

@@ -276,7 +276,7 @@ def _present(path):
 def _signal_dial(environ):
     """LiveKit's address for the /rtc signal route (TICO_MEET_INTERNAL_URL's host and port), or None while calls are not
     set up. Browsers reach LiveKit's signal through this app host, so no signal port is published."""
-    from . import call_media
+    from .modules.channels.calls import call_media
 
     config = call_media.config_from_env(environ)
     if config is None:

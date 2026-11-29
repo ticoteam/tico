@@ -150,7 +150,7 @@ def test_a_release_queues_the_jira_done_and_comment_once(company, gh, jira):
 
 @pytest.fixture
 def released_slack(company, gh, jira, monkeypatch):
-    from backend import slack_bots as SB, slack_channels as SC, slack_gateway as G
+    from backend.modules.channels.slack import slack_bots as SB, slack_channels as SC, slack_gateway as G
     from backend.auth import Identity
     from backend.tests.helpers.slack_gateway import APP, MARKETING, TEAM, FakeSlack
 

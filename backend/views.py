@@ -2888,7 +2888,7 @@ def install_views(app, store, auth, mutate, task_view):
             ]
             from .credentials import administrator, can_open, has_removable_loose_key
             from .onboarding import client_features, config_view
-            from .mail import can_access
+            from .modules.channels.mail.mail import can_access
 
             admins = store.settings.credential_admins
             credential_access = can_open(c, who, admins)
