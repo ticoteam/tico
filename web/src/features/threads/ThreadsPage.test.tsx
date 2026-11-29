@@ -71,6 +71,8 @@ function show(node: ReactNode, at: string) {
 }
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+/** A text's received_at as the server sends it: epoch seconds (backend/inbound.py). */
+const secondsAgo = (min: number) => Math.floor((Date.now() - min * 60_000) / 1000);
 const thread = (extra: Partial<Thread> = {}): Thread => ({
   id: 't1',
   title: 'Launch plan',
@@ -433,7 +435,7 @@ describe('The menu\'s Threads list @s156', () => {
         return ok({ mailboxes: [{ address: 'orders@fernhill.example', connection: 'workspace', may: { organize: true } }, { address: 'off@x', connection: 'none' }] });
       if (url.includes('/mail/messages'))
         return ok({ messages: [{ msg_id: 'l1', thread_id: 'mt1', mailbox: 'orders@fernhill.example', epoch: Math.floor(Date.now() / 1000) - 600, from_header: 'Ruth Ames <ruth@cedarmill.example>', subject: 'Cedar Mill: 2027 price terms', labels: ['UNREAD'] }] });
-      if (url.includes('/inbound/messages')) return ok({ messages: [{ message_id: 's1', received_at: ago(20), from: '+15035550142' }], next: null });
+      if (url.includes('/inbound/messages')) return ok({ messages: [{ message_id: 's1', received_at: secondsAgo(20), from: '+15035550142' }], next: null });
       return ok();
     });
     queryClient.setQueryData(threadKeys.list, seeded());

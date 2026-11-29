@@ -98,13 +98,12 @@ describe('thread reads by operation', () => {
 });
 
 describe('texts by operation', () => {
-  it('reads texts by sender, and hands each page on as it came', async () => {
-    const answered = { messages: [{ message_id: 'm1', kind: 'sms', received_at: 1795253400, from: '+1 555 0100' }], next: 7 };
-    answer = () => answered;
+  it('reads texts by sender, and dates each text from the epoch seconds the server sends', async () => {
+    answer = () => ({ messages: [{ message_id: 'm1', kind: 'sms', received_at: 1795253400, from: '+1 555 0100' }], next: 7 });
     const page = await queryClient.fetchInfiniteQuery(textListQuery);
     await queryClient.fetchInfiniteQuery(textsBySenderQuery('+1 555'));
     expect(urls()).toEqual(['GET /api/v2/inbound/messages?kind=sms&limit=50', 'GET /api/v2/inbound/messages?kind=sms&from=%2B1+555&limit=50']);
-    expect(page.pages[0]).toEqual(answered);
+    expect(page.pages[0]).toEqual({ messages: [{ message_id: 'm1', kind: 'sms', received_at: '2026-11-21T09:30:00.000Z', from: '+1 555 0100' }], next: 7 });
   });
 
   it("reads a text's body in parts, the first without an offset", async () => {
