@@ -596,8 +596,7 @@ def calls() -> Calls:
 
 
 def started(c: Any) -> None:
-    """The channels' own steps at Store.initialize. A process that never registered (a backup restore, `manage.py
-    init`, the redesign migration's copy) runs none: each is idempotent, and the server's next start registers first
-    and runs them."""
-    if _calls is not None:
-        _calls.started(c)
+    """The channels' own steps at Store.initialize, which registers the modules first in every process (the server, a
+    standalone backup restore, `manage.py init`, the redesign migration's copy). Unregistered is a LookupError, so a
+    step can never be skipped silently."""
+    calls().started(c)

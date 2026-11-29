@@ -38,6 +38,33 @@ def test_restore_fences_credentials_and_preserves_uncertain_effects(api, tmp_pat
         assert c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()[0] == 2
 
 
+def test_a_standalone_restore_finishes_capture_before_it_requeues_service_jobs(api, tmp_path, monkeypatch):
+    """`python -m backend.backup restore` runs in a process that never made the app, so Calls was never registered
+    there (task 4720 review): the restore still finishes a meeting left transcribing and cancels its recording job
+    before the requeue, as it did when Core imported Calls."""
+    from backend import channel_hooks
+
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at) VALUES('m1','Standup','o@x.test',?,?,?)",
+            (json.dumps({"status": "transcribing"}), now, now),
+        )
+        c.execute(
+            "INSERT INTO service_jobs(id,kind,resource_id,requested_by,state,created_at,updated_at) "
+            "VALUES('j1','recording.process','m1','human:owner','running',?,?)",
+            (now, now),
+        )
+    backup, restored = tmp_path / "backup.sqlite", tmp_path / "restored.sqlite"
+    snapshot(api.app.state.store.settings.db_path, backup)
+    monkeypatch.setattr(channel_hooks, "_calls", None)  # a fresh restore process: nothing registered yet
+    restore_snapshot(backup, restored)
+    with Store(Settings(db_path=restored)).read() as c:
+        meta = json.loads(c.execute("SELECT metadata FROM meetings WHERE id='m1'").fetchone()[0])
+        job = c.execute("SELECT state FROM service_jobs WHERE id='j1'").fetchone()[0]
+    assert (meta["status"], job) == ("done", "canceled")
+
+
 def test_restart_gives_lapsed_leases_one_more_period_instead_of_expiring_them(api):
     from fastapi.testclient import TestClient
     from backend.app import create_app

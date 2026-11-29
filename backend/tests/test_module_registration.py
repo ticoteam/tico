@@ -91,9 +91,10 @@ def test_core_reaches_calls_and_meetings_through_the_channels_registration():
     assert call_ring.HOOKS.count(web_push.ring_hook) == 1
 
 
-def test_calls_unregistered_is_an_error_and_its_start_up_step_waits_for_a_registered_start(monkeypatch):
-    """A process that never registered (a backup restore, `manage.py init`) gets a LookupError from calls() and runs
-    no channel start-up step; a registered start runs Calls' retire_capture on the start's connection."""
+def test_calls_unregistered_is_an_error_and_its_start_up_step_is_never_skipped(monkeypatch):
+    """Unregistered, calls() and the channels' start-up step are a LookupError, never a silent skip (Store.initialize
+    registers first in every process: test_recovery's standalone restore); registered, the step runs Calls'
+    retire_capture on the start's connection."""
     import pytest
 
     from backend import channel_hooks
@@ -104,7 +105,8 @@ def test_calls_unregistered_is_an_error_and_its_start_up_step_waits_for_a_regist
     monkeypatch.setattr(channel_hooks, "_calls", None)
     with pytest.raises(LookupError, match="register_modules"):
         channel_hooks.calls()
-    channel_hooks.started("unregistered")
+    with pytest.raises(LookupError, match="register_modules"):
+        channel_hooks.started("unregistered")
     assert retired == []
     api_routing.register_modules()
     channel_hooks.started("registered")
