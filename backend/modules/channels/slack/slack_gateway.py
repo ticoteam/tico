@@ -2355,6 +2355,11 @@ def main(argv=None, make_slack=None):
     parser.add_argument("--check", action="store_true", help="verify the app and the scopes, then exit")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stdout)
+    from backend import api_routing
+
+    # This process runs without create_app: fill Core's channel hooks (backend/channel_hooks.py) before any message is
+    # read, or an automation's check of a Slack channel raises and the message is marked processed unanswered.
+    api_routing.register_modules()
     settings = Settings.from_env()
     if not settings.slack_gateway_enabled and not args.check:
         LOG.info("TICO_SLACK_GATEWAY_ENABLED is not 1; the Slack gateway stays off")
