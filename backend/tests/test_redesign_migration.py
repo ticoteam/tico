@@ -541,3 +541,17 @@ def test_an_inbox_that_fails_for_another_reason_is_tried_again_at_the_next_start
     assert prompt_of(api, aid).startswith(OLD_INBOX)
     monkeypatch.undo()
     assert prompt_repair(api) == [aid]
+
+
+def test_the_report_command_checks_automations_through_registered_channels(api, monkeypatch, capsys):
+    """`python -m backend.redesign_migration report` runs the cutover in its own process, without create_app: it fills
+    the channels' hooks first, as the server does, so an automation's Slack-channel check finds Slack."""
+    from backend import channel_hooks
+    from backend.modules.channels import registration
+
+    monkeypatch.setattr(channel_hooks, "_slack", None)
+    monkeypatch.setattr(channel_hooks, "_calendar", None)
+    M.main(["report", "--db", str(db(api).settings.db_path), "--json"])
+    assert json.loads(capsys.readouterr().out)
+    assert channel_hooks.slack() is registration.SLACK
+    assert channel_hooks.calendar() is registration.CALENDAR

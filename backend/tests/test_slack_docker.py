@@ -443,3 +443,18 @@ def test_the_waiting_gateway_reports_a_refused_start_and_a_failed_socket_then_co
     ]
     assert pins == [("T0FAKE1", "A0FAKE1")] * 2 and len(recovered) == 2
     assert FakeClient.instances[-1].closed and "Socket Mode connected" in caplog.text
+
+
+def test_the_standalone_gateway_registers_the_channels_before_it_reads_a_message(tmp_path, monkeypatch):
+    """`python -m backend.slack_gateway` runs without create_app: its own start fills Core's channel hooks, or a stored
+    message's automation check (channel_hooks.slack()) raises and the message is marked processed unanswered."""
+    from backend import channel_hooks
+    from backend.modules.channels import registration
+
+    monkeypatch.setattr(channel_hooks, "_slack", None)
+    monkeypatch.setattr(channel_hooks, "_calendar", None)
+    monkeypatch.setenv("TICO_DB", str(tmp_path / "hub.db"))
+    monkeypatch.delenv("TICO_SLACK_GATEWAY_ENABLED", raising=False)
+    assert G.main([]) == 0  # the gateway is off: it registered, then stopped
+    assert channel_hooks.slack() is registration.SLACK
+    assert channel_hooks.calendar() is registration.CALENDAR

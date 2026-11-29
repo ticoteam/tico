@@ -1765,6 +1765,9 @@ def main(argv=None):
     source = Path(args.db).expanduser().resolve()
     if not source.is_file():
         raise SystemExit(f"redesign_migration: no database at {source}")
+    from . import api_routing
+
+    api_routing.register_modules()  # the cutover checks automations as the server does: through the channels' hooks
     with tempfile.TemporaryDirectory(prefix="tico-cutover-") as directory:
         os_dir = Path(directory)
         copy = _copy(source, os_dir)
