@@ -77,7 +77,7 @@ def test_a_channel_nobody_registered_is_an_error_not_an_empty_channel(monkeypatc
         channel_hooks.mail()
 
 
-def test_core_reaches_calls_and_meetings_through_the_channels_registration():
+def test_core_reaches_calls_and_meetings_through_the_channels_registration(monkeypatch):
     """Calls (with Meetings) registers with the other channels, and its browser ring is added once (task 4720)."""
     from backend import channel_hooks, web_push
     from backend.modules.channels import registration as channels
@@ -86,9 +86,11 @@ def test_core_reaches_calls_and_meetings_through_the_channels_registration():
     api_routing.register_modules()
     api_routing.register_modules()
     assert channel_hooks.calls() is channels.CALLS
+    monkeypatch.setattr(call_ring, "HOOKS", [])  # this test's own list: the process-wide one may hold the hook already
     channel_hooks.calls().add_ring_hook(web_push.ring_hook)
+    assert call_ring.HOOKS == [web_push.ring_hook]
     channel_hooks.calls().add_ring_hook(web_push.ring_hook)
-    assert call_ring.HOOKS.count(web_push.ring_hook) == 1
+    assert call_ring.HOOKS == [web_push.ring_hook]
 
 
 def test_calls_unregistered_is_an_error_and_its_start_up_step_is_never_skipped(monkeypatch):
