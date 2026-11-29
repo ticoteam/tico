@@ -569,7 +569,7 @@ def restart_helpers_systemd(env=os.environ, run=subprocess.run, unit_dir=None, s
 
 
 # -- installed jobs move from `python -m runner` to `python -m runner_support` ----------------------------------
-# Plists and units older installs wrote start `python -m runner ...` through the runner/ forwarder, deleted
+# Plists and units older installs wrote start `python -m runner ...` through runner/__main__.py, deleted
 # once every in-service computer started through runner_support. Every release a computer may run has runner_support/
 # (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0). The move stays: it still rewrites a side job's unit left on disk.
 # The move runs at every runner start (`python -m runner_support run`, __main__.py), on the code that just started: the

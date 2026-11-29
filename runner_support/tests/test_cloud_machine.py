@@ -328,18 +328,18 @@ def test_base_gives_sudo_and_the_boot_service_only_on_the_machine_it_prepares(ma
         cm.base(m, release="0.5.7", sudoers=tmp_path / "sudoers", unit_dir=tmp_path / "units", apt=tmp_path / "apt")
 
 
-def test_the_boot_units_command_parses():
-    # What the boot unit starts, `python -m runner_support.cloud_machine boot` (--help: no root).
+def test_the_boot_units_command_runs_through_the_runner_forwarder():
+    # What an image saved before this release starts, `python -m runner.cloud_machine boot`, reaches runner_support's
+    # boot (--help: no root).
     root = Path(__file__).resolve().parents[2]
-    said = subprocess.run(
-        [sys.executable, "-m", "runner_support.cloud_machine", "boot", "--help"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=60,
+    old, new = (
+        subprocess.run(
+            [sys.executable, "-m", module, "boot", "--help"], cwd=root, capture_output=True, text=True, timeout=60
+        )
+        for module in ("runner.cloud_machine", "runner_support.cloud_machine")
     )
-    assert said.returncode == 0, said.stderr
-    assert "boot" in said.stdout
+    assert old.returncode == new.returncode == 0, old.stderr
+    assert old.stdout == new.stdout and "boot" in old.stdout
 
 
 def old_boot_unit(m, units):

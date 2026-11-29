@@ -132,7 +132,7 @@ RUN chmod -R go-w,go+rX /opt/tico
 RUN --mount=type=bind,from=venv,source=/opt/tico/.venv,target=/opt/tico/.venv \
     .venv/bin/python -c 'import backend.app, runner_support.close_calls, runner_support.importers.service, runner_support.engine, clients.environments, yaml; yaml.CSafeLoader' \
     && test -f build/web/index.html && test -f build/web/sw.js \
-    && .venv/bin/python -m compileall -q backend runner_support clients
+    && .venv/bin/python -m compileall -q backend runner_support runner clients
 
 # The Rust runner (runner-rs/), built on the same Debian release as the runner image so it
 # links against the same glibc. Only its sources are copied, so a change elsewhere reuses this layer.

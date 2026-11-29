@@ -1900,9 +1900,8 @@ class Heartbeat(Contract):
     # The commit it runs: an image's release-manifest.json, else its checkout's HEAD; "" when it cannot say.
     commit: str | None = Field(default=None, pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})?$")
     kind: Literal["mac", "linux", "docker"] | None = None
-    # Which package started it: "runner" through the legacy runner/ package (now deleted; a cloud machine whose boot
-    # unit still names it reports it), else "runner_support".
-    # Sent once runners/desired says runner_entry; None from an older runner.
+    # Which package started it: "runner" through the legacy runner/ package (runner/cloud_machine.py; runner/__main__.py
+    # is deleted), else "runner_support". Sent once runners/desired says runner_entry; None from an older runner.
     entry: Literal["runner", "runner_support"] | None = None
     update: "RunnerUpdate | None" = None
     # A restart a person asked for that has not happened yet (runner-rs runner.rs): sent until the runner restarts.

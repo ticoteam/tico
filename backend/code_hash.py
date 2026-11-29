@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # build/web: the web app's build the image serves (web/, backend/web_routes.py): the page and its files.
-DIRS = ("backend", "build/web", "clients", "runner_support", "runner-rs/harnesses")
+DIRS = ("backend", "build/web", "clients", "runner", "runner_support", "runner-rs/harnesses")
 SKIP = {"__pycache__", "node_modules", "tests"}
 
 

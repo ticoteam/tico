@@ -59,7 +59,7 @@ SUDOERS = Path("/etc/sudoers.d/tico-runner")
 UNIT = "tico-cloud-machine.service"
 UNIT_DIR = Path("/etc/systemd/system")
 # Which package this machine's boot uses, "runner" or "runner_support", under the machine's etc. Each boot writes how
-# it came (SHIM was set by the old `python -m runner.cloud_machine boot`, now deleted); a runner's start writes
+# it came (the old `python -m runner.cloud_machine boot`, runner/cloud_machine.py, sets SHIM); a runner's start writes
 # runner_support once the boot unit names it (move_unit_now), so a machine that has not rebooted is clear too. The
 # runner reads it (runner-rs/src/follow.rs entry) and reports it beside its release, so Computers shows which computers
 # still start through the old package.
@@ -362,7 +362,7 @@ def reloaded(m: Machine) -> bool:
 
 def move_boot_unit(m: Machine, unit_dir: Path = UNIT_DIR) -> bool:
     """Point a saved image's boot unit at `runner_support.cloud_machine` (images saved before it said
-    `runner.cloud_machine`, whose runner/ forwarder is deleted) and daemon-reload. Runs at each boot,
+    `runner.cloud_machine`, through the runner/ forwarder that is to be deleted) and daemon-reload. Runs at each boot,
     as root; when the reload fails the old file goes back, so the next boot tries again. Returns whether it moved."""
     from runner_support import release_update
 
@@ -568,7 +568,7 @@ def unit_text(m: Machine) -> str:
             f"WorkingDirectory={m.root}",
             # `runner_support.cloud_machine`, not the legacy `runner.cloud_machine`: every release a machine may boot has
             # runner_support/ (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0), and boot only moves a checkout forward.
-            # The legacy runner/cloud_machine.py forwarder is deleted. Do not go back.
+            # runner/cloud_machine.py only forwards for images saved earlier, until it is deleted. Do not go back.
             f"ExecStart={m.python} -m runner_support.cloud_machine boot",
             "Restart=on-failure",
             "RestartSec=30",

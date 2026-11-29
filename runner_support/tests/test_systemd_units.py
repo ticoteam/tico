@@ -86,7 +86,7 @@ def run_unit_command(argv):
 @pytest.mark.parametrize("kind", ["bot", "close-calls", "importers"])
 def test_a_unit_starts_its_job_through_runner_support(kind):
     # Every release a computer may run (MIN_RUNNER_RELEASE 0.6.0) has runner_support/ (since 0.5.94), so a new unit
-    # names it and not the legacy runner/ package, which is deleted.
+    # names it and not the legacy `python -m runner`, which is deleted.
     exec_line = next(line for line in su.render(kind, **KW).splitlines() if line.startswith("ExecStart="))
     argv = shlex.split(exec_line.removeprefix("ExecStart="))
     assert argv == [KW["python"], "-m", "runner_support", "--config", KW["config"], su.COMMANDS[kind]]
