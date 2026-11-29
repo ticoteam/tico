@@ -132,5 +132,13 @@ def test_every_command_registers_the_modules_before_it_runs(tmp_path, monkeypatc
     store.seed()
     for hook in ("_slack", "_calendar", "_mail"):
         monkeypatch.setattr(channel_hooks, hook, None)
+    seen = []
+    issue = Execution.issue_enrollment
+
+    def issue_after_registering(self, c, who, body):
+        seen.append(channel_hooks.mail())  # what the command's own work meets, not what is left after it
+        return issue(self, c, who, body)
+
+    monkeypatch.setattr(Execution, "issue_enrollment", issue_after_registering)
     manage.main(["enrollment", str(store.settings.db_path), "--owner", "ana", "--out", str(tmp_path / "code.json")])
-    channel_hooks.mail()
+    assert len(seen) == 1
