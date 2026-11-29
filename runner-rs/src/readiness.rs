@@ -1975,6 +1975,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod probe_tests {
     use super::*;
+    use crate::util::write_script;
 
     /// PATH is process-wide, so the tests that put fake runtimes on it run one at a time.
     pub(crate) static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1987,16 +1988,13 @@ pub(crate) mod probe_tests {
         let log = root.join("spawns.log");
         for rt in crate::harness_tools::runtimes() {
             let exe = bin.join(crate::harness_tools::executable_for(&rt));
-            std::fs::write(
+            write_script(
                 &exe,
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"{rt} $*\" >> '{}'\necho '{version} (Claude Code)'\n",
                     log.display()
                 ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         let before = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{before}", bin.display()));
@@ -2005,8 +2003,6 @@ pub(crate) mod probe_tests {
 
     #[tokio::test]
     async fn antigravity_preflight_requires_its_own_sign_in() {
-        use std::os::unix::fs::PermissionsExt;
-
         let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "1.0.0");
@@ -2025,12 +2021,10 @@ pub(crate) mod probe_tests {
             "Please sign in to view available models.",
             "Available models",
         ] {
-            std::fs::write(
+            write_script(
                 &agy,
-                format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.15 && exit\n[ \"$1\" = models ] || exit 1\necho '{output}'\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.15 && exit\n[ \"$1\" = models ] || exit 1\necho '{output}'\n"),
+            );
             let (rows, _) =
                 probe_all(&config, &sign, &client, &assignments, true, &Rows::new()).await;
             let runtimes = runtime_report(&config, &sign, &assignments, true, &rows);
@@ -2054,15 +2048,13 @@ pub(crate) mod probe_tests {
     /// so the row says missing and Settings offers Reconnect. A Codex that cannot answer it keeps the status's word.
     #[tokio::test]
     async fn a_codex_login_its_app_server_finds_signed_out_is_missing() {
-        use std::os::unix::fs::PermissionsExt;
-
         let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "codex-cli 0.172.0");
         let reply = root.join("account.json");
-        std::fs::write(
-            root.join("bin/codex"),
-            format!(
+        write_script(
+            &root.join("bin/codex"),
+            &format!(
                 concat!(
                     "#!/bin/sh\n",
                     "case \"$1 $2\" in\n",
@@ -2078,13 +2070,7 @@ pub(crate) mod probe_tests {
                 ),
                 reply.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            root.join("bin/codex"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        );
         let sign = SignIn::new(&root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let mut seen = vec![];
