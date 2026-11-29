@@ -323,3 +323,28 @@ def test_a_file_split_into_a_package_takes_its_suppressions_to_the_parts_it_now_
         "new suppression: BLE001 in clients/other.py (fix it, or get it reviewed as a baseline change)",
         "count grew: clients/other.py BLE001 0 -> 1 (fix the findings; a baseline may only shrink)",
     ]
+
+
+def test_a_file_split_into_siblings_it_imports_relatively_takes_its_suppressions_along(tmp_path, monkeypatch):
+    # backend/hubdb.py re-exports its split-out parts with `from .hubdb_audit import ...`: a relative import names the
+    # part's module as `hubdb_audit` at level 1, which must resolve to backend/hubdb_audit.py.
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B", "BLE", "S"]\n')
+    write_text(tmp_path / "backend/__init__.py", "")
+    write_text(tmp_path / "backend/hub.py", "def big():\n    pass\n")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    lint_baseline.write_counts({("backend/hub.py", "BLE001"): 3, ("backend/hub.py", "S110"): 1})
+    commit(tmp_path, "one file")
+    write_text(tmp_path / "backend/hub.py", "from .hub_audit import (\n    x as x,\n)\n")
+    write_text(tmp_path / "backend/hub_audit.py", "x = 1\n")
+    write_text(tmp_path / "backend/pkg/__init__.py", "")
+    write_text(tmp_path / "backend/pkg/deep.py", "from ..hub_audit import x\n")
+    lint_baseline.write_counts({("backend/hub_audit.py", "BLE001"): 3, ("backend/hub_audit.py", "S110"): 1})
+    assert lint_baseline.check_growth("HEAD") == []
+    assert lint_baseline.imports_from("backend/pkg/deep.py", "backend/hub_audit.py")
+    assert not lint_baseline.imports_from("backend/pkg/deep.py", "backend/pkg/hub_audit.py")
+    lint_baseline.write_counts({("backend/hub_audit.py", "BLE001"): 4, ("backend/hub_audit.py", "S110"): 1})
+    assert lint_baseline.check_growth("HEAD") == [
+        "count grew: BLE001 split out of backend/hub.py 3 -> 4 in backend/hub_audit.py "
+        "(fix the findings; a baseline may only shrink)"
+    ]

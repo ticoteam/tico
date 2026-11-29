@@ -378,7 +378,18 @@ def imports_from(source, dest):
         tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError):
         return False
-    return any(isinstance(n, ast.ImportFrom) and n.module == module for n in ast.walk(tree))
+    return any(isinstance(n, ast.ImportFrom) and imported_module(source, n) == module for n in ast.walk(tree))
+
+
+def imported_module(source, node):
+    """The dotted module an `ImportFrom` in the file `source` names, a relative one (`from .part import x`, level 1)
+    resolved against the package `source` is in."""
+    if not node.level:
+        return node.module
+    package = source[: -len(".py")].replace("/", ".").split(".")[:-1]
+    if node.level > 1:
+        package = package[: -(node.level - 1)]
+    return ".".join([*package, *([node.module] if node.module else [])])
 
 
 def split_out(old_ignores, new_ignores, old_counts, new_counts):
