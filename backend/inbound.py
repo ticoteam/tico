@@ -1047,7 +1047,7 @@ def install(app, store, settings, auth):
 
     @app.get(
         '/api/v2/inbound/messages/{ident}',
-        **api_v2("Inbound", "readInboundMessage", "Untrusted message text, up to 32 KB per page"),
+        **api_v2("Inbound", "readInboundMessage", "Untrusted message text, up to 32 KB per page", "InboundMessageText"),
     )
     def read(
         request: Request,

@@ -3456,6 +3456,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "listRuleHolds",
             "The held writes the caller may read, as summaries, a page at a time: a review task's holds (task), a conversation's held writes (thread), or every held write the caller may read",
+            "RuleHolds",
         ),
     )
     def rule_holds(

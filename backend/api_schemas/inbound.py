@@ -60,8 +60,41 @@ SCHEMAS.update(
                 'gaps': items({'type': 'object'}),
             }
         ),
+        'InboundMessage': obj(
+            {
+                'seq': 'i',
+                'message_id': 's',
+                'inbox_id': 's',
+                'kind': {'enum': ['email', 'sms']},
+                'received_at': {'type': 'number', 'description': 'Epoch seconds'},
+                'from': 's',
+                'subject': 's',
+                'preview': 's',
+                'has_code': 'i',
+                'spam': 'i',
+                'truncated': 'i',
+                'retention_removed': 'i',
+            },
+            required=['message_id', 'inbox_id', 'kind', 'received_at', 'from'],
+        ),
         'InboundMessages': obj(
-            {'messages': items({'type': 'object'}), 'next': {'type': ['integer', 'null']}, 'cursor': 'i'}
+            {
+                'messages': items({'$ref': '#/components/schemas/InboundMessage'}),
+                'next': {'type': ['integer', 'null']},
+                'cursor': 'i',
+            }
+        ),
+        'InboundMessageText': obj(
+            {
+                'message_id': 's',
+                'inbox_id': 's',
+                'text': 's',
+                'untrusted': 'b',
+                'next_offset': {'type': ['integer', 'null']},
+                'truncated': 'b',
+                'screening': 'o',
+            },
+            required=['message_id', 'inbox_id', 'text', 'untrusted', 'next_offset', 'truncated'],
         ),
         'InboundPhoneRequests': obj(
             {'phone_requests': items({'type': 'object'}), 'next': {'type': ['string', 'null']}}

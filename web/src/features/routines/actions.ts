@@ -757,7 +757,7 @@ const orgFields = {
   source: z.optional(id),
   newSource: z.optional(z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(200)), kind: z.enum(SOURCE_KINDS) })),
 };
-type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: string } };
+type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: (typeof SOURCE_KINDS)[number] } };
 
 /** An outside rule's From: the one picked, or a new one made first. */
 async function sourceOf(o: OrgIn, was?: string): Promise<string | undefined> {

@@ -141,7 +141,9 @@ def register(
                 meetings=updates.meeting_reader(who),
             )
 
-    @app.get("/api/v2/updates/{uid}", **api_v2("Updates", "getUpdate", "One update and the replies to it"))
+    @app.get(
+        "/api/v2/updates/{uid}", **api_v2("Updates", "getUpdate", "One update and the replies to it", "UpdateDetail")
+    )
     def update_show(request: Request, uid: str):
         who = request.state.identity
         auth.domain(who)
@@ -295,7 +297,9 @@ def register(
 
         return mutate(request, body, work)
 
-    @app.post("/api/v2/updates/read", **api_v2("Updates", "markUpdatesRead", "Mark updates read or unread"))
+    @app.post(
+        "/api/v2/updates/read", **api_v2("Updates", "markUpdatesRead", "Mark updates read or unread", "UpdatesMarked")
+    )
     def updates_read(request: Request, body: M.UpdateRead):
         who = request.state.identity
 

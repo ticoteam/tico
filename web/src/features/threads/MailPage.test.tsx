@@ -55,6 +55,8 @@ function show(node: ReactNode, at: string) {
 }
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+/** A text's time as the server sends it: epoch seconds (backend/inbound.py). */
+const agoS = (min: number) => (Date.now() - min * 60_000) / 1000;
 const letter = (extra: Record<string, unknown> = {}) => ({
   msg_id: 'l1',
   thread_id: 'th1',
@@ -344,7 +346,7 @@ describe('Messaging @s160', () => {
           : ok({ text: 'First part.  ', next_offset: 13 });
       }
       if (path.pathname.endsWith('/inbound/messages')) {
-        return ok({ messages: [{ message_id: 'x1', from: contact, received_at: ago(1), preview: 'First part.' }] });
+        return ok({ messages: [{ message_id: 'x1', from: contact, received_at: agoS(1), preview: 'First part.' }] });
       }
     });
     show(<MessagingPage open={contact} />, '/threads/messaging?open=%2B15550199');
@@ -357,12 +359,12 @@ describe('Messaging @s160', () => {
     const recent = Array.from({ length: 50 }, (_, i) => ({
       message_id: `recent-${i}`,
       from: `+155502${i.toString().padStart(2, '0')}`,
-      received_at: ago(i),
+      received_at: agoS(i),
     }));
     serve((url) => {
       if (!url.includes('/api/v2/inbound/messages?')) return;
       return new URL(url, location.origin).searchParams.get('from') === '0199'
-        ? ok({ messages: [{ message_id: 'older', from: older, received_at: ago(60) }], next: null })
+        ? ok({ messages: [{ message_id: 'older', from: older, received_at: agoS(60) }], next: null })
         : ok({ messages: recent, next: 50 });
     });
     show(<MessagingPage />, '/threads/messaging');
@@ -372,7 +374,7 @@ describe('Messaging @s160', () => {
   });
 
   it('lists one row per contact and reads their texts in full, a break at each day', async () => {
-    const text = (id: string, from: string, min: number, preview: string) => ({ message_id: id, received_at: ago(min), from, preview });
+    const text = (id: string, from: string, min: number, preview: string) => ({ message_id: id, received_at: agoS(min), from, preview });
     serve((url) =>
       url.includes('/inbound/messages/x1')
         ? ok({ text: 'Is Friday fine for the visit?', message_id: 'x1' })
@@ -397,10 +399,10 @@ describe('Messaging @s160', () => {
       if (url.includes('/inbound/messages/x1')) return ok({ text: 'Is Friday fine for the visit?', message_id: 'x1' });
       if (!url.includes('/inbound/messages?')) return undefined;
       // the contacts list has one page; the contact's texts have an older one
-      if (!url.includes('from=')) return ok({ messages: [{ message_id: 'x1', received_at: ago(3), from, preview: 'Is Friday' }], next: null });
+      if (!url.includes('from=')) return ok({ messages: [{ message_id: 'x1', received_at: agoS(3), from, preview: 'Is Friday' }], next: null });
       return url.includes('before=9')
         ? { status: 500, body: { error: { code: 'internal', detail: 'No.' } } }
-        : ok({ messages: [{ message_id: 'x1', received_at: ago(3), from, preview: 'Is Friday' }], next: 9 });
+        : ok({ messages: [{ message_id: 'x1', received_at: agoS(3), from, preview: 'Is Friday' }], next: 9 });
     });
     show(<MessagingPage open={from} />, '/threads/messaging?open=%2B1+555+0100');
     expect(await screen.findByText('Is Friday fine for the visit?')).toBeTruthy();
@@ -423,7 +425,7 @@ describe('Messaging @s160', () => {
       const failed: Reply = { status: 500, body: { error: { code: 'internal', detail: 'No.' } } };
       // the second read of that page is held, and fails when the test says
       if (url.includes('before=9')) return calls.filter((c) => c.url.includes('before=9')).length > 1 ? new Promise<Reply>((r) => (again = r)) : failed;
-      return ok({ messages: [{ message_id: 'x1', received_at: ago(3), from: '+1 555 0100', preview: 'Hi' }], next: 9 });
+      return ok({ messages: [{ message_id: 'x1', received_at: agoS(3), from: '+1 555 0100', preview: 'Hi' }], next: 9 });
     });
     show(<MessagingPage />, '/threads/messaging');
     expect(await screen.findByTitle('+1 555 0100')).toBeTruthy();
@@ -448,7 +450,7 @@ describe('Messaging @s160', () => {
       if (!url.includes('/inbound/messages?')) return undefined;
       if (url.includes('before=9')) return { status: 500, body: { error: { code: 'internal', detail: 'No.' } } };
       firsts += 1;
-      const page = ok({ messages: [{ message_id: 'x1', received_at: ago(3), from: '+1 555 0100', preview: 'Hi' }], next: 9 });
+      const page = ok({ messages: [{ message_id: 'x1', received_at: agoS(3), from: '+1 555 0100', preview: 'Hi' }], next: 9 });
       return firsts === 1 ? page : new Promise<Reply>((r) => (refresh = () => r(page)));
     });
     show(<MessagingPage />, '/threads/messaging');

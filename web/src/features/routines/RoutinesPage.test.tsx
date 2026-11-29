@@ -384,7 +384,7 @@ describe('One routine', () => {
     queryClient.setQueryData(versionsQuery('r1').queryKey, [
       { n: 3, actor: 'bot:growth', created_at: '2026-11-18T07:00:00Z', status: 'pending', flow: { steps: [{ id: 's1', type: 'bot_turn', bot: 'bot:growth', prompt: 'Post the numbers and the trend.' }] } },
       { n: 2, actor: 'human:me', created_at: '2026-11-17T07:00:00Z', status: 'active' },
-    ]);
+    ] as never);
     await menu(await openRoutine({ version: 2 } as Partial<Routine>), 'Versions');
     fireEvent.click(await screen.findByRole('button', { name: 'View diff' }));
     const diff = await screen.findByLabelText('Diff');
@@ -446,6 +446,19 @@ describe('Built in', () => {
     fireEvent.click(within(p).getByRole('button', { name: 'Run now' }));
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]!.url).toContain('/api/v2/maintenance/run');
+  });
+
+  it('Maintenance: a run that failed says Failed, from the 0 the server sends for it', async () => {
+    record(() => nothing());
+    queryClient.setQueryData(maintenanceQuery.queryKey, { settings: { schedule: 'daily', paused: false }, steps: [], can_change: true } satisfies Maintenance);
+    // backend/maintenance.py keeps `ok` as an integer: 1 passed, 0 failed
+    queryClient.setQueryData(maintenanceRunsQuery.queryKey, [
+      { id: 'm2', started_at: '2026-11-20T07:00:00Z', finished_at: '2026-11-20T07:00:04Z', ok: 0, steps: [] },
+      { id: 'm1', started_at: '2026-11-19T07:00:00Z', finished_at: '2026-11-19T07:00:03Z', ok: 1, steps: [] },
+    ]);
+    const p = await builtIn('maintenance', 'Maintenance');
+    const rows = within(p).getAllByTitle(/Failed|steps/);
+    expect(rows.map((r) => r.getAttribute('title'))).toEqual(['Failed', '0 steps']);
   });
 
   it('Heartbeat: changes how often it beats @s512', async () => {
@@ -903,7 +916,7 @@ describe('Only if', () => {
   const skippedRun = (reason: string) => ({ id: 'run1', automation_id: 'r1', status: 'skipped', started_at: '2026-11-18T07:00:00Z', cost: 0, reason, steps: [], version: 1 });
   beforeEach(() => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Release', stages: [{ id: 'st-ready', name: 'Release ready' }], owner: null, done: null, closed: null }] as never);
-    queryClient.setQueryData(reposQuery.queryKey, { repositories: [{ full_name: 'acme/app' }] });
+    queryClient.setQueryData(reposQuery.queryKey, { repositories: [{ full_name: 'acme/app' }] } as never);
   });
   const event = (only_if?: { read: string; at_least?: number; none?: boolean; set_by?: string }) => ({ type: 'event', name: 'task.created', ...(only_if ? { only_if } : {}) }) as Routine['trigger'];
 

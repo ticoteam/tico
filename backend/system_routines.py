@@ -1505,6 +1505,7 @@ def install(app, store, auth, mutate):
             "Health",
             "listSystemRoutines",
             "Every job Tico runs on its own: schedule, last and next run, on or off, and what the viewer may change",
+            "SystemRoutines",
         ),
     )
     def system_routines(request: Request):
@@ -1544,6 +1545,7 @@ def install(app, store, auth, mutate):
             "Health",
             "runSystemRoutine",
             "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running. The retired task_roundup and learnings jobs run Maintenance Find stuck and Learn respectively and return {run, started}.",
+            "SystemRoutineRun",
         ),
     )
     def system_routine_run(key: str, request: Request, body: M.Empty):

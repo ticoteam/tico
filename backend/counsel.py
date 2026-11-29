@@ -967,6 +967,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "readRuleDocument",
             "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
+            "RuleDocumentRead",
         ),
     )
     def rules_read_document(request: Request, body: RuleRead):

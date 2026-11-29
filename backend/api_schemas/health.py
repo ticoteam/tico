@@ -6,6 +6,7 @@ from ._base import SCHEMAS, items, obj
 
 # The Heartbeat (backend/heartbeat.py): one short beat of ordered steps, every 10 s by default.
 INT_N = {"type": ["integer", "null"]}
+_OBJ_N = {"type": ["object", "null"]}
 
 
 SCHEMAS.update(
@@ -155,6 +156,80 @@ SCHEMAS.update(
                 "can_change": "b",
             }
         ),
+        "Maintenance": obj(
+            {
+                "settings": obj({"schedule": "s", "paused": "b"}, required=["schedule", "paused"]),
+                "steps": items(
+                    obj(
+                        {
+                            "key": "s",
+                            "name": "s",
+                            "enabled": "b",
+                            "frequency": "s",
+                            "fixed": "b",
+                            "last_started_at": "n",
+                            "last_ran_at": "n",
+                        },
+                        required=["key", "name", "enabled", "fixed"],
+                    )
+                ),
+                "last_run": {"anyOf": [ref("MaintenanceRun"), {"type": "null"}]},
+                "live_run_id": "n",
+                "next_run_at": "n",
+                "can_change": "b",
+            }
+        ),
+        "MaintenanceRun": obj(
+            {
+                "id": "s",
+                "trigger": "s",
+                "step": "n",
+                "started_at": "s",
+                "finished_at": "n",
+                "ok": {
+                    "type": ["integer", "null"],
+                    "description": "1 when it went well, 0 when it failed; null while running",
+                },
+                "result": "s",
+                "steps": items({"type": "object"}),
+            },
+            required=["id", "started_at", "finished_at", "ok", "result", "steps"],
+        ),
+        "MaintenanceRuns": obj({"runs": items(ref("MaintenanceRun")), "next": "n"}),
+        "SystemRoutines": obj(
+            {
+                "jobs": items(
+                    obj(
+                        {
+                            "key": "s",
+                            "name": "s",
+                            "what": "s",
+                            "schedule": "s",
+                            "controllable": "b",
+                            "switch": "b",
+                            "on": "b",
+                            "preset": "n",
+                            "at": "n",
+                            "presets": items(obj({"key": "s", "label": "s"})),
+                            "can_change": "b",
+                            "last": _OBJ_N,
+                            "next": "n",
+                        },
+                        required=["key", "name", "on"],
+                    )
+                ),
+                "now": "s",
+            },
+            required=["jobs"],
+        ),
+        "SystemRoutineRun": {
+            "anyOf": [
+                obj({"job": {"type": "object"}, "running": "b"}),
+                obj({"run": {"type": ["object", "null"]}, "started": "b"}),
+            ],
+            "description": "The job's row and whether it is running; the retired jobs that run a Maintenance step "
+            "answer that run instead",
+        },
         "SystemRoutineSaved": obj(
             {
                 "job": {
