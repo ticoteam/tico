@@ -40,6 +40,7 @@ from pydantic import Field
 
 from clients import judge as J
 
+from . import area_hooks
 from . import automation_engine as E
 from . import automation_flow as F
 from . import decide_groups as DG
@@ -90,7 +91,7 @@ RECENT_TEXT = 240
 LIST_MAX = 500  # items in one answer; a longer list goes on with its next_cursor
 DEFAULT_AT = "08:00"
 
-# The Page source's reader: `backend.market_watch.read`, or a test's own.
+# The Page source's reader: Market's (`area_hooks.market().read_page`, the market watch's read), or a test's own.
 READER = None
 
 
@@ -494,9 +495,7 @@ def _reader(settings):
     # As the market watch: a rehearsal or a test server reads no page.
     if getattr(settings, "rehearsal", False) or getattr(settings, "test_identities", False):
         return None
-    from . import market_watch
-
-    return market_watch.read
+    return area_hooks.market().read_page
 
 
 def _budget(seconds=PASS_SECONDS):
@@ -509,8 +508,6 @@ def read_pages(store, aid, now, left=None):
     """The server reads each Page source once a day. The first read is what later ones are compared with; after it, a
     page that changed enough (the market watch's measure) saves one item: its title the first changed line, its text
     what was added and removed."""
-    from . import market_watch as MW
-
     reader = _reader(store.settings)
     if reader is None:
         return
@@ -532,19 +529,20 @@ def read_pages(store, aid, now, left=None):
         result = reader(row["target"])
         items, text = [], None
         if result.get("status") == "ok":
-            text = MW.normalize(result.get("text") or "")[: MW.TEXT_MAX]
-            if row["snapshot"] is not None:
-                removed, added = MW.changes(row["snapshot"], text)
-                if MW.size_of(removed, added) >= MW.MIN_CHANGE:
-                    items.append(
-                        {
-                            "native_id": "page:" + hashlib.sha256(text.encode()).hexdigest()[:24],
-                            "url": row["target"],
-                            "title": normalize((added or removed)[0])[:TITLE_MAX],
-                            "text": MW.excerpt(removed, added),
-                            "posted_at": now,
-                        }
-                    )
+            market = area_hooks.market()
+            text = market.page_text(result.get("text") or "")
+            change = market.page_change(row["snapshot"], text) if row["snapshot"] is not None else None
+            if change is not None:
+                first, excerpt = change
+                items.append(
+                    {
+                        "native_id": "page:" + hashlib.sha256(text.encode()).hexdigest()[:24],
+                        "url": row["target"],
+                        "title": normalize(first)[:TITLE_MAX],
+                        "text": excerpt,
+                        "posted_at": now,
+                    }
+                )
         with store.transaction() as c:
             try:
                 source = _source(c, row["id"])

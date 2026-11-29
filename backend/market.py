@@ -1198,9 +1198,9 @@ def merge_entities(conn, actor, entity_id, into_id, insight_id=None):
     _event(conn, "entity", entity_id, actor, "status", src["status"], "merged", insight_id)
     _event(conn, "entity", entity_id, actor, "merged_into", src["merged_into"], into_id, insight_id)
     if src["type"] == "segment" and dst["type"] == "segment":
-        from . import strategy_market
+        from . import market_strategy
 
-        strategy_market.follow_merge(conn, actor, entity_id, into_id)
+        market_strategy.follow_merge(conn, actor, entity_id, into_id)
     return entity(conn, entity_id)
 
 
