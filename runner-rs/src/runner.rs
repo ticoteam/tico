@@ -867,7 +867,10 @@ impl Runner {
                 self.events.ask(&["sync", "claim"]);
             }
             let restarting = self.restart.lock().unwrap().is_some();
-            follower.follow_main(restarting).await;
+            // In the background: this heartbeat carries the last check's checkout, and the one asked for when this
+            // check ends carries its own (follow.rs follow_main_soon).
+            let events = self.events.clone();
+            follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
             if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
                 self.drain.begin_update(
