@@ -649,7 +649,7 @@ another bot's home; all turns use the original login in its own home.
 | `resume_after_interrupt` | An interrupted thread can be continued | `true`. No longer read: an interrupted session is always kept and resumed ([sessions](sessions.md#checkpoints-and-resume)) |
 | `voice_session` | The harness can answer live call questions in one resident session | `false` |
 | `voice_session_runner` | Additional heartbeat capability required to place a resident call session on the runner | `voice_sessions_v1` suffices |
-| `steer` | A message sent while a turn runs is written into that turn (Claude Code, Codex, Grok Build and pi; Claude Code also needs a CLI that echoes its input; an ACP harness also needs `acp.steer_method`) | The message waits for the next turn; DM says so and offers Stop and redirect |
+| `steer` | A message sent while a turn runs is written into that turn (Antigravity, Claude Code, Codex, Grok Build and pi; Claude Code also needs a CLI that echoes its input, Antigravity an `agy` 1.5.0 or later; an ACP harness also needs `acp.steer_method`) | The message waits for the next turn; DM says so and offers Stop and redirect |
 | `persistent_session` | One process per conversation is kept between turns: pi's own pool (15 minutes), Antigravity, Codex and Claude Code in the runner's session keeper (`keeper.rs`, T3 Code's: 2 minutes unused, checked every 15 seconds, up to 4 hours while background work runs, which a Claude turn never leaves) | One process per turn |
 | `goal_runs_across_turns` | A native goal keeps the thread going after a turn completes, and a clear is reconciled | A goal ends with its turn |
 | `serial_cold_start` | An expired stored token is refreshed by the first turn; the others wait for it | Turns start together |

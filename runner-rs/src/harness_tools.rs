@@ -2811,14 +2811,17 @@ default_model = "acme-1"
                 && all["codex"].capabilities.goal_runs_across_turns
                 && all["codex"].capabilities.persistent_session
         );
-        // Steering is declared, never inferred from a name: only Claude Code, Codex, Grok Build and pi take input
-        // mid-turn.
+        // Steering is declared, never inferred from a name: only Antigravity, Claude Code, Codex, Grok Build and pi take
+        // input mid-turn.
         let steers: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.capabilities.steer)
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(steers, vec!["claude-code", "codex", "grok", "pi"]);
+        assert_eq!(
+            steers,
+            vec!["antigravity", "claude-code", "codex", "grok", "pi"]
+        );
         assert!(all["pi"].capabilities.persistent_session && all["pi"].capabilities.compaction);
         // Antigravity is a runtime of its own, kept between turns, installed by its script from Google's updater.
         let agy = &all["antigravity"];
