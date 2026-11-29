@@ -1344,6 +1344,10 @@ impl Follower {
             }
         };
         if !active {
+            // A check of main may be preparing or rolling back this checkout: the release update starts after it.
+            if self.main_busy() {
+                return true;
+            }
             self.launch(&pending).await;
             return self.draining();
         }
@@ -1604,6 +1608,12 @@ impl Follower {
         });
     }
 
+    /// A check of main or a Restart's take_main is under way, preparation and rollback included. The loop does not exit
+    /// for a restart meanwhile, and a release update does not start: both would cut it off mid-checkout.
+    pub fn main_busy(&self) -> bool {
+        self.inner.lock().unwrap().main_busy
+    }
+
     /// The one check-and-update of main allowed at a time, or None while another runs.
     fn main_turn(&self) -> Option<MainTurn<'_>> {
         let mut s = self.inner.lock().unwrap();
@@ -1639,7 +1649,13 @@ impl Follower {
         let stands = checkout.clone().unwrap_or(json!({}));
         let stale =
             stands["behind"].as_u64().unwrap_or(0) > 0 || stands["head"] != stands["running"];
-        if !restarting && self.self_update && stands["ahead"].as_u64().unwrap_or(0) == 0 && stale {
+        // The server may have named a release while the fetch ran: that release's update takes the checkout, not main.
+        if !restarting
+            && !self.following()
+            && self.self_update
+            && stands["ahead"].as_u64().unwrap_or(0) == 0
+            && stale
+        {
             let note = match self.advance(&running).await {
                 Moved::Adopted(head) => {
                     if let Some(c) = checkout.as_mut() {
@@ -2118,6 +2134,28 @@ scope['main'](sys.argv[1:])
     }
 
     #[tokio::test]
+    async fn a_release_update_waits_for_a_check_of_main_to_end_before_it_starts() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing listens on the discard port: a launch that happens fails at once and clears `pending`.
+        let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.47");
+        let pending = |f: &Follower| f.inner.lock().unwrap().pending.clone();
+        f.inner.lock().unwrap().pending = Some("0.3.47".into());
+        let turn = f.main_turn().unwrap();
+        assert!(f.blocks_claims(false).await);
+        assert_eq!(
+            pending(&f).as_deref(),
+            Some("0.3.47"),
+            "launched during a check of main"
+        );
+        drop(turn);
+        f.blocks_claims(false).await;
+        assert_eq!(pending(&f), None, "never launched once the check ended");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn a_check_of_main_waiting_on_its_fetch_holds_no_heartbeat_and_says_when_it_has_looked() {
         // #4704: GitHub was slow, the heartbeat awaited this check's `git fetch origin main`, and a runner's first
         // heartbeat came after the conformance test's 30 s. Here origin's upload-pack waits for a file the test writes.
@@ -2186,7 +2224,7 @@ scope['main'](sys.argv[1:])
         f.inner.lock().unwrap().checkout_at = Some(Instant::now() - CHECKOUT_EVERY);
         assert!(!f.follow_main(false).await);
         assert!(!f.take_main().await);
-        assert!(f.inner.lock().unwrap().main_busy);
+        assert!(f.main_busy()); // the loop does not exit for a restart meanwhile
         std::fs::write(&release, "").unwrap();
         tokio::time::timeout(Duration::from_secs(20), &mut told)
             .await
@@ -2197,10 +2235,7 @@ scope['main'](sys.argv[1:])
             (checkout["ahead"].clone(), checkout["behind"].clone()),
             (json!(0), json!(0))
         );
-        assert!(
-            !f.inner.lock().unwrap().main_busy,
-            "the check's turn ends with it"
-        );
+        assert!(!f.main_busy(), "the check's turn ends with it");
         std::fs::remove_dir_all(&f.directory).unwrap();
     }
 
