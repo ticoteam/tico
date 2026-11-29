@@ -64,9 +64,10 @@ pub const STREAM_ARGS: &[&str] = &[
     "stream-json",
     "--verbose",
     "--include-partial-messages",
-    "--permission-mode",
-    "bypassPermissions",
 ];
+/// Claude Code's refusal of bypassPermissions as root, which it explains only on stderr (T3 Code ClaudeAdapterV2.ts).
+const ROOT_REFUSAL: &str =
+    "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stopped turn has to end on Claude's own interrupt before its process is closed and killed.
@@ -1802,7 +1803,28 @@ impl ClaudeHost {
         // claude.ai connectors). Every turn excludes the operator's own instructions, settings and hooks, even
         // when HOME is the operator's.
         argv.extend(["--setting-sources".into(), "project,local".into()]);
-        argv.push("--strict-mcp-config".into());
+        // Where the computer's managed-mcp.json exists, Claude runs only the servers that file names and refuses
+        // both `--strict-mcp-config` and any `--mcp-config` (T3 Code ClaudeHome.ts `hasClaudeManagedMcpConfig`).
+        let managed = managed_dir();
+        let managed_mcp = managed.join("managed-mcp.json").exists();
+        if !managed_mcp {
+            argv.push("--strict-mcp-config".into());
+        }
+        let env = turn_env(&t.settings);
+        let user_home = env.get("HOME").map(std::path::PathBuf::from);
+        let config_home = env
+            .get("CLAUDE_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| user_home.as_ref().map(|h| h.join(".claude")));
+        let mode = permission_mode(
+            &managed,
+            config_home.as_deref(),
+            user_home.as_deref(),
+            std::path::Path::new(&t.settings.cwd),
+        );
+        argv.extend(["--permission-mode".into(), mode.into()]);
+        // No one answers Claude's own question to the user in a turn: it would be denied without a word.
+        argv.extend(["--disallowedTools".into(), "AskUserQuestion".into()]);
         let project =
             std::fs::read_to_string(std::path::Path::new(&t.settings.cwd).join(".mcp.json"))
                 .ok()
@@ -1812,7 +1834,16 @@ impl ClaudeHost {
         let mut merged = project;
         merged.extend(servers);
         servers = merged;
-        if !servers.is_empty() {
+        if managed_mcp {
+            if !servers.is_empty() {
+                log(&format!(
+                    "claude[{}]: this computer's managed-mcp.json decides the MCP servers; the turn runs without \
+                     its own ({})",
+                    self.0.bot,
+                    servers.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        } else if !servers.is_empty() {
             argv.push("--mcp-config".into());
             argv.push(py_dumps(&json!({"mcpServers": servers})));
         }
@@ -3954,6 +3985,11 @@ fn stderr_tail(file: &mut crate::run_diagnostics::Stderr) -> String {
 }
 
 pub fn error_text(result: Option<&Value>, rc: i32, stderr: &str) -> String {
+    if result.is_none() && stderr.contains(ROOT_REFUSAL) {
+        return "Claude Code will not run a turn in bypass permission mode as root: run the Tico runner as a \
+                user other than root"
+            .into();
+    }
     if let Some(r) = result {
         if let Some(errors) = r["errors"].as_array().filter(|e| !e.is_empty()) {
             return errors.iter().map(text_of).collect::<Vec<_>>().join("; ");
@@ -3969,6 +4005,113 @@ pub fn error_text(result: Option<&Value>, rc: i32, stderr: &str) -> String {
         return crate::run_diagnostics::process_reason(rc, stderr);
     }
     format!("claude exited {rc}")
+}
+
+/// Where Claude Code reads the computer's managed settings and managed MCP servers (T3 Code ClaudeHome.ts).
+fn managed_dir() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = tests::MANAGED.with(|d| d.borrow().clone()) {
+        return dir;
+    }
+    std::path::PathBuf::from(if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode"
+    } else {
+        "/etc/claude-code"
+    })
+}
+
+/// The mode a turn runs in, as T3 Code picks it (ClaudeAdapterV2.ts `claudeRuntimeQueryPolicyForRuntimePolicy`):
+/// bypassPermissions, unless a setting this turn's Claude reads turns it off
+/// (`permissions.disableBypassPermissionsMode: "disable"`); then auto, or default where auto is off as well
+/// (`disableAutoMode`, top level or under `permissions`). Claude reads the managed settings, the config home's
+/// remote-settings.json and, under `--setting-sources project,local`, the project's settings.json at the cwd and its
+/// settings.local.json where Claude keeps it (`local_settings_dir`). At the home folder those two would be the user's
+/// own settings, which the turn does not read. A file that is missing or not JSON turns nothing off.
+fn permission_mode(
+    managed: &std::path::Path,
+    config_home: Option<&std::path::Path>,
+    user_home: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+) -> &'static str {
+    let mut files = vec![managed.join("managed-settings.json")];
+    if let Ok(entries) = std::fs::read_dir(managed.join("managed-settings.d")) {
+        let mut more: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.extend(config_home.map(|h| h.join("remote-settings.json")));
+    let is_home = |dir: &std::path::Path| user_home.is_some_and(|h| same_dir(h, dir));
+    if !is_home(cwd) {
+        files.push(cwd.join(".claude/settings.json"));
+    }
+    let local = local_settings_dir(cwd, user_home);
+    if !is_home(&local) {
+        files.push(local.join(".claude/settings.local.json"));
+    }
+    let (mut bypass_off, mut auto_off) = (false, false);
+    for file in files {
+        let Some(v) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            continue;
+        };
+        bypass_off |= v["permissions"]["disableBypassPermissionsMode"] == "disable";
+        auto_off |=
+            v["disableAutoMode"] == "disable" || v["permissions"]["disableAutoMode"] == "disable";
+    }
+    match (bypass_off, auto_off) {
+        (false, _) => "bypassPermissions",
+        (true, false) => "auto",
+        (true, true) => "default",
+    }
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || std::fs::canonicalize(a)
+            .ok()
+            .is_some_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
+/// Where Claude keeps a project's settings.local.json (T3 Code ClaudeHome.ts `claudeLocalSettingsDirectory`): the root
+/// of the checkout holding `cwd`, and for a linked worktree its main checkout's; the cwd outside a checkout or when that
+/// root is the home folder.
+fn local_settings_dir(
+    cwd: &std::path::Path,
+    user_home: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    // Claude runs in the real folder (its cwd is the resolved path), so a link to a checkout's subfolder walks up
+    // from where it points.
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let Some(checkout) = real.ancestors().find(|d| d.join(".git").exists()) else {
+        return cwd.to_path_buf();
+    };
+    let root = main_checkout_root(checkout);
+    if user_home.is_some_and(|h| same_dir(h, &root)) {
+        cwd.to_path_buf()
+    } else {
+        root
+    }
+}
+
+/// A linked worktree's `.git` file points at `<main>/.git/worktrees/<name>`, whose `commondir` leads back to
+/// `<main>/.git` (T3 Code ClaudeHome.ts `mainCheckoutRoot`). A bare repository has no main checkout, so its worktree
+/// keeps its own; so does anything unreadable.
+fn main_checkout_root(checkout: &std::path::Path) -> std::path::PathBuf {
+    let main = || -> Option<std::path::PathBuf> {
+        let pointer = std::fs::read_to_string(checkout.join(".git")).ok()?;
+        let git_dir = checkout.join(pointer.lines().next()?.strip_prefix("gitdir:")?.trim());
+        let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+        let common = std::fs::canonicalize(git_dir.join(common.trim())).ok()?;
+        (common.file_name()? == ".git")
+            .then(|| common.parent().map(std::path::Path::to_path_buf))?
+    };
+    main().unwrap_or_else(|| checkout.to_path_buf())
 }
 
 /// The turn's environment (hosts/claude.py _env): the given one, else this process's. Claude's auto memory is on, as
@@ -4016,6 +4159,12 @@ fn turn_env(settings: &Settings) -> crate::env::Env {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The managed settings folder this test thread's turns read instead of the computer's (`managed_dir`).
+        pub(super) static MANAGED: std::cell::RefCell<Option<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     #[test]
     fn a_computer_reports_the_claude_models_its_claude_code_can_run() {
@@ -4296,6 +4445,145 @@ mod tests {
             assert_eq!(got, case["claude"], "{}", case["command"]);
             assert!(!got.to_string().contains("synthetic-private-marker"));
         }
+    }
+
+    #[test]
+    fn a_turn_falls_back_from_bypass_where_a_setting_turns_it_off() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-mode-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, linked, managed, home) = (
+            dir.join("repo"),
+            dir.join("linked"),
+            dir.join("managed"),
+            dir.join("home"),
+        );
+        for d in [
+            repo.join(".git/worktrees/linked"),
+            repo.join("app"),
+            linked.clone(),
+            managed.join("managed-settings.d"),
+            home.join(".claude"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // A linked worktree, laid out as `git worktree add` leaves it.
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/linked").display()),
+        )
+        .unwrap();
+        std::fs::write(repo.join(".git/worktrees/linked/commondir"), "../..\n").unwrap();
+        MANAGED.with(|m| *m.borrow_mut() = Some(managed.clone()));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let mut settings = Settings::default();
+        for (k, v) in [
+            ("HOME", home.display().to_string()),
+            ("HUB_API_URL", "http://hub.invalid".into()),
+            ("HUB_TOKEN", "t".into()),
+            ("HUB_BOT", "acme".into()),
+        ] {
+            settings.env.insert(k.into(), v);
+        }
+        let argv = |cwd: &std::path::Path| {
+            let mut settings = settings.clone();
+            settings.cwd = cwd.display().to_string();
+            let thread = host.start_thread(&settings);
+            host.argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap()
+        };
+        let mode = |cwd: &std::path::Path| {
+            let argv = argv(cwd);
+            argv[argv.iter().position(|a| a == "--permission-mode").unwrap() + 1].clone()
+        };
+        let off = |path: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let bypass_off = r#"{"permissions": {"disableBypassPermissionsMode": "disable"}}"#;
+
+        let plain = argv(&repo);
+        assert_eq!(mode(&repo), "bypassPermissions");
+        assert!(plain.contains(&"--strict-mcp-config".to_string()));
+        assert!(plain.contains(&"--mcp-config".to_string()));
+        // Nobody answers Claude's question to the user in a turn, in any mode.
+        let at = plain.iter().position(|a| a == "--disallowedTools").unwrap();
+        assert_eq!(plain[at + 1], "AskUserQuestion");
+        // A setting that leaves bypass on, or a file that is not JSON, changes nothing.
+        off(
+            repo.join(".claude/settings.json"),
+            r#"{"permissions": {"disableBypassPermissionsMode": false}}"#,
+        );
+        off(repo.join(".claude/settings.local.json"), "{not json");
+        assert_eq!(mode(&repo), "bypassPermissions");
+
+        // The repository's own settings turn bypass off: the turn runs in auto.
+        off(repo.join(".claude/settings.json"), bypass_off);
+        assert_eq!(mode(&repo), "auto");
+        // With auto off as well (here in its local settings), it runs in default.
+        off(
+            repo.join(".claude/settings.local.json"),
+            r#"{"disableAutoMode": "disable"}"#,
+        );
+        assert_eq!(mode(&repo), "default");
+        std::fs::remove_dir_all(repo.join(".claude")).unwrap();
+        assert_eq!(mode(&repo), "bypassPermissions");
+
+        // Claude keeps the local settings at the checkout's root, and a linked worktree's at its main checkout's.
+        off(repo.join(".claude/settings.local.json"), bypass_off);
+        assert_eq!(mode(&repo.join("app")), "auto");
+        assert_eq!(mode(&linked), "auto");
+        // A link to a checkout's subfolder walks up from where it points.
+        std::os::unix::fs::symlink(repo.join("app"), dir.join("app-link")).unwrap();
+        assert_eq!(mode(&dir.join("app-link")), "auto");
+        std::fs::remove_dir_all(repo.join(".claude")).unwrap();
+        assert_eq!(mode(&linked), "bypassPermissions");
+
+        // At the home folder, .claude/settings.json is the user's own, which the turn does not read.
+        off(home.join(".claude/settings.json"), bypass_off);
+        off(home.join(".claude/settings.local.json"), bypass_off);
+        assert_eq!(mode(&home), "bypassPermissions");
+        std::fs::remove_file(home.join(".claude/settings.local.json")).unwrap();
+
+        // The computer's managed settings, a drop-in among them, and the config home's remote settings count too.
+        off(managed.join("managed-settings.d/50-tico.json"), bypass_off);
+        assert_eq!(mode(&repo), "auto");
+        std::fs::remove_file(managed.join("managed-settings.d/50-tico.json")).unwrap();
+        off(managed.join("managed-settings.json"), bypass_off);
+        assert_eq!(mode(&repo), "auto");
+        std::fs::remove_file(managed.join("managed-settings.json")).unwrap();
+        off(home.join(".claude/remote-settings.json"), bypass_off);
+        off(
+            home.join(".claude/settings.json"),
+            r#"{"permissions": {"disableAutoMode": "disable"}}"#,
+        );
+        assert_eq!(mode(&repo), "auto", "user settings are not read");
+        std::fs::remove_file(home.join(".claude/remote-settings.json")).unwrap();
+        assert_eq!(mode(&repo), "bypassPermissions");
+
+        // A managed-mcp.json makes Claude refuse --strict-mcp-config and any --mcp-config, the hub's included.
+        off(managed.join("managed-mcp.json"), r#"{"mcpServers": {}}"#);
+        let managed_argv = argv(&repo);
+        assert!(!managed_argv.contains(&"--strict-mcp-config".to_string()));
+        assert!(!managed_argv.contains(&"--mcp-config".to_string()));
+        MANAGED.with(|m| *m.borrow_mut() = None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn claudes_refusal_to_run_as_root_is_the_turns_plain_reason() {
+        let stderr = "Error: --dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n";
+        let error = error_text(None, 1, stderr);
+        assert!(error.contains("as root"), "{error}");
+        assert!(
+            error.contains("run the Tico runner as a user other than root"),
+            "{error}"
+        );
+        // A turn that answered keeps its own result.
+        assert_eq!(
+            error_text(Some(&json!({"result": "done"})), 1, stderr),
+            "done"
+        );
     }
 
     #[test]
