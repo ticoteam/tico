@@ -9070,11 +9070,11 @@ class Execution:
                 # A turn handed out before the bot was moved ran on the runtime it was handed (`superseded`).
                 ran_on = (row["handed_runtime"] or runtime) if superseded else runtime
                 reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")
-        elif body.outcome == "completed" and not check and body.fallback:
-            # The fallback's login (or subscription) worked: a card asking to verify its account ends. Its sign-in
-            # state is still the primary's to report, as above.
-            fell = (body.usage.segments or [body.usage])[-1] if body.usage else None
-            fell_to = (fell.runtime if fell else "") or body.fallback
+        elif body.outcome == "completed":
+            # A check, or the fallback, worked on its login (or subscription): a card asking to verify its account
+            # ends. Their sign-in state is left as it was: a check's is not the bot's, a fallback's is the primary's.
+            fell = (body.usage.segments or [body.usage])[-1] if body.usage and body.fallback else None
+            fell_to = ((fell.runtime if fell else "") or body.fallback) if body.fallback else runtime
             given = model_subscriptions.handed(c, aid, fell_to)
             reconnects.turn_worked(
                 c,

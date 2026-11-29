@@ -116,8 +116,15 @@ def line(c, bot, service, label, fix=None):
         return f"{name} can't sign in to {label}."
     if service == "verify":
         link = (fix or {}).get("url") or ""
-        on = "signed in with that account" if (fix or {}).get("subscription") else "on that computer"
-        where = f"Verify it at {link}" if link else f"Open Antigravity {on} to verify it"
+        if (fix or {}).get("subscription"):
+            # Its refusal set the subscription to be reconnected (model_subscriptions.turn_rejected): a reply alone
+            # does not make it payable again, a new sign-in does.
+            where = f"Verify it at {link}" if link else "Open Antigravity signed in with that account to verify it"
+            return (
+                f"{name} can't go on until a person verifies the Google account for {label}. {where}, sign the "
+                "subscription in again in Settings > Providers, then reply here and it tries again."
+            )
+        where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
         return (
             f"{name} can't go on until a person verifies the Google account for {label}. {where}, then reply here "
             "and it tries again."

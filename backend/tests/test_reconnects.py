@@ -857,7 +857,8 @@ def test_a_company_subscription_to_verify_asks_its_owner_and_ends_when_a_turn_on
     [card] = cards(api, t)
     assert card["key"] == f"verify:subscription:{sid}"
     assert (card["service"], card["person"], card["fix"]["url"]) == ("verify", "human:ana", VERIFY_LINK)
-    assert VERIFY_LINK in card_text(api, t)[0]
+    # Its refusal set the subscription to be reconnected: the card says a new sign-in is part of the fix.
+    assert VERIFY_LINK in card_text(api, t)[0] and "sign the subscription in again" in card_text(api, t)[0]
     with api.app.state.store.transaction() as c:
         c.execute("DELETE FROM holds WHERE kind='failing' AND holdable_id='ops'")
         # Still counted as working (another computer refreshed it while the turn ran): only the wait holds the turn.
@@ -873,3 +874,35 @@ def test_a_company_subscription_to_verify_asks_its_owner_and_ends_when_a_turn_on
     post(api, f"attempts/{again['id']}/started", {"thread_id": "verify"}, m["token"])
     post(api, f"attempts/{again['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
     assert [c["status"] for c in cards(api, t)] == ["fixed"]
+
+
+def test_a_check_refused_for_verification_ends_its_card_when_a_check_on_that_login_works(api):
+    from backend.tests.helpers.check_models import GROK, finish, parent_turn
+    from backend.tests.helpers.check_models import heartbeat as check_heartbeat
+
+    machine, parent, turn = parent_turn(api)
+    sub = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Review PR 700 with another model",
+            "body": "https://github.com/ticoteam/tico/pull/700",
+            "check_model": "grok",
+            "check_role": "review",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    finish(api, machine, turn)
+    check = claim(api, machine)
+    assert check["task"]["id"] == sub["id"]
+    verify_refused(api, machine, check, runtime="grok")
+    [card] = cards(api, sub)
+    assert card["key"] == f"verify:{machine['runner_id']}:grok:_default"
+    post(api, f"tasks/{sub['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    check_heartbeat(api, machine)  # the refusal marked that login refused until the computer reports it again
+    again = next_turn(api, machine)
+    assert again["task"]["id"] == sub["id"]
+    finish(api, machine, again, GROK)
+    assert [c["status"] for c in cards(api, sub)] == ["fixed"]
