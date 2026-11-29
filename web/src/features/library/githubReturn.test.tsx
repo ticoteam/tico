@@ -1,21 +1,17 @@
+import '@/actions';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { GITHUB_WHY } from './githubReturn';
-import { websiteToolQuery } from './queries';
 import { GITHUB_RETURNS, toolsSearch } from './search';
 import { ToolsPage } from './ToolsPage';
 
-/* GitHub's return to Tools: said once from the server's read, then taken out of the address. And a website account's
-   Open browser. */
+/* GitHub's return to Tools: said once from the server's read, then taken out of the address. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
-vi.mock('@/features/team/exports', () => ({
-  BrowserDialog: ({ account }: { account: string }) => <div role="dialog" aria-label={`Browser for ${account}`} />,
-}));
 
 // Made-up tools only.
 const githubRow = (tone: 'ok' | 'wait' | 'idle') => ({
@@ -30,16 +26,18 @@ const githubRow = (tone: 'ok' | 'wait' | 'idle') => ({
   needs_you: false,
   href: '',
 });
-function serve(rows: unknown[], authorized = false) {
+function serve(rows: unknown[], authorized = false, website?: (url: string, method: string) => unknown) {
   const reads: string[] = [];
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     reads.push(String(url));
+    const site = website?.(url, init?.method ?? 'GET');
+    if (site instanceof Response) return site;
     const github = (rows as { kind?: string; status?: { tone?: string } }[]).find((r) => r.kind === 'github');
-    const body = String(url).includes('/tool-index')
+    const body = site ?? (String(url).includes('/tool-index')
       ? { rows }
       : String(url).endsWith('/github/app') && github
         ? { connected: true, org: 'sample-org', installed: github.status?.tone === 'ok', administration: true, authorized }
-        : {};
+        : {});
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
   return reads;
@@ -132,8 +130,8 @@ describe("GitHub's return", () => {
   });
 });
 
-describe("a website's Open browser", () => {
-  const account = (id: string, can_open: boolean) => ({
+describe('opening a website account', () => {
+  const account = (id: string, can_open: boolean, has_password = false, state = 'unknown') => ({
     id,
     username: `user-${id}`,
     kind: 'shared',
@@ -143,24 +141,65 @@ describe("a website's Open browser", () => {
     can_manage: true,
     can_open,
     can_use: true,
-    has_password: false,
+    has_password,
     has_totp: false,
+    session: { state },
   });
 
-  it('shows only for an account that can be opened, and opens the browser for it', async () => {
-    serve([{ ...githubRow('ok'), id: 'website:w1', kind: 'website', name: 'Sample site' }]);
-    queryClient.setQueryData(websiteToolQuery('w1').queryKey, {
-      tool: { id: 'w1', name: 'Sample site', sites: ['example.com'] },
-      accounts: [account('a1', true), account('a2', false)],
+  function showWebsite(accounts: ReturnType<typeof account>[]) {
+    const detail = {
+      tool: { id: 'w1', name: 'Sample site', sites: ['example.com'], kind: 'website', central_only: false },
+      accounts,
       can_manage: true,
-      status: { tone: 'ok', label: 'Ready' },
-      host: null,
+      can_set_audience: false,
+      private: false,
+      status: { tone: 'neutral', label: 'Ready' },
+      host: { runner_id: 'r1', label: 'Browser host', online: true },
       recent: [],
-    } as never);
+    };
+    const opened: string[] = [];
+    serve([{ ...githubRow('ok'), id: 'website:w1', kind: 'website', name: 'Sample site' }], false, (url, method) => {
+      if (url === '/api/v2/website-tools/w1') return detail;
+      if (method === 'POST' && url.endsWith('/browser')) {
+        opened.push(url);
+        return { ok: true, where: 'central' };
+      }
+      if (url.endsWith('/browser/frame')) return new Response(null, { status: 204 });
+      return undefined;
+    });
     show('/library/tools?tool=website:w1');
-    const buttons = await screen.findAllByRole('button', { name: 'Open browser' });
-    expect(buttons).toHaveLength(1);
-    fireEvent.click(buttons[0] as HTMLElement);
-    expect(await screen.findByRole('dialog', { name: 'Browser for a1' })).toBeTruthy();
+    return opened;
+  }
+
+  it('opens the live browser to sign in without a saved password and offers to add one', async () => {
+    const opened = showWebsite([account('a1', true)]);
+    const add = await screen.findByRole('button', { name: 'Add password' });
+    expect(screen.getByText('Sign-in not confirmed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Replace login|Open browser/ })).toBeNull();
+    fireEvent.click(add);
+    const password = await screen.findByRole('dialog', { name: 'Add password' });
+    expect(within(password).getByLabelText('Password')).toBeTruthy();
+    fireEvent.click(within(password).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    const browser = await screen.findByRole('dialog', { name: 'Sample site' });
+    expect(within(browser).getByRole('button', { name: 'Take control' })).toBeTruthy();
+    await waitFor(() => expect(opened).toEqual(['/api/v2/website-tools/w1/accounts/a1/browser']));
+  });
+
+  it.each([
+    { hasPassword: true, state: 'unknown' },
+    { hasPassword: false, state: 'signed_in' },
+  ])('keeps Open browser and Replace login with password $hasPassword and session $state', async ({ hasPassword, state }) => {
+    showWebsite([account('a1', true, hasPassword, state)]);
+    expect(await screen.findByRole('button', { name: 'Open browser' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Replace login' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+  });
+
+  it('offers no browser action when the account cannot be opened', async () => {
+    showWebsite([account('a1', false), account('a2', false, true)]);
+    expect(await screen.findByRole('button', { name: 'Add password' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Replace login' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Sign in|Open browser/ })).toBeNull();
   });
 });

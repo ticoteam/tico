@@ -245,10 +245,15 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 /* a section's name on the rows' edge, as Settings has it (settings.css .set-body): parts.css .stage-head keeps 32px for
    the task lists' hanging marks, which a tool's facts and rows do not have */
 .tools .tool-body .stage-head{padding-left:var(--s-2)}
-/* one label column for every fact; a row keeps its height whatever it holds */
+/* one label column for the tool's facts */
 .tools .tool .fact{display:grid;grid-template-columns:128px minmax(0,1fr);justify-content:start;gap:0;height:var(--row);padding:0 var(--s-2);border-radius:var(--r-row)}
 .tools .tool .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
 .tools .tool .fact-v{min-width:0;max-width:100%;justify-self:start}
+/* Account actions need room to wrap and to draw their focus rings. */
+.tools .tool .website-account .fact{height:auto;min-height:var(--row);padding-block:var(--s-1)}
+.website-account .fact-t,.website-account-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
+.website-account .fact-t{overflow:visible;white-space:normal}
+.website-account-name{overflow-wrap:anywhere}
 .lib .fact-code{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:var(--font-code);font-size:var(--t-xs);color:var(--ink-2)}
 .lib .fact-n{color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 /* who may use it, its keys, recent use: one row shape; what can change sits at the right */
@@ -316,6 +321,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .read-body .sp-side{margin:0}
   .lib :is(.fv-side,.sp-side) .facts .fact,.lib .fv-ver{height:44px}
   .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);height:44px}
+  .tools .tool .website-account .fact{grid-template-columns:minmax(0,1fr);row-gap:var(--s-1)}
+  .website-account-actions{flex-basis:100%}
   .lib .fv-desk.is-paper{padding:var(--s-2)}
   .lib .fv-paper{padding:var(--s-5) var(--s-4)}
 }

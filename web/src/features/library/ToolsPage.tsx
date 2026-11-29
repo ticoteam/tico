@@ -22,7 +22,7 @@ import { RequestCard } from '@/features/task/exports';
 import { flowQuery, type FlowRequest } from '@/features/tasks/exports';
 import { BrowserDialog } from '@/features/team/exports';
 import { FilterRow, ListAndItem, PageMore, Section } from '@/pagekinds';
-import { AddAccountDialog, AddDialog, ConnectDialog, ReplaceLoginDialog, type Adding } from './AddTool';
+import { AddAccountDialog, AddDialog, ConnectDialog, ReplaceLoginDialog, websiteHasLogin, type Adding } from './AddTool';
 import { CodeDialog, Confirm, EditApiDialog, ExpiryDialog, PasteDialog, RevealDialog, SettingDialog, SitesDialog } from './ToolDialogs';
 import { Face, Held, idsAndNames, KindTile, More, press, when } from './parts';
 import {
@@ -733,6 +733,19 @@ const VERB: Record<WebsiteTool['recent'][number]['verb'], string> = {
 type Account = WebsiteTool['accounts'][number];
 type SiteDialog = { is: 'sites' | 'delete' | 'add' } | { is: 'password' | 'code' | 'browse'; account: string } | { is: 'remove' | 'replace'; account: Account };
 
+function websiteSignInStatus(state: string | undefined) {
+  switch (state) {
+    case 'expired':
+      return 'Sign-in expired';
+    case 'needs_you':
+      return 'Needs you';
+    case 'in_use':
+      return 'Browser in use';
+    default:
+      return 'Sign-in not confirmed';
+  }
+}
+
 function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined }) {
   const q = useQuery(websiteToolQuery(id));
   const actors = useActors();
@@ -780,31 +793,41 @@ function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined })
       }
       connects={
         <Facts>
-          {accounts.map((a) => (
-            <LabelValue key={a.id} label="Account">
-              {label(a)} <Dim>{a.kind === 'shared' ? 'Shared' : 'Own'}</Dim>{' '}
-              <Button variant="quiet" onClick={() => setDialog({ is: 'replace', account: a })}>
-                Replace login
-              </Button>
-              {a.can_open && (
-                <Button variant="quiet" onClick={() => setDialog({ is: 'browse', account: a.id })}>
-                  Open browser
-                </Button>
-              )}
-              {((a.can_use && (a.has_password || a.has_totp)) || a.can_remove) && (
-                <Menu trigger={<IconButton icon="more" label={`${label(a)} options`} size="sm" />}>
-                  {a.can_use && a.has_password && <MenuItem label="Show password" onSelect={() => setDialog({ is: 'password', account: a.id })} />}
-                  {a.can_use && a.has_totp && <MenuItem label="Show sign-in code" onSelect={() => setDialog({ is: 'code', account: a.id })} />}
-                  {a.can_remove && (
-                    <>
-                      <MenuRule />
-                      <MenuItem label="Remove account" onSelect={() => setDialog({ is: 'remove', account: a })} />
-                    </>
-                  )}
-                </Menu>
-              )}
-            </LabelValue>
-          ))}
+          {accounts.map((a) => {
+            const hasLogin = websiteHasLogin(a);
+            const signIn = a.can_open && !hasLogin;
+            return (
+              <div key={a.id} className="website-account">
+                <LabelValue label="Account">
+                  <span className="website-account-name">{label(a)}</span>
+                  <Dim>{a.kind === 'shared' ? 'Shared' : 'Own'}</Dim>
+                  {signIn && <Pill flag>{websiteSignInStatus(a.session?.state)}</Pill>}
+                  <span className="website-account-actions">
+                    {a.can_open && (
+                      <Button variant={signIn ? 'plain' : 'quiet'} onClick={() => setDialog({ is: 'browse', account: a.id })}>
+                        {signIn ? 'Sign in' : 'Open browser'}
+                      </Button>
+                    )}
+                    <Button variant="quiet" onClick={() => setDialog({ is: 'replace', account: a })}>
+                      {hasLogin ? 'Replace login' : 'Add password'}
+                    </Button>
+                    {((a.can_use && (a.has_password || a.has_totp)) || a.can_remove) && (
+                      <Menu trigger={<IconButton icon="more" label={`${label(a)} options`} size="sm" />}>
+                        {a.can_use && a.has_password && <MenuItem label="Show password" onSelect={() => setDialog({ is: 'password', account: a.id })} />}
+                        {a.can_use && a.has_totp && <MenuItem label="Show sign-in code" onSelect={() => setDialog({ is: 'code', account: a.id })} />}
+                        {a.can_remove && (
+                          <>
+                            <MenuRule />
+                            <MenuItem label="Remove account" onSelect={() => setDialog({ is: 'remove', account: a })} />
+                          </>
+                        )}
+                      </Menu>
+                    )}
+                  </span>
+                </LabelValue>
+              </div>
+            );
+          })}
           {accounts.some((a) => a.has_password) && (
             <LabelValue label="Password">
               <Code>••••••••</Code> <Held />
