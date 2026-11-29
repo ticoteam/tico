@@ -695,6 +695,39 @@ def test_background_commands_a_finished_turn_kept_wake_the_bot_once(api):
     assert "exit 1" in rows[0]["body"] and "2 failed, 3788 passed" in rows[0]["body"] and "ran over" in rows[0]["body"]
 
 
+def test_background_commands_keep_what_a_private_task_their_turn_read_out_of_a_room_that_cannot_read_it(api):
+    from backend import hubdb as H
+    from backend.tests.helpers.api import unrelated_task_managers
+
+    r, origin, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "completed", "text": "Checking.", "last_seq": 0}, r["token"])
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        packet = H.task_create(
+            c, "bot:finance", "Private packet", "Confidential figures.", "bot:ops", private=True, lint=False
+        )
+        # The turn carried the private packet's text (privacy.RUN_TASK_EVENTS_SQL), so its commands may print it.
+        H.event(c, H.TICO_ACTOR, "task.next-run.carried", a["id"], {"task": packet["id"]})
+    done = {
+        "commands": [
+            {"description": "Sum the packet's figures", "exit": 0, "tail": "Total: 4.2M"},
+            {"description": "Watch PR checks", "killed": True, "ci_watch": {"pr": 958}},
+        ]
+    }
+    assert post(api, f"attempts/{a['id']}/background-done", done, r["token"]) == {"woke": True}
+    with api.app.state.store.read() as c:
+        rows = c.execute(
+            "SELECT body FROM messages WHERE recipient_id='bot:ops' AND kind='notice' "
+            "AND body LIKE 'The background commands%'"
+        ).fetchall()
+    assert len(rows) == 1
+    body = rows[0]["body"]
+    assert "4.2M" not in body and "packet" not in body and "958" not in body
+    # The bot still learns how each command ended, which carries nothing the turn read.
+    assert "exit 0" in body and "ran over" in body
+
+
 def test_a_wake_restored_after_a_runner_restart_stores_only_what_the_runner_sent(api):
     # The runner's restart payload (afterwatch.rs, `report` without the turn's redactor): the description was stored
     # scrubbed and the output is withheld. The notice is built from that payload alone, so no granted value is stored.

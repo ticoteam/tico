@@ -7713,7 +7713,7 @@ class Execution:
         row = self.attempt(c, who, aid, active=False)
         if c.execute("SELECT 1 FROM events WHERE action='attempt.background-done' AND target=?", (aid,)).fetchone():
             return {"woke": False}
-        lines = []
+        lines, ends = [], []
         for cmd in body.commands:
             ended = (
                 "killed: ran over the run's time limit"
@@ -7727,11 +7727,16 @@ class Execution:
                 what += " (CI watch: " + ", ".join(f"{k} {v}" for k, v in cmd.ci_watch.items()) + ")"
             tail = cmd.tail.strip()
             lines.append(f"- {what}: {ended}" + (f"\n  Last output:\n```\n{tail}\n```" if tail else ""))
-        text = (
+            ends.append(f"- A background command: {ended}")
+        head = (
             "The background commands your earlier turn left running have ended. The runner kept them when that "
-            "turn ended on its wait (Claude may have said they did not finish; they did).\n" + "\n".join(lines)
+            "turn ended on its wait (Claude may have said they did not finish; they did).\n"
         )
-        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done")
+        text = head + "\n".join(lines)
+        # Descriptions and output come from the attempt's own reading: a room that cannot read a private task the
+        # attempt read is told only how each command ended (privacy.require_destination, as the turn's own reply is).
+        bare = head + "\n".join(ends)
+        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done", bare=bare)
         H.event(
             c,
             H.TICO_ACTOR,
