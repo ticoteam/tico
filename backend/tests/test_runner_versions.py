@@ -576,12 +576,43 @@ def test_a_checkout_runner_below_the_transitional_release_is_told_that_release_f
     assert told(linux) == via
     assert told(docker) == "0.6.400"
     assert told(unreported) == via  # never a jump past it
-    report(api, linux, via, kind="linux")
+    report(api, linux, via, kind="linux", entry="runner_support")
     assert told(linux) == "0.6.400"
     # A server not yet past the transitional release names its own, as before.
     monkeypatch.setenv("TICO_VERSION", "0.6.340")
     report(api, linux, "0.6.300", kind="linux")
     assert told(linux) == "0.6.340"
+
+
+def test_a_checkout_that_does_not_start_through_runner_support_is_held_on_its_own_release(api, monkeypatch):
+    """`python -m runner` is deleted. A Mac whose launchd job still runs it (v0.6.351 rewrote the plist on disk but cannot
+    reload its own job) would update, be started by the old command, fail and roll back. So a Mac or Linux checkout past
+    the transitional release that does not report runner_support stays on its own release until it does, and Computers
+    says why. Docker starts through its image and follows the server."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, newer, silent, clear, docker = (
+        runner(api, label=name) for name in ("Old job", "Newer", "Silent", "Clear", "Docker")
+    )
+    report(api, old, "0.6.351", kind="mac", entry="runner")
+    report(api, newer, "0.6.360", kind="mac", entry="runner")
+    report(api, silent, "0.6.351", kind="linux")
+    report(api, clear, "0.6.351", kind="mac", entry="runner_support")
+    report(api, docker, "0.6.351", kind="docker")
+    told = lambda r: get(api, "runners/desired", token=r["token"])["version"]
+    assert [told(r) for r in (old, newer, silent, clear, docker)] == [
+        "0.6.351",
+        "0.6.360",
+        "0.6.351",
+        "0.6.400",
+        "0.6.400",
+    ]
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Old job"]["label"] == runner_versions.HELD_LABEL.format("0.6.351")
+    assert rows["Old job"]["wanted_release"] == "0.6.351" and rows["Old job"]["through"] == ""
+    assert rows["Clear"]["label"] == "Needs update" and rows["Clear"]["wanted_release"] == "0.6.400"
+    # Reloading the job (scripts/tico-computer install) starts it through runner_support: the next ask moves it on.
+    report(api, old, "0.6.351", kind="mac", entry="runner_support")
+    assert told(old) == "0.6.400"
 
 
 def test_the_event_stream_names_the_same_release_as_runners_desired(api, live, monkeypatch):
@@ -592,7 +623,7 @@ def test_the_event_stream_names_the_same_release_as_runners_desired(api, live, m
     monkeypatch.setenv("TICO_VERSION", "0.6.400")
     old, new = runner(api, label="Old"), runner(api, label="New")
     report(api, old, "0.6.300", kind="mac")
-    report(api, new, "0.6.351", kind="mac")
+    report(api, new, "0.6.351", kind="mac", entry="runner_support")
     said = lambda r: live(r["token"], path="/api/v2/runners/me/events").until(topic("ready"))["data"]["release"]
     assert (said(old), said(new)) == ("0.6.351", "0.6.400")
 

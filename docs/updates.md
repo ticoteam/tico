@@ -445,10 +445,28 @@ had, the runner does not start: it logs why and launchd or systemd tries again. 
 not drive is not ready, with the reason on that bot; the other bots on the computer run.
 
 The Python runner is gone; an `"engine"` setting in `runner.json` or `TICO_RUNNER_ENGINE` is not read. Python still runs
-the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`. A
-small `runner/` package forwards the two entry points older installs saved, until it is deleted: `python -m runner ...`
-(launchd plists and systemd units, `python -m runner --config <path> <job>`) and `python -m runner.cloud_machine boot`
-(cloud machine images). Each runner start points them at `python -m runner_support`. On Linux one
+the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`.
+`python -m runner ...`, the old forwarder that launchd plists and systemd units older installs wrote, is deleted. Since
+v0.6.315 each runner start points those at `python -m runner_support`, and the server keeps a Mac or Linux computer on
+its release until its runner reports starting through runner_support: Computers says "Held on <release>: its runner job
+does not start through runner_support yet". To clear one, run `scripts/tico-computer install` on it (it rewrites and
+reloads the jobs). By hand, make each job start the module `runner_support` where it says `runner` (in a plist, the `<string>runner</string>`
+after `<string>-m</string>`; in a unit, `-m runner`), then reload and restart it:
+
+- Mac: in `~/Library/LaunchAgents/team.tico.tico-*.plist`, then for each one
+  `launchctl bootout gui/$(id -u)/<label>` and `launchctl bootstrap gui/$(id -u) <plist>`.
+- Linux: in `~/.config/systemd/user/tico-*.service`, then `systemctl --user daemon-reload` and
+  `systemctl --user restart tico-bot.service` (and any other job you changed).
+
+A cloud machine's boot unit, `/etc/systemd/system/tico-cloud-machine.service`, is not one of those jobs and
+`scripts/tico-computer install` does not touch it. Images saved before v0.6.315 boot `python -m runner.cloud_machine
+boot`, which still forwards (`runner/cloud_machine.py`): such an image's first boot moves its checkout to the hub's
+release before it enrolls, and boots again through that module when enrolling fails. Every boot, and the runner's start,
+move the unit to `python -m runner_support.cloud_machine boot`. By hand, as root: change `-m runner.cloud_machine` to
+`-m runner_support.cloud_machine` in that file, run `systemctl daemon-reload`, then
+`systemctl restart tico-cloud-machine.service` or reboot.
+
+Each runner start points any old unit it finds at `python -m runner_support`. On Linux one
 `systemctl --user daemon-reload` follows, which each unit's next restart uses. On a Mac each helper job is reloaded
 (`launchctl bootout` and `bootstrap`); the runner's own job is never reloaded from inside itself, so its new plist
 takes effect at the next login or `scripts/tico-computer install`. A reload that fails puts the old file back, so the

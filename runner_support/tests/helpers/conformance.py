@@ -200,7 +200,7 @@ class Computer:
 
     def start(self):
         command = (
-            [sys.executable, "-m", "runner", "--config", str(self.config), "run"]
+            [sys.executable, "-m", "runner_support", "--config", str(self.config), "run"]
             if self.shim
             else [str(self.binary), "--config", str(self.config), "run"]
         )
