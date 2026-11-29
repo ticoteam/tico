@@ -495,6 +495,21 @@ pub fn shell_outside_actions(command: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// What a Stop says of the queued messages it took back from the harness unread, each in full, or None for none.
+pub fn cleared_notice(cleared: &[String]) -> Option<String> {
+    let n = cleared.len();
+    if n == 0 {
+        return None;
+    }
+    let noun = if n == 1 { "message" } else { "messages" };
+    let mut lines = vec![format!(
+        "Stop cleared {n} queued {noun} the agent had not read:"
+    )];
+    // An image-only message comes back as empty text.
+    lines.extend(cleared.iter().filter(|t| !t.is_empty()).cloned());
+    Some(lines.join("\n\n"))
+}
+
 /// Whether a shell line only reads, judged on the whole line: every run of it (`|`, `;`, `&&`, `||`, newlines) is setup
 /// (`cd <dir>`, `export NAME=value`, `env NAME=value ...`, bare `NAME=value`), a program from READ_ONLY_PROGRAMS, or
 /// `hub` with a command path from HUB_READ_PATHS. Output may go only to `/dev/null` or another descriptor (`2>&1`), and
@@ -1395,35 +1410,23 @@ impl Host {
         }
     }
 
-    pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), HostError> {
+    /// Stops the running turn, handing back the queued messages the harness took out unread (pi's `clear_queue`).
+    pub async fn interrupt(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<String>, HostError> {
         match self {
-            Host::Claude(h) => {
-                h.interrupt(thread_id, turn_id);
-                Ok(())
-            }
-            Host::Codex(h) => h.interrupt(thread_id, turn_id).await,
-            Host::Gemini(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Antigravity(h) => {
-                h.interrupt().await;
-                Ok(())
-            }
-            Host::MuseCode(h) => {
-                h.interrupt(thread_id, turn_id);
-                Ok(())
-            }
-            Host::Pi(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Cursor(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Acp(h) => h.interrupt(thread_id).await,
+            Host::Claude(h) => h.interrupt(thread_id, turn_id),
+            Host::Codex(h) => return h.interrupt(thread_id, turn_id).await.map(|()| vec![]),
+            Host::Gemini(h) => h.interrupt(turn_id),
+            Host::Antigravity(h) => h.interrupt().await,
+            Host::MuseCode(h) => h.interrupt(thread_id, turn_id),
+            Host::Pi(h) => return Ok(h.interrupt(turn_id).await),
+            Host::Cursor(h) => h.interrupt(turn_id),
+            Host::Acp(h) => return h.interrupt(thread_id).await.map(|()| vec![]),
         }
+        Ok(vec![])
     }
 
     pub fn session_id(&self, thread_id: &str) -> String {
