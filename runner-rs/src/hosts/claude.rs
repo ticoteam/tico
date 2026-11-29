@@ -3834,7 +3834,10 @@ fn local_settings_dir(
     cwd: &std::path::Path,
     user_home: Option<&std::path::Path>,
 ) -> std::path::PathBuf {
-    let Some(checkout) = cwd.ancestors().find(|d| d.join(".git").exists()) else {
+    // Claude runs in the real folder (its cwd is the resolved path), so a link to a checkout's subfolder walks up
+    // from where it points.
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let Some(checkout) = real.ancestors().find(|d| d.join(".git").exists()) else {
         return cwd.to_path_buf();
     };
     let root = main_checkout_root(checkout);
@@ -4279,6 +4282,9 @@ mod tests {
         off(repo.join(".claude/settings.local.json"), bypass_off);
         assert_eq!(mode(&repo.join("app")), "auto");
         assert_eq!(mode(&linked), "auto");
+        // A link to a checkout's subfolder walks up from where it points.
+        std::os::unix::fs::symlink(repo.join("app"), dir.join("app-link")).unwrap();
+        assert_eq!(mode(&dir.join("app-link")), "auto");
         std::fs::remove_dir_all(repo.join(".claude")).unwrap();
         assert_eq!(mode(&linked), "bypassPermissions");
 
