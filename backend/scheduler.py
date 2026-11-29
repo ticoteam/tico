@@ -475,7 +475,8 @@ class Scheduler:
 
         steps = []
         try:
-            books = area_hooks.finance()  # Finance's reads and its Finance Owner (backend/modules/areas/registration.py)
+            # Finance's reads and its Finance Owner (backend/modules/areas/registration.py)
+            books = area_hooks.finance()
             finance.gateway_ensure()  # a Gateway worker that died comes back on the next tick
             finance.banking_ensure()  # so does the bank worker
             with self.store.read() as c:
