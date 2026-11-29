@@ -620,12 +620,14 @@ fn last_step(log: &Path) -> Option<i64> {
 fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
     let (kind, payload, answered) = steps(log, |db| {
-        let (kind, payload) = db.query_row(
+        // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
+        let tx = db.unchecked_transaction()?;
+        let (kind, payload) = tx.query_row(
             "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1",
             rusqlite::params![ERROR_PAYLOAD, before],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Sql>(1)?)),
         )?;
-        let answered = db.query_row(
+        let answered = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2)",
             rusqlite::params![before, ANSWER_STEP],
             |r| r.get::<_, bool>(0),
@@ -2681,7 +2683,13 @@ impl AntigravityHost {
                     match self.hold(c).await {
                         Ok(true) => result["stopReason"] = json!("cancelled"),
                         Ok(false) => {}
-                        Err(why) => return End::Closed(why),
+                        Err(why) => {
+                            // The stream closed while agy's work went on: this prompt's usage is still the turn's.
+                            let (i, o, cached) = usage(result);
+                            let spent = &mut c.stream.spent;
+                            *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                            return End::Closed(why);
+                        }
                     }
                 }
             }
@@ -3626,7 +3634,7 @@ mod tests {
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
-    /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
+    /// answered only by `session/cancel`, as cancelled, and a prompt `crossing` is answered by it too, as ended; a prompt `wait` streams `early`, then ` late` once `.go` is
     /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
     /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
     /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
@@ -3661,6 +3669,7 @@ NO_BROWSER = "@NO_BROWSER@"
 model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
 out = threading.Lock()
 prompted = 0
+crossing = None
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
 def chunk(text):
@@ -3724,6 +3733,10 @@ for line in sys.stdin:
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
             hung = None
+        if crossing is not None:
+            # Answered as agy does when the answer crossed the cancel: ended, not cancelled.
+            answer(*crossing)
+            crossing = None
     elif method == "initialize":
         answer(i, INIT)
     elif method == "authenticate":
@@ -3939,6 +3952,9 @@ for line in sys.stdin:
                 if env("LATE_ASK"):
                     ask()
             threading.Thread(target=late, daemon=True).start()
+        elif text == "crossing":
+            chunk("early")
+            crossing = (i, {"stopReason": "end_turn", "usage": usage})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
