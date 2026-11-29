@@ -196,6 +196,10 @@ SCHEMAS.update(
             required=["id", "started_at", "finished_at", "ok", "result", "steps"],
         ),
         "MaintenanceRuns": obj({"runs": items(ref("MaintenanceRun")), "next": "n"}),
+        "MaintenanceRunStarted": {
+            **obj({"run": ref("MaintenanceRun"), "started": "b"}),
+            "description": "The run now: `started` is false when a live run, or the one this Idempotency-Key made, came back instead",
+        },
         "SystemRoutines": obj(
             {
                 "jobs": items(

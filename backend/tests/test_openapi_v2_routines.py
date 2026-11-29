@@ -8,6 +8,7 @@ from backend import updates
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import as_member, headers
+from backend.tests.helpers.automation_runs import EVENT, make
 from backend.tests.helpers.inbound import no_live_inbound, page, seed  # noqa: F401  (autouse: no live HQ)
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.org_rules import org
@@ -53,7 +54,8 @@ def test_the_rules_answers_match_the_live_ones(api, call):
         json={"first_due": "2026-01-15", "repeats": "monthly", "owner": "ops"},
     )
     call("listRuleDue", "get", "/api/v2/rules/due", params={"next": "3660d"})
-    call("getRuleDue", "get", f"/api/v2/rule-due/{due['id']}")
+    detail = call("getRuleDue", "get", f"/api/v2/rule-due/{due['id']}")
+    assert detail["open_days"] and detail["replaced_by"] is None  # January's day is open; nothing replaced it yet
     call("markRuleDueSatisfied", "post", f"/api/v2/rule-due/{due['id']}/satisfied", json={"due_on": due["due_on"]})
     edited = call("updateRuleDue", "post", f"/api/v2/rule-due/{due['id']}", json={"repeats": "weekly"})
     call("getRulesCounts", "get", "/api/v2/rules/counts")
@@ -118,6 +120,8 @@ def test_the_webhook_answers_match_the_live_ones(api, call):
 def test_the_maintenance_and_system_job_answers_match_the_live_ones(api, call):
     call("getMaintenance", "get", "/api/v2/maintenance")
     call("saveMaintenance", "patch", "/api/v2/maintenance", json={"paused": True})
+    started = call("runMaintenance", "post", "/api/v2/maintenance/run", json={"step": "learn"})
+    assert started["started"] is True and started["run"]["step"] == "learn"
     call("listMaintenanceRuns", "get", "/api/v2/maintenance/runs", params={"limit": "10"})
     jobs = call("listSystemRoutines", "get", "/api/v2/system-routines")["jobs"]
     assert jobs
@@ -125,7 +129,10 @@ def test_the_maintenance_and_system_job_answers_match_the_live_ones(api, call):
 
 def test_an_update_and_a_text_answer_their_declared_shapes(api, call):
     with api.app.state.store.transaction() as c:
-        uid = updates.post(c, H.resolve_bot(c, "ops")["id"], "- Planned the launch", day=updates.today())["id"]
+        # a daily: on a Friday an update with no kind is the week in review, which needs slides
+        uid = updates.post(c, H.resolve_bot(c, "ops")["id"], "- Planned the launch", kind="daily", day=updates.today())[
+            "id"
+        ]
     listed = call("listUpdates", "get", "/api/v2/updates")
     assert [u["id"] for u in listed["updates"]] == [uid]
     call("getUpdate", "get", f"/api/v2/updates/{uid}")
@@ -136,3 +143,16 @@ def test_an_update_and_a_text_answer_their_declared_shapes(api, call):
     texts = call("listInboundMessages", "get", "/api/v2/inbound/messages")["messages"]
     assert isinstance(texts[0]["received_at"], float)  # epoch seconds, as the web's Texts read it
     call("readInboundMessage", "get", "/api/v2/inbound/messages/ses:msg:ibx_b")
+
+
+def test_a_sample_its_filters_drop_answers_no_run(api, call):
+    """Run now with a sample its filters refuse makes no run: `run` is null and `dropped` says why (the page's Test)."""
+    aid = make(
+        api,
+        [{"id": "n", "type": "action", "do": "wake_bot", "args": {"bot": "ops"}}],
+        trigger={**EVENT, "filters": [{"field": "mail.from", "op": "contains", "value": "acme.example"}]},
+    )
+    out = call(
+        "runAutomation", "post", f"/api/v2/automations/{aid}/run", json={"input": {"mail": {"from": "x@other.example"}}}
+    )
+    assert out == {"run": None, "dropped": True}

@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api, operation } from '@/api/client';
-import type { Automation, AutomationHeld, AutomationOverviewRuns, AutomationTemplate, MaintenanceStepChange, MaintenanceUpdate, RuleDue, RuleDueSaved, StageRuleFields as StageRuleBody } from '@/api/schema';
+import type { Automation, AutomationHeld, AutomationOverviewRuns, AutomationTemplate, MaintenanceRunStarted, MaintenanceStepChange, MaintenanceUpdate, RuleDueSaved, StageRuleFields as StageRuleBody } from '@/api/schema';
 import type { RuleBreak } from '@/conversation';
 import type { Dest } from './board';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
@@ -351,7 +351,7 @@ export function setMaintenance(c: MaintenanceChange) {
 }
 
 export function runMaintenance() {
-  return write<unknown>({
+  return write<MaintenanceRunStarted>({
     key: maintenanceRunsQuery.queryKey,
     optimistic: (runs: MaintenanceRun[] | undefined) => [{ id: tmpId(), started_at: now(), finished_at: null, ok: null }, ...(runs ?? [])],
     send: (idempotencyKey) => operation('POST /api/v2/maintenance/run', { body: {} }, { idempotencyKey }),
@@ -570,7 +570,7 @@ export const dueQuery = queryOptions({
 export const dueOneQuery = (id: string) =>
   queryOptions({
     queryKey: ['rules', 'due', id],
-    queryFn: async ({ signal }) => (await operation('GET /api/v2/rule-due/{due_id}', { path: { due_id: id } }, { signal })) as RuleDue as DueDetail,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/rule-due/{due_id}', { path: { due_id: id } }, { signal })) as DueDetail,
   });
 
 export interface DueFields {

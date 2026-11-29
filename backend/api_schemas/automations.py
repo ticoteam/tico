@@ -106,7 +106,13 @@ SCHEMAS.update(
         "AutomationList": obj({"automations": items(ref("Automation")), "next": {"type": ["integer", "null"]}}),
         "AutomationDeleted": obj({"id": "s", "deleted": "b"}),
         "AutomationRun": _RUN,
-        "AutomationRunNow": obj({"run": ref("AutomationRun")}),
+        "AutomationRunNow": obj(
+            {
+                "run": {"oneOf": [ref("AutomationRun"), {"type": "null"}]},
+                "dropped": {"type": "boolean", "description": "The sample failed its filters: no run was made"},
+            },
+            required=["run"],
+        ),
         "AutomationRuns": obj(
             {
                 "runs": items(ref("AutomationRun")),

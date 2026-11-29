@@ -819,7 +819,7 @@ def install(app, store, auth, mutate):
             "Health",
             "runMaintenance",
             "The owner or an admin: run now, every step or only `step`, due by the same rules as a scheduled run; a run already live is returned instead of a second one",
-            "MaintenanceRunRequest",
+            "MaintenanceRunStarted",
         ),
     )
     def maintenance_run(request: Request, body: M.MaintenanceRunRequest):
