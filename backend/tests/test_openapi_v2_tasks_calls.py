@@ -13,7 +13,7 @@ from backend.tests.helpers.email_sending import inbox, queue  # noqa: F401 - fix
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - fixture
 from backend.tests.helpers.media import import_meeting
 from backend.tests.helpers.meeting_items import add, record
-from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.openapi_v2 import conforms, undeclared
 from backend.tests.helpers.org_rule_check import COLOR, NEEDLE, ruled  # noqa: F401 - fixture
 from backend.tests.helpers.org_rules import rule
 
@@ -83,6 +83,36 @@ def test_a_meeting_answers_its_declared_shape_in_the_list_the_detail_and_a_revie
     shared = call("reviewMeeting", "post", f"/api/v2/meetings/{made['id']}/review", json={"action": "approve"})
     assert shared["review_state"] == "live" and "transcript_sources" not in shared
     assert [m["id"] for m in call("listMeetings", "get", "/api/v2/meetings")["meetings"]] == [made["id"]]
+
+
+def test_a_sent_meeting_answers_its_transcript_sources_and_follow_up_counts(api, call):
+    """The detail's transcript sources and a sent meeting's outcome counts, against the schema (media.view,
+    note_outcomes.outcome)."""
+    made = import_meeting(api, transcript="[00:05] Ana: Ship the pricing page.")
+    with api.app.state.store.transaction() as c:
+        sent = H.task_create(c, "human:ana", "Follow up the pricing call", "", "ops", lint=False)
+        H.task_create(c, "human:ana", "Draft the pricing page", "", "ops", parent_id=sent["id"], lint=False)
+        c.execute(
+            "INSERT INTO meeting_deliveries(meeting_id,requested_by,sender_name,destination,instructions,status,"
+            "task_id,requested_at) VALUES(?,?,?,?,?,?,?,?)",
+            (made["id"], "ana@example.com", "Ana", "ops", "", "delivered", sent["id"], H.now()),
+        )
+        turns = '[{"text": "Ship it.", "start_ms": 0, "end_ms": 900, "speaker": "Ana", "side": ""}]'
+        c.execute(
+            "INSERT INTO recording_transcripts(meeting_id,source,resource_type,external_id,transcript_index,"
+            "content_hash,source_updated_at,turns,transcript_text,summary_text,imported_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (made["id"], "granola", "meeting", "g-7", 0, "h", H.now(), turns, "Ana: Ship it.", "Ship", H.now()),
+        )
+    shown = call("getMeeting", "get", f"/api/v2/meetings/{made['id']}")
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    schema = document["paths"]["/api/v2/meetings/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
+    # The record's own stored fields pass through an open object; these two parts are computed, and declared in full.
+    named = undeclared(shown, schema["schema"], document)
+    assert [f for f in named if f.startswith(("$.transcript_sources", "$.outcome"))] == []
+    assert [t["turns"][0]["text"] for t in shown["transcript_sources"]] == ["Ship it."]
+    outcome = shown["outcome"]
+    assert outcome["task_id"] == sent["id"] and (outcome["followups"], outcome["open_followups"]) == (1, 1)
 
 
 def test_the_calendar_range_reads_its_declared_query(api, call):

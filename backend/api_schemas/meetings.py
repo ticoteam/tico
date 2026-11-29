@@ -139,6 +139,10 @@ SCHEMAS.update(
                         "status": "s",
                         "summary": "s",
                         "updated_at": "s",
+                        # With a task the reader may see (note_outcomes.outcome): its follow-ups, counted and listed.
+                        "followups": "i",
+                        "completed_followups": "i",
+                        "open_followups": "i",
                         "tasks": items(obj({"id": "s", "title": "s", "status": "s"})),
                     },
                     required=["bot", "task_id", "status", "summary"],
@@ -155,7 +159,27 @@ SCHEMAS.update(
                 "participants": items(obj({"name": "n", "email": "n", "person_id": "n"}, required=[])),
                 "media_url": "n",
                 "voice_text": "n",
-                "transcript_sources": {"type": "array", "description": "GET /api/v2/meetings/{id} only"},
+                # GET /api/v2/meetings/{id} only: each source's newest transcript (imports.py transcript_import).
+                "transcript_sources": items(
+                    obj(
+                        {
+                            "id": "i",
+                            "source": "s",
+                            "resource_type": {"type": "string", "enum": ["call", "meeting"]},
+                            "transcript_index": "i",
+                            "source_updated_at": "s",
+                            "text": "s",
+                            "turns": items(
+                                obj({"text": "s", "start_ms": "i", "end_ms": "i", "speaker": "s", "side": "s"})
+                            ),
+                            "summary": "s",
+                            "primary": {
+                                "type": "boolean",
+                                "description": "The transcript the meeting's own text came from",
+                            },
+                        }
+                    )
+                ),
             },
             required=[
                 "id",
