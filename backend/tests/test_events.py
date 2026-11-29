@@ -603,6 +603,33 @@ def test_a_party_stream_sends_a_task_its_actor_is_or_was_the_assignee_of(api):
     assert sent(cursor) == []
 
 
+def test_a_party_the_viewer_may_not_see_gets_no_tasks_and_does_not_widen_the_stream(api):
+    """party= naming a hidden teammate tells nothing of whose tasks are theirs: it matches nothing, as an actor that is
+    not there does, while a teammate the viewer sees still gets their task."""
+    from backend.tests.helpers.teammate_access import set_access
+
+    only_ana = {"people": ["ana"]}
+    set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
+    store, auth = api.app.state.store, api.app.state.auth
+    cara = Identity("human:cara", "human", "cara@acme.example")
+    with store.read() as c:
+        cursor = E.latest(c)
+    with store.transaction() as c:
+        bens = H.task_create(c, "human:ana", "Order the lunch", "Please.", "human:ana", lint=False)
+        anas = H.task_create(c, "human:ana", "Book the room", "Please.", "human:ana", lint=False)
+        c.execute("UPDATE tasks SET assignee_id='human:ben' WHERE id=?", (bens["id"],))
+
+    def sent(parties, seen=True):
+        with store.read() as c:
+            parties = E.seen_parties(c, auth, cara, parties) if seen else parties
+            events = E.read(c, auth, cara, cursor, topics=("tasks",), parties=parties, task_views=_task_views)
+        return {d["id"] for _, _, d in events[0]} & {bens["id"], anas["id"]}
+
+    assert sent(("human:ben",), seen=False) == {bens["id"]}, "unchecked, the filter would say ben is its assignee"
+    assert sent(("human:ben",)) == set()
+    assert sent(("human:ana",)) == {bens["id"], anas["id"]}
+
+
 def test_one_read_sends_its_byte_budget_and_the_rest_comes_on_the_next_read(api, monkeypatch):
     """A busy team's backlog is sent in bounded reads, each one's events in order, none lost or repeated."""
     auth, store = api.app.state.auth, api.app.state.store

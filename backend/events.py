@@ -3725,6 +3725,31 @@ def _list(value, name):
     return tuple(dict.fromkeys(items))
 
 
+UNSEEN_PARTY = "\0"  # stands for a party= actor the viewer may not see: no task names it
+
+
+def seen_parties(c, auth, who, parties):
+    """party= as the task list's assignee filter takes an actor (task_list_routes seen): one the viewer may not see
+    matches nothing, like one that is not there, so the stream never says whose tasks a hidden teammate's are. It is
+    replaced, not dropped, so a stream naming only hidden actors does not widen to every task."""
+    if not parties:
+        return parties
+    from . import teammate_access
+
+    hidden = teammate_access.Known(c, who, auth).people
+    slugs = [H.actor_id(actor) for actor in parties if H.is_bot(actor) and actor != who.actor]
+    bots = auth.bot_accesses(c, who, slugs) if slugs else {}
+
+    def seen(actor):
+        if actor == who.actor:
+            return True
+        if H.is_bot(actor):
+            return bool(bots.get(H.actor_id(actor), {}).get("see"))
+        return actor not in hidden
+
+    return tuple(dict.fromkeys(actor if seen(actor) else UNSEEN_PARTY for actor in parties))
+
+
 def keepalive_seconds(store):
     return getattr(store.settings, "stream_keepalive_seconds", None) or KEEPALIVE_SECONDS
 
@@ -3942,6 +3967,9 @@ def install(app, store, auth, task_views, task_view):
             )
         conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
         tasks, parties = _list(task, "task"), _list(party, "party")
+        if parties:
+            with store.read() as c:
+                parties = seen_parties(c, auth, who, parties)
         threads_scope = _list(thread, "thread")
         meetings, places = _list(meeting, "meeting"), _list(place, "place")
         # The browser resends the last id it was given when it reconnects on its own.
