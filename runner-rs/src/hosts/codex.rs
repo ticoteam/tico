@@ -1509,11 +1509,7 @@ impl CodexHost {
                 if done["status"] == "failed" {
                     let msg = with_kind(
                         &done["error"],
-                        done["error"]["message"]
-                            .as_str()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or("the turn failed")
-                            .to_string(),
+                        error_text(&done["error"]).unwrap_or_else(|| "the turn failed".into()),
                         true,
                     );
                     self.end_turn(
@@ -1546,14 +1542,8 @@ impl CodexHost {
             "error" => {
                 let err = &p["error"];
                 let will_retry = crate::util::truthy(p.get("willRetry"));
-                // Codex's `additionalDetails` is the provider's own words where `message` is its generic one (T3 Code).
-                let text = err["additionalDetails"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|d| !d.is_empty())
-                    .or_else(|| err["message"].as_str().filter(|m| !m.is_empty()))
-                    .map(String::from)
-                    .unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let text =
+                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
                 let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()
@@ -2900,6 +2890,17 @@ fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, b
         }
         _ => (not_found(method), "method not found (unknown)", true),
     }
+}
+
+/// A Codex error's text: its `additionalDetails`, the provider's own words, where `message` is Codex's generic one
+/// ("stream error"), as T3 Code reads it; else `message`.
+fn error_text(err: &Value) -> Option<String> {
+    err["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| err["message"].as_str().filter(|m| !m.is_empty()))
+        .map(String::from)
 }
 
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
@@ -4353,6 +4354,12 @@ for line in sys.stdin:
         notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_1"}}})).await;
         notice(&host, json!({"method": "error", "params": {"threadId": "thr_d", "turnId": "turn_1", "willRetry": false,
                "error": {"message": "stream error", "additionalDetails": "  The model `gpt-9` does not exist  "}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
+        // A failed turn/completed with no `error` notice before it reads the same way.
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_2"}}})).await;
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_d", "turn": {"id": "turn_2", "status": "failed",
+               "error": {"message": "stream error", "additionalDetails": "The model `gpt-9` does not exist"}}}})).await;
         let failed = sent(&mut rx, "turn_failed");
         assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
     }
