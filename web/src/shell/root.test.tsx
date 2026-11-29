@@ -3,7 +3,7 @@ import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Suspense, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
-import { ApiError, api } from '@/api/client';
+import { ApiError } from '@/api/client';
 import { queryClient } from '@/data/query-client';
 import { forgetRecentViews, readRecentViews } from '@/data/recentViews';
 import { Route as root } from '@/routes/__root';
@@ -14,7 +14,6 @@ import { reportError } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { TasksHome } from '@/features/tasks/exports';
 import { forgetPlaces, holdRow } from '@/lib';
-import { dispatch, installPatchers } from '@/live/patch';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
 import { foldSheet } from './Frame';
@@ -575,13 +574,13 @@ describe('the Agent bar @4857', () => {
     show('/tasks/eng');
     await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    // the question may wait outside this DM (its Home, a task's chat): one line goes to it
-    expect((await screen.findByRole('link', { name: 'A question waits on you' })).getAttribute('href')).toBe('/threads/home-qa');
+    // no line of its own over the chat: the ask is the amber dot in the head
+    expect(screen.queryByRole('link', { name: 'A question waits on you' })).toBeNull();
     act(() => foldSheet('chat', true));
     await waitFor(() => expect(edge()).toBeTruthy());
-    // folded away, it does not open by itself again; opened by hand while the question waits, the line is there @4857-S9
-    fireEvent.click(edge()!);
-    expect(await screen.findByRole('link', { name: 'A question waits on you' })).toBeTruthy();
+    // folded away, it does not open by itself again @4857-S9
+    await act(async () => {});
+    expect(bar()?.dataset.shut).toBe('true');
   });
 
   it('opens by itself again for a new question after one was folded away, as each is its own Needs you item @4857-S9', async () => {
@@ -639,8 +638,6 @@ describe('the Agent bar @4857', () => {
     show('/tasks/eng');
     await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    // an OK is named as one, its link to the task it waits on
-    expect((await screen.findByRole('link', { name: 'An OK waits on you' })).getAttribute('href')).toBe('/task/t1');
   });
 
   it('under 1200 follows only the saved fold: opened where the page would go under its floor, it is a card over the page, and stays open on reload @4857-S4', async () => {
@@ -706,38 +703,6 @@ describe('the Agent bar @4857', () => {
 
   const okLine = () => screen.queryByRole('link', { name: 'An OK waits on you' });
 
-  it('drops its line to the OK the moment the person approves it, before the server answers', async () => {
-    at(1440);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    await askRead();
-    expect(await screen.findByRole('link', { name: 'An OK waits on you' })).toBeTruthy();
-    // the approve is on its way: no reply yet, and so no read of Needs you either
-    const post = vi.spyOn(api, 'post').mockReturnValue(new Promise(() => {}));
-    onTestFinished(() => post.mockRestore());
-    act(() => void run('task.approve', { task: 't1', requirement: 'r1', shown: null }, { via: 'click' }));
-    await waitFor(() => expect(okLine()).toBeNull());
-  });
-
-  it('drops its line to the OK live, when the stream says it left Needs you (another tab, or the agent took it back)', async () => {
-    at(1440);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    await askRead();
-    expect(await screen.findByRole('link', { name: 'An OK waits on you' })).toBeTruthy();
-    asks.length = 0; // settled on the server
-    // the event alone: the read again it also asks for never goes out here
-    installPatchers();
-    const read = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
-    onTestFinished(() => read.mockRestore());
-    act(() => dispatch('needs', [{ seq: 41, count: 3, changed: [], removed: ['n5'] }]));
-    await waitFor(() => expect(okLine()).toBeNull());
-  });
-
   it('on a phone keeps the board up when an OK from the owner waits on you: the ask stays behind the Agent icon', async () => {
     at(390);
     people(MAYA, QA);
@@ -749,9 +714,10 @@ describe('the Agent bar @4857', () => {
     await askRead();
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
     expect(icon.getAttribute('aria-current')).toBeNull();
-    // raised by hand, the line to the OK is there
+    // raised by hand, the chat shows with no line of its own over it: the OK is the amber dot in the head
     fireEvent.click(icon);
-    expect((await screen.findByRole('link', { name: 'An OK waits on you' })).getAttribute('href')).toBe('/task/t1');
+    expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(okLine()).toBeNull();
   });
 
   it('a phone widened to 780, still a phone until 800, keeps the board up when an OK from the owner waits', async () => {
@@ -779,7 +745,7 @@ describe('the Agent bar @4857', () => {
     const lip = () => document.querySelector('.tabbar button[aria-label="QA Owner"]');
     await waitFor(() => expect(lip()?.getAttribute('aria-current')).toBe('true'));
     expect(document.documentElement.dataset.layout).toBe('cards');
-    expect(await screen.findByRole('link', { name: 'An OK waits on you' })).toBeTruthy();
+    expect(await screen.findByText('a teammate chat')).toBeTruthy();
   });
 
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {

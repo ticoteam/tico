@@ -45,14 +45,9 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   const name = (actor && nameOf(actor)) || title;
   // its ❓s are cards only in the viewer's 1:1 chat with an agent
   const agent = dmAgentOf(t, me);
-  // Under the name, which chat this is: a task's own (unless the head already names it by the task), or an agent's main chat.
-  const session: Session | undefined = t.task_id
-    ? name !== title
-      ? { task: String(t.task_id), title }
-      : undefined
-    : chatActor(chat)?.startsWith('bot:') || agentOf(t, me)
-      ? 'main'
-      : undefined;
+  // Under the name, a task's own chat says which task (unless the head already names it by the task); an agent's main
+  // chat has no line.
+  const session: Session | undefined = t.task_id && name !== title ? { task: String(t.task_id), title } : undefined;
   return (
     <Conversation
       key={t.id}
