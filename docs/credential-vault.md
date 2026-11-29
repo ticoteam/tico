@@ -238,8 +238,9 @@ A **website tool** (Tools → Add → Website) is a site the company signs in to
 login Credential: a username, a password and, optionally, a **2FA key** (the setup key or `otpauth://` link the site
 shows when 2FA is turned on). The password and the 2FA key are sealed like every other value. The username and the
 password may be left blank for a site a person signs in to by hand (Google or SSO sign-in, an emailed code, a
-passkey): a bot's fill or copy of the missing value is refused with `no_password` (or `no_username`), and the bot asks a
-person to sign in through the live view; **Replace login** adds a password later.
+passkey). On the tool's account row, **Sign in** opens the live browser when Tico needs you to sign in or can't confirm
+the session. **Add password** saves a password later. A bot's fill or copy of a missing value is refused with
+`no_password` (or `no_username`), and the bot asks a person to sign in through the live view.
 
 - **Shared** account: used by the people, bots and groups it is shared with (**Who can use it**, the same grants as any
   Credential). Credential administrators add one. A new shared account is used by nobody until you choose in **Who can

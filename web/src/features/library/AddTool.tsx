@@ -492,6 +492,10 @@ export function AddAccountDialog({ tool, onClose }: { tool: string; onClose: () 
 
 type Account = WebsiteTool['accounts'][number];
 
+export function websiteHasLogin(account: { has_password: boolean; session?: { state: string } }) {
+  return account.has_password || account.session?.state === 'signed_in';
+}
+
 /** Change a login. Password and key start empty and are sent only when typed: a stored one is never read back. */
 export function ReplaceLoginDialog({ tool, account, onClose }: { tool: string; account: Account; onClose: () => void }) {
   const [username, setUsername] = useState(account.username ?? '');
@@ -518,7 +522,7 @@ export function ReplaceLoginDialog({ tool, account, onClose }: { tool: string; a
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Replace login"
+      title={websiteHasLogin(account) ? 'Replace login' : 'Add password'}
       actions={<Foot onClose={onClose} label="Save" busy={busy} ready={ready} onGo={save} />}
     >
       <Field label="Username" value={username} onValueChange={setUsername} autoComplete="off" />
