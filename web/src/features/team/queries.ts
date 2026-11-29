@@ -745,12 +745,12 @@ export const agentToolsQuery = (slug: string) =>
   infiniteQueryOptions({
     queryKey: ['team', 'tools', slug] as const,
     queryFn: ({ signal, pageParam }) =>
-      api.get<Partial<BotToolGuideList>>(`/api/v2/bots/${at(slug)}/tool-guides${pageParam ? `?${q({ cursor: pageParam })}` : ''}`, { signal }),
+      operation('GET /api/v2/bots/{bot}/tool-guides', { path: { bot: slug }, query: { cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next || undefined,
   });
 /** Every row of the pages read so far. */
-export const toolRows = (data: { pages: Partial<BotToolGuideList>[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides ?? []) ?? [];
+export const toolRows = (data: { pages: BotToolGuideList[] } | undefined): AgentTool[] => data?.pages.flatMap((p) => p.tool_guides) ?? [];
 
 /** The company's tools matching the words (GET /api/v2/tool-guides?q=), for Add tool: 20 at a time. */
 export type FoundTool = ToolGuideRow;

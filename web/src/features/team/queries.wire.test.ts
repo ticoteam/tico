@@ -7,6 +7,7 @@ import {
   agentMediaQuery,
   agentQuery,
   agentReposQuery,
+  agentToolsQuery,
   answerDream,
   cancelCloudRequest,
   cloudAgentsQuery,
@@ -184,6 +185,23 @@ describe('teammate reads', () => {
       'GET /api/v2/tasks?owner=bot%3Ascout&status=open&brief=true&limit=200',
       'GET /api/v2/tasks?owner=bot%3Ascout&status=open&brief=true&limit=200&after=c%2F1',
     ]);
+  });
+
+  it("reads an agent's tools a page at a time, by the server's cursor", async () => {
+    let page = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      sent.push({ method: 'GET', url, body: null, key: null });
+      page++;
+      return ok({ bot: '0190-scout', tool_guides: [], next: page === 1 ? 'c/2' : null });
+    });
+    const read = await queryClient.fetchInfiniteQuery({ ...agentToolsQuery('scout'), pages: 2 });
+    expect(read.pages.length).toBe(2);
+    expect(urls()).toMatchInlineSnapshot(`
+      [
+        "GET /api/v2/bots/scout/tool-guides",
+        "GET /api/v2/bots/scout/tool-guides?cursor=c%2F2",
+      ]
+    `);
   });
 });
 
