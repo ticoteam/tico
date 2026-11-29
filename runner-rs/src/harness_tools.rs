@@ -2525,7 +2525,16 @@ pub fn turn_done(aid: &str) {
         .lock()
         .unwrap()
         .remove(aid);
-    turn_seen(&hosts.unwrap_or_else(|| HOSTS.iter().map(|h| h.to_string()).collect()));
+    turn_seen(&hosts.unwrap_or_else(every_host));
+}
+
+/// Every host a turn can run on: the adapters and each manifest's (the generic ACP host's CLIs among them).
+fn every_host() -> Vec<String> {
+    let mut all: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
+    all.extend(manifests().values().map(|m| m.host.clone()));
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Host names running turns use; with turns active but none registered, every host (never switch mid-turn).
@@ -2535,7 +2544,7 @@ pub fn busy(active: &HashSet<String>) -> HashSet<String> {
     for aid in active {
         match turns.get(aid) {
             Some(r) => busy.extend(r.iter().cloned()),
-            None => busy.extend(HOSTS.iter().map(|h| h.to_string())),
+            None => busy.extend(every_host()),
         }
     }
     busy
@@ -2778,6 +2787,22 @@ default_model = "acme-1"
         ])
         .unwrap();
         assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn a_turn_not_yet_registered_holds_back_every_hosts_update_acp_clis_included() {
+        let aid = format!("unregistered-{}", uuid::Uuid::new_v4().simple());
+        let held = busy(&HashSet::from([aid]));
+        for host in ["claude", "codex", "gemini", "cursor", "grok"] {
+            assert!(
+                held.contains(host),
+                "{host} could update under a running turn: {held:?}"
+            );
+        }
+        assert!(
+            busy(&HashSet::new()).is_empty(),
+            "no turn holds nothing back"
+        );
     }
 
     #[test]
