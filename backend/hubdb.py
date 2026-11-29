@@ -184,6 +184,10 @@ from .hubdb_message_refs import (
     in_person_name_sql as in_person_name_sql,
     typed_by_person_sql as typed_by_person_sql,
 )
+from .hubdb_task_updates import (
+    shows_on_task as shows_on_task,
+    bump_task as bump_task,
+)
 from .hubdb_task_wakes import (
     tasks_only as tasks_only,
     parked_bots as parked_bots,
@@ -1368,6 +1372,7 @@ def _write_message(
         ":restricted, :legacy_audience, :channel, :direction, :connection_id, :source_message_id, :session_agent_id)",
         row,
     )
+    bump_task(conn, actor, conv, row, refs)  # a message that shows on an open task is an update to it
     if outside:
         conn.execute("UPDATE conversations SET last_message_at=? WHERE id=?", (row["created_at"], conv["id"]))
         written = message(conn, row["id"])
@@ -3102,8 +3107,6 @@ def task_comment(
         actor,
         revision=msg["id"],
     )
-    if actor != TICO_ACTOR:
-        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), task_id))
     if is_human(actor) and (wake if delegate is None else delegate):
         delegate_woken(conn, task_id, actor, msg)
     if is_human(actor) and is_bot(owner) and owner in (bot for bot, _ in _woken_bots(conn, msg)):
@@ -3239,11 +3242,11 @@ def comment_delivery(conn, msg, *, since=0):
     return {"woke": queued, "delivered": delivered}
 
 
-def task_comments(conn, task_id, *, actor=None, session=None, comments=False):
+def task_comments(conn, task_id, *, actor=None, session=None, comments=False, limit=None):
     """Every comment and ask on this task, oldest first, with who wrote it. A deleted comment is not
     listed; an edited one carries `edited_at`. `session` (an agent) keeps only that agent's session and `comments`
     only the comments (threads.session_sql); neither, everything, which is what a writer reads its own write back
-    from."""
+    from. `limit`: only the newest that many that pass every check, newest first."""
     from . import task_privacy as privacy
 
     row = task(conn, task_id)
@@ -3283,8 +3286,10 @@ def task_comments(conn, task_id, *, actor=None, session=None, comments=False):
         m["refs"] = _json(m.get("refs"), {}) or {}
     if actor is not None:
         privacy.prime_messages(conn, rows)
-    for m in rows:
-        if message_task_id(m, conv) == task_id and m.get("kind") in ("say", "ask", "answer"):
+    for m in reversed(rows) if limit else rows:
+        if limit and len(out) >= limit:
+            break
+        if shows_on_task(m, conv, task_id):
             if actor is not None and not privacy.message_readable(conn, actor, m, current=True):
                 continue
             if m["kind"] == "ask" and m["refs"].get("questions"):
@@ -3488,7 +3493,7 @@ def task_comment_edit(conn, actor, task_id, message_id, text, approval_id=None):
     ts = now()
     conn.execute("UPDATE messages SET body=?, edited_at=? WHERE id=?", (text, ts, message_id))
     _task_event(conn, task_id, actor, "comment", message_id, message_id)
-    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=? AND status='open'", (ts, task_id))
     event(conn, actor, "message.edited", message_id, {"task": task_id})
     edited = message(conn, message_id)
     _withdraw_queued_comment_copies(conn, message_id, redact=False)
@@ -3543,7 +3548,7 @@ def task_comment_delete(conn, actor, task_id, message_id):
         > 0
     )
     _task_event(conn, task_id, actor, "comment", message_id, None)
-    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=? AND status='open'", (ts, task_id))
     row = task(conn, task_id)
     recount(conn, [row["owner_id"], row["requester_id"]])
     event(conn, actor, "message.deleted", message_id, {"task": task_id, "reopened": reopened, "canceled_run": canceled})
