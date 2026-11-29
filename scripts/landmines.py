@@ -110,9 +110,9 @@ CORE_BRIDGE = ("finance", "actions")
 # Core files may import from backend/modules/.
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
-# Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
-# and the scheduler runs its sync. Any other module import of the scheduler's is core-imports-module's.
-GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
+# Growth (backend/modules/growth/) registers through these two only: the demo entry point registers other modules, and
+# every other Core file's Growth import counts on core-imports-app until Growth joins core-imports-module.
+GROWTH_WIRING = {"backend/app.py", "backend/api_routing.py"}
 APP_RULE = "core-imports-app"
 
 

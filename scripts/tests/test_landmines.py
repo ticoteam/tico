@@ -604,14 +604,17 @@ def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app
     }
 
 
-def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_else_non_core():
+def test_only_the_registrars_that_register_growth_may_import_it_and_nothing_else_non_core():
+    """Growth registers in backend/app.py and backend/api_routing.py. Every other Core file's Growth import counts, the
+    scheduler's and the demo entry point's included, so a new one fails against a baseline without it."""
     growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
-    for path in ("backend/app.py", "backend/scheduler.py", "backend/api_routing.py"):
+    for path in ("backend/app.py", "backend/api_routing.py"):
         assert hits(path, growth) == {}, path
         assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
-    # The demo entry point registers other modules, not Growth; the scheduler wires Growth and nothing else.
-    for path in ("backend/demo/__main__.py", "backend/cards.py"):
+    for path in ("backend/scheduler.py", "backend/demo/__main__.py", "backend/cards.py"):
         assert hits(path, growth) == {"core-imports-app": 2}, path
+        found = {path: landmines.hits_in(path, growth, landmines.RULES)}
+        assert any(p.startswith(f"core-imports-app: {path} has 2") for p in landmines.compare(found, {})), path
     assert hits("backend/scheduler.py", "from backend.modules.support import support\n") == {"core-imports-module": 1}
     for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
