@@ -299,6 +299,8 @@ describe('the contract the calls are typed by', () => {
     const countsOf = (found: OperationAnswer<'GET /api/v2/calendar/events'>): number =>
       // @ts-expect-error: month_counts comes only for a range over 7 days with a bot's runs
       found.month_counts.length;
-    expect([misspelt, unknownList, textLimit, bare, countsOf]).toHaveLength(5);
+    // Typed only, never called: a meeting's turns, outcome and edit right are declared, so they read with their types.
+    const readMeeting = (m: OperationAnswer<'GET /api/v2/meetings/{id}'>): [string[], string, boolean] => [m.turns.map((t) => t.text), m.outcome.summary, m.can_edit];
+    expect([misspelt, unknownList, textLimit, bare, countsOf, readMeeting]).toHaveLength(6);
   });
 });

@@ -169,35 +169,9 @@ export async function removeEvent(id: string): Promise<void> {
 
 /* ---------------------------------------------------------------- meetings */
 
-/** A meeting as GET /api/v2/meetings answers (the schema names only its id, title and review state). */
-export interface Meeting {
-  id: string;
-  title: string;
-  review_state: 'pending' | 'live' | 'dismissed';
-  started?: string | null;
-  created?: string | null;
-  duration_ms?: number | null;
-  /** What the meeting's source wrote. */
-  notes?: string | null;
-  /** The person's own notes, edited in place. */
-  note?: string | null;
-  version?: number;
-  preview?: string | null;
-  participants?: { name?: string | null; email?: string | null; person_id?: string | null }[];
-  outcome?: { summary?: string | string[] | null; tasks?: { id: string; title: string; status?: string }[] } | null;
-  live_meeting_id?: string | null;
-  can_edit?: boolean;
-  media_url?: string | null;
-  turns?: { speaker?: string | null; start_ms?: number | null; text: string }[];
-  /** A transcript with no turns: a voice note's words, or the source's text a line at a time. */
-  voice_text?: string | null;
-  transcript_readable?: string | null;
-}
-export interface MeetingList {
-  meetings: Meeting[];
-  count: number;
-  pending_count: number;
-}
+/** A meeting as the list, a review and the detail answer it (ReviewedMeeting in backend/api_schemas/meetings.py). */
+export type Meeting = OperationAnswer<'GET /api/v2/meetings/{id}'>;
+export type MeetingList = OperationAnswer<'GET /api/v2/meetings'>;
 export interface MeetingItem {
   id: string;
   status: string;
@@ -246,8 +220,7 @@ export type Review = 'live' | 'pending' | 'dismissed' | 'shared';
 export const meetingsQuery = (review: Review = 'live', q = '') =>
   queryOptions({
     queryKey: meetKeys.shown(review, q),
-    // The contract names only a meeting's id, title and review state: the rest is read as Meeting (above).
-    queryFn: async ({ signal }) => (await operation('GET /api/v2/meetings', { query: { review, q: q || undefined } }, { signal })) as MeetingList,
+    queryFn: async ({ signal }) => await operation('GET /api/v2/meetings', { query: { review, q: q || undefined } }, { signal }),
     // new words or another review keep the last list on screen until the answer comes, rather than blanking it
     placeholderData: keepPreviousData,
   });
@@ -270,7 +243,7 @@ export async function reviewMeeting(
   const m = await write({
     key: meetKeys.one(id),
     optimistic: (d: Meeting | undefined) => d && { ...d, review_state: action === 'dismiss' ? 'dismissed' : action === 'approve' ? 'live' : 'pending' },
-    send: async (idempotencyKey) => (await operation('POST /api/v2/meetings/{id}/review', { path: { id }, body }, { idempotencyKey })) as Meeting,
+    send: async (idempotencyKey) => await operation('POST /api/v2/meetings/{id}/review', { path: { id }, body }, { idempotencyKey }),
     settle: (_d: Meeting | undefined, m: Meeting) => m,
   });
   void queryClient.invalidateQueries({ queryKey: meetKeys.list });
@@ -280,7 +253,7 @@ export async function reviewMeeting(
 export const meetingQuery = (id: string) =>
   queryOptions({
     queryKey: meetKeys.one(id),
-    queryFn: async ({ signal }) => (await operation('GET /api/v2/meetings/{id}', { path: { id } }, { signal })) as Meeting,
+    queryFn: async ({ signal }) => await operation('GET /api/v2/meetings/{id}', { path: { id } }, { signal }),
   });
 
 /** A meeting's tasks and what came of it. Only a shared meeting has them: asked of one still pending, the server
@@ -590,11 +563,8 @@ export async function logMeeting(m: LoggedMeeting): Promise<{ id: string }> {
 /* ---------------------------------------------------------------- a meeting's details: who sees it, its agent, its tasks */
 
 /** What GET /api/v2/meetings/{id} also says: private or the team's, and the agent it was sent to (once). */
-export type MeetingMore = Meeting & {
-  private?: boolean;
-  sent?: { task?: string | null; bot?: string | null } | null;
-  delivery?: { destination?: string | null; status?: string | null } | null;
-};
+/** The same answer: its private, sent and delivery fields are declared in the contract too. */
+export type MeetingMore = Meeting;
 /** One line of the live meeting's chat (GET /api/v2/live-meetings/{id}: `chat`). */
 export interface MeetChat {
   actor?: string | null;

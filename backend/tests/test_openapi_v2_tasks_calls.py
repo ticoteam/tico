@@ -9,6 +9,9 @@ import pytest
 from backend import org_rule_check
 from backend.store import H
 from backend.tests.helpers.api import headers
+from backend.tests.helpers.email_sending import inbox, queue  # noqa: F401 - fixture
+from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - fixture
+from backend.tests.helpers.media import import_meeting
 from backend.tests.helpers.meeting_items import add, record
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.org_rule_check import COLOR, NEEDLE, ruled  # noqa: F401 - fixture
@@ -62,6 +65,26 @@ def test_the_meeting_item_and_import_answers_match_the_live_ones(api, call):
     assert made["existing"] is False and made["status"] == "done"
 
 
+def test_a_meeting_answers_its_declared_shape_in_the_list_the_detail_and_a_review(api, call):
+    """The web reads a meeting's notes, turns, participants, outcome and can_edit from these answers (calls/queries.ts
+    Meeting, now the generated type)."""
+    made = import_meeting(
+        api,
+        transcript="[00:05] Ana: Let's raise the annual plan.\n[01:10] Ben: Ten percent, then.",
+        participants=["Ana", {"name": "Dana Reyes", "email": "dana@example.com"}],
+        notes="Raise it ten percent",
+        review="pending",
+    )
+    pending = call("listMeetings", "get", "/api/v2/meetings", params={"review": "pending"})
+    assert [m["id"] for m in pending["meetings"]] == [made["id"]] and pending["pending_count"] == 1
+    shown = call("getMeeting", "get", f"/api/v2/meetings/{made['id']}")
+    assert [t["text"] for t in shown["turns"]] == ["Let's raise the annual plan.", "Ten percent, then."]
+    assert shown["participants"] and shown["can_edit"] is True and shown["outcome"]["status"] == "not_sent"
+    shared = call("reviewMeeting", "post", f"/api/v2/meetings/{made['id']}/review", json={"action": "approve"})
+    assert shared["review_state"] == "live" and "transcript_sources" not in shared
+    assert [m["id"] for m in call("listMeetings", "get", "/api/v2/meetings")["meetings"]] == [made["id"]]
+
+
 def test_the_calendar_range_reads_its_declared_query(api, call):
     """from, to and kinds are declared now, so the typed client may send them: the same range as before."""
     found = call(
@@ -107,3 +130,12 @@ def test_a_comment_or_message_a_rule_holds_answers_its_declared_hold(ruled, call
     in_chat = call("postThreadMessage", "post", f"/api/v2/threads/{chat}/messages", json={"text": f"And {NEEDLE} teal"})
     assert "id" not in in_chat and in_chat["held"]["reason"]
     org_rule_check.settle_parts()
+
+
+def test_an_email_preview_answers_its_declared_shape(inbox, call):
+    """The task page reads the frozen email by the typed client with no cast (task/queries.ts emailSendQuery): its
+    To, Cc and Bcc apart, the hash its OK sends back, and the send with its thread and reply ids."""
+    queued = queue(inbox)
+    shown = call("getEmailSend", "get", f"/api/v2/email/sends/{queued['id']}")
+    assert shown["preview_complete"] is True and shown["to"] and shown["shown_hash"]
+    assert shown["send"]["id"] == queued["id"] and "reply_to_id" in shown["send"]

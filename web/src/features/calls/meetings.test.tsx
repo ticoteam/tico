@@ -25,6 +25,7 @@ import {
   type MeetingMore,
   type Review,
 } from './queries';
+import { meetingAnswer } from './meetingFixture';
 
 /* Meetings in List: Shared / Pending / Dismissed (the old Meetings tabs), a meeting's panel (share, private, send,
    transcript and chat), booked calls, and the ⋯'s Log a meeting, Calendar settings, Meeting sources, Connect Granola
@@ -134,7 +135,7 @@ const pick = async (name: string, option: string | RegExp) => {
 
 /* ---------------------------------------------------------------- the old Meetings tabs, now List's filter */
 
-const meeting = (p: Partial<MeetingMore> = {}): MeetingMore => ({ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(-20), can_edit: true, version: 3, private: false, ...p });
+const meeting = (p: Partial<MeetingMore> = {}): MeetingMore => meetingAnswer({ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(-20), can_edit: true, version: 3, private: false, ...p });
 function seedList(review: Review, m: MeetingMore) {
   queryClient.setQueryData(meetingsQuery(review).queryKey, { meetings: [m], count: 1, pending_count: m.review_state === 'pending' ? 1 : 0 });
   queryClient.setQueryData(meetingQuery('mt1').queryKey, m);
@@ -611,7 +612,7 @@ describe('Calendar, checked against the old app', () => {
 });
 
 describe('A meeting beside List', () => {
-  const bare = (p: Partial<Meeting>): Meeting => ({ id: 'mt1', title: 'Weekly sync', review_state: 'pending', started: at(9), ...p });
+  const bare = (p: Partial<Meeting>): Meeting => meetingAnswer({ id: 'mt1', title: 'Weekly sync', review_state: 'pending', started: at(9), ...p });
   beforeEach(() => {
     queryClient.setQueryData(itemsQuery('mt1').queryKey, { id: 'mt1', can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } });
     queryClient.setQueryData(meetingsQuery().queryKey, { meetings: [], count: 0, pending_count: 1 });

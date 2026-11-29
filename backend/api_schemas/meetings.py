@@ -108,8 +108,70 @@ SCHEMAS.update(
         ),
         "GranolaDisconnect": obj({"ok": "b"}),
         "MeetingSearch": obj({"results": "a", "next_offset": {"type": ["integer", "null"]}, "mode": "s"}),
+        # A meeting as media.view answers it: the list, a review and the detail (which adds transcript_sources). The
+        # stored metadata comes first and varies by where the meeting came from, so its fields are optional; the
+        # fields view computes are always there.
         "ReviewedMeeting": obj(
-            {"id": "s", "title": "s", "review_state": {"type": "string", "enum": ["pending", "live", "dismissed"]}}
+            {
+                "id": "s",
+                "title": "s",
+                "review_state": {"type": "string", "enum": ["pending", "live", "dismissed"]},
+                "notes": {"type": "string", "description": "What the meeting's source wrote"},
+                "transcript_readable": "s",
+                "meeting_context": "s",
+                "delivery": obj({"destination": "s", "status": "s", "task_id": "n"}, required=[])
+                | {"type": ["object", "null"], "description": "Its send to a bot, if any (media.deliver)"},
+                "sent": obj({"task": "n", "bot": "n", "sent_by": "n"}, required=[])
+                | {"type": ["object", "null"], "description": "The task and bot it was sent to"},
+                "private": {"type": "boolean", "description": "Only who was in it, its owner and the company's owner"},
+                "version": {"type": "integer", "description": "The meeting's version: a stale edit is refused"},
+                "turns": items(
+                    obj(
+                        {"speaker": "n", "start_ms": {"type": ["number", "null"]}, "text": "s"},
+                        required=["text"],
+                    )
+                ),
+                "can_edit": "b",
+                "outcome": obj(
+                    {
+                        "bot": "n",
+                        "task_id": "n",
+                        "status": "s",
+                        "summary": "s",
+                        "updated_at": "s",
+                        "tasks": items(obj({"id": "s", "title": "s", "status": "s"})),
+                    },
+                    required=["bot", "task_id", "status", "summary"],
+                ),
+                "outbox": obj({name: "a" for name in MEETING_ITEM_SECTIONS}),
+                "live_meeting_id": "n",
+                "kind": "s",
+                "owner": "n",
+                "started": "n",
+                "created": "n",
+                "duration_ms": {"type": ["number", "null"]},
+                "note": {"type": ["string", "null"], "description": "The person's own notes, edited in place"},
+                "preview": "n",
+                "participants": items(obj({"name": "n", "email": "n", "person_id": "n"}, required=[])),
+                "media_url": "n",
+                "voice_text": "n",
+                "transcript_sources": {"type": "array", "description": "GET /api/v2/meetings/{id} only"},
+            },
+            required=[
+                "id",
+                "title",
+                "review_state",
+                "notes",
+                "transcript_readable",
+                "meeting_context",
+                "delivery",
+                "version",
+                "turns",
+                "can_edit",
+                "outcome",
+                "outbox",
+                "live_meeting_id",
+            ],
         ),
         "MeetingReviewList": obj({"meetings": items(ref("ReviewedMeeting")), "count": "i", "pending_count": "i"}),
         # One place meetings come from (media.py sources): Import and Close always, then each importer that is on.
