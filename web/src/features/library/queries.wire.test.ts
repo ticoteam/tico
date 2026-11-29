@@ -51,6 +51,7 @@ import {
   tagFile,
   toolGuidesQuery,
   toolsQuery,
+  uploadFile,
   webhookSendsQuery,
 } from './queries';
 
@@ -62,7 +63,7 @@ import {
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
-let sent: { method: string; url: string; body: unknown; key: string | null }[];
+let sent: { method: string; url: string; body: unknown; key: string | null; type: string | null }[];
 let answer: (url: string, method: string) => unknown;
 
 beforeEach(() => {
@@ -71,7 +72,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? null);
-    sent.push({ method, url, body, key: new Headers(init?.headers).get('Idempotency-Key') });
+    sent.push({ method, url, body, key: new Headers(init?.headers).get('Idempotency-Key'), type: new Headers(init?.headers).get('Content-Type') });
     return ok(answer(url, method));
   });
 });
@@ -81,7 +82,7 @@ afterEach(() => {
 });
 
 const urls = () => sent.map((s) => `${s.method} ${s.url}`);
-const writes = () => sent.filter((s) => s.method !== 'GET').map(({ key: _key, ...s }) => s);
+const writes = () => sent.filter((s) => s.method !== 'GET').map(({ key: _key, type: _type, ...s }) => s);
 const keyed = () => sent.filter((s) => s.method !== 'GET').every((s) => !!s.key);
 
 describe('docs by operation', () => {
@@ -145,6 +146,21 @@ describe('files by operation', () => {
       { method: 'PUT', url: '/api/v2/me/signature', body: { image: 'data:image/png;base64,AA' } },
     ]);
     expect(keyed()).toBe(true);
+  });
+});
+
+describe('a task upload by operation', () => {
+  it('sends the file as a form, with no JSON type, and a key', async () => {
+    answer = () => ({ file: { id: 'f1' } });
+    const file = new File(['# Plan'], 'plan.md', { type: 'text/markdown' });
+    await uploadFile('t/1', file);
+    const [only] = sent;
+    expect(only?.method).toBe('POST');
+    expect(only?.url).toBe('/api/v2/tasks/t%2F1/files');
+    expect(only?.body).toBeInstanceOf(FormData);
+    expect(only?.body instanceof FormData && (only.body.get('file') as File | null)?.name).toBe('plan.md');
+    expect(only?.key).toBeTruthy();
+    expect(only?.type).toBeNull();
   });
 });
 
