@@ -1225,6 +1225,49 @@ done
         assert!(plain.get("codex_models").is_none(), "{plain}");
     }
 
+    /// A model/list whose pages never end is no list: the usage still goes, the cut catalog does not.
+    #[tokio::test]
+    async fn a_model_list_that_never_ends_sends_no_models() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::readiness::probe_tests::PATH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let reset = crate::util::epoch_s() as i64 + 2 * 86400;
+        let page = json!({"nextCursor": "again", "data": [model("gpt-6.2-sol", false)]});
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = app-server ] || exit 2
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+    *'"account/login/start"'*) echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptAuthTokens\"}}}}";;
+    *'"account/rateLimits/read"'*)
+      echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":{reset}}}}}}}}}";;
+    *'"model/list"'*) printf '{{"id":%s,"result":%s}}\n' "$id" '{page}';;
+  esac
+done
+"#
+        );
+        let exe = bin.join("codex");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let got = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a", "models": true}),
+        )
+        .await;
+        std::env::set_var("PATH", before);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got["state"], "succeeded", "{got}");
+        assert!(got.get("codex_models").is_none(), "{got}");
+    }
+
     fn scratch() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "tico-claude-login-{}",

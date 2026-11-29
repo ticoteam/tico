@@ -1110,12 +1110,13 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
 def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
     """`rows` (the model table) as a ChatGPT plan can run them. Once any connected plan's computer has listed its Codex
     models (`usage_result`), a Codex row is offered only if one of them lists it, with the efforts both that list and
-    the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it. A row
-    no plan lists is marked `deprecated`, as a retired one is: no picker offers it, and a bot already on it still
-    shows it. With no list yet (no plan, or only older computers) every row stays as it is. Other runtimes' rows are
+    the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it, else
+    the row's, else the first offered. A row no connected plan lists, or none of whose efforts it lists, is marked
+    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is. Other runtimes' rows are
     left alone."""
     listed: dict[str, Row] = {}
-    for sub in c.execute("SELECT id FROM model_subscriptions WHERE kind='codex_login'").fetchall():
+    connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
+    for sub in c.execute(connected).fetchall():
         kept: list[Row] = _usage_meta(c, sub["id"]).get("codex_models") or []
         for m in kept:
             seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
@@ -1128,12 +1129,12 @@ def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
         if row.get("runtime") != "codex":
             out.append(row)
             continue
-        if (plan := listed.get(row["id"])) is None:
+        plan = listed.get(row["id"])
+        takes = tuple(e for e in row.get("efforts") or () if plan and e in plan["efforts"])
+        if plan is None or not takes:
             out.append({**row, "deprecated": True})
             continue
-        known = tuple(row.get("efforts") or ())
-        takes = tuple(e for e in known if e in plan["efforts"]) or known
-        default = plan["default_effort"] if plan["default_effort"] in takes else row.get("default_effort")
+        default = next(e for e in (plan["default_effort"], row.get("default_effort"), takes[0]) if e in takes)
         out.append({**row, "efforts": takes, "default_effort": default})
     return out
 

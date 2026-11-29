@@ -60,7 +60,7 @@ pub fn fetched_at_ms(home: &Path) -> Option<i64> {
 
 type Lines = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
 
-/// Every page of `model/list`, each request numbered from `id` on.
+/// Every page of `model/list`, each request numbered from `id` on; Err when a page fails or the pages never end.
 pub async fn list_all(
     stdin: &mut tokio::process::ChildStdin,
     lines: &mut Lines,
@@ -85,10 +85,11 @@ pub async fn list_all(
             .filter(|c| !c.is_empty())
             .map(String::from);
         if cursor.is_none() {
-            break;
+            return Ok(out);
         }
     }
-    Ok(out)
+    // Still a next page after MAX_PAGES: a cut list would hide every model past it, so none is sent.
+    Err(())
 }
 
 /// A ChatGPT login's models: listed, then listed again once the app-server's online refresh has written `home`'s
