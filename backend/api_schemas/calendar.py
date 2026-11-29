@@ -73,6 +73,8 @@ SCHEMAS.update(
                 "occurrences": items(ref("CalendarOccurrence")),
                 "errors": _CAL_ERRORS,
             },
+            # Only for a range over 7 days with a bot's runs in view (calendar_api._gather): its runs as counts.
+            required=["from", "to", "calendars", "occurrences", "errors"],
             month_counts=items(obj({"bot_id": "s", "date": "s", "count": "i"})),
         ),
         "CalendarList": obj({"calendars": items(ref("CalendarView")), "errors": _CAL_ERRORS}),

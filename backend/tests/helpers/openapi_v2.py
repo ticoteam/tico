@@ -44,3 +44,28 @@ def conforms(value, schema, root, where="$"):
             if error := conforms(item, schema["items"], root, "%s[%d]" % (where, i)):
                 return error
     return None
+
+
+def undeclared(value, schema, root, where="$"):
+    """Fields a live answer has that its schema never names: conforms() lets them through an open object, so an
+    answer can grow past its contract unnoticed. Follows $ref, every oneOf/anyOf option and array items."""
+    if "$ref" in schema:
+        return undeclared(value, root["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]], root, where)
+    options = [schema] + schema.get("oneOf", []) + schema.get("anyOf", [])
+    options = [root["components"]["schemas"][o["$ref"].rsplit("/", 1)[1]] if "$ref" in o else o for o in options]
+    found = []
+    if isinstance(value, dict):
+        named = {k: sub for o in options for k, sub in o.get("properties", {}).items()}
+        for key, item in value.items():
+            if key not in named:
+                found.append(where + "." + key)
+            else:
+                found += undeclared(item, named[key], root, where + "." + key)
+    if isinstance(value, list):
+        typed = next((o["items"] for o in options if "items" in o), None)
+        for i, item in enumerate(value):
+            if typed is None:
+                found.append("%s[%d]" % (where, i))
+            else:
+                found += undeclared(item, typed, root, "%s[%d]" % (where, i))
+    return found

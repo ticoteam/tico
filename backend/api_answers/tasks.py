@@ -9,7 +9,7 @@ from pydantic import Field
 
 from ..hubdb import LinkKind
 from ..task_documents import NAMES as DOCUMENT_NAMES
-from ._base import DateTime, answer
+from ._base import DateTime, answer, hand_written
 from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, SentAs, TaskReviewAskView
 from .pages import PageLinkView, PageWriter
 from .risk import Matter
@@ -422,6 +422,12 @@ class TaskResult(TypedDict):
     answer_id: NotRequired[str | None]
 
 
+# A task deleted to the trash (POST /api/v2/tasks/{tid}/delete): its id.
+@answer
+class TaskDeleted(TypedDict):
+    deleted: str
+
+
 @answer
 class TaskMergeResult(TypedDict):
     task: Task
@@ -741,6 +747,11 @@ class TaskFileResult(TypedDict):
 @answer
 class TaskComments(TypedDict):
     comments: list[Message]
+
+
+@hand_written
+class HeldWrite(TypedDict):
+    """A stand-in: backend/api_schemas/rules.py declares HeldWrite by hand (a write a company rule held)."""
 
 
 @answer

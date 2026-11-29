@@ -45,7 +45,7 @@ from . import (
     threads,
 )
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, ref
 
 
 def _timed_json(out):
@@ -1139,8 +1139,11 @@ def install(app, store, auth, mutate, rule_check):
         **api_v2(
             "Threads",
             "postThreadMessage",
-            "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. `ask` (`qmark:<id>`) answers a bot's ❓ to the poster by name, only in their 1:1 chat with that bot and the ❓'s own thread (422 elsewhere): sent only while it is open (409 `answered` after), it clears that ❓ alone",
-            "ThreadMessage",
+            "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. `ask` (`qmark:<id>`) answers a bot's ❓ to the poster by name, only in their 1:1 chat with that bot and the ❓'s own thread (422 elsewhere): sent only while it is open (409 `answered` after), it clears that ❓ alone. A message a company rule holds is not posted, and answers `held`",
+            {
+                "description": "OK",
+                "content": {"application/json": {"schema": {"anyOf": [ref("ThreadMessage"), ref("HeldWrite")]}}},
+            },
         ),
     )
     def post_message(request: Request, thread_id: str, body: ThreadPost):

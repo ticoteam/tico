@@ -19,7 +19,7 @@ from . import task_privacy as privacy
 from . import teammate_access
 from . import visuals
 from .api_contract import ASK_REFUSED, QUESTION_REFUSED, api_v2
-from .api_answers.tasks import CommentResult, TaskComments
+from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
 
 
 # What a bot is told when it comments on its own task during its turn (decision (c): a bot talks one way).
@@ -402,7 +402,13 @@ def register(
 
     @app.post(
         "/api/v2/tasks/{tid}/comments",
-        **api_v2("Tasks", "commentOnTask", "Comment on a task", CommentResult, responses={"422": ASK_REFUSED}),
+        **api_v2(
+            "Tasks",
+            "commentOnTask",
+            "Comment on a task; a comment a company rule holds is not posted, and answers `held`",
+            CommentResult | HeldWrite,
+            responses={"422": ASK_REFUSED},
+        ),
     )
     def task_comment(request: Request, tid: str, body: M.TaskComment):
         """A comment on a task. `delivery` says how it reaches the task's bot (backend/delivery.py): steer into its
