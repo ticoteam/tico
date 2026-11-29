@@ -18,63 +18,63 @@
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 2/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: wss://api.openai.com/v1/responses, cf-ray: a4b5348a19f5feff-PDX, request id: req_cfdbc2632c934d3983587ee7d8bc034f, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 3/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: wss://api.openai.com/v1/responses, cf-ray: a4b5348d9b09ef90-PDX, request id: req_226f836c4d2542798ef12259b6117d9c, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 4/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: wss://api.openai.com/v1/responses, cf-ray: a4b53494185f2f25-PDX, request id: req_a87d0856e1a242e39678fdacb01e2b49, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 5/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: wss://api.openai.com/v1/responses, cf-ray: a4b5349e1f5a53d9-PDX, request id: req_b7185022457a41a3b1ae80e29ed01992, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 1/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534b449e8fef7-PDX, request id: req_ddcfe1287c7a4d289c0774ba83f58198, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 2/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534b648ae0d10-PDX, request id: req_38f8bae414af454d8df7b37c3ad55464, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 3/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534b93a2bff12-PDX, request id: req_b49527dffdc64622b3432e00727be2d1, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 4/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534bf1c2c5ed7-PDX, request id: req_cb85f2a19e0040feb91a0a4e2f55194e, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {
         "kind": "error",
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
-        "error": "Reconnecting... 5/5",
+        "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534c8fc2cff0d-PDX, request id: req_74c04876173247a49e570e45aa8b38f2, auth error: 401, auth error code: invalid_api_key",
         "limit": false
       },
       {

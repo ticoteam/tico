@@ -47,6 +47,10 @@ const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(540)
 const SETTLE_TIMEOUT: u64 = 10;
 /// How long a goal's pause may take before its unattended turn is interrupted anyway (`stop_unrun_goal_turn`).
 const GOAL_PAUSE_TIMEOUT: u64 = if cfg!(test) { 1 } else { 5 };
+/// How long a run of Codex retry notices may go on, from its first, before the turn is failed (T3 Code
+/// PROVIDER_RETRY_BUDGET_MS): Codex can reconnect for ever, and nothing else would end the turn before the runner's
+/// own time limit.
+const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const ENV_SKIP: &[&str] = &[
     "PWD",
     "OLDPWD",
@@ -389,6 +393,19 @@ struct Shared {
     compat: crate::cli_compat::Compat,
     /// The folder and model of the thread this attempt started or resumed, which each `turn/start` names again.
     turn_fields: Mutex<(String, Option<String>)>,
+    /// Turns Codex is retrying (`error` with `willRetry`), by turn: the run of notices that began with the first one.
+    /// Model output ends it; one still going `RETRY_BUDGET` after its first notice fails the turn (`retry_stalled`).
+    retrying: Mutex<HashMap<String, Retrying>>,
+    retry_runs: AtomicI64,
+}
+
+/// A run of retry notices on one turn: which run it is, its thread, and the last notice's error and text, read as
+/// the turn's end only if the run stalls (`retry_stalled`).
+struct Retrying {
+    run: i64,
+    thread: String,
+    err: Value,
+    text: String,
 }
 
 /// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
@@ -453,6 +470,8 @@ impl CodexHost {
             rate_limits_sent: Mutex::new(None),
             compat: crate::harness_tools::compat_for("codex"),
             turn_fields: Mutex::default(),
+            retrying: Mutex::new(HashMap::new()),
+            retry_runs: AtomicI64::new(0),
         }))
     }
 
@@ -1308,6 +1327,26 @@ impl CodexHost {
         let tid = p["threadId"].as_str().map(String::from);
         let turn = p["turnId"].as_str().map(String::from);
         let (t, u) = (tid.as_deref(), turn.as_deref());
+        // Only new model output proves a retrying turn recovered (T3 Code completeProviderRetry). A subagent's activity
+        // (Codex starts one on the parent's turn when a child ends), a compaction or the user's own message is not.
+        let model_item = method == "item/started"
+            && !matches!(
+                p["item"]["type"].as_str(),
+                Some("subAgentActivity" | "contextCompaction" | "userMessage")
+            );
+        if model_item
+            || matches!(
+                method,
+                "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                    | "item/plan/delta"
+            )
+        {
+            if let Some(u) = u {
+                self.0.retrying.lock().unwrap().remove(u);
+            }
+        }
         match method {
             "thread/started" => {
                 // A subagent's thread starts before any of its items, so its calls are known to be the parent's
@@ -1448,6 +1487,7 @@ impl CodexHost {
                     self.0.active_turn.lock().unwrap().remove(tid);
                 }
                 let key = finished.clone().unwrap_or_default();
+                self.0.retrying.lock().unwrap().remove(&key);
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
@@ -1469,11 +1509,7 @@ impl CodexHost {
                 if done["status"] == "failed" {
                     let msg = with_kind(
                         &done["error"],
-                        done["error"]["message"]
-                            .as_str()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or("the turn failed")
-                            .to_string(),
+                        error_text(&done["error"]).unwrap_or_else(|| "the turn failed".into()),
                         true,
                     );
                     self.end_turn(
@@ -1506,19 +1542,22 @@ impl CodexHost {
             "error" => {
                 let err = &p["error"];
                 let will_retry = crate::util::truthy(p.get("willRetry"));
-                let msg = with_kind(
-                    err,
-                    err["message"]
-                        .as_str()
-                        .filter(|m| !m.is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| py_dumps(err).chars().take(500).collect()),
-                    !will_retry,
-                );
+                let text =
+                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()
                     .is_some_and(|x| !self.0.done_turns.lock().unwrap().contains(x));
+                // A subagent's turn too, as in T3 Code: its stalled retries end it, and its parent goes on.
+                if let (Some(tid), Some(u), true, true) = (t, u, will_retry, fresh) {
+                    self.retry_notice(tid, u, err, &text);
+                }
                 if turn.is_some() && !will_retry && fresh {
+                    self.0
+                        .retrying
+                        .lock()
+                        .unwrap()
+                        .remove(u.unwrap_or_default());
                     self.0
                         .done_turns
                         .lock()
@@ -1584,6 +1623,83 @@ impl CodexHost {
             }
             "thread/compacted" => self.compaction_ended(t, Ok(())),
             _ => {} // hook/*, mcpServer/*, turn/plan, warnings: nothing to do
+        }
+    }
+
+    /// A retry notice: the first of a run sets its deadline, `RETRY_BUDGET` on, and a later one only changes the text
+    /// the turn would fail with, so repeated notices cannot put the deadline off.
+    fn retry_notice(&self, thread: &str, turn: &str, err: &Value, text: &str) {
+        let run = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            if let Some(r) = retrying.get_mut(turn) {
+                r.err = err.clone();
+                r.text = text.to_string();
+                return;
+            }
+            let run = self.0.retry_runs.fetch_add(1, Ordering::SeqCst);
+            retrying.insert(
+                turn.to_string(),
+                Retrying {
+                    run,
+                    thread: thread.to_string(),
+                    err: err.clone(),
+                    text: text.to_string(),
+                },
+            );
+            run
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // Weak, so a deadline does not keep a finished host (and its process) alive.
+        let host = Arc::downgrade(&self.0);
+        let turn = turn.to_string();
+        rt.spawn(async move {
+            tokio::time::sleep(RETRY_BUDGET).await;
+            if let Some(shared) = host.upgrade() {
+                CodexHost(shared).retry_stalled(&turn, run).await;
+            }
+        });
+    }
+
+    /// A retry run's deadline: if that run is still going, the turn fails with the last notice's text and Codex is
+    /// told to stop it (T3 Code failStalledProviderRetry).
+    async fn retry_stalled(&self, turn: &str, run: i64) {
+        let stalled = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            match retrying.get(turn) {
+                Some(r) if r.run == run => retrying.remove(turn),
+                _ => None,
+            }
+        };
+        let Some(r) = stalled else {
+            return;
+        };
+        if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
+            return;
+        }
+        // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
+        // process is not kept or handed on while the expired turn may still run there.
+        // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
+        let msg = with_kind(&r.err, r.text, true);
+        let error = format!(
+            "{msg} (Codex was still retrying {} minutes after its first retry notice, so the turn was ended)",
+            RETRY_BUDGET.as_secs() / 60
+        );
+        self.end_turn(
+            Some(&r.thread),
+            Some(turn),
+            event(
+                "turn_failed",
+                Some(&r.thread),
+                Some(turn),
+                json!({"error": error, "limit": is_limit(&msg)}),
+            ),
+        );
+        if let Err(e) = self.interrupt(&r.thread, turn).await {
+            log(&format!(
+                "codex: a stalled retry's turn/interrupt failed: {e}"
+            ));
         }
     }
 
@@ -2776,6 +2892,17 @@ fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, b
     }
 }
 
+/// A Codex error's text: its `additionalDetails`, the provider's own words, where `message` is Codex's generic one
+/// ("stream error"), as T3 Code reads it; else `message`.
+fn error_text(err: &Value) -> Option<String> {
+    err["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| err["message"].as_str().filter(|m| !m.is_empty()))
+        .map(String::from)
+}
+
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
 // reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
@@ -2809,7 +2936,11 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
         "authentication_error"
     } else if kind.contains("overloaded") {
         "overloaded"
-    } else if kind.contains("usagelimit") || kind.contains("usage_limit") {
+    } else if ["usagelimit", "usage_limit", "ratelimit", "rate_limit"]
+        .iter()
+        .any(|k| kind.contains(k))
+    {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
         "usage limit"
     } else if status == Some(429) {
         "status 429"
@@ -2818,7 +2949,9 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
     } else {
         return msg;
     };
-    if is_limit(&msg) {
+    // A usage limit whose words read as a busy model ("Rate limit reached. Try again in 5 seconds.") is tagged anyway,
+    // so it holds the plan rather than being retried as capacity.
+    if is_limit(&msg) && !(tag == "usage limit" && super::is_capacity(&msg)) {
         msg
     } else {
         format!("{msg} ({tag})")
@@ -4061,6 +4194,174 @@ for line in sys.stdin:
             failed[1]["limit"] == true && !crate::hosts::is_capacity(quota),
             "{quota}"
         );
+    }
+
+    /// The events a host sent so far, of one kind.
+    fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, kind: &str) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == kind)
+            .collect()
+    }
+
+    async fn notice(host: &CodexHost, line: Value) {
+        host.on_message(line).await;
+    }
+
+    fn retrying(turn: &str, message: &str) -> Value {
+        json!({"method": "error", "params": {"threadId": "thr_r", "turnId": turn, "willRetry": true,
+               "error": {"message": message, "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_loop_that_never_recovers_fails_the_turn_ten_minutes_after_its_first_notice() {
+        // T3 Code (CodexAdapterV2 PROVIDER_RETRY_BUDGET_MS): every retry notice aims at the deadline the first one
+        // set, so Codex reconnecting for ever cannot hold the turn until the runner's own time limit.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(99)).await;
+        assert!(
+            sent(&mut rx, "turn_failed").is_empty(),
+            "failed before the deadline"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["turn_id"], "turn_1");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(
+            error.contains("Reconnecting... 2/5") && error.contains("10 minutes"),
+            "{error}"
+        );
+        // Still the thread's running turn until Codex says the interrupt ended it, so the process is not kept.
+        assert_eq!(host.active_turn("thr_r").as_deref(), Some("turn_1"));
+        // The app server's own end of the turn later is not a second failure.
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_r", "turn": {"id": "turn_1", "status": "failed", "error": {"message": "x"}}}})).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        assert_eq!(host.active_turn("thr_r"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_ending_on_a_retrying_turn_does_not_put_its_deadline_off() {
+        // Codex starts a subAgentActivity item on the parent's turn when a child ends (agent/control/completion.rs):
+        // that is not the parent's model recovering.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(
+            &host,
+            json!({"method": "item/started", "params": {"threadId": "thr_r", "turnId": "turn_1",
+               "item": {"type": "subAgentActivity", "id": "sa-1"}}}),
+        )
+        .await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(101)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_turn_that_keeps_retrying_is_ended_too() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "thread/started", "params": {"thread": {"id": "thr_c", "parentThreadId": "thr_r"}}})).await;
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_c", "turn": {"id": "turn_c"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_c", "turnId": "turn_c", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5"}}})).await;
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(
+            (
+                failed[0]["thread_id"].as_str(),
+                failed[0]["turn_id"].as_str()
+            ),
+            (Some("thr_c"), Some("turn_c"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_output_after_a_retry_notice_ends_its_deadline() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        notice(&host, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr_r", "turnId": "turn_1", "delta": "Back"}})).await;
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        // A new retry run after the recovery gets a deadline of its own, from its own first notice.
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(599)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_is_a_usage_limit_that_holds_the_plan() {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // The second reads as a busy model on its own ("try again in 5 seconds"): it is still the plan's limit.
+        for (turn, text) in [
+            ("turn_1", "Too many requests"),
+            ("turn_2", "Rate limit reached. Try again in 5 seconds."),
+        ] {
+            notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_l", "turn": {"id": turn}}})).await;
+            notice(&host, json!({"method": "error", "params": {"threadId": "thr_l", "turnId": turn, "willRetry": false,
+                   "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
+            let failed = sent(&mut rx, "turn_failed");
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            let error = failed[0]["error"].as_str().unwrap();
+            assert!(
+                failed[0]["limit"] == true && !crate::hosts::is_capacity(error),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_401_codex_kept_retrying_ends_as_a_refused_sign_in() {
+        // A retry notice's 401 is not yet a refusal; the turn its stalled run ends is, as a final 401 is.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        let unauthorized = json!({"method": "error", "params": {"threadId": "thr_r", "turnId": "turn_1", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5", "additionalDetails": "unexpected status 401 Unauthorized",
+                         "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}});
+        notice(&host, unauthorized).await;
+        let errors = sent(&mut rx, "error");
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", errors[0]["error"].as_str().unwrap()),
+            "{errors:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(crate::hosts::is_auth_rejected_on("codex", error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_errors_additional_details_are_its_text() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_d", "turnId": "turn_1", "willRetry": false,
+               "error": {"message": "stream error", "additionalDetails": "  The model `gpt-9` does not exist  "}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
+        // A failed turn/completed with no `error` notice before it reads the same way.
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_2"}}})).await;
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_d", "turn": {"id": "turn_2", "status": "failed",
+               "error": {"message": "stream error", "additionalDetails": "The model `gpt-9` does not exist"}}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
     }
 
     /// An app server whose `LONG` turn runs until `turn/interrupt`, which it answers and then ends the turn; any other
