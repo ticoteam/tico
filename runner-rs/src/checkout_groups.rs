@@ -259,16 +259,18 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
                 .is_ok_and(|mut d| d.next().is_none()));
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
-    // A root this runner was gating when it stopped is still the supervisor's, with a checkout group: finish it.
-    let interrupted = info.st_uid == me && (FIRST..=LAST).contains(&info.st_gid);
-    if !(info.st_uid == bot || interrupted) || !checkout {
-        return Ok(None);
-    }
     // Spelled one way however the caller wrote it. Never resolved through a link: the open above refuses one, so a
     // bot that swaps its checkout for a link to another's cannot get that checkout's group for its turn.
     let key = path.components().collect::<PathBuf>().display().to_string();
     // Held through the ownership change too, so two turns starting in one checkout never interleave it.
     let mut g = groups().lock().unwrap();
+    // A root this runner was gating when it stopped is still the supervisor's: with a checkout group, or with the
+    // shared group it kept (hand_over) and its own group already recorded before the borrow. Finish it.
+    let interrupted = info.st_uid == me
+        && ((FIRST..=LAST).contains(&info.st_gid) || g.by_path.contains_key(&key));
+    if !(info.st_uid == bot || interrupted) || !checkout {
+        return Ok(None);
+    }
     let current = (FIRST..=LAST).contains(&info.st_gid).then_some(info.st_gid);
     let holder = |gid: u32| {
         g.by_path
@@ -304,27 +306,74 @@ fn gate_one(path: &Path, bot: u32, fresh: bool) -> std::io::Result<Option<u32>> 
         }
         return Ok(Some(gid));
     }
-    // The supervisor may change any owner (CAP_CHOWN) but only its own inode's mode and ACL (no CAP_FOWNER), so the
-    // change borrows ownership on the pinned descriptor and hands it back.
-    // SAFETY: fchown and fchmod on the pinned descriptor.
-    if unsafe { libc::fchown(fd, me, gid) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let changed = write_acl(fd, &acl).and_then(|()| {
-        // SAFETY: as above.
-        if unsafe { libc::fchmod(fd, wanted_mode as libc::mode_t) } != 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
+    let mut root = Pinned(fd);
+    hand_over(&mut root, me, bot, info.st_gid, gid, mode, &acl, fresh).map(|()| Some(gid))
+}
+
+/// The changes gate_one makes to a root, on its pinned descriptor (a fake in the tests). `None` keeps that id.
+trait Inode {
+    fn chown(&mut self, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()>;
+    fn set_acl(&mut self, acl: &[u8]) -> std::io::Result<()>;
+    fn chmod(&mut self, mode: u32) -> std::io::Result<()>;
+}
+
+struct Pinned(i32);
+
+impl Inode for Pinned {
+    fn chown(&mut self, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+        // SAFETY: fchown on the pinned descriptor; -1 (u32::MAX) leaves that id as it is.
+        if unsafe { libc::fchown(self.0, uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX)) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
-    });
-    // Without the ACL the root keeps the shared group, which the supervisor's own git needs (below).
-    let group = if changed.is_ok() { gid } else { info.st_gid };
-    // SAFETY: as above.
-    if unsafe { libc::fchown(fd, bot, group) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        Ok(())
     }
-    changed.map(|()| Some(gid))
+
+    fn set_acl(&mut self, acl: &[u8]) -> std::io::Result<()> {
+        write_acl(self.0, acl)
+    }
+
+    fn chmod(&mut self, mode: u32) -> std::io::Result<()> {
+        // SAFETY: fchmod on the pinned descriptor.
+        if unsafe { libc::fchmod(self.0, mode as libc::mode_t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Set the root's ACL and mode and give it group `gid` (its `shared` group again when the ACL cannot be set).
+/// The supervisor may change any owner (CAP_CHOWN) but only its own inode's mode and ACL (no CAP_FOWNER), so the
+/// change borrows ownership and hands it back.
+#[allow(clippy::too_many_arguments)]
+fn hand_over(
+    root: &mut impl Inode,
+    me: u32,
+    bot: u32,
+    shared: u32,
+    gid: u32,
+    mode: u32,
+    acl: &[u8],
+    fresh: bool,
+) -> std::io::Result<()> {
+    // The bot's own git may be in the root meanwhile: `tico task worktree add` runs as the bot in its own process,
+    // outside this mutex, and the heartbeat gates the worktree it has just made (#4911). Where the root's group already
+    // has every permission, the borrow keeps that group, so the bot still gets in through it and the group gains
+    // nothing; the new group comes in a chown of its own once the bot owns the root again, since a lookup can see one
+    // chown of both ids half done (the supervisor's owner with the new group) and refuse the bot. A fresh folder
+    // (prepare) has nothing in it yet, and a narrower group must not widen: both take the new group at once.
+    let keep = !fresh && mode & 0o070 == 0o070;
+    let borrowed = if keep { shared } else { gid };
+    root.chown(Some(me), (!keep).then_some(gid))?;
+    let changed = root
+        .set_acl(acl)
+        .and_then(|()| root.chmod((mode & 0o7000) | 0o770));
+    // Without the ACL the root keeps the shared group, which the supervisor's own git needs (supervisor_acl).
+    let group = if changed.is_ok() { gid } else { shared };
+    root.chown(Some(bot), None)?;
+    if group != borrowed {
+        root.chown(None, Some(group))?;
+    }
+    changed
 }
 
 /// The root's ACL: its owner, the supervisor's user and its group get everything, others nothing. The supervisor
@@ -420,4 +469,149 @@ fn save(g: &Groups) -> std::io::Result<()> {
         out.sync_all()?;
     }
     std::fs::rename(&temporary, file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUPERVISOR: u32 = 10002;
+    const POOL: u32 = 10002;
+    const BOT: u32 = 10003;
+    const TURN: u32 = 10150;
+    const OWN: u32 = 20000;
+
+    /// A root as the kernel checks it: owner, group and other bits, and with an ACL the supervisor's entry and the
+    /// mask. After every change it notes what the bot and a leased turn user (in the pool's group) may do there.
+    struct Fake {
+        uid: u32,
+        gid: u32,
+        mode: u32,
+        acl: bool,
+        refuse_acl: bool,
+        seen: Vec<(u32, u32)>,
+    }
+
+    impl Fake {
+        fn new(mode: u32) -> Fake {
+            let mut f = Fake {
+                uid: BOT,
+                gid: POOL,
+                mode,
+                acl: false,
+                refuse_acl: false,
+                seen: vec![],
+            };
+            f.note();
+            f
+        }
+
+        fn may(&self, uid: u32, groups: &[u32]) -> u32 {
+            let (owner, group, other) = ((self.mode >> 6) & 7, (self.mode >> 3) & 7, self.mode & 7);
+            if uid == self.uid {
+                owner
+            } else if (self.acl && uid == SUPERVISOR) || groups.contains(&self.gid) {
+                // The supervisor's ACL entry and the owning group both stop at the mask (the group bits).
+                group
+            } else {
+                other
+            }
+        }
+
+        fn note(&mut self) {
+            let seen = (self.may(BOT, &[POOL]), self.may(TURN, &[POOL]));
+            self.seen.push(seen);
+        }
+    }
+
+    impl Inode for Fake {
+        fn chown(&mut self, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+            // One chown changing both ids is seen half done by a lookup that does not take the inode's lock.
+            if let (Some(_), Some(g)) = (uid, gid) {
+                let gid_first = self.gid;
+                self.gid = g;
+                self.note();
+                self.gid = gid_first;
+            }
+            self.uid = uid.unwrap_or(self.uid);
+            self.gid = gid.unwrap_or(self.gid);
+            self.note();
+            Ok(())
+        }
+
+        fn set_acl(&mut self, _: &[u8]) -> std::io::Result<()> {
+            if self.refuse_acl {
+                return Err(std::io::Error::other("no ACL"));
+            }
+            self.acl = true;
+            self.mode = (self.mode & 0o7000) | 0o770;
+            self.note();
+            Ok(())
+        }
+
+        fn chmod(&mut self, mode: u32) -> std::io::Result<()> {
+            self.mode = mode;
+            self.note();
+            Ok(())
+        }
+    }
+
+    fn gate(root: &mut Fake, fresh: bool) -> std::io::Result<()> {
+        let mode = root.mode;
+        hand_over(root, SUPERVISOR, BOT, root.gid, OWN, mode, &[], fresh)
+    }
+
+    #[test]
+    fn the_bot_keeps_its_way_into_a_group_shared_root_while_it_is_gated() {
+        // The bot's `tico task worktree add` runs git in its new worktree while the heartbeat gates it (#4911).
+        let mut root = Fake::new(0o775);
+        gate(&mut root, false).unwrap();
+        let refused: Vec<_> = root.seen.iter().filter(|(bot, _)| bot & 1 == 0).collect();
+        assert!(refused.is_empty(), "the bot was shut out: {:?}", root.seen);
+        assert_eq!(
+            (root.uid, root.gid, root.mode, root.acl),
+            (BOT, OWN, 0o770, true)
+        );
+        assert_eq!(
+            root.may(TURN, &[POOL]),
+            0,
+            "the pool's group is shut out at the end"
+        );
+    }
+
+    #[test]
+    fn a_leased_turn_never_gains_while_a_root_is_gated() {
+        for (mode, fresh) in [
+            (0o775, false),
+            (0o770, false),
+            (0o755, false),
+            (0o750, false),
+            (0o700, true),
+        ] {
+            let mut root = Fake::new(mode);
+            let before = root.may(TURN, &[POOL]);
+            gate(&mut root, fresh).unwrap();
+            for (_, turn) in &root.seen {
+                assert_eq!(
+                    turn & !before,
+                    0,
+                    "mode {mode:o}: the turn gained {turn:o}: {:?}",
+                    root.seen
+                );
+            }
+            assert_eq!(
+                (root.uid, root.gid, root.mode),
+                (BOT, OWN, 0o770),
+                "mode {mode:o}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_without_acls_goes_back_to_the_bot_with_its_shared_group() {
+        let mut root = Fake::new(0o775);
+        root.refuse_acl = true;
+        assert!(gate(&mut root, false).is_err());
+        assert_eq!((root.uid, root.gid), (BOT, POOL));
+    }
 }
