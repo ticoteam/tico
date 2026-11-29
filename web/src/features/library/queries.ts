@@ -2,6 +2,9 @@ import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData
 import { api, operation } from '@/api/client';
 import type {
   AccessAudience,
+  EmailPolicyEffective,
+  EmailPolicySaved,
+  InboundPhoneRequest,
   ApiTool,
   BotFile,
   DocSourceList,
@@ -342,11 +345,11 @@ export function tagFile(id: string, key: string, on: boolean) {
 export function uploadFile(task: string, file: File) {
   const fd = new FormData();
   fd.append('file', file, file.name);
-  return write<unknown>({
+  return write({
     key: ['files', 'list'],
     optimistic: (cur: unknown) => cur,
-    // A form with the file: the contract describes this route's JSON body only, so it stays on `api` (task/queries.ts).
-    send: (idempotencyKey) => api.post(`/api/v2/tasks/${enc(task)}/files`, fd, { idempotencyKey }),
+    // The route takes a JSON link or a form with the file; this sends the form.
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/files', { path: { tid: task }, body: fd }, { idempotencyKey }),
   });
 }
 
@@ -1670,36 +1673,22 @@ export const disconnectGoogle = () => api.delete<unknown>('/api/v2/google/worksp
 export const connectMyGoogle = () => api.post<{ auth_url: string }>('/api/v2/mail/google/connect', {});
 export const disconnectMyGoogle = () => api.post<unknown>('/api/v2/mail/google/disconnect', {}).then(() => toolChanged(myGoogleQuery.queryKey));
 
-/** A sending policy, effective or as stored: what agents may send and when they ask first (backend/modules/channels/mail/email_sending.py). */
-export interface SendPolicy {
-  mode?: string | null;
-  what?: string;
-  to?: string;
-  daily_cap?: number;
-  mailbox_daily_cap?: number;
-  company_daily_cap?: number;
-  undo_seconds?: number;
-  max_outside_recipients?: number;
-  blocked_recipients?: string[];
-  ask_new_address?: boolean;
-  ask_legal_money?: boolean;
-  ask_attachments?: boolean;
-  ask_many_recipients?: boolean;
-  ask_outside_cc?: boolean;
-}
+/** A sending policy as a layer saved it (only what it sets) or as it applies, every setting filled in: what agents may
+    send and when they ask first (backend/modules/channels/mail/email_sending.py). */
+export type SendPolicy = EmailPolicySaved;
 export interface SendPolicies {
-  effective: SendPolicy;
-  company: SendPolicy;
+  effective: EmailPolicyEffective;
+  company: EmailPolicySaved;
 }
 
 export const sendingQuery = queryOptions({
   queryKey: ['tools', 'sending'],
-  queryFn: () => operation('GET /api/v2/email/sending-policy').then((r) => ({ effective: r.effective as SendPolicy, company: r.company as SendPolicy })),
+  queryFn: () => operation('GET /api/v2/email/sending-policy').then((r): SendPolicies => ({ effective: r.effective, company: r.company })),
 });
 export const agentSendingQuery = (bot: string) =>
   queryOptions({
     queryKey: ['tools', 'sending', 'agent', bot],
-    queryFn: () => operation('GET /api/v2/bots/{bot}/email-sending-policy', { path: { bot } }).then((r) => ({ mode: (r.bot.mode as string | null | undefined) ?? null })),
+    queryFn: () => operation('GET /api/v2/bots/{bot}/email-sending-policy', { path: { bot } }).then((r) => ({ mode: r.bot.mode ?? null })),
   });
 
 export const setSending = (change: PolicyUpdate) =>
@@ -1726,16 +1715,10 @@ export const sharedInbox = (action: 'preview' | 'connect', code: string) =>
   });
 
 /** A phone number asked for: priced by Tico, then accepted by a person. */
-export interface NumberRequest {
-  request_id: string;
-  name: string;
-  state: string;
-  price_micros?: number | null;
-  quoted_until?: number | string | null;
-}
+export type NumberRequest = InboundPhoneRequest;
 export const numberRequestsQuery = queryOptions({
   queryKey: ['tools', 'phone-requests'],
-  queryFn: () => operation('GET /api/v2/inbound/phone-requests').then((r) => r.phone_requests as unknown as NumberRequest[]),
+  queryFn: () => operation('GET /api/v2/inbound/phone-requests').then((r) => r.phone_requests),
 });
 const requestsChanged = () => Promise.all([toolChanged(numberRequestsQuery.queryKey), queryClient.invalidateQueries({ queryKey: inboxesQuery.queryKey })]);
 export const acceptQuote = (request: string, price_micros: number) =>

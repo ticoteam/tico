@@ -43,6 +43,8 @@ import {
   websiteToolQuery,
   type GoogleState,
   type Inbox,
+  type NumberRequest,
+  type SendPolicies,
   type SendPolicy,
 } from './queries';
 import { loadDocs, loadTools } from './routing';
@@ -218,6 +220,33 @@ const policy: SendPolicy = {
   ask_attachments: false,
   ask_many_recipients: true,
   ask_outside_cc: true,
+};
+/** The same policy as the server answers it in effect: every setting, with the rules and the layer each came from. */
+const inEffect: SendPolicies['effective'] = {
+  mode: 'ask_first',
+  what: 'replies_only',
+  to: 'known_addresses',
+  daily_cap: 20,
+  mailbox_daily_cap: 50,
+  company_daily_cap: 200,
+  undo_seconds: 30,
+  pacing_seconds: 10,
+  max_outside_recipients: 1,
+  blocked_recipients: ['@rival.test'],
+  owner_handles: [],
+  ask_new_address: true,
+  ask_legal_money: true,
+  ask_attachments: false,
+  ask_many_recipients: true,
+  ask_outside_cc: true,
+  ask_lint: true,
+  second_review: true,
+  who_can_ok: 'bot_managers',
+  approvers: [],
+  recipient_rules: [{ value: 'known_addresses', source: 'company' }],
+  approval_rules: [{ value: 'bot_managers', approvers: [], source: 'company' }],
+  sources: {},
+  company_restrictions_set: true,
 };
 const letters = { mode: 'ask_first', monthly_cap_micros: 50_000_000, return_address: null, availability: 'ready' };
 const KEY = { id: 'k1', name: 'Main key', preview: 'sk-…abcd', access_level: 'read_write', can_remove: true, expires_on: '2026-12-31', expires_source: null };
@@ -1033,7 +1062,7 @@ describe('what agents may send', () => {
 
   it('sends only the change, and from Tico only a tighter one', async () => {
     const sent = serve();
-    queryClient.setQueryData(sendingQuery.queryKey, { effective: policy, company: policy });
+    queryClient.setQueryData(sendingQuery.queryKey, { effective: inEffect, company: policy });
     at('/library/tools');
     expect(await run('tools.setSending', { mode: 'on_their_own' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(sent).toEqual([]);
@@ -1048,7 +1077,7 @@ describe('what agents may send', () => {
 
   it('sets one agent’s own mode or hands it back, and from Tico never loosens it', async () => {
     const sent = serve();
-    queryClient.setQueryData(sendingQuery.queryKey, { effective: policy, company: policy });
+    queryClient.setQueryData(sendingQuery.queryKey, { effective: inEffect, company: policy });
     queryClient.setQueryData(agentSendingQuery('fern').queryKey, { mode: 'never' });
     at('/library/tools');
     expect(await run('tools.setAgentSending', { bot: 'fern', mode: null }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
@@ -1093,14 +1122,29 @@ describe('the shared Inbox', () => {
 
 describe('number requests', () => {
   const later = Math.floor(Date.now() / 1000) + 3600;
+  /** A request as the inbound service lists it: unpriced until quoted. */
+  const asked = (o: Pick<NumberRequest, 'request_id' | 'name' | 'state'> & Partial<NumberRequest>): NumberRequest => ({
+    created_by: 'human:ana',
+    created_at: 1_790_000_000,
+    updated_at: 1_790_000_000,
+    country: 'US',
+    duration_days: 30,
+    price_micros: null,
+    quoted_until: null,
+    accepted_by: null,
+    approved_by: null,
+    approved_at: null,
+    inbox_id: null,
+    ...o,
+  });
 
   it('shows a fresh quote to accept, an old one as expired, and cancels', async () => {
     const sent = serve();
     queryClient.setQueryData(numberRequestsQuery.queryKey, [
-      { request_id: 'r1', name: 'Front desk', state: 'quoted', price_micros: 2_500_000, quoted_until: later },
-      { request_id: 'r2', name: 'Night line', state: 'quoted', price_micros: 2_500_000, quoted_until: 1 },
-      { request_id: 'r3', name: 'Spare line', state: 'requested' },
-      { request_id: 'r4', name: 'Old line', state: 'canceled' },
+      asked({ request_id: 'r1', name: 'Front desk', state: 'quoted', price_micros: 2_500_000, quoted_until: later }),
+      asked({ request_id: 'r2', name: 'Night line', state: 'quoted', price_micros: 2_500_000, quoted_until: 1 }),
+      asked({ request_id: 'r3', name: 'Spare line', state: 'requested' }),
+      asked({ request_id: 'r4', name: 'Old line', state: 'cancelled' }),
     ]);
     at('/library/tools', <NumberRequests />);
     expect(await screen.findByText('$2.50 for 30 days')).toBeTruthy();

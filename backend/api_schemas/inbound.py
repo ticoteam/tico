@@ -120,8 +120,35 @@ SCHEMAS.update(
         # A new free email inbox as the inbound service made it (inbound.Inbound.create); its other fields are the
         # service's.
         'InboundInboxCreated': obj({'inbox_id': 's'}),
+        # One phone number request as the inbound service lists it (tico-services inbound/requests.py, FIELDS and the
+        # inbound_phone_requests table): a price and its expiry only once Tico has quoted it.
+        'InboundPhoneRequest': obj(
+            {
+                'request_id': 's',
+                'name': 's',
+                'state': {
+                    'type': 'string',
+                    'description': 'requested, quoted, accepted, approved, provisioning, fulfilled, cancelled, declined '
+                    'or failed, as the inbound service moves it',
+                },
+                'created_by': 's',
+                'created_at': 'f',
+                'updated_at': 'f',
+                'country': 's',
+                'duration_days': 'i',
+                'price_micros': {'type': ['integer', 'null']},
+                'quoted_until': {**NUM_N, 'description': 'Unix seconds: the quote stands until then'},
+                'accepted_by': 'n',
+                'approved_by': 'n',
+                'approved_at': NUM_N,
+                'inbox_id': 'n',
+            }
+        ),
         'InboundPhoneRequests': obj(
-            {'phone_requests': items({'type': 'object'}), 'next': {'type': ['string', 'null']}}
+            {
+                'phone_requests': items({'$ref': '#/components/schemas/InboundPhoneRequest'}),
+                'next': {'type': ['string', 'null']},
+            }
         ),
     }
 )

@@ -64,7 +64,12 @@ def call(api):
         problem = conforms(response.json(), schema, document)
         assert problem is None, (operation, problem, response.text[:400])
         loose = {re.sub(r"\[\d+\]", "[]", f) for f in undeclared(response.json(), schema, document)}
-        missing = sorted(f for f in loose if any(f == r or f.startswith((r + ".", r + "[")) for r in reads))
+        # Undeclared itself, under a read field, or a parent of one (an object or array the schema leaves out whole).
+        missing = sorted(
+            f
+            for f in loose
+            if any(f == r or f.startswith((r + ".", r + "[")) or r.startswith((f + ".", f + "[")) for r in reads)
+        )
         assert missing == [], (operation, missing)
         return response.json()
 
