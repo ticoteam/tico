@@ -536,7 +536,9 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
     };
     let mut out = crate::subscription_refresh::codex_plan_windows(&reply);
     // The plan's own models, as its Codex lists them (hosts::codex_models): the server's model pickers offer these.
-    if let Some(models) = models.filter(|m| !m.is_empty() && out["state"] == "succeeded") {
+    // An empty list is sent too (the plan runs none); one past the report's cap is not, since a cut list hides models.
+    let fits = |m: &Vec<Value>| m.len() <= crate::hosts::codex_models::MAX_MODELS;
+    if let Some(models) = models.filter(|m| fits(m) && out["state"] == "succeeded") {
         out["codex_models"] = json!(models);
     }
     out
@@ -1225,10 +1227,9 @@ done
         assert!(plain.get("codex_models").is_none(), "{plain}");
     }
 
-    /// A model/list whose pages never end is no list: the usage still goes, the cut catalog does not.
-    #[tokio::test]
-    async fn a_model_list_that_never_ends_sends_no_models() {
-        use std::os::unix::fs::PermissionsExt;
+    /// A plan usage read whose `model/list` is answered by `answer` (shell, with `$id` and `$round`, 1 before the
+    /// catalog refresh and 2 after it; it sets `round=2` itself once the first list ends).
+    async fn usage_listing(answer: &str) -> Value {
         let _guard = crate::readiness::probe_tests::PATH_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1236,25 +1237,24 @@ done
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let reset = crate::util::epoch_s() as i64 + 2 * 86400;
-        let page = json!({"nextCursor": "again", "data": [model("gpt-6.2-sol", false)]});
         let script = format!(
             r#"#!/bin/sh
 [ "$1" = app-server ] || exit 2
+round=1
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
     *'"account/login/start"'*) echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptAuthTokens\"}}}}";;
     *'"account/rateLimits/read"'*)
-      echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":{reset}}}}}}}}}";;
-    *'"model/list"'*) printf '{{"id":%s,"result":%s}}\n' "$id" '{page}';;
+      echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":{reset}}}}}}}}}"
+      printf '{{"fetched_at":"%s","models":[]}}' "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" > "$CODEX_HOME/models_cache.json";;
+    *'"model/list"'*) {answer};;
   esac
 done
 "#
         );
-        let exe = bin.join("codex");
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_script(&bin.join("codex"), &script);
         let before = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{before}", bin.display()));
         let got = codex_usage(
@@ -1265,6 +1265,49 @@ done
         std::env::set_var("PATH", before);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got["state"], "succeeded", "{got}");
+        got
+    }
+
+    fn page_of(id: &str, page: &Value) -> String {
+        format!("printf '{{\"id\":%s,\"result\":%s}}\\n' \"{id}\" '{page}'")
+    }
+
+    /// A model/list whose pages never end is no list: the usage still goes, the cut catalog does not.
+    #[tokio::test]
+    async fn a_model_list_that_never_ends_sends_no_models() {
+        let page = json!({"nextCursor": "again", "data": [model("gpt-6.2-sol", false)]});
+        let got = usage_listing(&page_of("$id", &page)).await;
+        assert!(got.get("codex_models").is_none(), "{got}");
+    }
+
+    /// A plan that lists no model it can run says so: the server then offers none of its Codex models.
+    #[tokio::test]
+    async fn a_plan_that_lists_no_visible_model_sends_an_empty_list() {
+        let page = json!({"nextCursor": null, "data": [model("codex-auto-review", true)]});
+        let got = usage_listing(&format!("{}; round=2", page_of("$id", &page))).await;
+        assert_eq!(got["codex_models"], json!([]), "{got}");
+    }
+
+    /// When the list after the catalog refresh fails, the list from before it is not sent in its place.
+    #[tokio::test]
+    async fn a_failed_list_after_the_refresh_sends_no_models() {
+        let page = json!({"nextCursor": null, "data": [model("gpt-old", false)]});
+        let answer = format!(
+            r#"if [ $round = 1 ]; then {}; round=2; else echo "{{\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"down\"}}}}"; fi"#,
+            page_of("$id", &page)
+        );
+        let got = usage_listing(&answer).await;
+        assert!(got.get("codex_models").is_none(), "{got}");
+    }
+
+    /// A list longer than the report takes is left out whole, never cut, so the server never refuses the usage.
+    #[tokio::test]
+    async fn a_list_past_the_report_cap_is_left_out() {
+        let many: Vec<Value> = (0..=crate::hosts::codex_models::MAX_MODELS)
+            .map(|n| model(&format!("gpt-{n}"), false))
+            .collect();
+        let page = json!({"nextCursor": null, "data": many});
+        let got = usage_listing(&format!("{}; round=2", page_of("$id", &page))).await;
         assert!(got.get("codex_models").is_none(), "{got}");
     }
 

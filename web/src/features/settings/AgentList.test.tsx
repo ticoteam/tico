@@ -133,6 +133,33 @@ describe('Settings › Agents', () => {
     expect(moves.find((m) => m.url.includes('alpha'))?.body).toMatchObject({ harness: 'claude', expected_generation: 7, expected_revision: 3 });
   });
 
+  it("a model pick starts at that model's own default effort, the one a Codex plan lists", async () => {
+    // The plan's default (high) differs from Alpha's saved effort (low) and from the first offered one.
+    const plan = { ...MODELS, models: MODELS.models.map((m) => (m.id === 'model-two' ? { ...m, default_effort: 'high' } : m)) };
+    queryClient.setQueryData(modelsQuery.queryKey, plan);
+    const rows = ROWS.map((r) => (r.slug === 'alpha' ? { ...r, reasoning_effort: 'low' } : r));
+    queryClient.setQueryData(agentsQuery.queryKey, rows);
+    serve((url) => (url === '/api/v2/models' ? ok(plan) : url === '/api/employees' ? ok(rows) : undefined));
+    show(<SettingsPage section="agents" />, '/settings/agents');
+
+    fireEvent.click(await screen.findByRole('button', { name: "Alpha Agent's model" }));
+    const picker = within(await screen.findByRole('dialog', { name: 'Model' }));
+    fireEvent.click(await picker.findByText('Model Two'));
+    fireEvent.click(picker.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/alpha/transitions'))?.body).toMatchObject({ model: 'model-two', effort: 'high' }));
+
+    sent = [];
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Check Beta Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Change model' }));
+    const bulk = within(await screen.findByRole('dialog', { name: 'Change model' }));
+    fireEvent.click(bulk.getByRole('combobox', { name: 'Model' }));
+    const two = await screen.findByRole('option', { name: 'Model Two' });
+    fireEvent.pointerDown(two, { pointerType: 'mouse' });
+    fireEvent.click(two);
+    fireEvent.click(bulk.getByRole('button', { name: 'Change' }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/beta/transitions'))?.body).toMatchObject({ model: 'model-two', effort: 'high' }));
+  });
+
   it('Change model leaves out a harness no longer offered', async () => {
     queryClient.setQueryData(modelsQuery.queryKey, {
       ...MODELS,

@@ -8,7 +8,7 @@ import { Dialog } from '@/kit/Dialog';
 import { FoldButton } from '@/kit/SectionHead';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { effortLabel, modelName, pickable, routeTo } from './model';
+import { effortLabel, modelName, pickable, routeTo, startEffort } from './model';
 import { agentQuery, COMPACT_AT, modelsQuery, type AgentRow } from './queries';
 import './team.css';
 
@@ -60,17 +60,19 @@ export function ModelPicker({
   const chosen = models.find((m) => m.id === model);
   const efforts = chosen?.efforts ?? [];
 
+  // A new model starts at its own default, never an effort carried over from another model.
+  const saved = also.length ? {} : { model: modelOf(agent), effort: agent.reasoning_effort };
   const pickHarness = (h: string) => {
     setHarness(h);
     const fits = usable.filter((m) => !m.harnesses || m.harnesses.includes(h));
     if (!fits.some((m) => m.id === model)) {
       setModel(fits[0]?.id ?? '');
-      setEffort('');
+      setEffort(startEffort(fits[0], saved));
     }
   };
   const pickModel = (id: string) => {
     setModel(id);
-    if (!usable.find((m) => m.id === id)?.efforts?.includes(effort)) setEffort('');
+    setEffort(startEffort(usable.find((m) => m.id === id), saved));
   };
   const differs = (a: AgentRow) => model !== (a.model || a.resolved_model || '') || effort !== (a.reasoning_effort ?? '') || (!!harness && harness !== (a.harness ?? ''));
   const moving = [agent, ...also].filter(differs);

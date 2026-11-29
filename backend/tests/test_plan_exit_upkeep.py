@@ -1012,6 +1012,28 @@ def test_the_model_list_shows_only_the_codex_models_a_chatgpt_plan_can_run_with_
     assert any(m["runtime"] == "claude" for m in get(api, "models")["models"])
 
 
+def test_a_plan_that_lists_no_model_it_can_run_offers_no_codex_model(api, computers):
+    """An empty list is the plan's answer, not a missing one: neither the full table nor the last list comes back."""
+    e, _ = computers
+    sid = add(api, "codex_login", codex_value(1, 360))["id"]
+    select(api, e)
+
+    def offered():
+        return {slug for slug, m in codex_rows(api).items() if not m.get("deprecated")}
+
+    with api.app.state.store.transaction() as c:
+        claude_login._save_usage_meta(c, sid, {"codex_models": []})
+    assert offered() == set(), "an empty first list"
+    with api.app.state.store.transaction() as c:
+        claude_login._save_usage_meta(c, sid, {"codex_models": [{"slug": "gpt-6.2-sol", "efforts": ["low"]}]})
+    assert offered() == {"gpt-6.2-sol"}
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    body = {"id": usage["id"], "state": "succeeded", "seven_day": window(42), "codex_models": []}
+    assert post(api, f"runner-claude-logins/{sid}/usage", body, e["token"])["state"] == "succeeded"
+    assert offered() == set(), "an empty list after one that named a model"
+
+
 def test_an_older_runner_without_a_model_list_leaves_the_codex_table_whole(api, computers):
     e, _ = computers
     sid = add(api, "codex_login", codex_value(1, 360))["id"]

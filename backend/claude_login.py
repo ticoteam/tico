@@ -1112,17 +1112,21 @@ def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
     models (`usage_result`), a Codex row is offered only if one of them lists it, with the efforts both that list and
     the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it, else
     the row's, else the first offered. A row no connected plan lists, or none of whose efforts it lists, is marked
-    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is. Other runtimes' rows are
+    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is; an empty list offers no Codex row. Other runtimes' rows are
     left alone."""
     listed: dict[str, Row] = {}
+    reported = False  # a plan that listed no model it runs still says so: then no Codex row is offered
     connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
     for sub in c.execute(connected).fetchall():
-        kept: list[Row] = _usage_meta(c, sub["id"]).get("codex_models") or []
+        kept: list[Row] | None = _usage_meta(c, sub["id"]).get("codex_models")
+        if kept is None:
+            continue
+        reported = True
         for m in kept:
             seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
             efforts: list[str] = m.get("efforts") or []
             seen["efforts"] += [e for e in efforts if e not in seen["efforts"]]
-    if not listed:
+    if not reported:
         return list(rows)
     out: list[Row] = []
     for row in rows:

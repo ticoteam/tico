@@ -18,6 +18,8 @@ pub const CLIENT_NAME: &str = "tico-keeper";
 pub const ORIGINATOR_ENV: &str = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
 /// A broken cursor never pages forever.
 const MAX_PAGES: usize = 20;
+/// The most models a usage report carries (backend/claude_login.py UsageResult.codex_models).
+pub const MAX_MODELS: usize = 100;
 /// T3 Code's CODEX_CATALOG_REFRESH_TIMEOUT_MS and CODEX_CATALOG_REFRESH_POLL.
 const REFRESH_WAIT: Duration = Duration::from_secs(3);
 const REFRESH_POLL: Duration = Duration::from_millis(100);
@@ -93,7 +95,8 @@ pub async fn list_all(
 }
 
 /// A ChatGPT login's models: listed, then listed again once the app-server's online refresh has written `home`'s
-/// cache (newer than `spawned_ms`), or the first list when no refresh lands within REFRESH_WAIT.
+/// cache (newer than `spawned_ms`), or the first list when no refresh lands within REFRESH_WAIT. Err when the list
+/// after the refresh fails: the one before it may name models the plan no longer runs.
 pub async fn list_chatgpt(
     stdin: &mut tokio::process::ChildStdin,
     lines: &mut Lines,
@@ -112,7 +115,7 @@ pub async fn list_chatgpt(
         }
         tokio::time::sleep(REFRESH_POLL).await;
     }
-    Ok(list_all(stdin, lines, id).await.unwrap_or(first))
+    list_all(stdin, lines, id).await
 }
 
 #[cfg(test)]
