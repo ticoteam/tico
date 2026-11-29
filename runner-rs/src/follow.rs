@@ -1576,17 +1576,34 @@ impl Follower {
             .is_some_and(|d| !d.is_empty())
     }
 
+    /// `follow_main` off the caller's path. Its `git fetch` of origin/main may take until its own timeout when GitHub is
+    /// slow or unreachable, and the heartbeat that starts it must not wait for it: a runner's first heartbeat came 30 s
+    /// late, past the conformance test's wait (#4704). `looked` runs once a check has finished, so the next heartbeat
+    /// carries what it found; a pass that was not due (or a check still running) does not call it.
+    pub fn follow_main_soon(
+        &'static self,
+        restarting: bool,
+        looked: impl FnOnce() + Send + 'static,
+    ) {
+        tokio::spawn(async move {
+            if self.follow_main(restarting).await {
+                looked();
+            }
+        });
+    }
+
     /// On a server that names no release, every CHECKOUT_EVERY: how the checkout stands against origin/main, and,
     /// when supervised and only behind, fast-forward it and restart onto it once no turn runs; a pull that changes
-    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due.
-    pub async fn follow_main(&self, restarting: bool) {
+    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due. True when
+    /// it looked, false when it was not due.
+    pub async fn follow_main(&self, restarting: bool) -> bool {
         if self.kind == "docker" || self.following() {
-            return;
+            return false;
         }
         let running = {
             let mut s = self.inner.lock().unwrap();
             if s.checkout_at.is_some_and(|t| t.elapsed() < CHECKOUT_EVERY) {
-                return;
+                return false;
             }
             s.checkout_at = Some(Instant::now());
             s.revision.clone()
@@ -1626,6 +1643,7 @@ impl Follower {
             c["blocked"] = json!(s.update_note.chars().take(300).collect::<String>());
         }
         s.checkout = checkout;
+        true
     }
 
     /// The Restart button on a server that names no release: take main first when that is safe (service.py maintain).
@@ -2064,6 +2082,84 @@ scope['main'](sys.argv[1:])
             }
         }
         std::fs::remove_dir_all(f.directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_check_of_main_waiting_on_its_fetch_holds_no_heartbeat_and_says_when_it_has_looked() {
+        // #4704: GitHub was slow, the heartbeat awaited this check's `git fetch origin main`, and a runner's first
+        // heartbeat came after the conformance test's 30 s. Here origin's upload-pack waits for a file the test writes.
+        let mut f = checkout_follower();
+        f.root = f.directory.join("checkout");
+        f.inner.lock().unwrap().desired = Some(String::new()); // the server names no release: follow main
+        let (origin, asked, release) = (
+            f.directory.join("origin.git"),
+            f.directory.join("asked"),
+            f.directory.join("release"),
+        );
+        let slow = f.directory.join("slow-upload-pack.sh");
+        std::fs::write(
+            &slow,
+            format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git-upload-pack \"$1\"\n",
+                asked.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir(&f.root).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&f.root)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@acme.example",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
+        git(&["remote", "add", "origin", &origin.to_string_lossy()]);
+        git(&[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("sh '{}'", slow.display()),
+        ]);
+        let f: &'static Follower = Box::leak(Box::new(f));
+        let (looked, mut told) = tokio::sync::oneshot::channel();
+        f.follow_main_soon(false, move || {
+            let _ = looked.send(());
+        });
+        // The caller (the heartbeat) is back at once while the fetch waits on origin; nothing is reported yet.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(asked.exists(), "the check never fetched from origin");
+        assert!(told.try_recv().is_err() && f.inner.lock().unwrap().checkout.is_none());
+        // A second pass while it runs starts no second check and never says it looked.
+        assert!(!f.follow_main(false).await);
+        std::fs::write(&release, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), &mut told)
+            .await
+            .expect("told once the check has looked")
+            .unwrap();
+        let checkout = f.inner.lock().unwrap().checkout.clone().unwrap();
+        assert_eq!(
+            (checkout["ahead"].clone(), checkout["behind"].clone()),
+            (json!(0), json!(0))
+        );
+        std::fs::remove_dir_all(&f.directory).unwrap();
     }
 
     #[tokio::test]

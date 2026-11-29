@@ -8,6 +8,7 @@ Slow: it builds the release binary once per session (cargo) and starts runner pr
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -1453,6 +1454,32 @@ def test_python_m_runner_support_run_is_the_rust_runner_and_says_so_in_readiness
         assert re.search(r"Tico runner \S+ \(rust\) started", machine.output.read_text())
     finally:
         machine.stop()
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_runner_whose_github_fetch_hangs_still_sends_its_first_heartbeat(api, computer, tmp_path):
+    """On a server that names no release (this one) the runner checks its checkout against GitHub's main. GitHub was slow,
+    the heartbeat waited for that `git fetch` and came 30 s late, past start's wait (#4704). Here the fetch waits until the
+    test lets it go, and the first heartbeat must arrive while it still waits."""
+    held, release = tmp_path / "fetch-held", tmp_path / "fetch-release"
+    # First on the runner's PATH (Computer's bin folder): only the fetch of main waits, at most a minute; the rest is git.
+    (tmp_path / "bin" / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" fetch --quiet origin main "*)\n'
+        f"  echo $$ > '{held}'; i=0\n"
+        f"  while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;\n"
+        "esac\n"
+        f"exec '{shutil.which('git')}' \"$@\"\n"
+    )
+    (tmp_path / "bin" / "git").chmod(0o755)
+    try:
+        computer.start()
+        # The heartbeat came while the fetch was still waiting: it never waits on GitHub.
+        pid = int(until(lambda: held.exists() and held.read_text().strip(), "the runner's fetch of main"))
+        os.kill(pid, 0)  # raises ProcessLookupError once the fetch has ended
+        assert not release.exists()
+    finally:
+        release.touch()
 
 
 @pytest.mark.parametrize("harness", ["grok"])
