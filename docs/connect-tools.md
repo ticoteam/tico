@@ -289,6 +289,9 @@ none, or it is OAuth-only, write [a REST skill](#a-rest-skill) that calls its RE
 When a custom tool's last declaration is removed, its saved learnings remain in Tools as a read-only page.
 The Owner can still delete a learning there.
 
+A new bot session gets recent learnings for its granted and declared tools and the sites it can open with
+`tico browser open <site>`. A resumed session gets this standing context again when it changes.
+
 ## Tools list
 
 **Tools** (`#/tools`) lists every way the company reaches the outside world: API tools (a service bots call with a key),

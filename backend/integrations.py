@@ -17,6 +17,7 @@ import yaml
 from fastapi import Request
 from pydantic import Field
 
+from .batch_work import report
 from .models import Contract
 from .store import H, Problem
 
@@ -33,6 +34,9 @@ MONGO_OPS = ("find", "aggregate", "count", "distinct")
 MONGO_KEYS = ("op", "collection", "filter", "projection", "sort", "limit", "pipeline", "field")
 # One actor adds at most this many learnings a day; the page is the rule, not a chat log.
 LEARNINGS_PER_DAY = 20
+TURN_LEARNINGS_PER_TOOL = 5
+TURN_LEARNINGS_TOTAL = 25
+TURN_LEARNING_CHARS = 200
 log = logging.getLogger("tico.integrations")
 
 
@@ -189,6 +193,11 @@ class Catalog:
         self.company = tuple(Path(d) for d in company)
         self._cache = None
 
+    @classmethod
+    def for_settings(cls, settings):
+        company = settings.company_integrations_dir or settings.registry_dir / "integrations"
+        return cls(settings.integrations_dir, company)
+
     @property
     def loaded(self):
         # The release tree never changes while the process runs, so one parse per process.
@@ -314,6 +323,30 @@ def learnings(c, service):
     ]
 
 
+def turn_learnings(c, catalog, services):
+    """The latest active notes for this turn's tools, with stable order for the standing prompt."""
+    if not services:
+        return []
+    try:
+        _, aliases = catalog.loaded
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        # A broken integration page does not prevent a bot from taking a turn.
+        report("integration catalog", catalog.directory, exc, logger=log.name)
+        aliases = {}
+    names = {aliases.get(service, service) for service in services if service}
+    notes = [
+        row
+        for service in names
+        for row in c.execute(
+            "SELECT integration, substr(text,1,?) AS text, created_at, id FROM learnings "
+            "WHERE integration=? AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?",
+            (TURN_LEARNING_CHARS, service, TURN_LEARNINGS_PER_TOOL),
+        )
+    ]
+    notes.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+    return [{"service": row["integration"], "text": row["text"]} for row in notes[:TURN_LEARNINGS_TOTAL]]
+
+
 def learning_counts(c):
     return {
         row[0]: row[1]
@@ -360,9 +393,8 @@ class DatabaseQuery(Contract):
     collection: str | None = Field(default=None, max_length=120)
 
 
-def install_integrations(app, store, auth, mutate):
-    company = store.settings.company_integrations_dir or store.settings.registry_dir / "integrations"
-    catalog = app.state.integrations = Catalog(store.settings.integrations_dir, company)
+def install_integrations(app, store, auth, mutate, catalog):
+    app.state.integrations = catalog
 
     def named(c, page):
         """`owner: owner` is a role, so a shipped page never names anyone; serve the company owner's name."""

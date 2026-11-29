@@ -22,6 +22,7 @@ from . import (
     check_models,
     claude_login,
     credentials,
+    integrations,
     learned,
     rooms,
     rules as wake_rule_engine,
@@ -4061,6 +4062,7 @@ REDIRECT_CARRIERS = (
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
+        self.integrations = integrations.Catalog.for_settings(store.settings)
         # Set by create_app: onboarding gives a newly enrolled machine the bots nobody placed.
         self.runner_enrolled = None
         # Set by create_app: a readiness report finishes the go-lives that were waiting for this computer to get a
@@ -6372,6 +6374,7 @@ class Execution:
         # harness its objective, not the prompt (runner-rs/src/execute.rs start_turn): neither is offered notes.
         said = (msg.get("refs") or {}) if msg else {}
         typed = bool(said.get("command") or said.get("goal_action"))
+        tool_context = self.turn_tools(c, row["bot_id"]) if not (relationship or making_page or typed) else {}
         learned_here = pipeline_notes.for_task(c, task) if task and not relationship and not typed else {}
         if learned_here:
             # The run's record says which lists its claim carried (backend/run_triggers.py `notes_offered`).
@@ -6508,6 +6511,7 @@ class Execution:
                     "history": history,
                     **({"moved_history": moved_history} if moved_history is not None else {}),
                     "principal": principal,
+                    **tool_context,
                     # What the person's chat bot has learned, read now: a deleted entry is gone from this turn
                     # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
@@ -6538,6 +6542,31 @@ class Execution:
                     "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
                 },
             )
+        }
+
+    def turn_tools(self, c, bot):
+        from . import bot_tools, website_tools
+
+        actor = "bot:" + bot
+        websites = website_tools.for_turn(c, actor)
+        services = {site["id"] for site in websites}
+        services.update(
+            str(entry.get("service") or "").strip().lower()
+            for entry in bot_tools.reported_tools(c, self.store.settings, bot)
+        )
+        held = credentials.granted(c, actor)
+        if held:
+            for row in c.execute(
+                "SELECT k.id,t.id AS tool_id,t.service FROM credentials k JOIN tools t ON t.id=k.tool_id "
+                "WHERE t.kind='api' AND k.kind NOT IN ('login','service') AND k.ciphertext IS NOT NULL "
+                "AND (k.kind!='oauth' OR t.delivery='proxy')"
+            ):
+                if row["id"] in held:
+                    services.add(row["service"] or row["tool_id"])
+        notes = integrations.turn_learnings(c, self.integrations, services)
+        return {
+            **({"website_tools": websites} if websites else {}),
+            **({"tool_learnings": notes} if notes else {}),
         }
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):

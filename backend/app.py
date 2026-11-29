@@ -2513,7 +2513,7 @@ def _install_features(
     install_messaging(app, store, auth)
     from .integrations import install_integrations
 
-    install_integrations(app, store, auth, mutate)
+    install_integrations(app, store, auth, mutate, execution.integrations)
     from .memory_history import MAX_REPORT_BYTES, install_memory_history
 
     install_memory_history(app, store, auth, mutate)
