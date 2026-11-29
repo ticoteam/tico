@@ -340,15 +340,17 @@ export function followTranscript(meetingId: string, after: number, callId: strin
   return () => source.close();
 }
 
-/** A note or agenda line, reworded. */
+/** A note or agenda line, reworded. The server answers {item}: the row settles at that item's new version, so a
+ * second edit sends the version the first one made. */
 export function editItem(meeting: string, item: MeetingItem, text: string): Promise<MeetingItem> {
   return write({
     key: meetKeys.items(meeting),
     optimistic: (d: MeetingItems | undefined) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, text } : x))),
     send: (idempotencyKey) =>
-      api.post<MeetingItem>(`/api/v2/meetings/${enc(meeting)}/items/${enc(item.id)}`, { text, version: item.version }, { idempotencyKey }),
-    settle: (d: MeetingItems | undefined, it: MeetingItem) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, ...it } : x))),
-  });
+      api.post<{ item: MeetingItem }>(`/api/v2/meetings/${enc(meeting)}/items/${enc(item.id)}`, { text, version: item.version }, { idempotencyKey }),
+    settle: (d: MeetingItems | undefined, answer: { item: MeetingItem }) =>
+      mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, ...answer.item } : x))),
+  }).then((answer) => answer.item);
 }
 
 const mapSection = (d: MeetingItems | undefined, section: MeetingItem['section'], f: (l: MeetingItem[]) => MeetingItem[]) =>
