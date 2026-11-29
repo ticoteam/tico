@@ -2260,6 +2260,7 @@ def _labels(labels):
     return out[:20]
 
 
+# ----------------------------------------------------------------------------- task lanes, queue order, links and sessions
 def _lane_for(conn, lane, owner, actor):
     """The pipeline a new task follows: always company (the product lane is retired). A lane
     is still accepted for compatibility and checked, but not stored."""
