@@ -44,10 +44,10 @@ import json
 import random
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable, Iterable
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Request
-from pydantic import Field, SecretStr
+from pydantic import AfterValidator, Field, SecretStr
 
 from clients import harness_manifests as _manifests
 
@@ -946,6 +946,15 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
     return out
 
 
+def _aware(text: object) -> datetime | None:
+    """An ISO instant that carries its offset, in UTC; None for anything else, a time with no zone included."""
+    try:
+        at = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc) if at.tzinfo else None
+
+
 def _instant(text: object, within: timedelta) -> str | None:
     """An ISO instant with its offset, in UTC, no further off than `within`; None for anything else."""
     try:
@@ -985,9 +994,50 @@ def near(meta: Row) -> bool:
     return False
 
 
+def reset_credits(meta: Row, since: datetime) -> Row | None:
+    """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
+    of reset it can use, with how many and when the soonest of them expires. The read keeps one option per kind and
+    expiry, so grants that have expired since the read are dropped one by one and the rest of their kind stays; None
+    when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
+    kept = meta.get("reset_credits")
+    if not isinstance(kept, dict):
+        return None
+    read = cast(Row, kept)
+    taken = H.parse_ts(read.get("reported_at"))
+    if taken is None or taken < since:
+        return None
+    now = datetime.now(timezone.utc)
+
+    def live(at: object) -> bool:
+        # A stamp with no zone (kept before it was refused) never compares with `now`: it counts as expired.
+        when = _aware(at) if isinstance(at, str) else None
+        return at is None or (when is not None and when > now)
+
+    kept_options: list[Row] = read.get("options") or []
+    kinds: dict[str, Row] = {}
+    for o in kept_options:
+        ends = o.get("expires_at")
+        if not live(ends):
+            continue
+        kind = kinds.setdefault(o["kind"], {"kind": o["kind"], "count": 0, "expires_at": None})
+        kind["count"] += o["count"]
+        at = _aware(ends) if isinstance(ends, str) else None
+        soonest = _aware(kind["expires_at"]) if kind["expires_at"] else None
+        if at and (soonest is None or at < soonest):
+            kind["expires_at"] = ends
+    if not kinds:
+        return None
+    nxt = read.get("next_expires_at")
+    return {
+        "available": sum(k["count"] for k in kinds.values()),
+        "next_expires_at": nxt if nxt is not None and live(nxt) else None,
+        "options": list(kinds.values()),
+    }
+
+
 def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     """A computer's answer to a usage read. A read kept for its plan replaces the plan's reading (the week, the 5-hour
-    window, each model's week), unless the plan's account changed since it was asked; a refused read (429) waits as long
+    window, each model's week, its reset credits), unless the plan's account changed since it was asked; a refused read (429) waits as long
     as it was told; any other failure backs off. Never a Reconnect."""
     sub = H._one(c, "SELECT * FROM model_subscriptions WHERE id=?", (sid,))
     value = _usage_meta(c, sid)
@@ -1022,6 +1072,8 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reading"] = {**week, **mark}
             value["five_hour"] = {**five, **mark} if five else None
             value["models"] = models
+            credits = body.reset_credits
+            value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1082,12 +1134,41 @@ class ModelWindow(Window):
     model: str = Field(min_length=1, max_length=80)
 
 
+def _stamp(text: str) -> str:
+    if _aware(text) is None:
+        raise ValueError("an ISO instant with its offset")
+    return text
+
+
+# An expiry the runner sends: an ISO instant with its offset, so it always compares with an aware now.
+Stamp = Annotated[str, Field(max_length=40), AfterValidator(_stamp)]
+
+
+class ResetOption(M.Contract):
+    """One kind of reset a plan's credits give (runner-rs claude_login.rs `grant_kind`): its 5-hour window, its week,
+    a Fable reset (gives back what Fable used of the week) or both windows."""
+
+    kind: Literal["session", "weekly", "fable", "full"]
+    # The runner caps a grant at 1,000 resets and reads at most 100 grants; one option adds up a kind's grants that
+    # expire together.
+    count: int = Field(ge=1, le=100_000)
+    expires_at: Stamp | None = None
+
+
+class ResetCredits(M.Contract):
+    available: int = Field(ge=0, le=100_000)
+    next_expires_at: Stamp | None = None
+    # One per kind and expiry, so at most one per grant the runner reads (runner-rs claude_login.rs MAX_GRANTS).
+    options: list[ResetOption] = Field(default_factory=list, max_length=100)
+
+
 class UsageResult(M.Contract):
     id: M.ID
     state: Literal["succeeded", "failed", "limited"]
     seven_day: Window | None = None
     five_hour: Window | None = None
     models: list[ModelWindow] = Field(default_factory=list, max_length=20)
+    reset_credits: ResetCredits | None = None
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 

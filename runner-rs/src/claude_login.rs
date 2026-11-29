@@ -14,8 +14,9 @@
 //!   they take the server's on the poll that follows). A workspace a crash left behind is read on the next poll: a
 //!   login rotated there is kept and sent like any other.
 //! - Usage: the server schedules each plan's usage read (`GET /api/oauth/usage`, what Claude Code's `/usage` reads)
-//!   and hands it to one computer with the plan's access token. Only fixed states and the windows' numbers travel
-//!   back; a 429 carries its Retry-After, and nothing here ever marks the plan for Reconnect.
+//!   and hands it to one computer with the plan's access token. Only fixed states, the windows' numbers and how many
+//!   reset credits the plan can use now (never a grant's id) travel back; a 429 carries its Retry-After, and nothing
+//!   here ever marks the plan for Reconnect.
 //!
 //! Never logs a token, a login or the provider's text.
 
@@ -33,7 +34,8 @@ use crate::util::text_of;
 pub const CAPABILITY: &str = "claude_login_v1";
 /// How often the relay asks while the event stream is down (relays.rs `wants`).
 pub const POLL_S: f64 = 60.0;
-const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// With the plan's reset credits (`cedar_ember`), as Claude Code asks for them; no spend.
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 /// An older server without the route is asked again after this long.
@@ -592,7 +594,17 @@ async fn codex_rpc(
     result
 }
 
-/// `claude-code/<version>`, as the CLI itself says it when it reads usage.
+/// `claude-cli/<version> (external, cli)`, as the CLI itself says it when it reads usage: the reset credits block
+/// is answered to that agent (T3 Code, pingdotgg/t3code apps/server/src/provider/claudeResetCredits.ts, MIT).
+fn cli_agent(version: &str) -> String {
+    if version.is_empty() {
+        "claude-cli (external, cli)".to_string()
+    } else {
+        format!("claude-cli/{version} (external, cli)")
+    }
+}
+
+/// The User-Agent of a usage read (`cli_agent`), with the version of this computer's `claude`.
 async fn user_agent() -> String {
     static SEEN: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     let seen = SEEN.get_or_init(Default::default);
@@ -613,11 +625,7 @@ async fn user_agent() -> String {
                 .unwrap_or_default();
         }
     }
-    let agent = if version.is_empty() {
-        "claude-code".to_string()
-    } else {
-        format!("claude-code/{version}")
-    };
+    let agent = cli_agent(&version);
     if !version.is_empty() {
         *seen.lock().unwrap() = Some(agent.clone());
     }
@@ -662,7 +670,7 @@ async fn read_usage(token: &str) -> Value {
         return json!({"state": "failed"});
     }
     match reply.json::<Value>().await {
-        Ok(v) => usage_of(&v),
+        Ok(v) => usage_of(&v, crate::util::epoch_s()),
         Err(_) => json!({"state": "failed"}),
     }
 }
@@ -679,8 +687,8 @@ fn window(w: &Value) -> Option<Value> {
 }
 
 /// The windows of a `/api/oauth/usage` answer: the week, the 5-hour window when there is one, and each model's own
-/// week (`limits[]` scoped to a model). No week: a failed read.
-pub fn usage_of(v: &Value) -> Value {
+/// week (`limits[]` scoped to a model), and the reset credits usable at `now` (epoch seconds). No week: a failed read.
+pub fn usage_of(v: &Value, now: f64) -> Value {
     let Some(week) = window(&v["seven_day"]) else {
         return json!({"state": "failed"});
     };
@@ -695,12 +703,136 @@ pub fn usage_of(v: &Value) -> Value {
             models.push(w);
         }
     }
-    json!({"state": "succeeded", "seven_day": week, "five_hour": window(&v["five_hour"]), "models": models})
+    json!({"state": "succeeded", "seven_day": week, "five_hour": window(&v["five_hour"]), "models": models,
+           "reset_credits": reset_credits(&v["cedar_ember"], now)})
+}
+
+/// The most grants a usage read takes, and so the most reset options it can make (one per grant at most):
+/// backend/claude_login.py `ResetCredits.options` takes as many.
+const MAX_GRANTS: usize = 100;
+
+/// A complete stamp (`2026-12-03T10:00:00Z`, `+02:00` or fractions allowed) for a day that exists, as epoch seconds.
+fn stamp(text: &str) -> Option<f64> {
+    static FORM: OnceLock<regex::Regex> = OnceLock::new();
+    let form = FORM.get_or_init(|| {
+        // ASCII digits only: Rust's `\d` also matches other scripts' digits, which are wider than one byte.
+        regex::Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$")
+            .unwrap()
+    });
+    if !form.is_match(text) {
+        return None;
+    }
+    // `parse_iso` reads 2026-02-30 as March 2nd: the day must come back as written.
+    let date = text.get(..10)?;
+    let day = crate::util::parse_iso(&format!("{date}T00:00:00Z"));
+    let same = text_of(&crate::util::iso(&json!(day)));
+    (same.get(..10) == Some(date)).then(|| crate::util::parse_iso(text))
+}
+
+/// What a grant resets, as Claude Code groups them: one that gives back weekly usage is a Fable reset, else its
+/// declared type, else what it clears.
+fn grant_kind(grant: &Value) -> &'static str {
+    if grant["gives_back_weekly"] == true {
+        return "fable";
+    }
+    match grant["type"].as_str() {
+        Some("session") => return "session",
+        Some("weekly") => return "weekly",
+        Some("full") => return "full",
+        _ => {}
+    }
+    let clears: Vec<&Value> = grant["clears"].as_array().into_iter().flatten().collect();
+    let session = clears.iter().any(|c| *c == "five_hour");
+    let other = clears.iter().any(|c| *c != "five_hour");
+    match (session, other) {
+        (true, false) => "session",
+        (false, true) => "weekly",
+        _ => "full",
+    }
+}
+
+/// The plan's reset credits from a usage read's `cedar_ember` block, read as T3 Code reads it
+/// (claudeResetCredits.ts `claudeResetCreditsToContract`, MIT, copyright T3 Tools Inc.): only grants that are usable
+/// now, not paused, not expired and well formed count, and only while the block's next grant is one of them. Grants of
+/// one kind that expire together make one option, with how many resets they have left (at most 1,000 a grant, so at
+/// most 100,000 an option) and when they expire, so the server can drop each one as it expires. Every group is sent
+/// (at most `MAX_GRANTS`), soonest first within a kind; no grant's id leaves this computer. Null when the plan has none to
+/// use.
+pub fn reset_credits(block: &Value, now: f64) -> Value {
+    if block["eligible"] != true {
+        return Value::Null;
+    }
+    let well_formed = |id: &str| {
+        (1..=40).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    };
+    // (id, resets left, expiry, kind) of each grant that can be used now.
+    let mut live = vec![];
+    for grant in block["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_GRANTS)
+    {
+        let (Some(id), Some(left)) = (grant["id"].as_str(), grant["resets_left"].as_u64()) else {
+            continue;
+        };
+        if !well_formed(id) || grant["paused"] == true || grant["usable_now"] != true {
+            continue;
+        }
+        let ends = match &grant["ends_at"] {
+            Value::Null => None,
+            Value::String(t) => match stamp(t) {
+                Some(at) if at > now => Some(crate::util::iso(&json!(at))),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        live.push((id, left.min(1000), ends, grant_kind(grant)));
+    }
+    let Some(next) = live
+        .iter()
+        .find(|g| block["next_grant_id"].as_str() == Some(g.0))
+    else {
+        return Value::Null;
+    };
+    let mut options = vec![];
+    for kind in ["session", "weekly", "fable", "full"] {
+        // (expiry, resets left) of this kind's grants by when they expire; one that never expires comes last.
+        let mut groups: Vec<(Option<(f64, Value)>, u64)> = vec![];
+        for g in live.iter().filter(|g| g.3 == kind && g.1 > 0) {
+            let at =
+                g.2.as_ref()
+                    .map(|t| (crate::util::parse_iso(&text_of(t)), t.clone()));
+            match groups.iter_mut().find(|(e, _)| *e == at) {
+                Some((_, count)) => *count += g.1,
+                None => groups.push((at, g.1)),
+            }
+        }
+        groups.sort_by(|a, b| match (&a.0, &b.0) {
+            (Some(x), Some(y)) => x.0.total_cmp(&y.0),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        for (at, count) in groups {
+            let expires = at.map_or(Value::Null, |(_, t)| t);
+            options.push(json!({"kind": kind, "count": count, "expires_at": expires}));
+        }
+    }
+    let available: u64 = live.iter().map(|g| g.1).sum();
+    if available == 0 {
+        return Value::Null;
+    }
+    json!({"available": available, "next_expires_at": next.2, "options": options})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::parse_iso;
 
     fn login(access: &str, refresh: &str) -> Value {
         json!({
@@ -831,7 +963,7 @@ mod tests {
                 {"kind": "weekly", "percent": 10, "resets_at": "2026-11-20T10:00:00Z"}
             ]
         });
-        let got = usage_of(&v);
+        let got = usage_of(&v, 0.0);
         assert_eq!(got["state"], "succeeded");
         assert_eq!(got["seven_day"]["used_percent"], 42.5);
         assert!(got["five_hour"].is_null());
@@ -840,9 +972,128 @@ mod tests {
             json!([{"model": "Opus", "used_percent": 97.0, "resets_at": "2026-11-20T10:00:00Z"}])
         );
         assert_eq!(
-            usage_of(&json!({"five_hour": {"utilization": 3}}))["state"],
+            usage_of(&json!({"five_hour": {"utilization": 3}}), 0.0)["state"],
             "failed"
         );
+    }
+
+    #[test]
+    fn usage_reads_the_plans_reset_credits_that_can_be_used_now() {
+        // The `cedar_ember` block as T3 Code reads it (claudeResetCredits.ts:130-230): only grants usable now, not
+        // paused, not expired and with resets left count, grouped by what they reset.
+        let now = parse_iso("2026-11-28T12:00:00Z");
+        let block = json!({
+            "eligible": true,
+            "next_grant_id": "g_week",
+            "grants": [
+                {"id": "g_week", "resets_left": 2, "usable_now": true, "type": "weekly", "ends_at": "2026-12-03T10:00:00Z"},
+                {"id": "g_five", "resets_left": 1, "usable_now": true, "clears": ["five_hour"], "ends_at": null},
+                {"id": "g_fable", "resets_left": 1, "usable_now": true, "gives_back_weekly": true},
+                {"id": "g_both", "resets_left": 1, "usable_now": true, "clears": ["five_hour", "seven_day"],
+                 "ends_at": "2026-12-01T00:00:00+02:00"},
+                {"id": "g_paused", "resets_left": 5, "usable_now": true, "paused": true, "type": "weekly"},
+                {"id": "g_later", "resets_left": 5, "usable_now": false, "type": "weekly"},
+                {"id": "g_gone", "resets_left": 5, "usable_now": true, "type": "weekly", "ends_at": "2026-11-28T11:59:59Z"},
+                {"id": "g_bad_day", "resets_left": 5, "usable_now": true, "type": "weekly", "ends_at": "2026-02-30T10:00:00Z"},
+                {"id": "g_used", "resets_left": 0, "usable_now": true, "type": "session"},
+                {"id": "BAD ID", "resets_left": 5, "usable_now": true, "type": "weekly"},
+                {"id": "g_neg", "resets_left": -1, "usable_now": true, "type": "weekly"}
+            ]
+        });
+        let got = reset_credits(&block, now);
+        assert_eq!(
+            got,
+            json!({
+                "available": 5,
+                "next_expires_at": "2026-12-03T10:00:00+00:00",
+                "options": [
+                    {"kind": "session", "count": 1, "expires_at": null},
+                    {"kind": "weekly", "count": 2, "expires_at": "2026-12-03T10:00:00+00:00"},
+                    {"kind": "fable", "count": 1, "expires_at": null},
+                    {"kind": "full", "count": 1, "expires_at": "2026-11-30T22:00:00+00:00"}
+                ]
+            })
+        );
+        // Not eligible, no block, or a next grant that cannot be used now: no credits to show.
+        assert!(
+            reset_credits(&json!({"eligible": false, "grants": block["grants"]}), now).is_null()
+        );
+        assert!(reset_credits(&Value::Null, now).is_null());
+        let mut stale = block.clone();
+        stale["next_grant_id"] = json!("g_paused");
+        assert!(reset_credits(&stale, now).is_null());
+        // A usage read carries them beside its windows.
+        let v = json!({"seven_day": {"utilization": 42.5, "resets_at": "2026-11-30T10:00:00Z"}, "cedar_ember": block});
+        assert_eq!(usage_of(&v, now)["reset_credits"]["available"], 5);
+        assert!(usage_of(&json!({"seven_day": v["seven_day"]}), now)["reset_credits"].is_null());
+    }
+
+    #[test]
+    fn grants_of_one_kind_keep_each_expiry_and_their_whole_count() {
+        // Two weekly grants that expire on different days are two options, soonest first whichever order they came in,
+        // so the server can drop the first when it expires and keep the second. Counts add up past 1,000.
+        let now = parse_iso("2026-11-28T12:00:00Z");
+        let early = json!({"id": "g_a", "resets_left": 600, "usable_now": true, "type": "weekly", "ends_at": "2026-12-01T00:00:00Z"});
+        let late = json!({"id": "g_b", "resets_left": 600, "usable_now": true, "type": "weekly", "ends_at": "2026-12-09T00:00:00Z"});
+        let same = json!({"id": "g_c", "resets_left": 5000, "usable_now": true, "type": "weekly", "ends_at": "2026-12-09T00:00:00Z"});
+        let forever = json!({"id": "g_d", "resets_left": 1, "usable_now": true, "type": "weekly"});
+        let want = json!([
+            {"kind": "weekly", "count": 600, "expires_at": "2026-12-01T00:00:00+00:00"},
+            {"kind": "weekly", "count": 1600, "expires_at": "2026-12-09T00:00:00+00:00"},
+            {"kind": "weekly", "count": 1, "expires_at": null}
+        ]);
+        for grants in [
+            vec![&early, &late, &same, &forever],
+            vec![&forever, &same, &late, &early],
+        ] {
+            let block = json!({"eligible": true, "next_grant_id": "g_a", "grants": grants});
+            let got = reset_credits(&block, now);
+            assert_eq!(got["options"], want, "{grants:?}");
+            assert_eq!(got["available"], 2201);
+        }
+    }
+
+    #[test]
+    fn every_expiry_group_is_sent_so_none_is_lost_from_the_count() {
+        // 21 weekly grants that each expire on their own day are 21 options; none is cut, so the server's count (the
+        // sum of the options it keeps) is the runner's.
+        let now = parse_iso("2026-11-28T12:00:00Z");
+        let grants: Vec<Value> = (1..=21)
+            .map(|d| json!({"id": format!("g_{d}"), "resets_left": 1, "usable_now": true, "type": "weekly",
+                            "ends_at": format!("2026-12-{d:02}T00:00:00Z")}))
+            .collect();
+        let got = reset_credits(
+            &json!({"eligible": true, "next_grant_id": "g_1", "grants": grants}),
+            now,
+        );
+        let options = got["options"].as_array().unwrap();
+        assert_eq!(options.len(), 21);
+        assert_eq!(
+            options
+                .iter()
+                .map(|o| o["count"].as_u64().unwrap())
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(got["available"], 21);
+    }
+
+    #[test]
+    fn a_stamp_with_other_digits_is_refused_never_a_panic() {
+        // `\d` would match an Arabic-Indic one (two bytes), and slicing the first 10 bytes would cut it.
+        assert_eq!(stamp("2026-11-2\u{0661}T10:00:00Z"), None);
+        assert_eq!(stamp("\u{0662}026-11-21T10:00:00Z"), None);
+        assert_eq!(
+            stamp("2026-11-21T10:00:00Z"),
+            Some(parse_iso("2026-11-21T10:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn usage_is_read_as_the_cli_reads_it_with_reset_credits() {
+        assert!(USAGE_URL.ends_with("/api/oauth/usage?cedar_ember=1&skip_spend=1"));
+        assert_eq!(cli_agent("2.1.332"), "claude-cli/2.1.332 (external, cli)");
+        assert_eq!(cli_agent(""), "claude-cli (external, cli)");
     }
 
     fn scratch() -> PathBuf {
