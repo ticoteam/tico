@@ -384,34 +384,68 @@ def test_needs_you_takes_a_named_task_by_its_short_id(setup, tools):
     assert row["task_id"] == task["id"]
 
 
-def test_the_frame_takes_at_most_one_screenshot_a_second(setup, tools):
+def test_the_frame_takes_at_most_one_screenshot_a_second(setup, tools, monkeypatch):
+    import base64
+
     s = setup
+    issued_at = int(time.monotonic())
+    now = issued_at
+    # Move browser command time without changing asyncio's scheduler clock.
+    monkeypatch.setattr(bc, "time", types.SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
+    image = base64.b64encode(JPEG).decode()
     results = []
+    watchers = []
 
     def watch():
         results.append(s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers()))
 
-    watchers = [threading.Thread(target=watch) for _ in range(3)]
-    for w in watchers:
-        w.start()
-    wait_for(lambda: bc.MAILBOX.watchers.get("acct1") == 3, "all three watchers waiting on the picture")
-    cmds = collect(s, s.host)
-    assert [c["verb"] for c in cmds] == ["screenshot"]
-    import base64
+    def start_watcher():
+        thread = threading.Thread(target=watch)
+        thread.start()
+        watchers.append(thread)
+        return thread
 
-    report(s, s.host, cmds[0], image=base64.b64encode(JPEG).decode(), url="https://acme.example/home")
-    for w in watchers:
-        w.join(20)
-    assert [r.status_code for r in results] == [200, 200, 200]
-    assert results[0].content == JPEG and results[0].headers["content-type"] == "image/jpeg"
-    assert results[0].headers["x-page-width"] == "32" and results[0].headers["x-page-height"] == "16"
-    assert results[0].headers["x-page-url"] == "https://acme.example/home"
-    again = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers())
-    assert again.status_code == 200 and again.content == JPEG
-    assert collect(s, s.host, wait=0) == []  # within the second: the picture it has
-    # A bot never reads the live view.
-    r = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers(s.ops["token"]))
-    assert r.status_code == 403
+    def assert_cached_frame():
+        again = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers())
+        assert again.status_code == 200 and again.content == JPEG
+        assert collect(s, s.host, wait=0) == []
+
+    try:
+        for _ in range(3):
+            start_watcher()
+        wait_for(lambda: bc.MAILBOX.watchers.get("acct1") == 3, "all three watchers waiting on the picture")
+        cmds = collect(s, s.host, wait=0)
+        assert [c["verb"] for c in cmds] == ["screenshot"]
+        report(s, s.host, cmds[0], image=image, url="https://acme.example/home")
+        for w in watchers:
+            w.join(20)
+        assert [r.status_code for r in results] == [200, 200, 200]
+        assert results[0].content == JPEG and results[0].headers["content-type"] == "image/jpeg"
+        assert results[0].headers["x-page-width"] == "32" and results[0].headers["x-page-height"] == "16"
+        assert results[0].headers["x-page-url"] == "https://acme.example/home"
+        assert_cached_frame()
+        now = issued_at + 0.999
+        assert_cached_frame()
+
+        now = issued_at + 1
+        refreshed = start_watcher()
+        wait_for(lambda: bc.MAILBOX.watchers.get("acct1") == 1, "the watcher waiting on the next picture")
+        cmds = collect(s, s.host, wait=0)
+        assert [c["verb"] for c in cmds] == ["screenshot"]
+        report(s, s.host, cmds[0], image=image, url="https://acme.example/next")
+        refreshed.join(20)
+        assert len(results) == 4
+        assert results[3].status_code == 200 and results[3].content == JPEG
+        assert results[3].headers["x-page-url"] == "https://acme.example/next"
+
+        # A bot never reads the live view.
+        r = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers(s.ops["token"]))
+        assert r.status_code == 403
+    finally:
+        # Settle even an unanswered screenshot while its event loop is still open; its watcher then gets its answer.
+        s.api.portal.call(bc.MAILBOX.reset)
+        for w in watchers:
+            w.join(20)
 
 
 def test_a_computer_that_is_neither_the_host_nor_running_the_turn_gets_nothing(setup, tools):
