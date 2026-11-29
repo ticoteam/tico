@@ -1,41 +1,10 @@
 """Core reaches Finance (its reads and the Finance Owner) and Market only through backend/area_hooks.py, which
-backend/modules/areas/registration.py fills from api_routing.register_modules: the scheduler, the automation steps and
-the vault rotation import neither (scripts/landmines.py core-imports-app)."""
-
-import importlib.util
-from pathlib import Path
+backend/modules/areas/registration.py fills from api_routing.register_modules. That the scheduler, the automation
+steps and the vault rotation import neither is scripts/tests/test_landmines.py's to check."""
 
 import pytest
 
 from backend import api_routing, area_hooks
-
-ROOT = Path(__file__).resolve().parents[2]
-REWIRED = ("backend/scheduler.py", "backend/automation_actions.py")
-
-
-def _landmines(monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))  # landmines.py imports its sibling helpers
-    spec = importlib.util.spec_from_file_location("landmines_for_areas", ROOT / "scripts" / "landmines.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_the_scheduler_and_automation_steps_import_no_finance_bookkeeper_or_market(monkeypatch):
-    L = _landmines(monkeypatch)
-    for path in REWIRED:
-        text = (ROOT / path).read_text(encoding="utf-8")
-        assert L.core_imports_app(path, text) == [], path
-
-
-def test_the_vault_rotation_imports_nothing_of_finance(monkeypatch):
-    L = _landmines(monkeypatch)
-    path = "backend/vault_rotate.py"
-    text = (ROOT / path).read_text(encoding="utf-8")
-    lines = text.splitlines()
-    finance = [n for n in L.core_imports_app(path, text) if "finance" in lines[n - 1]]
-    assert finance == []
 
 
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
