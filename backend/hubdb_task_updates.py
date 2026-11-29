@@ -1,3 +1,4 @@
+# pyright: strict
 """When a message counts as an update to its task: it shows on the task's comments view (task_comments).
 
 Split out of hubdb.py, which re-exports every name here. This module imports nothing from hubdb at load, so hubdb can
@@ -28,9 +29,10 @@ def bump_task(conn: Any, actor: Any, conv: Any, row: Any, refs: Any) -> None:
     found = conn.execute("SELECT conversation_id FROM tasks WHERE id=? AND status='open'", (task_id,)).fetchone()
     if not found or not found[0]:
         return
-    from . import bot_home_merge
+    from . import bot_home_merge as home_merge
 
-    if conv["id"] != found[0] and conv["id"] not in bot_home_merge.history_ids(conn, found[0]):
+    merges: Any = home_merge
+    if conv["id"] != found[0] and conv["id"] not in merges.history_ids(conn, found[0]):
         return
     if row["session_agent_id"] is not None:
         parent = (

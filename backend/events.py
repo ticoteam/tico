@@ -3538,6 +3538,8 @@ def read_in(
 ):
     """`read` inside a transaction its caller holds, with that transaction's _Snapshot. `screens`
     (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent."""
+    # party= is checked on every read, not once at connect: a teammate hidden mid-stream stops matching at once.
+    parties = seen_parties(c, auth, who, parties)
     newest, first = snapshot.newest, snapshot.first
     floor = (first - 1) if first is not None else newest
     if after > newest or after < floor or newest - after > BACKLOG_MAX:
@@ -3967,9 +3969,6 @@ def install(app, store, auth, task_views, task_view):
             )
         conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
         tasks, parties = _list(task, "task"), _list(party, "party")
-        if parties:
-            with store.read() as c:
-                parties = seen_parties(c, auth, who, parties)
         threads_scope = _list(thread, "thread")
         meetings, places = _list(meeting, "meeting"), _list(place, "place")
         # The browser resends the last id it was given when it reconnects on its own.
