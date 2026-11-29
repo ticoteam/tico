@@ -20,6 +20,7 @@ interface Item {
 const items: Item[] = [];
 const listeners = new Set<() => void>();
 let flushing = false;
+let flushGen = 0;
 let prompting = false;
 let offline = false;
 
@@ -64,17 +65,22 @@ export function hold<T>(send: () => Promise<T>): Promise<T> {
 export async function flushHeld(): Promise<void> {
   if (flushing) return;
   flushing = true;
+  const gen = flushGen;
   try {
-    while (items.length) {
+    while (items.length && flushGen === gen) {
       const item = items[0] as Item;
       try {
         item.resolve(await item.send());
       } catch (err) {
+        if (flushGen !== gen) return;
         if (isNetworkError(err)) return;
         item.reject(err); // refused (a task moved, rights changed): write() reverts it and the row says so
       }
-      items.shift();
-      changed();
+      if (flushGen !== gen) return;
+      if (items[0] === item) {
+        items.shift();
+        changed();
+      }
     }
   } finally {
     flushing = false;
@@ -95,6 +101,7 @@ export function useHeldCount(): HeldCount {
 
 /** Sign-out and tests: drop what is held. Each one's write() reverts. */
 export function clearHeld(): void {
+  flushGen++;
   offline = false;
   const dropped = items.splice(0);
   changed();

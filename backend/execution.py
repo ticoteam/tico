@@ -6738,6 +6738,10 @@ class Execution:
 
         run_diagnostics.restored(c, row["id"])
         c.execute("UPDATE jobs SET state='running' WHERE id=?", (row["job_id"],))
+        c.execute(
+            "UPDATE jobs SET state='input' WHERE attempt_id=? AND state='uncertain' AND id<>?",
+            (row["id"], row["job_id"]),
+        )
         c.execute("UPDATE attempts SET settled_at=NULL,exit=NULL,summary=NULL WHERE id=?", (row["id"],))
         current = H.message(c, job["message_id"])
         settle_status(
@@ -8763,8 +8767,8 @@ class Execution:
                 # Taken back mid-turn: nothing is left to answer, defer or hold for review, so its job ends with
                 # the turn. A deleted comment's queued job is canceled the same way (H.task_comment_delete).
                 c.execute(
-                    "UPDATE jobs SET state=? WHERE message_id=?",
-                    ("completed" if body.outcome == "completed" else "canceled", incoming["message_id"]),
+                    "UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=?",
+                    ("completed" if body.outcome == "completed" else "canceled", incoming["message_id"], aid),
                 )
                 continue
             task_id = work_task_id(message, H.conversation(c, message["conversation_id"]))
@@ -8794,8 +8798,9 @@ class Execution:
                 else "uncertain"
             )
             c.execute(
-                "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END WHERE message_id=?",
-                (state, deferred, incoming["message_id"]),
+                "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END "
+                "WHERE message_id=? AND attempt_id=?",
+                (state, deferred, incoming["message_id"], aid),
             )
         slotted = card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (row["job_id"],)).fetchone())
         if body.outcome == "completed" and not slotted:  # a card slot's run settles its own job alone
