@@ -34,7 +34,7 @@ use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::redact::Redactor;
 use crate::turn_sweep::{self, MARK_ENV};
-use crate::util::{diagnostic, iso, log, py_dumps, text_of};
+use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
@@ -377,6 +377,11 @@ struct Shared {
     compacted: tokio::sync::Notify,
     /// The extra skill roots this app server was last given (`set_skill_roots`); empty is Codex's own default.
     skill_roots: Mutex<Vec<String>>,
+    /// The plan's rate-limit snapshot so far: `account/rateLimits/updated` is partial (codex_limits::merge).
+    rate_limits: Mutex<Option<Value>>,
+    /// The snapshot as last delivered in this turn: a parked host drops its events (`Kept::park`), so what changed is
+    /// measured from what was sent, not from what came in; cleared at each turn's start.
+    rate_limits_sent: Mutex<Option<Value>>,
 }
 
 /// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
@@ -437,6 +442,8 @@ impl CodexHost {
             compacting: Mutex::new(HashMap::new()),
             compacted: tokio::sync::Notify::new(),
             skill_roots: Mutex::new(Vec::new()),
+            rate_limits: Mutex::new(None),
+            rate_limits_sent: Mutex::new(None),
         }))
     }
 
@@ -787,9 +794,17 @@ impl CodexHost {
     }
 
     fn emit(&self, ev: Value) {
-        if let Some(tx) = self.0.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(ev);
-        }
+        self.sent(ev);
+    }
+
+    /// Emits `ev`; false when no turn takes it (parked, or its turn gone).
+    fn sent(&self, ev: Value) -> bool {
+        self.0
+            .tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|tx| tx.send(ev).is_ok())
     }
 
     /// `ev` to `to`, the attempt a turn that has ended belonged to (`end_turn`), or else to the current one.
@@ -1294,6 +1309,9 @@ impl CodexHost {
                 {
                     return; // a subagent's turn: the parent's turn is still the one running
                 }
+                // A sent reading is not a kept one: a compaction's wait (execute.rs compact_saved) or another turn's drive
+                // reads and drops it. Each turn gets the plan's windows again on their next notification.
+                *self.0.rate_limits_sent.lock().unwrap() = None;
                 if let (Some(tid), Some(s)) = (&tid, &started) {
                     // Noted and checked under the lock `Kept::park` parks under: a turn that starts as the process
                     // is parked is stopped by one of the two.
@@ -1366,20 +1384,23 @@ impl CodexHost {
                 ));
             }
             "account/rateLimits/updated" => {
-                let rl = &p["rateLimits"];
-                for w in [&rl["primary"], &rl["secondary"]] {
-                    if !w.is_object() {
-                        continue;
-                    }
-                    self.emit(event(
-                        "rate_limits",
-                        t,
-                        u,
-                        json!({"used_percent": w.get("usedPercent").cloned().unwrap_or(Value::Null),
-                               "window_minutes": w.get("windowDurationMins").cloned().unwrap_or(Value::Null),
-                               "resets_at": iso(&w["resetsAt"]), "plan_type": rl.get("planType").cloned().unwrap_or(Value::Null)}),
-                    ));
+                // As T3 Code: merged field by field into the plan's snapshot, a model's own limit left out, and only
+                // the windows that changed since a turn last got them reported.
+                let mut kept = self.0.rate_limits.lock().unwrap();
+                let merged = super::codex_limits::merge(kept.as_ref(), &p["rateLimits"]);
+                let mut sent = self.0.rate_limits_sent.lock().unwrap();
+                let windows = merged
+                    .as_ref()
+                    .map(|m| super::codex_limits::changed(m, sent.as_ref()))
+                    .unwrap_or_default();
+                let mut delivered = true;
+                for w in windows {
+                    delivered &= self.sent(event("rate_limits", t, u, w));
                 }
+                if delivered {
+                    *sent = merged.clone();
+                }
+                *kept = merged;
             }
             "thread/status/changed" => {
                 let state = p["status"]["type"].clone();
@@ -3028,6 +3049,104 @@ pub(crate) mod tests {
             vec![
                 json!({"kind": "thread_confirmed", "thread_id": "thr_n", "turn_id": "turn_1", "session_id": "thr_n"})
             ]
+        );
+    }
+
+    /// What `account/rateLimits/updated` notifications leave in the login's kept windows, as a turn's drive keeps them.
+    async fn kept_after(profile: &str, updates: &[Value]) -> Map<String, Value> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        for update in updates {
+            host.on_message(
+                json!({"method": "account/rateLimits/updated", "params": {"rateLimits": update}}),
+            )
+            .await;
+        }
+        for e in std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e["kind"] == "rate_limits") {
+            let mut reading = e.clone();
+            reading["origin"] = json!("login");
+            crate::profiles::remember_weekly(profile, "codex", &reading);
+        }
+        crate::profiles::windows(profile, "codex")
+    }
+
+    #[tokio::test]
+    async fn a_per_model_codex_limit_does_not_hold_the_plan() {
+        // T3 Code codexUsageLimits.ts: a snapshot whose limitId is not "codex" is one model's own allowance.
+        let profile = "codex-limits-per-model";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let plan = json!({"limitId": "codex", "planType": "pro",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let model = json!({"limitId": "codex_bengalfox", "limitName": "GPT-5.3-Codex-Spark",
+                           "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+                           "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[plan, model]).await;
+        assert_eq!(kept["five_hour"]["used_percent"], json!(20));
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(
+            crate::profiles::limit_reset(profile, "codex", crate::util::epoch_s()),
+            None,
+            "one model's exhausted limit holds no other model of the plan"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_codex_update_keeps_the_other_windows_figure() {
+        // T3 Code mergeCodexRateLimits: rate-limit notifications are partial, and omitted fields keep earlier values.
+        let profile = "codex-limits-partial";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let full = json!({"limitId": "codex",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        // A window with no figure blanks nothing; a window with no length is the plan's 5-hour one by position.
+        let partial = json!({"primary": {"usedPercent": 45, "resetsAt": resets},
+                             "secondary": {"windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[full, partial]).await;
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(kept["five_hour"]["used_percent"], json!(45));
+    }
+
+    #[tokio::test]
+    async fn a_reading_that_came_while_parked_is_delivered_when_it_repeats() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx.clone(), None);
+        let update = |used: i64| {
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": used, "windowDurationMins": 10080}}}})
+        };
+        host.on_message(update(30)).await;
+        // Parked (Kept::park): no turn takes what it says.
+        *host.0.tx.lock().unwrap() = None;
+        host.on_message(update(100)).await;
+        // Reattached (take_kept), then Codex repeats the reading it gave while parked.
+        *host.0.tx.lock().unwrap() = Some(tx);
+        host.on_message(update(100)).await;
+        let used: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .map(|e| e["used_percent"].clone())
+            .collect();
+        assert_eq!(used, vec![json!(30), json!(100)]);
+    }
+
+    #[tokio::test]
+    async fn each_turn_gets_the_plans_windows_again_after_a_consumer_dropped_them() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        let update = json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": 100, "windowDurationMins": 10080}}}});
+        // Sent during a compaction, whose wait (compact_saved) reads and drops it.
+        host.on_message(update.clone()).await;
+        while rx.try_recv().is_ok() {}
+        host.on_message(json!({"method": "turn/started", "params": {"threadId": "thr", "turn": {"id": "turn_2"}}}))
+            .await;
+        host.on_message(update).await;
+        let kept = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .count();
+        assert_eq!(
+            kept, 1,
+            "the turn's drive gets the reading the compaction dropped"
         );
     }
 
