@@ -2277,7 +2277,7 @@ def _install_features(
     from .market_spend import install as install_market_spend
 
     install_market_spend(app, store, auth, mutate)
-    # The Strategy page's market cards install with the spend routes (backend/market_strategy.py).
+    # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
     from .strategy import install as install_strategy
 
     install_strategy(app, store, auth, mutate)

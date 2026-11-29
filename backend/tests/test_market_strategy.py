@@ -1,4 +1,4 @@
-"""The Strategy page's market cards (backend/market_strategy.py): which segment is Us and which Next, removing a
+"""The Strategy page's market cards (backend/modules/market/market_strategy.py): which segment is Us and which Next, removing a
 segment, and the competitors. Examples use Acme and Northwind."""
 
 from backend.tests.helpers.api import get, post, setup_attempt  # noqa: F401

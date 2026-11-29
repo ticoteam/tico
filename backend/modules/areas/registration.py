@@ -8,7 +8,7 @@ calls it once a process; calling it again changes nothing.
   routine is filed (an automation's run step), a payee's bank-details digest (the vault rotation), and the bills
   address's emailed bills and their drain (inbound mail, backend/bills_address.py).
 - Market: who may post the week's briefing, the post, the page monitors' daily read, the company file's market part
-  (backend/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
+  (backend/modules/market/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
   write them (the Librarian's research requests).
 
 Each method reads its area's module when it runs, not when it registered, so the function that runs is always the
@@ -17,7 +17,8 @@ module's current one (a test's patch included)."""
 from types import SimpleNamespace
 from typing import Any
 
-from backend import area_hooks, bills_address, bookkeeper, market, market_briefing, market_company_file, market_watch
+from backend import area_hooks, bills_address, bookkeeper, market, market_briefing, market_watch
+from backend.modules.market import market_company_file
 from backend.finance import reads as finance_reads
 from backend.finance.core import feeds
 

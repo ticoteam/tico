@@ -1510,8 +1510,8 @@ def install(app, store, auth, mutate):
         with store.read() as c:
             return value_chain(c)
 
-    # The Strategy page's market cards (backend/market_strategy.py) are Market's too: installed here, right after these
+    # The Strategy page's market cards (backend/modules/market/market_strategy.py) are Market's too: installed here, right after these
     # routes where backend/app.py used to install them, so Core's app.py imports no further Market file.
-    from . import market_strategy
+    from .modules.market import market_strategy
 
     market_strategy.install(app, store, auth, mutate)

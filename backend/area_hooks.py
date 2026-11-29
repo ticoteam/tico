@@ -8,7 +8,7 @@
   Owner's checks, an automation's routine filed in the Finance pipeline, a payee's fingerprint in the vault rotation,
   and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
   Finance's own jobs and setup still go through backend/finance/actions.py, the one bridge Core imports.
-- Market (backend/market.py, market_briefing.py, market_watch.py, market_company_file.py): who may post the week's
+- Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
   research request names (the Librarian).

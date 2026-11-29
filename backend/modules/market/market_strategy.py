@@ -3,7 +3,7 @@ in one click each. They are the market graph's own rows (backend/market.py, back
 
 - a segment the team plays in (**Us**) is `company/self` `operates_in` it, and one it means to enter next (**Next**)
   is `next: true` on the segment's properties, as the company file's import writes them
-  (backend/market_company_file.py). Several of each. Only people set these: a bot is refused here;
+  (backend/modules/market/market_company_file.py). Several of each. Only people set these: a bot is refused here;
 - merging a segment into another moves its Next mark there, unless the other is Us already (`follow_merge`);
 - removing a segment retires it and clears its Next; its sub-segments move up to its parent;
 - a competitor is a company or product with a current `competes_with` edge to `company/self`, either way round.
@@ -23,11 +23,11 @@ from typing import Literal
 from fastapi import Request
 from pydantic import Field
 
-from . import hubdb as H
-from . import market as MK
-from . import market_spend as MS
-from . import models as M
-from .store import Problem
+from backend import hubdb as H
+from backend import market as MK
+from backend import market_spend as MS
+from backend import models as M
+from backend.store import Problem
 
 EVIDENCE = "strategy.page"
 COMPETITORS_MAX = 40

@@ -8,7 +8,7 @@ named in `skipped` (company_import's `_best_effort`), and the rest of the import
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from . import company_import, market, market_spend, market_watch
+from backend import company_import, market, market_spend, market_watch
 
 MK: Any = market  # untyped modules, used with the types they have
 MS: Any = market_spend

@@ -600,7 +600,7 @@ def import_strategy(c, actor, strategy, company, today=None):
     }
     bets = _strategy_bets(c, actor, strategy["bets"], today or date.today(), skipped)
     S.go_live(c, actor)  # the file's sections and bets are one version
-    market = area_hooks.market()  # the market part is Market's own (backend/market_company_file.py)
+    market = area_hooks.market()  # the market part is Market's own (backend/modules/market/market_company_file.py)
     segments = (
         _best_effort(
             c,

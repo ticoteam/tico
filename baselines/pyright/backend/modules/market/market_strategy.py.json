@@ -1,6 +1,6 @@
 {
     "files": {
-        "./backend/market_strategy.py": [
+        "./backend/modules/market/market_strategy.py": [
             {
                 "code": "reportOptionalSubscript",
                 "range": {
