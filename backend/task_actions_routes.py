@@ -44,7 +44,7 @@ class ClaimGone(Exception):
     write: the write is rolled back and the route judges the filing before trying again."""
 
 
-from .api_answers.tasks import TaskDetail, TaskResult, TaskRunModelResult
+from .api_answers.tasks import TaskDeleted, TaskDetail, TaskResult, TaskRunModelResult
 
 from . import models as M
 from .api_contract import api_v2
@@ -1441,6 +1441,7 @@ def register_core(
             "Tasks",
             "deleteTask",
             "Delete a task made by mistake, with its conversation, to the trash: its human requester or a mover, signed in as themselves, whatever bots did on it: that work stays in place, hidden until a restore",
+            TaskDeleted,
         ),
     )
     def task_delete(request: Request, tid: str, body: M.Empty):

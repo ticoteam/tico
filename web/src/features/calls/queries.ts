@@ -1,24 +1,15 @@
 // Every server call the calendar, meetings and calls make, and every query they read.
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
 import type {
-  Assistant,
   CalendarEvents,
   CalendarOccurrence,
   CalendarSearch as CalendarFound,
   Call,
-  CallJoin,
   CallList,
-  CallLive,
-  CallNotes,
-  CallRing,
-  CallRinging,
   EventChange,
   EventCreate,
-  GranolaDevice,
-  GranolaDisconnect,
   GranolaSignIn,
-  GranolaStatus,
   GranolaSync,
   ImportMeetingBody,
   ImporterConfig,
@@ -26,9 +17,7 @@ import type {
   MeetingImporterList,
   MeetingImporterSaved,
   MeetingReviewPreferences,
-  MeetingSourceList,
   ReviewSettings,
-  ThreadView,
   CallUpcoming,
   ChangeCall,
   StartCall,
@@ -37,6 +26,8 @@ import { readTicoInfo } from '@/conversation';
 import { queryClient, quietRoot, write } from '@/data';
 
 const enc = encodeURIComponent;
+// Outside the v2 contract, so on `api`: a meeting's edit and delete and its live transcript (backend/media.py,
+// live_meetings.py carry no api_v2 mark) and the older /api/meetings/{id}/send, which reads a form.
 
 /* ---------------------------------------------------------------- keys */
 
@@ -84,7 +75,7 @@ export const eventsQuery = (from: Date, to: Date) =>
   queryOptions({
     queryKey: calKeys.range(from.toISOString(), to.toISOString()),
     queryFn: ({ signal }) =>
-      api.get<CalendarEvents>(`/api/v2/calendar/events?from=${enc(from.toISOString())}&to=${enc(to.toISOString())}&kinds=event,run,due,away`, { signal }),
+      operation('GET /api/v2/calendar/events', { query: { from: from.toISOString(), to: to.toISOString(), kinds: 'event,run,due,away' } }, { signal }),
   });
 
 /** Every cached list where an event can be open. A new event only goes into date ranges. */
@@ -146,7 +137,7 @@ export async function createEvent(f: EventFields): Promise<CalendarOccurrence> {
   const made = await write({
     key: shownRanges(),
     optimistic: (d: CalendarEvents | undefined) => mapEvents(d, (l) => [...l, draft(tmp, f)]),
-    send: (idempotencyKey) => api.post<CalendarOccurrence>('/api/v2/calendar/events', body(f), { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/calendar/events', { body: body(f) }, { idempotencyKey }),
     settle: (d: CalendarEvents | undefined, o: CalendarOccurrence) =>
       mapEvents(d, (l) => l.filter((x) => x.occurrence_id !== o.occurrence_id).map((x) => (x.occurrence_id === tmp ? o : x))),
   });
@@ -160,7 +151,7 @@ export async function changeEvent(id: string, f: EventFields): Promise<CalendarO
     key: shownRanges(true),
     optimistic: (d: CalendarEvents | CalendarFound | undefined) =>
       mapEvents(d, (l) => l.map((x) => (x.occurrence_id === id ? { ...x, title: f.title, start: change.start as string, end: change.end as string } : x))),
-    send: (idempotencyKey) => api.patch<CalendarOccurrence>(`/api/v2/calendar/events/${enc(id)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/calendar/events/{occurrence_id}', { path: { occurrence_id: id }, body: change }, { idempotencyKey }),
   });
   fresh();
   return made;
@@ -171,7 +162,7 @@ export async function removeEvent(id: string): Promise<void> {
     key: shownRanges(true),
     wait: true,
     optimistic: (d: CalendarEvents | CalendarFound | undefined) => mapEvents(d, (l) => l.filter((x) => x.occurrence_id !== id)),
-    send: (idempotencyKey) => api.delete<void>(`/api/v2/calendar/events/${enc(id)}?scope=this`, { idempotencyKey }),
+    send: async (idempotencyKey) => void (await operation('DELETE /api/v2/calendar/events/{occurrence_id}', { path: { occurrence_id: id }, query: { scope: 'this' } }, { idempotencyKey })),
   });
   fresh();
 }
@@ -255,7 +246,8 @@ export type Review = 'live' | 'pending' | 'dismissed' | 'shared';
 export const meetingsQuery = (review: Review = 'live', q = '') =>
   queryOptions({
     queryKey: meetKeys.shown(review, q),
-    queryFn: ({ signal }) => api.get<MeetingList>(`/api/v2/meetings?review=${review}${q ? `&q=${enc(q)}` : ''}`, { signal }),
+    // The contract names only a meeting's id, title and review state: the rest is read as Meeting (above).
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/meetings', { query: { review, q: q || undefined } }, { signal })) as MeetingList,
     // new words or another review keep the last list on screen until the answer comes, rather than blanking it
     placeholderData: keepPreviousData,
   });
@@ -264,7 +256,7 @@ export const meetingsQuery = (review: Review = 'live', q = '') =>
 export const findEventsQuery = (q: string) =>
   queryOptions({
     queryKey: [...calKeys.search, q],
-    queryFn: ({ signal }) => api.get<CalendarFound>(`/api/v2/calendar/search?q=${enc(q)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/calendar/search', { query: { q } }, { signal }),
     placeholderData: keepPreviousData,
   });
 
@@ -278,7 +270,7 @@ export async function reviewMeeting(
   const m = await write({
     key: meetKeys.one(id),
     optimistic: (d: Meeting | undefined) => d && { ...d, review_state: action === 'dismiss' ? 'dismissed' : action === 'approve' ? 'live' : 'pending' },
-    send: (idempotencyKey) => api.post<Meeting>(`/api/v2/meetings/${enc(id)}/review`, body, { idempotencyKey }),
+    send: async (idempotencyKey) => (await operation('POST /api/v2/meetings/{id}/review', { path: { id }, body }, { idempotencyKey })) as Meeting,
     settle: (_d: Meeting | undefined, m: Meeting) => m,
   });
   void queryClient.invalidateQueries({ queryKey: meetKeys.list });
@@ -286,14 +278,17 @@ export async function reviewMeeting(
 }
 
 export const meetingQuery = (id: string) =>
-  queryOptions({ queryKey: meetKeys.one(id), queryFn: ({ signal }) => api.get<Meeting>(`/api/v2/meetings/${enc(id)}`, { signal }) });
+  queryOptions({
+    queryKey: meetKeys.one(id),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/meetings/{id}', { path: { id } }, { signal })) as Meeting,
+  });
 
 /** A meeting's tasks and what came of it. Only a shared meeting has them: asked of one still pending, the server
     answers 409 ("Share this meeting first"), and an answer like that is not asked again. */
 export const itemsQuery = (id: string) =>
   queryOptions({
     queryKey: meetKeys.items(id),
-    queryFn: ({ signal }) => api.get<MeetingItems>(`/api/v2/meetings/${enc(id)}/items`, { signal }),
+    queryFn: ({ signal }): Promise<MeetingItems> => operation('GET /api/v2/meetings/{rid}/items', { path: { rid: id } }, { signal }),
     retry: (n, e) => n < 1 && !(e instanceof ApiError && e.status === 409),
   });
 
@@ -341,35 +336,38 @@ export function followTranscript(meetingId: string, after: number, callId: strin
 }
 
 /** A note or agenda line, reworded. */
-export function editItem(meeting: string, item: MeetingItem, text: string): Promise<MeetingItem> {
+export function editItem(meeting: string, item: MeetingItem, text: string): Promise<OperationAnswer<'POST /api/v2/meetings/{rid}/items/{iid}'>> {
   return write({
     key: meetKeys.items(meeting),
     optimistic: (d: MeetingItems | undefined) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, text } : x))),
     send: (idempotencyKey) =>
-      api.post<MeetingItem>(`/api/v2/meetings/${enc(meeting)}/items/${enc(item.id)}`, { text, version: item.version }, { idempotencyKey }),
-    settle: (d: MeetingItems | undefined, it: MeetingItem) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, ...it } : x))),
+      operation('POST /api/v2/meetings/{rid}/items/{iid}', { path: { rid: meeting, iid: item.id }, body: { text, version: item.version } }, { idempotencyKey }),
+    // The server answers {item}, and that whole answer is spread over the row, as before typing: the row keeps its old
+    // fields and version (a follow-up task fixes the read; this change keeps behaviour).
+    settle: (d: MeetingItems | undefined, it: OperationAnswer<'POST /api/v2/meetings/{rid}/items/{iid}'>) =>
+      mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, ...it } : x))),
   });
 }
 
 const mapSection = (d: MeetingItems | undefined, section: MeetingItem['section'], f: (l: MeetingItem[]) => MeetingItem[]) =>
   d && { ...d, sections: { ...d.sections, [section]: f(d.sections[section]) } };
 
-export function dismissItem(meeting: string, item: MeetingItem): Promise<MeetingItem> {
+export function dismissItem(meeting: string, item: MeetingItem): Promise<OperationAnswer<'POST /api/v2/meetings/{rid}/items/{iid}'>> {
   return write({
     key: meetKeys.items(meeting),
     wait: true,
     optimistic: (d: MeetingItems | undefined) => mapSection(d, item.section, (l) => l.filter((x) => x.id !== item.id)),
     send: (idempotencyKey) =>
-      api.post<MeetingItem>(`/api/v2/meetings/${enc(meeting)}/items/${enc(item.id)}`, { status: 'dismissed', version: item.version }, { idempotencyKey }),
+      operation('POST /api/v2/meetings/{rid}/items/{iid}', { path: { rid: meeting, iid: item.id }, body: { status: 'dismissed', version: item.version } }, { idempotencyKey }),
   });
 }
 
 /** Send a task item on: it becomes a task. */
-export function makeTask(meeting: string, item: MeetingItem): Promise<MeetingItem> {
+export function makeTask(meeting: string, item: MeetingItem): Promise<OperationAnswer<'POST /api/v2/meetings/{rid}/items/{iid}/push'>> {
   return write({
     key: meetKeys.items(meeting),
     optimistic: (d: MeetingItems | undefined) => mapSection(d, item.section, (l) => l.map((x) => (x.id === item.id ? { ...x, status: 'pushed' } : x))),
-    send: (idempotencyKey) => api.post<MeetingItem>(`/api/v2/meetings/${enc(meeting)}/items/${enc(item.id)}/push`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/meetings/{rid}/items/{iid}/push', { path: { rid: meeting, iid: item.id }, body: {} }, { idempotencyKey }),
   });
 }
 
@@ -377,23 +375,23 @@ export function makeTask(meeting: string, item: MeetingItem): Promise<MeetingIte
 
 export const liveCallsQuery = queryOptions({
   queryKey: callKeys.live,
-  queryFn: ({ signal }) => api.get<CallLive>('/api/v2/calls/live', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/calls/live', {}, { signal }),
 });
 
 /** One thread's live Tico Meet call, if any, looked up in that thread before the live list's cap. Under callKeys.live. */
 export const threadLiveQuery = (thread: string) =>
   queryOptions({
     queryKey: [...callKeys.live, thread] as const,
-    queryFn: ({ signal }) => api.get<CallLive>(`/api/v2/calls/live?thread=${enc(thread)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/calls/live', { query: { thread } }, { signal }),
   });
 
 export const callQuery = (id: string) =>
-  queryOptions({ queryKey: callKeys.one(id), queryFn: ({ signal }) => api.get<Call>(`/api/v2/calls/${enc(id)}`, { signal }) });
+  queryOptions({ queryKey: callKeys.one(id), queryFn: ({ signal }) => operation('GET /api/v2/calls/{call_id}', { path: { call_id: id } }, { signal }) });
 
 /** Calls that ring the person now: rung, not yet in, still on. */
 export const ringingQuery = queryOptions({
   queryKey: callKeys.ringing,
-  queryFn: ({ signal }) => api.get<CallRinging>('/api/v2/calls/ringing', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/calls/ringing', {}, { signal }),
 });
 
 /** Read a call again (and the lists it shows in): someone came, went, or the room closed. */
@@ -407,16 +405,16 @@ export async function addToCall(id: string, actors: readonly string[]): Promise<
   const agents = actors.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
   const people = actors.filter((a) => !a.startsWith('bot:'));
   await Promise.all([
-    ...people.map((actor) => api.post<CallRing>(`/api/v2/calls/${enc(id)}/ring`, { actor })),
+    ...people.map((actor) => operation('POST /api/v2/calls/{call_id}/ring', { path: { call_id: id }, body: { actor } })),
     ...(agents.length
-      ? [api.post<Call>(`/api/v2/calls/${enc(id)}/bots`, { bots: agents }).then((c) => void queryClient.setQueryData(callKeys.one(id), c))]
+      ? [operation('POST /api/v2/calls/{call_id}/bots', { path: { call_id: id }, body: { bots: agents } }).then((c) => void queryClient.setQueryData(callKeys.one(id), c))]
       : []),
   ]);
   freshCall(id);
 }
 
 export const notesQuery = (id: string) =>
-  queryOptions({ queryKey: callKeys.notes(id), queryFn: ({ signal }) => api.get<CallNotes>(`/api/v2/calls/${enc(id)}/notes`, { signal }) });
+  queryOptions({ queryKey: callKeys.notes(id), queryFn: ({ signal }) => operation('GET /api/v2/calls/{call_id}/notes', { path: { call_id: id } }, { signal }) });
 
 /**
  * The thread a call with these actors lives in: Tico's own room when nobody is named, the DM with one, a new group
@@ -426,16 +424,16 @@ export async function startCall(withWho: readonly string[]): Promise<Call> {
   let thread: string;
   let bots = withWho.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
   if (!withWho.length) {
-    const tico = await api.get<Assistant>('/api/v2/assistant');
+    const tico = await operation('GET /api/v2/assistant');
     if (!tico.room_id) throw new Error('Tico is not on yet');
     thread = tico.room_id;
     bots = [tico.bot];
   } else if (withWho.length === 1) {
-    thread = (await api.get<ThreadView>(`/api/v2/threads/dm?with=${enc(withWho[0] as string)}&create=true`)).id;
+    thread = (await operation('GET /api/v2/threads/dm', { query: { with: withWho[0] as string, create: true } })).id;
   } else {
-    thread = (await api.post<ThreadView>('/api/v2/threads/dm', { members: withWho })).id;
+    thread = (await operation('POST /api/v2/threads/dm', { body: { members: [...withWho] } })).id;
   }
-  const call = await api.post<Call>(`/api/v2/threads/${enc(thread)}/calls`, { provider: 'tico', bots });
+  const call = await operation('POST /api/v2/threads/{thread_id}/calls', { path: { thread_id: thread }, body: { provider: 'tico', bots } });
   queryClient.setQueryData(callKeys.one(call.id), call);
   return call;
 }
@@ -445,7 +443,7 @@ export const threadCallsQuery = (thread: string) =>
   queryOptions({
     queryKey: callKeys.inThread(thread),
     queryFn: async ({ signal }): Promise<CallList> => {
-      const d = await api.get<Partial<CallList>>(`/api/v2/threads/${enc(thread)}/calls?limit=1`, { signal });
+      const d: Partial<CallList> = await operation('GET /api/v2/threads/{thread_id}/calls', { path: { thread_id: thread }, query: { limit: 1 } }, { signal });
       // A reply can leave out its lists: read as none.
       return { available: !!d.available, calls: d.calls ?? [], next_before: d.next_before ?? null, next_scheduled: d.next_scheduled ?? null, providers: d.providers ?? [] };
     },
@@ -453,7 +451,10 @@ export const threadCallsQuery = (thread: string) =>
 
 /** A call in this thread: a voice call (Tico Meet) with these agents, or a Google Meet (people only). */
 export async function startInThread(thread: string, provider: 'tico' | 'google_meet', bots: readonly string[]): Promise<Call> {
-  const call = await api.post<Call>(`/api/v2/threads/${enc(thread)}/calls`, provider === 'tico' && bots.length ? { provider, bots } : { provider });
+  const call = await operation('POST /api/v2/threads/{thread_id}/calls', {
+    path: { thread_id: thread },
+    body: provider === 'tico' && bots.length ? { provider, bots: [...bots] } : { provider },
+  });
   queryClient.setQueryData(callKeys.one(call.id), call);
   void queryClient.invalidateQueries({ queryKey: callKeys.live });
   return call;
@@ -461,16 +462,16 @@ export async function startInThread(thread: string, provider: 'tico' | 'google_m
 
 /** End a Google Meet for everyone: whoever started it may. */
 export async function endCall(id: string): Promise<Call> {
-  const call = await api.post<Call>(`/api/v2/calls/${enc(id)}/end`, {});
+  const call = await operation('POST /api/v2/calls/{call_id}/end', { path: { call_id: id }, body: {} });
   queryClient.setQueryData(callKeys.one(id), call);
   void queryClient.invalidateQueries({ queryKey: callKeys.live });
   return call;
 }
 
-export const joinCall = (id: string) => api.post<CallJoin>(`/api/v2/calls/${enc(id)}/join`, {});
+export const joinCall = (id: string) => operation('POST /api/v2/calls/{call_id}/join', { path: { call_id: id }, body: {} });
 
 export async function leaveCall(id: string): Promise<void> {
-  const call = await api.post<Call>(`/api/v2/calls/${enc(id)}/leave`, {});
+  const call = await operation('POST /api/v2/calls/{call_id}/leave', { path: { call_id: id }, body: {} });
   queryClient.setQueryData(callKeys.one(id), call);
   void queryClient.invalidateQueries({ queryKey: callKeys.live });
 }
@@ -487,13 +488,13 @@ const sourceKeys = {
 /** Every source and how it is doing: Import, Close and each importer that is on. Anyone may read it. */
 export const sourcesQuery = queryOptions({
   queryKey: sourceKeys.list,
-  queryFn: ({ signal }) => api.get<MeetingSourceList>('/api/v2/meetings/sources', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/meetings/sources', {}, { signal }),
 });
 
 /** Every importer, on or off, with the computer that runs it, and the computers that may. The owner's read only. */
 export const importersQuery = queryOptions({
   queryKey: sourceKeys.importers,
-  queryFn: ({ signal }) => api.get<MeetingImporterList>('/api/v2/meeting-importers', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/meeting-importers', {}, { signal }),
 });
 
 /** An importer as it will be: off, or on with a computer (a new computer starts over at waiting, as the server does). */
@@ -514,7 +515,7 @@ export async function setImporter(source: string, change: Required<ImporterConfi
     key: sourceKeys.importers,
     optimistic: (d: MeetingImporterList | undefined) =>
       d && { ...d, importers: d.importers.map((i) => (i.source === source ? configured(i, change, d.computers) : i)) },
-    send: (idempotencyKey) => api.post<MeetingImporterSaved>(`/api/v2/meeting-importers/${enc(source)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/meeting-importers/{source}', { path: { source }, body: change }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: sourceKeys.list });
   return r;
@@ -523,30 +524,30 @@ export async function setImporter(source: string, change: Required<ImporterConfi
 /** The person's own Granola account: connected or not, last sync, how many notes it brought. */
 export const granolaQuery = queryOptions({
   queryKey: sourceKeys.granola,
-  queryFn: ({ signal }) => api.get<GranolaStatus>('/api/v2/meetings/granola', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/meetings/granola', {}, { signal }),
 });
 
 /**
  * Start a Granola sign-in: a short code the person enters in Granola. The code lives on the dialog that shows it, never
  * in the query cache.
  */
-export const connectGranola = () => api.post<GranolaDevice>('/api/v2/meetings/granola/connect', {});
+export const connectGranola = () => operation('POST /api/v2/meetings/granola/connect');
 
 /** Where a sign-in stands: `pending` until it connects, is denied or expires. */
 export async function pollGranola(): Promise<GranolaSignIn> {
-  const r = await api.get<GranolaSignIn>('/api/v2/meetings/granola/connect/status');
+  const r = await operation('GET /api/v2/meetings/granola/connect/status');
   if (r.state !== 'pending') void queryClient.invalidateQueries({ queryKey: sourceKeys.granola });
   return r;
 }
 
 export async function disconnectGranola(): Promise<void> {
-  await api.delete<GranolaDisconnect>('/api/v2/meetings/granola/connect');
+  await operation('DELETE /api/v2/meetings/granola/connect');
   await queryClient.invalidateQueries({ queryKey: sourceKeys.granola });
 }
 
 /** Bring new Granola notes in now. */
 export async function syncGranola(): Promise<GranolaSync> {
-  const r = await api.post<GranolaSync>('/api/v2/meetings/granola/sync?now=true', {});
+  const r = await operation('POST /api/v2/meetings/granola/sync', { query: { now: true } });
   void queryClient.invalidateQueries({ queryKey: sourceKeys.granola });
   void queryClient.invalidateQueries({ queryKey: meetKeys.list });
   return r;
@@ -555,11 +556,11 @@ export async function syncGranola(): Promise<GranolaSync> {
 /** Whether the person's imported meetings wait for review or are shared at once, and the company's default. */
 export const meetingSettingsQuery = queryOptions({
   queryKey: sourceKeys.settings,
-  queryFn: ({ signal }) => api.get<MeetingReviewPreferences>('/api/v2/meetings/settings', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/meetings/settings', {}, { signal }),
 });
 
 export async function setMeetingSettings(body: ReviewSettings): Promise<MeetingReviewPreferences> {
-  const r = await api.post<MeetingReviewPreferences>('/api/v2/meetings/settings', body);
+  const r = await operation('POST /api/v2/meetings/settings', { body });
   queryClient.setQueryData(sourceKeys.settings, r);
   return r;
 }
@@ -580,7 +581,7 @@ export interface LoggedMeeting {
 }
 export async function logMeeting(m: LoggedMeeting): Promise<{ id: string }> {
   const body: ImportMeetingBody = { ...m, source: m.transcript ? (m.source ?? 'upload') : 'manual', review: 'live' };
-  const r = await api.post<{ id: string }>('/api/v2/meetings/import', body);
+  const r = await operation('POST /api/v2/meetings/import', { body });
   void queryClient.invalidateQueries({ queryKey: meetKeys.list });
   void queryClient.invalidateQueries({ queryKey: calKeys.all });
   return r;
@@ -643,13 +644,13 @@ const upcomingKey = ['calls', 'live', 'upcoming'] as const;
 /** The booked calls the person is in, soonest first, each with whether they may move it. */
 export const upcomingCallsQuery = queryOptions({
   queryKey: upcomingKey,
-  queryFn: ({ signal }) => api.get<CallUpcoming>('/api/v2/calls/upcoming', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/calls/upcoming', {}, { signal }),
 });
 
 /** The thread a call with these people and agents goes in: the DM with one, a new group with several. */
 async function threadFor(actors: readonly string[]): Promise<string> {
-  if (actors.length === 1) return (await api.get<ThreadView>(`/api/v2/threads/dm?with=${enc(actors[0] as string)}&create=true`)).id;
-  return (await api.post<ThreadView>('/api/v2/threads/dm', { members: actors })).id;
+  if (actors.length === 1) return (await operation('GET /api/v2/threads/dm', { query: { with: actors[0] as string, create: true } })).id;
+  return (await operation('POST /api/v2/threads/dm', { body: { members: [...actors] } })).id;
 }
 const botsOf = (actors: readonly string[]) => actors.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
 
@@ -658,7 +659,10 @@ export async function startTitled(actors: readonly string[], title: string): Pro
   if (!actors.length) return startCall([]);
   const thread = await threadFor(actors);
   const bots = botsOf(actors);
-  const call = await api.post<Call>(`/api/v2/threads/${enc(thread)}/calls`, { provider: 'tico', ...(bots.length ? { bots } : {}), ...(title ? { title } : {}) });
+  const call = await operation('POST /api/v2/threads/{thread_id}/calls', {
+    path: { thread_id: thread },
+    body: { provider: 'tico', ...(bots.length ? { bots } : {}), ...(title ? { title } : {}) },
+  });
   queryClient.setQueryData(callKeys.one(call.id), call);
   void queryClient.invalidateQueries({ queryKey: callKeys.live });
   return call;
@@ -675,7 +679,7 @@ export async function scheduleCall(actors: readonly string[], title: string, sta
     starts_at: start.toISOString(),
     ends_at: new Date(start.getTime() + minutes * 60_000).toISOString(),
   };
-  const call = await api.post<Call>(`/api/v2/threads/${enc(thread)}/calls`, body);
+  const call = await operation('POST /api/v2/threads/{thread_id}/calls', { path: { thread_id: thread }, body });
   queryClient.setQueryData(callKeys.one(call.id), call);
   fresh();
   void queryClient.invalidateQueries({ queryKey: upcomingKey });
@@ -689,7 +693,7 @@ export async function moveCall(id: string, start: Date, minutes: number): Promis
     key: upcomingKey,
     optimistic: (d: CallUpcoming | undefined) =>
       d && { calls: d.calls.map((c) => (c.id === id ? { ...c, scheduled_start: change.starts_at, scheduled_end: change.ends_at } : c)) },
-    send: (idempotencyKey) => api.patch<Call>(`/api/v2/calls/${enc(id)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/calls/{call_id}', { path: { call_id: id }, body: change }, { idempotencyKey }),
   });
   queryClient.setQueryData(callKeys.one(id), call);
   fresh();
@@ -702,7 +706,7 @@ export async function cancelCall(id: string): Promise<Call> {
     key: upcomingKey,
     wait: true,
     optimistic: (d: CallUpcoming | undefined) => d && { calls: d.calls.filter((c) => c.id !== id) },
-    send: (idempotencyKey) => api.post<Call>(`/api/v2/calls/${enc(id)}/end`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/calls/{call_id}/end', { path: { call_id: id }, body: {} }, { idempotencyKey }),
   });
   queryClient.setQueryData(callKeys.one(id), call);
   fresh();
@@ -713,7 +717,7 @@ export async function cancelCall(id: string): Promise<Call> {
 
 /** Show my screen on the call's stage (PUT /v2/calls/{id}/stage); the newest replaces what showed. */
 export async function setStage(id: string, show: { kind: 'screen' }): Promise<Call> {
-  const call = await api.put<Call>(`/api/v2/calls/${enc(id)}/stage`, show);
+  const call = await operation('PUT /api/v2/calls/{call_id}/stage', { path: { call_id: id }, body: show });
   queryClient.setQueryData(callKeys.one(id), call);
   return call;
 }
@@ -723,7 +727,7 @@ export async function clearStage(id: string): Promise<void> {
   const call = await write({
     key: callKeys.one(id),
     optimistic: (c: Call | undefined) => c && { ...c, stage: null },
-    send: (idempotencyKey) => api.delete<Call>(`/api/v2/calls/${enc(id)}/stage`, { idempotencyKey }, {}),
+    send: (idempotencyKey) => operation('DELETE /api/v2/calls/{call_id}/stage', { path: { call_id: id }, body: {} }, { idempotencyKey }),
   });
   if (call) queryClient.setQueryData(callKeys.one(id), call);
 }
@@ -734,7 +738,7 @@ export async function takeOutAgent(id: string, bot: string): Promise<void> {
     key: callKeys.one(id),
     wait: true,
     optimistic: (c: Call | undefined) => c && { ...c, bots: c.bots.filter((b) => b !== bot) },
-    send: (idempotencyKey) => api.delete<Call>(`/api/v2/calls/${enc(id)}/bots/${enc(bot)}`, { idempotencyKey }, {}),
+    send: (idempotencyKey) => operation('DELETE /api/v2/calls/{call_id}/bots/{bot}', { path: { call_id: id, bot }, body: {} }, { idempotencyKey }),
   });
   if (call) queryClient.setQueryData(callKeys.one(id), call);
 }
@@ -768,6 +772,6 @@ export function keepItem(id: string, key: string, value: string): void {
 
 /** A task from an action item, tied to the call's meeting (POST /v2/tasks, as the old call window did). */
 export async function makeItemTask(meeting: string | null, title: string, owner: string): Promise<{ id: string; title: string }> {
-  const r = await api.post<{ task: { id: string; title: string } }>('/api/v2/tasks', { title, owner, ...(meeting ? { live_meeting_id: meeting } : {}) });
+  const r = await operation('POST /api/v2/tasks', { body: { title, owner, ...(meeting ? { live_meeting_id: meeting } : {}) } });
   return r.task;
 }

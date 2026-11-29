@@ -59,7 +59,7 @@ let released = false;
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1'))
     return { body: { task: task(released ? { stopped_agent: null, status: 'closed' } : {}), runs: [], children: [], can_comment: true, mover: true, stopped_agent: released ? null : task().stopped_agent } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
   if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }] } };
   if (url.includes('/api/v2/pipelines')) return { body: { pipelines: [] } };
   return { body: {} };

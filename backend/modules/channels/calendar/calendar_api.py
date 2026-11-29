@@ -27,7 +27,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Request
+from fastapi import Query, Request
 from pydantic import Field
 
 from backend import audit_log as _audit_log
@@ -1943,20 +1943,26 @@ def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
             "CalendarEvents",
         ),
     )
-    def calendar_events(request: Request) -> Row:
-        """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days."""
-        params = request.query_params
-        start, end = _window(params.get("from"), params.get("to"))
-        group = str(params.get("group") or "").lower() in ("1", "true", "yes")
+    def calendar_events(
+        request: Request,
+        start_at: str | None = Query(None, alias="from"),
+        end_at: str | None = Query(None, alias="to"),
+        who: str | None = None,
+        kinds: str | None = None,
+        group: str | None = None,
+    ) -> Row:
+        """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days. The query is
+        declared so the contract names it; each part is still read as the text it is."""
+        start, end = _window(start_at, end_at)
         return _gather(
             store,
             auth,
             request.state.identity,
-            _refs(params.get("who")),
+            _refs(who),
             start,
             end,
-            _kinds(params.get("kinds")),
-            group,
+            _kinds(kinds),
+            str(group or "").lower() in ("1", "true", "yes"),
         )
 
     @app.get(

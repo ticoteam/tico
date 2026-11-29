@@ -87,7 +87,7 @@ const mail = {
 
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) return { body: { task: shown, runs: [], children: [], can_comment: true, mover: true, can_close: true } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
   if (url.endsWith('/api/v2/email/sends/s1')) return { body: mail };
   if (url.endsWith('/api/v2/oks/r1')) return { body: { requirement_id: 'r1', subject: 'email_send:s1', content: {}, shown_hash: 'h-grant', standing: 'waiting', task_id: 't1' } };
   if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] } };
@@ -205,7 +205,7 @@ describe('the thing is the first tab', () => {
       versions: [{ n: 1, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 10, url: '/api/v2/files/f9?v=1', answers: [], ask: null }],
     };
     shown = task({ documents: [{ file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 }] as never, to_leave: [req({ shows: ['file:f9@1'], line: 'OK the brief?' })] });
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files: [brief] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h1', content: {} } } : null);
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files: [brief] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h1', content: {} } } : null);
     const router = show(<TaskPage task="12" />, '/tasks/p1/12');
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/brief'));
     const tabs = screen.getByRole('navigation', { name: 'Reply to the late-delivery claim pages' });
@@ -233,7 +233,7 @@ describe('the thing is the first tab', () => {
       to_leave: [req({ shows: ['file:f9@1', 'page:d1@2'], line: 'Sign the declaration' })],
     });
     reply = (url) =>
-      url.endsWith('/files?all=1')
+      url.endsWith('/files?all=true')
         ? { body: { files: [pdf] } }
         : url.endsWith('/api/v2/tasks/t1') || url.includes('/api/v2/tasks/%2312')
           ? { body: { task: shown, runs: [], children: [review], can_comment: true, mover: true } }
@@ -258,7 +258,7 @@ describe('the thing is the first tab', () => {
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
+      url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
     const router = show(
       <>
         <TaskPage task="12" />
@@ -281,7 +281,7 @@ describe('the thing is the first tab', () => {
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req(), req({ requirement_id: 'r2', shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : url.endsWith('/oks/r2') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
+      url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : url.endsWith('/oks/r2') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
     const router = show(
       <>
         <TaskPage task="12" />
@@ -321,7 +321,7 @@ describe('the thing is the first tab', () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { body: { task: after } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
@@ -353,7 +353,7 @@ describe('the thing is the first tab', () => {
 
   it('answered, then closed before the answer is read back: the next ask never opens the task again @approvals', async () => {
     const { files } = twoPdfs();
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files } } : null);
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files } } : null);
     const router = show(<TaskPage task="12" tab="b-pdf" />, '/tasks/p1/12/b-pdf?ask=r3');
     expect(await screen.findByRole('region', { name: 'b.pdf' })).toBeTruthy();
     // the answer lands while the task as read still has r3 waiting: the next ask waits for the read
@@ -372,7 +372,7 @@ describe('the thing is the first tab', () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { body: { task: after } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
@@ -397,7 +397,7 @@ describe('the thing is the first tab', () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { status: 422, body: { error: { code: 'ok_refused', detail: 'This OK is no longer asked.' } } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
@@ -422,7 +422,7 @@ describe('the thing is the first tab', () => {
     const at = (n: number) => ({ n, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 10, url: `/api/v2/files/f9?v=${n}`, answers: [], ask: null });
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : null);
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : null);
     show(<TaskPage task="12" tab="declaration-pdf" />, '/tasks/p1/12/declaration-pdf?v=2');
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     await waitFor(() => expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=2'));
@@ -434,7 +434,7 @@ describe('the thing is the first tab', () => {
     const pdf = { id: 'f9', name: 'declaration.txt', title: 'declaration.pdf', mime: 'text/plain', archived: false, current_version: 2, links: [], writers: [], versions: [v2] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1')
+      url.endsWith('/files?all=true')
         ? { body: { files: [pdf] } }
         : url.endsWith('/api/v2/files/f9/meta?v=1')
           ? { body: { name: 'declaration.pdf', content_type: 'application/pdf', size: 10 } }
@@ -1617,7 +1617,7 @@ describe('the matter shows the email that waits on the person', () => {
     const pdf = { id: 'pdf1', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 1, links: [], writers: [], versions: [at] };
     serve(matter({ relations: { depends_on: [{ id: 't1', title: sub.title, status: 'open', owner_id: 'bot:lo', direction: 'out' }] } } as unknown as Partial<TaskData>), []);
     const inner = reply;
-    reply = (url, method) => (url.endsWith('/api/v2/tasks/t5/files?all=1') ? { body: { files: [pdf] } } : inner(url, method));
+    reply = (url, method) => (url.endsWith('/api/v2/tasks/t5/files?all=true') ? { body: { files: [pdf] } } : inner(url, method));
     show(<TaskPage task="40" tab="declaration-pdf" />, '/tasks/p9/40/declaration-pdf');
     const pointer = await screen.findByRole('region', { name: 'Waits on you' });
     expect(await within(pointer).findByText('Email to dana@example.test')).toBeTruthy();

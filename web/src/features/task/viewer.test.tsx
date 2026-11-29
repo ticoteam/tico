@@ -119,7 +119,7 @@ const files = [file('md1', 'deadlines.md', 'text/markdown', 2), file('pg1', 'rep
 
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) return { body: { task: shown, runs: [], children: [], can_comment: true, mover: true } };
-  if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { body: { files } };
+  if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { body: { files } };
   if (url.endsWith('/api/v2/pages/pg1')) return { body: { page: { file_id: 'pg1', src: 'https://pages.example.test/pg1', archived: false }, can_manage: true } };
   if (url.includes('/api/v2/pages/')) return { status: 404, body: { error: { code: 'not_found', detail: 'Page not found' } } };
   if (url.endsWith('/api/v2/files/md1/info')) return { body: { file: { id: 'md1', title: 'Deadlines', name: 'deadlines.md', mime: 'text/markdown', version: 2 } } };
@@ -187,7 +187,7 @@ describe('a task’s tabs: pages and plain files', () => {
     const path = '/tasks/p1/12/letter-pdf';
     let unavailable = true;
     reply = (url) =>
-      unavailable && url.endsWith('/api/v2/tasks/t1/files?all=1')
+      unavailable && url.endsWith('/api/v2/tasks/t1/files?all=true')
         ? { status: 409, body: { error: { code: 'refused', detail: 'Refused' } } }
         : null;
     try {
@@ -212,7 +212,7 @@ describe('a task’s tabs: pages and plain files', () => {
         '<w:p><w:r><w:t>Original draft</w:t></w:r></w:p></w:body></w:document>',
     );
     reply = (url) =>
-      url.endsWith('/api/v2/tasks/t1/files?all=1')
+      url.endsWith('/api/v2/tasks/t1/files?all=true')
         ? { body: { files: [file('word1', 'draft.docx', mime, 2)] } }
         : url.endsWith('/api/v2/files/word1?v=1')
           ? { body: docx, type: mime }

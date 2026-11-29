@@ -1,0 +1,103 @@
+"""The answers the web app's task and calls queries read declare (backend/api_schemas/meetings.py, rules.py,
+needs_you.py, api_answers/tasks.py), checked against what the routes return: each route the typed web client calls
+(web/src/features/task, calls) answers its declared shape, a write a company rule holds included."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend import org_rule_check
+from backend.store import H
+from backend.tests.helpers.api import headers
+from backend.tests.helpers.meeting_items import add, record
+from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.org_rule_check import COLOR, NEEDLE, ruled  # noqa: F401 - fixture
+from backend.tests.helpers.org_rules import rule
+
+
+@pytest.fixture
+def call(api):
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
+
+    def check(operation, method, path, who="ana-test", **kw):
+        response = getattr(api, method)(path, headers=headers(who), **kw)
+        assert response.status_code == 200, (operation, path, response.text[:400])
+        schema = by_id[operation]["responses"]["200"]["content"]["application/json"]["schema"]
+        problem = conforms(response.json(), schema, document)
+        assert problem is None, (operation, problem, response.text[:400])
+        return response.json()
+
+    return check
+
+
+def test_the_meeting_item_and_import_answers_match_the_live_ones(api, call):
+    rid = record(api, {"title": "Weekly sync"})
+    task = {"section": "task", "text": "Send Dana the pricing sheet", "detail": {"owner": "human:ben"}}
+    iid = add(api, rid, task)["item"]["id"]
+    doc = add(api, rid, {"section": "doc", "text": "Write down the band"})["item"]["id"]
+    listed = call("listMeetingItems", "get", f"/api/v2/meetings/{rid}/items")
+    assert [i["id"] for i in listed["sections"]["task"]] == [iid] and listed["audience"] is None
+    edited = call(
+        "editMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{iid}", json={"text": "Send it", "version": 1}
+    )
+    assert edited["item"]["version"] == 2 and edited["item"]["result_ref"] is None
+    call("editMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{doc}", json={"status": "dismissed", "version": 1})
+    sent = call("sendMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{iid}/push", json={"version": 2})
+    assert sent["pushed"] and sent["item"]["status"] == "pushed" and sent["item"]["result_ref"]
+    again = call("sendMeetingItem", "post", f"/api/v2/meetings/{rid}/items/{iid}/push", json={})
+    assert again["pushed"] is False
+    made = call(
+        "importMeeting",
+        "post",
+        "/api/v2/meetings/import",
+        json={"title": "Standup", "notes": "Fine", "source": "manual", "review": "live"},
+    )
+    assert made["existing"] is False and made["status"] == "done"
+
+
+def test_the_calendar_range_reads_its_declared_query(api, call):
+    """from, to and kinds are declared now, so the typed client may send them: the same range as before."""
+    found = call(
+        "listCalendarEvents",
+        "get",
+        "/api/v2/calendar/events",
+        params={"from": "2026-11-01T00:00:00.000Z", "to": "2026-12-01T00:00:00.000Z", "kinds": "event,run,due,away"},
+    )
+    assert found["occurrences"] == []
+    refused = api.get("/api/v2/calendar/events", params={"kinds": "lunch"}, headers=headers())
+    assert refused.status_code == 422, refused.text
+
+
+def test_the_snooze_and_delete_answers_match_the_live_ones(api, call):
+    with api.app.state.store.transaction() as c:
+        mine = H.task_create(c, "human:ana", "Draft by mistake", "", "human:ana", lint=False)
+        theirs = H.task_create(c, "human:ana", "Write the launch note", "Due Friday.", "human:ana", lint=False)
+        asked = H.task_ask(c, "human:ana", theirs["id"], "human:ben", "OK the note?", kind="ok", seen_version=1)
+    items = api.get("/api/v2/needs-you", headers=headers("ben-test")).json()["items"]
+    item = next(i["id"] for i in items if i.get("requirement_id") == asked["requirement_id"])
+    until = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    snoozed = call(
+        "snoozeNeedsYouAsk", "post", "/api/v2/needs-you/snooze", who="ben-test", json={"id": item, "until": until}
+    )
+    assert snoozed == {"id": item, "snoozed_until": until}
+    assert call("deleteTask", "post", f"/api/v2/tasks/{mine['id']}/delete", json={}) == {"deleted": mine["id"]}
+
+
+def test_a_comment_or_message_a_rule_holds_answers_its_declared_hold(ruled, call):
+    """A held write posts nothing: the task comment and the thread message answer `held`, the hold, which the web's
+    ❓ answers read (task/queries.ts answerQuestion, answerInChat)."""
+    api, _ = ruled
+    rule(
+        api, {"kind": "internal", "text": COLOR, "who": {"people": ["ana"]}, "if_broken": "escalate", "reviewer": "ben"}
+    )
+    task = api.post("/api/v2/tasks", json={"owner": "ops", "title": "Write the launch note"}, headers=headers()).json()
+    tid = task["task"]["id"]
+    held = call("commentOnTask", "post", f"/api/v2/tasks/{tid}/comments", json={"text": f"Our {NEEDLE} teal, @ops"})
+    assert "comment" not in held and held["held"]["id"] and held["held"]["can_withdraw"] is True
+    posted = call("commentOnTask", "post", f"/api/v2/tasks/{tid}/comments", json={"text": "Draft it by Friday"})
+    assert posted["comment"]["id"]
+    chat = task["task"]["conversation_id"]
+    in_chat = call("postThreadMessage", "post", f"/api/v2/threads/{chat}/messages", json={"text": f"And {NEEDLE} teal"})
+    assert "id" not in in_chat and in_chat["held"]["reason"]
+    org_rule_check.settle_parts()

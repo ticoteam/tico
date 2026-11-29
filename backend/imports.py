@@ -354,6 +354,7 @@ def install_imports(app, store, auth, execution, mutate):
             "Meetings",
             "importMeeting",
             "Import into your Pending queue unless shared explicitly or automatically",
+            "MeetingImported",
             openapi_extra=upload_contract(MeetingImport),
         ),
     )

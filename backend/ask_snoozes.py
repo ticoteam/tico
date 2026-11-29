@@ -155,6 +155,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Needs you",
             "snoozeNeedsYouAsk",
             "Snooze one ask for yourself (`id`: its Needs-you id, `until`: a date-time to come, at most a year on): it leaves your Needs you, its count and Flow until then, or until it is asked again, and stays in everyone else's. The task and its bot are not changed or told. Only a person the ask waits on, or their own Assistant",
+            "AskSnoozed",
         ),
     )
     def needs_snooze(request: Request, body: AskSnooze) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
