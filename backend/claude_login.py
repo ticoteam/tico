@@ -1138,8 +1138,8 @@ class ResetOption(M.Contract):
 class ResetCredits(M.Contract):
     available: int = Field(ge=0, le=100_000)
     next_expires_at: str | None = Field(default=None, max_length=40)
-    # One per kind and expiry (runner-rs claude_login.rs MAX_RESET_OPTIONS).
-    options: list[ResetOption] = Field(default_factory=list, max_length=20)
+    # One per kind and expiry, so at most one per grant the runner reads (runner-rs claude_login.rs MAX_GRANTS).
+    options: list[ResetOption] = Field(default_factory=list, max_length=100)
 
 
 class UsageResult(M.Contract):

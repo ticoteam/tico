@@ -707,8 +707,9 @@ pub fn usage_of(v: &Value, now: f64) -> Value {
            "reset_credits": reset_credits(&v["cedar_ember"], now)})
 }
 
-/// The most reset options a usage read sends (backend/claude_login.py `ResetCredits.options`).
-const MAX_RESET_OPTIONS: usize = 20;
+/// The most grants a usage read takes, and so the most reset options it can make (one per grant at most):
+/// backend/claude_login.py `ResetCredits.options` takes as many.
+const MAX_GRANTS: usize = 100;
 
 /// A complete stamp (`2026-12-03T10:00:00Z`, `+02:00` or fractions allowed) for a day that exists, as epoch seconds.
 fn stamp(text: &str) -> Option<f64> {
@@ -754,8 +755,8 @@ fn grant_kind(grant: &Value) -> &'static str {
 /// (claudeResetCredits.ts `claudeResetCreditsToContract`, MIT, copyright T3 Tools Inc.): only grants that are usable
 /// now, not paused, not expired and well formed count, and only while the block's next grant is one of them. Grants of
 /// one kind that expire together make one option, with how many resets they have left (at most 1,000 a grant, so at
-/// most 100,000 an option) and when they expire, so the server can drop each one as it expires. At most
-/// `MAX_RESET_OPTIONS`, soonest first within a kind; no grant's id leaves this computer. Null when the plan has none to
+/// most 100,000 an option) and when they expire, so the server can drop each one as it expires. Every group is sent
+/// (at most `MAX_GRANTS`), soonest first within a kind; no grant's id leaves this computer. Null when the plan has none to
 /// use.
 pub fn reset_credits(block: &Value, now: f64) -> Value {
     if block["eligible"] != true {
@@ -769,7 +770,12 @@ pub fn reset_credits(block: &Value, now: f64) -> Value {
     };
     // (id, resets left, expiry, kind) of each grant that can be used now.
     let mut live = vec![];
-    for grant in block["grants"].as_array().into_iter().flatten().take(100) {
+    for grant in block["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_GRANTS)
+    {
         let (Some(id), Some(left)) = (grant["id"].as_str(), grant["resets_left"].as_u64()) else {
             continue;
         };
@@ -816,7 +822,6 @@ pub fn reset_credits(block: &Value, now: f64) -> Value {
             options.push(json!({"kind": kind, "count": count, "expires_at": expires}));
         }
     }
-    options.truncate(MAX_RESET_OPTIONS);
     let available: u64 = live.iter().map(|g| g.1).sum();
     if available == 0 {
         return Value::Null;
@@ -1046,6 +1051,31 @@ mod tests {
             assert_eq!(got["options"], want, "{grants:?}");
             assert_eq!(got["available"], 2201);
         }
+    }
+
+    #[test]
+    fn every_expiry_group_is_sent_so_none_is_lost_from_the_count() {
+        // 21 weekly grants that each expire on their own day are 21 options; none is cut, so the server's count (the
+        // sum of the options it keeps) is the runner's.
+        let now = parse_iso("2026-11-28T12:00:00Z");
+        let grants: Vec<Value> = (1..=21)
+            .map(|d| json!({"id": format!("g_{d}"), "resets_left": 1, "usable_now": true, "type": "weekly",
+                            "ends_at": format!("2026-12-{d:02}T00:00:00Z")}))
+            .collect();
+        let got = reset_credits(
+            &json!({"eligible": true, "next_grant_id": "g_1", "grants": grants}),
+            now,
+        );
+        let options = got["options"].as_array().unwrap();
+        assert_eq!(options.len(), 21);
+        assert_eq!(
+            options
+                .iter()
+                .map(|o| o["count"].as_u64().unwrap())
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(got["available"], 21);
     }
 
     #[test]
