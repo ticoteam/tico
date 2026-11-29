@@ -207,8 +207,28 @@ thread_local! {
 /// The automaton every matcher is. Left to choose, aho-corasick builds a DFA for under 100 patterns, and a turn's
 /// secrets are a few long ones whose forms (JSON escapes, UTF-16) add up to tens of KB: about 1.5 s per build in a
 /// debug build against 50 ms for a contiguous NFA, at every process start. The contiguous NFA searches a little slower;
-/// it is what aho-corasick picks itself past 100 patterns.
-const KIND: AhoCorasickKind = AhoCorasickKind::ContiguousNFA;
+/// it is what aho-corasick picks itself past 100 patterns. Its state limit is smaller than a noncontiguous NFA's, so
+/// patterns past it get a noncontiguous NFA, as aho-corasick's own choice falls back: a matcher that fails to build
+/// would leave the secrets unmasked.
+const KINDS: [AhoCorasickKind; 2] = [
+    AhoCorasickKind::ContiguousNFA,
+    AhoCorasickKind::NoncontiguousNFA,
+];
+
+/// What `build` gives for the first of `KINDS` it builds, or None when none does.
+fn first_built<T, E>(mut build: impl FnMut(AhoCorasickKind) -> Result<T, E>) -> Option<T> {
+    KINDS.iter().find_map(|kind| build(*kind).ok())
+}
+
+/// A leftmost-longest matcher over `patterns`, of the first of `KINDS` that builds.
+fn automaton<P: AsRef<[u8]>>(patterns: &[P]) -> Option<AhoCorasick> {
+    first_built(|kind| {
+        AhoCorasickBuilder::new()
+            .match_kind(MatchKind::LeftmostLongest)
+            .kind(Some(kind))
+            .build(patterns)
+    })
+}
 
 /// A matcher for values already chosen (`values` or `login_values`), not filtered again.
 fn build_values(chosen: BTreeSet<String>) -> Built {
@@ -224,11 +244,7 @@ fn build_values(chosen: BTreeSet<String>) -> Built {
     let matcher = if forms.is_empty() {
         None
     } else {
-        AhoCorasickBuilder::new()
-            .match_kind(MatchKind::LeftmostLongest)
-            .kind(Some(KIND))
-            .build(forms.iter())
-            .ok()
+        automaton(&forms.iter().collect::<Vec<_>>())
     };
     let wide_forms: BTreeSet<Vec<u8>> = vals
         .iter()
@@ -238,11 +254,7 @@ fn build_values(chosen: BTreeSet<String>) -> Built {
     let wide = if wide_forms.is_empty() {
         None
     } else {
-        AhoCorasickBuilder::new()
-            .match_kind(MatchKind::LeftmostLongest)
-            .kind(Some(KIND))
-            .build(wide_forms.iter())
-            .ok()
+        automaton(&wide_forms.iter().collect::<Vec<_>>())
     };
     Built {
         values: vals,
@@ -1113,6 +1125,37 @@ mod tests {
         assert_eq!(
             r.scrub_text(&format!("x {} y", listed[0])),
             format!("x {MASK} y")
+        );
+    }
+
+    #[test]
+    fn a_matcher_falls_back_to_a_noncontiguous_nfa_when_the_contiguous_one_cannot_be_built() {
+        // A contiguous NFA has a smaller state limit than a noncontiguous one; past it, building fails. The matcher
+        // must then be the noncontiguous NFA aho-corasick's own choice falls back to, never no matcher (review of
+        // PR 5543): no matcher would let the secrets through unmasked.
+        use aho_corasick::AhoCorasickKind::{ContiguousNFA, NoncontiguousNFA};
+        let built = first_built(|kind| {
+            if kind == ContiguousNFA {
+                Err("too many states")
+            } else {
+                Ok(kind)
+            }
+        });
+        assert_eq!(built, Some(NoncontiguousNFA));
+        assert_eq!(first_built(|_| Err::<(), _>("nothing builds")), None);
+    }
+
+    #[test]
+    fn a_token_inside_tico_github_tokens_is_listed() {
+        let env = std::collections::BTreeMap::from([(
+            "TICO_GITHUB_TOKENS".to_string(),
+            r#"[{"owner":"acme","token":"ghs_synthetic_installation_1234"}]"#.to_string(),
+        )]);
+        // The whole value is listed too (its name holds TOKEN); the token on its own is what masks it in a git URL.
+        let listed = env_secrets(&env);
+        assert!(
+            listed.contains(&"ghs_synthetic_installation_1234".to_string()),
+            "{listed:?}"
         );
     }
 
