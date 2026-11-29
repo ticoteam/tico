@@ -34,6 +34,35 @@ FLOOR = 0.02  # ...and never tighter than this share of the whole climb, so day 
 GRACE = 0.25  # a reading is due a quarter period late before it counts as missed
 AUTO = "auto:"  # the id prefix of a KPI Tico computes itself (backend/botkpis.py)
 SPARK = 24  # readings behind the sparkline
+# A KPI's place in the Growth tree: columns of kpis that only Growth's own rule writes (save_tree).
+TREE_FIELDS = ("parent_kpi_id", "growth_role", "stage", "loop_name", "loop_step")
+
+# Growth fills these at registration (backend/modules/growth/registration.py); Core imports no module under
+# backend/modules/ (scripts/landmines.py core-imports-module).
+# - After a reading is recorded, as fn(conn, kpi_id, actor): a Growth channel whose KPI or guardrail this is may have
+#   crossed a line, and its owner is told. A check never undoes the reading: it catches its own failure (Growth's runs
+#   in growth_brief.safely), because one it raises refuses the reading. Without Growth, a reading has no check.
+AFTER_READING = []
+# - Saving TREE_FIELDS, as fn(conn, actor, kpi_id, fields): Growth's rule (one North Star at a time, no loops).
+_tree_rule = []
+
+
+def register_after_reading(check):
+    if check not in AFTER_READING:
+        AFTER_READING.append(check)
+
+
+def register_tree_rule(save):
+    _tree_rule[:] = [save]
+
+
+def save_tree(conn, actor, kpi_id, fields):
+    """Write a KPI's tree fields through Growth's rule. No rule registered is a stop, never a silent skip."""
+    if not fields:
+        return
+    if not _tree_rule:
+        raise RuntimeError("No module registered the rule for a KPI's tree fields")
+    _tree_rule[0](conn, actor, kpi_id, fields)
 
 
 # ----------------------------------------------------------------------------- time and words
@@ -791,10 +820,8 @@ def add_reading(
         ":evidence, :quality, :definition_version, :supersedes)",
         reading,
     )
-    # A channel whose KPI or guardrail this is may have crossed a line (backend/modules/growth/growth_brief.py): its owner is told.
-    from .modules.growth import growth_brief
-
-    growth_brief.safely(growth_brief.check_kpi, conn, row["id"], actor)
+    for check in AFTER_READING:
+        check(conn, row["id"], actor)
     return reading
 
 

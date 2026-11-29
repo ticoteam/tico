@@ -32,6 +32,7 @@ from . import growth_sync as GS
 from ... import hubdb as H
 from ... import models as M
 from ...brand import admin
+from ...kpis import TREE_FIELDS
 from ...store import Problem
 
 UNKNOWN = "unknown"
@@ -66,7 +67,7 @@ ROLES = (
     "check_cost",
 )  # check_*: an outside total health compares
 STAGES = ("reach", "acquire", "activate", "retain", "refer")
-KPI_FIELDS = ("parent_kpi_id", "growth_role", "stage", "loop_name", "loop_step")
+KPI_FIELDS = TREE_FIELDS  # Core's kpis columns that Growth's tree writes (kpi_fields)
 
 
 # ----------------------------------------------------------------------------- economics (pure)
