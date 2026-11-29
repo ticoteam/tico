@@ -3273,7 +3273,21 @@ impl ClaudeHost {
                     "failed" | "error" => "failed",
                     _ => "interrupted",
                 };
-                let id = msg["tool_use_id"].as_str().unwrap_or_default();
+                // The call's id is optional on a notification: else the call that started the task, by its id.
+                let id = match msg["tool_use_id"].as_str().filter(|id| !id.is_empty()) {
+                    Some(id) => id.to_string(),
+                    None => self
+                        .inner()
+                        .pipe
+                        .as_ref()
+                        .and_then(|p| {
+                            p.task_calls
+                                .get(msg["task_id"].as_str().unwrap_or_default())
+                                .cloned()
+                        })
+                        .unwrap_or_default(),
+                };
+                let id = id.as_str();
                 let ended = self.tool_ended(id, status, true, &msg["usage"], tid, turn);
                 if let (Some(call), "failed") = (ended, status) {
                     self.emit(crate::run_diagnostics::failed_tool(
@@ -6538,12 +6552,23 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         // A Claude that gives no structured result: the update alone says the call was moved.
         let plain = r#"{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "agent-1", "content": "Async agent launched successfully."}]}}"#;
         let failed = r#"{"type": "system", "subtype": "task_notification", "task_id": "t-a1", "tool_use_id": "agent-1", "status": "failed", "summary": "The subagent hit an error."}"#;
-        for (name, order) in [
-            ("update first", [updated, launched]),
-            ("launch result first", [launched, updated]),
-            ("update, then a plain launch result", [updated, plain]),
+        // The call's id is optional on a notification: the task's id finds the call.
+        let failed_by_task = r#"{"type": "system", "subtype": "task_notification", "task_id": "t-a1", "status": "failed", "summary": "The subagent hit an error."}"#;
+        for (name, order, end) in [
+            ("update first", [updated, launched], failed),
+            ("launch result first", [launched, updated], failed),
+            (
+                "update, then a plain launch result",
+                [updated, plain],
+                failed,
+            ),
+            (
+                "an end naming only the task",
+                [launched, updated],
+                failed_by_task,
+            ),
         ] {
-            let after: Vec<String> = [started, order[0], order[1], failed]
+            let after: Vec<String> = [started, order[0], order[1], end]
                 .iter()
                 .map(|l| l.to_string())
                 .collect();

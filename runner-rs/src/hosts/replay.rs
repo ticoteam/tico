@@ -616,6 +616,19 @@ mod record {
                 until: vec![],
                 bad_login: false,
             },
+            // A steer ("next") while a foreground command runs: the command ends with its output kept, and the model
+            // reads the steer after it. The value is random, so an answer that names it read the command's output.
+            Plan {
+                harness: "claude",
+                name: "steer-during-test-output",
+                about: "a steer while a foreground command runs: the command finishes and the answer uses its output",
+                turns: vec![(
+                    r#"Run this exact shell command with the Bash tool, in the foreground: `sleep 8; echo "REPLAYVALUE-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"`. Then reply with one short line."#,
+                    vec![(tool("REPLAYVALUE"), s(2), json!({"steer": "In your reply, quote the exact REPLAYVALUE line the command printed."}))],
+                )],
+                until: vec![],
+                bad_login: false,
+            },
             // A follow-up after the turn's answer while its background work still runs: read and answered then, not
             // once that work ends.
             Plan {
