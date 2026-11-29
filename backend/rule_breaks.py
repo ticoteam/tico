@@ -419,6 +419,7 @@ router = api_routing.router()
         "Rules",
         "listRuleBreaks",
         "A Warn rule's breaks of the last 30 days, newest first, each with its answer, and their tally",
+        "RuleBreaks",
     ),
 )
 def rule_breaks(request: Request, rule_id: str, deps: Injected) -> Row:

@@ -762,6 +762,7 @@ def install(app, store, auth, mutate):
             "Health",
             "getMaintenance",
             "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, Learn's seven-day stats, the last run, the live run, the next run, and whether the viewer may change it",
+            "Maintenance",
         ),
     )
     def maintenance(request: Request):
@@ -778,7 +779,7 @@ def install(app, store, auth, mutate):
             "Health",
             "saveMaintenance",
             "The owner or an admin: change the schedule, the pause or the monthly cap, and each step's switch, how often it runs or its number of bots. Only what is sent changes",
-            "MaintenanceUpdate",
+            "Maintenance",
         ),
     )
     def maintenance_save(request: Request, body: M.MaintenanceUpdate):
@@ -802,6 +803,7 @@ def install(app, store, auth, mutate):
             "Health",
             "listMaintenanceRuns",
             "Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`",
+            "MaintenanceRuns",
         ),
     )
     def maintenance_runs(request: Request, limit: int = 25, before: str | None = None):
@@ -817,7 +819,7 @@ def install(app, store, auth, mutate):
             "Health",
             "runMaintenance",
             "The owner or an admin: run now, every step or only `step`, due by the same rules as a scheduled run; a run already live is returned instead of a second one",
-            "MaintenanceRunRequest",
+            "MaintenanceRunStarted",
         ),
     )
     def maintenance_run(request: Request, body: M.MaintenanceRunRequest):

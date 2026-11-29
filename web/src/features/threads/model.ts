@@ -10,7 +10,7 @@ export interface Member {
 }
 
 /** The viewer's own side of a thread (backend threads.py `_me`). */
-export interface Mine {
+export type Mine = {
   member?: boolean;
   following?: boolean;
   notify?: 'live' | 'mentions' | 'digest' | 'muted' | string;
@@ -20,7 +20,7 @@ export interface Mine {
   can_post?: boolean;
   can_manage?: boolean;
   pinned?: boolean;
-}
+};
 
 /** A thread as the list and the head read it: the view plus what the server adds (`name`, `dm_with`). */
 export type Thread = Omit<ThreadView, 'me' | 'members'> & {

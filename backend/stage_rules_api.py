@@ -305,6 +305,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Rules",
             "getRuleGroups",
             "The Rules page's groups with a count each (Company, Outside, Pipelines and stages, Due, Wakes, Automations on tasks, Built in, Suggested), and the Wakes, Automations on tasks and Built in rows",
+            "RuleGroups",
         ),
     )
     def rule_groups(request: Request) -> Row:  # pyright: ignore[reportUnusedFunction]
@@ -321,6 +322,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Rules",
             "listStageRules",
             "Stage rules; with pipeline (and stage) the ones that apply there, most specific first, and the built-in behaviours (read-only). status active, suggested, retired or any; mine: the caller's own",
+            "StageRuleList",
         ),
     )
     def stage_rules_list(
@@ -352,6 +354,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "Rules",
             "addStageRule",
             "Add a stage rule (On, When, If, Then); a bot's is a suggestion a person accepts or skips",
+            "StageRuleView",
         ),
     )
     def stage_rules_add(request: Request, body: StageRuleFields) -> Row:  # pyright: ignore[reportUnusedFunction]
@@ -376,7 +379,10 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
     @app.post(
         "/api/v2/stage-rules/{rule_id}",
         **api_v2(
-            "Rules", "editStageRule", "Change a stage rule against the revision read; a bot's change is a suggestion"
+            "Rules",
+            "editStageRule",
+            "Change a stage rule against the revision read; a bot's change is a suggestion",
+            "StageRuleView",
         ),
     )
     def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit) -> Row:  # pyright: ignore[reportUnusedFunction]
@@ -443,7 +449,8 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
         return fresh(who, done["id"])
 
     @app.post(
-        "/api/v2/stage-rules/{rule_id}/retire", **api_v2("Rules", "retireStageRule", "Retire a stage rule in force")
+        "/api/v2/stage-rules/{rule_id}/retire",
+        **api_v2("Rules", "retireStageRule", "Retire a stage rule in force", "StageRuleView"),
     )
     def stage_rules_retire(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
         """Retire a stage rule in force: it stops applying, and stays readable with status=retired. A bot's retire is
@@ -452,7 +459,9 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
 
     @app.post(
         "/api/v2/stage-rules/{rule_id}/accept",
-        **api_v2("Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change"),
+        **api_v2(
+            "Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change", "StageRuleView"
+        ),
     )
     def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
         """A person accepts a bot's suggestion: a new rule comes into force, a change replaces the rule it names."""
@@ -460,7 +469,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
 
     @app.post(
         "/api/v2/stage-rules/{rule_id}/skip",
-        **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule"),
+        **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule", "StageRuleView"),
     )
     def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
         """A person skips a bot's suggestion: it is set aside and nothing changes."""

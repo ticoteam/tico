@@ -43,7 +43,7 @@ beforeEach(() => {
   ]);
   queryClient.setQueryData(pipelinesQuery.queryKey, [] as never);
   queryClient.setQueryData(holdsQuery.queryKey, []);
-  queryClient.setQueryData(teamsQuery.queryKey, [{ id: 'g1', name: 'Engineering', bots: ['rel'], people: [] }]);
+  queryClient.setQueryData(teamsQuery.queryKey, [{ id: 'g1', name: 'Engineering', bots: ['rel'], people: [] }] as never);
 });
 afterEach(() => vi.unstubAllGlobals());
 

@@ -1135,7 +1135,12 @@ def install(app, settings, store, auth, mutate):
 
     @app.get(
         "/api/v2/triggers",
-        **api_v2("Triggers", "listTriggers", "Every trigger with its address (no secret), settings and routines"),
+        **api_v2(
+            "Triggers",
+            "listTriggers",
+            "Every trigger with its address (no secret), settings and routines",
+            "TriggerList",
+        ),
     )
     def trigger_list(request: Request):
         """Every trigger, its address without the secret, its settings, and the automations that listen for it."""
@@ -1149,7 +1154,10 @@ def install(app, settings, store, auth, mutate):
     @app.post(
         "/api/v2/triggers",
         **api_v2(
-            "Triggers", "createTrigger", "Make a trigger (a person or a bot); the address with its secret is shown once"
+            "Triggers",
+            "createTrigger",
+            "Make a trigger (a person or a bot); the address with its secret is shown once",
+            "TriggerShownOnce",
         ),
     )
     def trigger_create(request: Request, body: TriggerCreate):
@@ -1171,6 +1179,7 @@ def install(app, settings, store, auth, mutate):
             "Triggers",
             "updateTrigger",
             "Change its name, preset, type source, hourly limit, keep days or unheard setting",
+            "TriggerSaved",
         ),
     )
     def trigger_update(request: Request, trigger_id: str, body: TriggerUpdate):
@@ -1187,7 +1196,7 @@ def install(app, settings, store, auth, mutate):
 
     @app.post(
         "/api/v2/triggers/{trigger_id}/rotate",
-        **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once"),
+        **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once", "TriggerShownOnce"),
     )
     def trigger_rotate(request: Request, trigger_id: str, body: M.Empty):
         """A new secret; the old address stops working at once."""
@@ -1199,6 +1208,7 @@ def install(app, settings, store, auth, mutate):
             "Triggers",
             "signTrigger",
             "Verify calls with a preset (hmac, github, standard, stripe, slack, mercury) or stop; the signing secret is shown once",
+            "TriggerShownOnce",
         ),
     )
     def trigger_signing(request: Request, trigger_id: str, body: TriggerSigning):
@@ -1207,7 +1217,7 @@ def install(app, settings, store, auth, mutate):
 
     @app.get(
         "/api/v2/triggers/{trigger_id}/deliveries",
-        **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first"),
+        **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first", "TriggerDeliveries"),
     )
     def trigger_deliveries(request: Request, trigger_id: str):
         """The latest calls to this trigger, accepted and refused, newest first."""
@@ -1231,6 +1241,7 @@ def install(app, settings, store, auth, mutate):
             "Triggers",
             "getTriggerDelivery",
             "One kept call: redacted headers and body (a bot reads fenced 20,000-character parts, only of a call it was given)",
+            "TriggerDelivery",
         ),
     )
     def trigger_delivery(request: Request, trigger_id: str, delivery: str, part: int = 1):
@@ -1267,7 +1278,7 @@ def install(app, settings, store, auth, mutate):
 
     @app.post(
         "/api/v2/triggers/{trigger_id}/delete",
-        **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls"),
+        **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls", "TriggerDeleted"),
     )
     def trigger_delete(request: Request, trigger_id: str, body: M.Empty):
         """Routines that listened for it stay, and fire again if the same id is made again."""

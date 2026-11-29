@@ -1,17 +1,15 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { api } from '@/api/client';
-import type { AutomationOverviewRuns, AutomationTemplate, AutomationTemplates } from '@/api/schema';
+import { api, operation } from '@/api/client';
+import type { Automation, AutomationHeld, AutomationOverviewRuns, AutomationTemplate, MaintenanceRunStarted, MaintenanceStepChange, MaintenanceUpdate, RuleDueSaved, StageRuleFields as StageRuleBody } from '@/api/schema';
 import type { RuleBreak } from '@/conversation';
 import type { Dest } from './board';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
-  Delivery,
   DocFile,
   DocRead,
   DueDate,
   DueDetail,
-  Group,
   Heartbeat,
   Hook,
   JobPreset,
@@ -19,14 +17,13 @@ import type {
   MaintenanceRun,
   Match,
   OrgRule,
-  Payload,
   Reach,
   ReachValues,
   Routine,
   RuleGroups,
   RuleHistory,
-  RuleHold,
   Repeats,
+  RuleHold,
   RuleSource,
   Run,
   Scope,
@@ -62,6 +59,9 @@ const enc = encodeURIComponent;
 const quiet = { staleTime: QUIET_STALE_MS } as const;
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 const now = () => new Date().toISOString();
+/* The contract declares an automation's trigger and steps as open objects (backend/api_schemas); this page reads them
+   as its own Trigger and Step, so an answer is read as a Routine at this one boundary. */
+const routine = (a: Automation | AutomationHeld) => a as Routine;
 
 // ---------------------------------------------------------------- routines
 
@@ -69,21 +69,21 @@ const now = () => new Date().toISOString();
 export const routinesQuery = queryOptions({
   queryKey: ['routines', 'list'],
   queryFn: async ({ signal }) => {
-    const { automations } = await api.get<{ automations: Routine[] }>('/api/v2/automations?limit=500', { signal });
-    return automations.filter((a) => a.kind !== 'system' && a.trigger?.type !== 'listening');
+    const { automations } = await operation('GET /api/v2/automations', { query: { limit: 500 } }, { signal });
+    return automations.map(routine).filter((a) => a.kind !== 'system' && a.trigger?.type !== 'listening');
   },
 });
 
 export const routineQuery = (id: string) =>
   queryOptions({
     queryKey: ['routines', 'one', id],
-    queryFn: ({ signal }) => api.get<Routine>(`/api/v2/automations/${enc(id)}`, { signal }),
+    queryFn: async ({ signal }): Promise<Routine> => routine(await operation('GET /api/v2/automations/{aid}', { path: { aid: id } }, { signal })),
   });
 
 export const runsQuery = (id: string) =>
   queryOptions({
     queryKey: ['routines', 'runs', id],
-    queryFn: async ({ signal }) => (await api.get<{ runs: Run[] }>(`/api/v2/automations/${enc(id)}/runs?limit=20`, { signal })).runs,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/automations/{aid}/runs', { path: { aid: id }, query: { limit: 20 } }, { signal })).runs as Run[],
   });
 
 /** What a new routine or an edit sends: the old app's one-step routine, an agent taking a turn on the instruction. */
@@ -121,7 +121,7 @@ export function createRoutine(f: RoutineFields) {
     key: routinesQuery.queryKey,
     optimistic: (list: Routine[] | undefined) => list && [...list, shown],
     send: (idempotencyKey) =>
-      api.post<Routine>('/api/v2/automations', { name: f.name, owner: f.agent, trigger: f.trigger, steps: brief(f), enabled: true }, { idempotencyKey }),
+      operation('POST /api/v2/automations', { body: { name: f.name, owner: f.agent, trigger: f.trigger, steps: brief(f), enabled: true } }, { idempotencyKey }).then(routine),
     settle: (list: Routine[] | undefined, made) => mapList(list, id, () => made),
     revert: (list: Routine[] | undefined) => mapList(list, id, () => null),
   });
@@ -144,7 +144,7 @@ export function updateRoutine(id: string, f: RoutineFields, was?: Step[]) {
   return write<Routine>({
     key: [routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch<Routine>(`/api/v2/automations/${enc(id)}`, patch, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/automations/{aid}', { path: { aid: id }, body: patch }, { idempotencyKey }).then(routine),
   });
 }
 
@@ -154,7 +154,7 @@ export function setRoutineOn(id: string, on: boolean, key: readonly unknown[] = 
   return write<Routine>({
     key: [key as unknown[], one as unknown[]],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch<Routine>(`/api/v2/automations/${enc(id)}`, { enabled: on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/automations/{aid}', { path: { aid: id }, body: { enabled: on } }, { idempotencyKey }).then(routine),
   });
 }
 
@@ -165,7 +165,7 @@ export function setRoutineLimit(id: string, per30m: number | null) {
   return write<Routine>({
     key: [routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch<Routine>(`/api/v2/automations/${enc(id)}`, { spend_cap: cap }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/automations/{aid}', { path: { aid: id }, body: { spend_cap: cap } }, { idempotencyKey }).then(routine),
   });
 }
 
@@ -175,7 +175,7 @@ export function setRoutineEnd(id: string, endsAt: string | null) {
   return write<Routine>({
     key: [routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch<Routine>(`/api/v2/automations/${enc(id)}`, { ends_at: endsAt }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/automations/{aid}', { path: { aid: id }, body: { ends_at: endsAt } }, { idempotencyKey }).then(routine),
   });
 }
 
@@ -185,7 +185,7 @@ export function endHold(id: string, action: 'release' | 'drop') {
   return write<Routine>({
     key: [routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.post<Routine>(`/api/v2/automations/${enc(id)}/held`, { action }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/automations/{aid}/held', { path: { aid: id }, body: { action } }, { idempotencyKey }).then(routine),
   });
 }
 
@@ -196,7 +196,7 @@ export function runRoutine(id: string, input?: Record<string, unknown>) {
     key: runsQuery(id).queryKey,
     optimistic: (runs: Run[] | undefined) => [shown, ...(runs ?? [])],
     send: (idempotencyKey) =>
-      api.post<{ run: Run | null; dropped?: boolean }>(`/api/v2/automations/${enc(id)}/run`, input ? { input } : {}, { idempotencyKey }),
+      operation('POST /api/v2/automations/{aid}/run', { path: { aid: id }, body: input ? { input } : {} }, { idempotencyKey }),
     settle: (runs: Run[] | undefined, r) => runs?.flatMap((x) => (x.id !== shown.id ? [x] : r.run ? [r.run] : [])),
     revert: (runs: Run[] | undefined) => runs?.filter((x) => x.id !== shown.id),
   });
@@ -207,7 +207,7 @@ export const versionsQuery = (id: string) =>
   queryOptions({
     queryKey: ['routines', 'versions', id],
     queryFn: async ({ signal }) => {
-      const r = await api.get<{ versions: Version[] }>(`/api/v2/automations/${enc(id)}/versions`, { signal });
+      const r = await operation('GET /api/v2/automations/{aid}/versions', { path: { aid: id } }, { signal });
       return [...(r.versions ?? [])].sort((a, b) => b.n - a.n);
     },
   });
@@ -217,7 +217,7 @@ export function restoreVersion(id: string, n: number) {
   return write<Routine>({
     key: [versionsQuery(id).queryKey, routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.post<Routine>(`/api/v2/automations/${enc(id)}/versions/${n}/restore`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/automations/{aid}/versions/{n}/restore', { path: { aid: id, n }, body: {} }, { idempotencyKey }).then(routine),
     // a version has no id, so only the routine's own row takes the answer
     settle: (cur: (Version | Routine)[] | Routine | undefined, made) =>
       Array.isArray(cur) ? cur.map((x) => ('id' in x && x.id === id ? made : x)) : cur && made,
@@ -230,7 +230,7 @@ export function discardVersion(id: string, n: number) {
     key: versionsQuery(id).queryKey,
     wait: true,
     optimistic: (list: Version[] | undefined) => list?.filter((v) => v.n !== n),
-    send: (idempotencyKey) => api.delete(`/api/v2/automations/${enc(id)}/versions/${n}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/automations/{aid}/versions/{n}', { path: { aid: id, n } }, { idempotencyKey }),
   });
 }
 
@@ -238,7 +238,7 @@ export function removeRoutine(id: string, key: readonly unknown[] = routinesQuer
   return write<unknown>({
     key: key as unknown[],
     optimistic: (list: Routine[] | undefined) => mapList(list, id, () => null),
-    send: (idempotencyKey) => api.delete(`/api/v2/automations/${enc(id)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/automations/{aid}', { path: { aid: id } }, { idempotencyKey }),
   });
 }
 
@@ -248,7 +248,7 @@ export function setFlow(id: string, flow: { steps: Step[]; destinations: Dest[] 
   return write<Routine>({
     key: [routinesQuery.queryKey, routineQuery(id).queryKey],
     optimistic: (cur: Routine[] | Routine | undefined) => (Array.isArray(cur) ? mapList(cur, id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch<Routine>(`/api/v2/automations/${enc(id)}`, { ...flow, ...(summary ? { summary } : {}) }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/automations/{aid}', { path: { aid: id }, body: { ...flow, ...(summary ? { summary } : {}) } }, { idempotencyKey }).then(routine),
     settle: (cur: Routine[] | Routine | undefined, made) => (Array.isArray(cur) ? mapList(cur, id, () => made) : cur && made),
   });
 }
@@ -264,7 +264,7 @@ export type AnyRun = AutomationOverviewRuns['runs'][number];
 /** The team's repositories, for an Only if's pull request picker. */
 export const reposQuery = queryOptions({
   queryKey: ['routines', 'repos'] as const,
-  queryFn: ({ signal }) => api.get<{ repositories: { full_name: string }[] }>('/api/v2/repositories', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/repositories', {}, { signal }),
 });
 
 /** Runs across every routine the person may see, newest first, fifty a page; `next` is the next page's `before`. */
@@ -272,8 +272,8 @@ export const allRunsQuery = (range: RunRange, status?: RunStatus) =>
   infiniteQueryOptions({
     queryKey: ['routines', 'all-runs', range, status ?? ''],
     queryFn: ({ signal, pageParam }) => {
-      const q = new URLSearchParams({ range, limit: '50', ...(status ? { status } : {}), ...(pageParam ? { before: pageParam } : {}) });
-      return api.get<AutomationOverviewRuns>(`/api/v2/automations/runs?${q.toString()}`, { signal });
+      const query = { range, limit: 50, ...(status ? { status } : {}), ...(pageParam ? { before: pageParam } : {}) };
+      return operation('GET /api/v2/automations/runs', { query }, { signal });
     },
     initialPageParam: '',
     getNextPageParam: (last) => last.next || undefined,
@@ -283,13 +283,13 @@ export const allRunsQuery = (range: RunRange, status?: RunStatus) =>
 
 export const templatesQuery = queryOptions({
   queryKey: ['routines', 'templates'],
-  queryFn: async ({ signal }) => (await api.get<AutomationTemplates>('/api/v2/automations/templates', { signal })).templates,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/automations/templates', {}, { signal })).templates,
 });
 
 /** A template filled in for an owner (`person:`, `bot:` or `group:<id>`) and an inbox: the flow the server would save.
    Nothing is saved; the server refuses an owner the person may not make a routine for, or one that can't hear it. */
 export const fillTemplate = (tid: string, owner: string, inbox: string, signal?: AbortSignal) =>
-  api.get<AutomationTemplate>(`/api/v2/automations/templates/${enc(tid)}?${new URLSearchParams({ owner, inbox }).toString()}`, { signal });
+  operation('GET /api/v2/automations/templates/{tid}', { path: { tid }, query: { owner, inbox } }, { signal });
 
 export const filledQuery = (tid: string, owner: string, inbox: string) =>
   queryOptions({
@@ -305,11 +305,11 @@ export function createInbox(f: AutomationTemplate, on: boolean) {
     key: routinesQuery.queryKey,
     optimistic: (list: Routine[] | undefined) => list,
     send: (idempotencyKey) =>
-      api.post<Routine>(
-        '/api/v2/automations',
-        { name: f.name, owner: f.owner, enabled: on, builtin: false, trigger: f.trigger, steps: f.steps, destinations: f.destinations },
+      operation(
+        'POST /api/v2/automations',
+        { body: { name: f.name, owner: f.owner, enabled: on, builtin: false, trigger: f.trigger, steps: f.steps, destinations: f.destinations } },
         { idempotencyKey },
-      ),
+      ).then(routine),
     settle: (list: Routine[] | undefined, made) => list && [...list.filter((r) => r.id !== made.id), made],
   });
 }
@@ -318,25 +318,26 @@ export function createInbox(f: AutomationTemplate, on: boolean) {
 
 export const maintenanceQuery = queryOptions({
   queryKey: ['routines', 'maintenance'],
-  queryFn: ({ signal }) => api.get<Maintenance>('/api/v2/maintenance', { signal }),
+  queryFn: ({ signal }): Promise<Maintenance> => operation('GET /api/v2/maintenance', {}, { signal }),
 });
 export const maintenanceRunsQuery = queryOptions({
   queryKey: ['routines', 'maintenance', 'runs'],
-  queryFn: async ({ signal }) => (await api.get<{ runs: MaintenanceRun[] }>('/api/v2/maintenance/runs?limit=10', { signal })).runs,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/maintenance/runs', { query: { limit: 10 } }, { signal })).runs as MaintenanceRun[],
 });
 export const heartbeatQuery = queryOptions({
   queryKey: ['routines', 'heartbeat'],
-  queryFn: ({ signal }) => api.get<Heartbeat>('/api/v2/heartbeat?limit=10', { signal }),
+  queryFn: ({ signal }): Promise<Heartbeat> => operation('GET /api/v2/heartbeat', { query: { limit: 10 } }, { signal }),
 });
 export const systemJobsQuery = queryOptions({
   queryKey: ['routines', 'system'],
-  queryFn: async ({ signal }) => (await api.get<{ jobs: SystemJob[] }>('/api/v2/system-routines', { signal })).jobs,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/system-routines', {}, { signal })).jobs as SystemJob[],
 });
 
-export type MaintenanceChange = { schedule?: string; paused?: boolean; step?: { key: string; enabled: boolean } };
+export type MaintenanceChange = { schedule?: NonNullable<MaintenanceUpdate['schedule']>; paused?: boolean; step?: { key: string; enabled: boolean } };
 
 export function setMaintenance(c: MaintenanceChange) {
-  const body = { schedule: c.schedule, paused: c.paused, steps: c.step ? [c.step] : undefined };
+  // the server refuses a step key it does not know (422), as before
+  const body = { schedule: c.schedule, paused: c.paused, steps: c.step ? [c.step as MaintenanceStepChange] : undefined };
   return write<Maintenance>({
     key: maintenanceQuery.queryKey,
     optimistic: (m: Maintenance | undefined) =>
@@ -345,15 +346,15 @@ export function setMaintenance(c: MaintenanceChange) {
         settings: { ...m.settings, ...(c.schedule ? { schedule: c.schedule } : {}), ...(c.paused !== undefined ? { paused: c.paused } : {}) },
         steps: c.step ? m.steps.map((s) => (s.key === c.step?.key ? { ...s, enabled: c.step.enabled } : s)) : m.steps,
       },
-    send: (idempotencyKey) => api.patch<Maintenance>('/api/v2/maintenance', body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/maintenance', { body }, { idempotencyKey }),
   });
 }
 
 export function runMaintenance() {
-  return write<unknown>({
+  return write<MaintenanceRunStarted>({
     key: maintenanceRunsQuery.queryKey,
     optimistic: (runs: MaintenanceRun[] | undefined) => [{ id: tmpId(), started_at: now(), finished_at: null, ok: null }, ...(runs ?? [])],
-    send: (idempotencyKey) => api.post('/api/v2/maintenance/run', {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/maintenance/run', { body: {} }, { idempotencyKey }),
   });
 }
 
@@ -361,7 +362,7 @@ export function setHeartbeat(interval_s: number) {
   return write<Heartbeat>({
     key: heartbeatQuery.queryKey,
     optimistic: (h: Heartbeat | undefined) => h && { ...h, interval_s },
-    send: (idempotencyKey) => api.put<Heartbeat>('/api/v2/heartbeat', { interval_s }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/heartbeat', { body: { interval_s } }, { idempotencyKey }),
   });
 }
 
@@ -371,23 +372,23 @@ export function setJob(key: string, on: boolean) {
     key: [systemJobsQuery.queryKey, heartbeatQuery.queryKey],
     optimistic: (cur: SystemJob[] | Heartbeat | undefined) =>
       Array.isArray(cur) ? cur.map((j) => (j.key === key ? { ...j, on } : j)) : cur && { ...cur, steps: cur.steps.map((s) => (s.key === key ? { ...s, on } : s)) },
-    send: (idempotencyKey) => api.put(`/api/v2/system-routines/${enc(key)}`, { on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/system-routines/{key}', { path: { key }, body: { on } }, { idempotencyKey }),
   });
 }
 
 /** Pick a job's schedule preset or its daily time (PUT /system-routines/{key} {preset, at}); the answer is its row. */
 export function setJobSchedule(key: string, c: { preset?: JobPreset; at?: string }) {
-  return write<{ job: SystemJob }>({
+  return write<{ job: Partial<SystemJob> & { key: string } }>({
     key: systemJobsQuery.queryKey,
     optimistic: (cur: SystemJob[] | undefined) => cur?.map((j) => (j.key === key ? { ...j, ...c } : j)),
-    send: (idempotencyKey) => api.put(`/api/v2/system-routines/${enc(key)}`, c, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/system-routines/{key}', { path: { key }, body: c }, { idempotencyKey }),
     settle: (cur: SystemJob[] | undefined, r) => cur?.map((j) => (j.key === key && r?.job?.key === key ? { ...j, ...r.job } : j)),
   });
 }
 
 /** Run one of Tico's own jobs once, now; its row is read again for the result. */
 export async function runJob(key: string): Promise<void> {
-  await api.post(`/api/v2/system-routines/${enc(key)}/run`, {});
+  await operation('POST /api/v2/system-routines/{key}/run', { path: { key }, body: {} });
   void queryClient.invalidateQueries({ queryKey: systemJobsQuery.queryKey });
 }
 
@@ -395,15 +396,14 @@ export async function runJob(key: string): Promise<void> {
 
 export const hooksQuery = queryOptions({
   queryKey: ['routines', 'hooks'],
-  queryFn: async ({ signal }) => (await api.get<{ triggers: Hook[] }>('/api/v2/triggers', { signal })).triggers,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/triggers', {}, { signal })).triggers as Hook[],
 });
 
 export const deliveriesQuery = (id: string) =>
   queryOptions({
     queryKey: ['routines', 'hooks', id, 'deliveries'],
     queryFn: async ({ signal }) => {
-      const r = await api.get<{ deliveries: Delivery[] } | Delivery[]>(`/api/v2/triggers/${enc(id)}/deliveries`, { signal });
-      return Array.isArray(r) ? r : r.deliveries;
+      return (await operation('GET /api/v2/triggers/{trigger_id}/deliveries', { path: { trigger_id: id } }, { signal })).deliveries;
     },
   });
 
@@ -411,7 +411,7 @@ export const deliveriesQuery = (id: string) =>
 export const payloadQuery = (hook: string, delivery: string) =>
   queryOptions({
     queryKey: ['routines', 'hooks', hook, 'payload', delivery],
-    queryFn: async ({ signal }) => (await api.get<{ delivery: Payload }>(`/api/v2/triggers/${enc(hook)}/deliveries/${enc(delivery)}`, { signal })).delivery,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/triggers/{trigger_id}/deliveries/{delivery}', { path: { trigger_id: hook, delivery } }, { signal })).delivery,
     staleTime: 0,
     gcTime: 0,
   });
@@ -424,7 +424,7 @@ export async function createHook(name: string): Promise<{ id: string; url: strin
   const r = await write<{ trigger: ShownOnce }>({
     key: hooksQuery.queryKey,
     optimistic: (list: Hook[] | undefined) => list && [...list, shown],
-    send: (idempotencyKey) => api.post<{ trigger: ShownOnce }>('/api/v2/triggers', { name }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/triggers', { body: { name } }, { idempotencyKey }) as Promise<{ trigger: ShownOnce }>,
     settle: (list: Hook[] | undefined, made) => list?.map((h) => (h.id === id ? { ...h, id: made.trigger.id, url: stripSecret(made.trigger.url) } : h)),
     revert: (list: Hook[] | undefined) => list?.filter((h) => h.id !== id),
   });
@@ -432,7 +432,7 @@ export async function createHook(name: string): Promise<{ id: string; url: strin
 }
 
 export async function rotateHook(id: string): Promise<string> {
-  return (await api.post<{ trigger: ShownOnce }>(`/api/v2/triggers/${enc(id)}/rotate`, {})).trigger.url;
+  return ((await operation('POST /api/v2/triggers/{trigger_id}/rotate', { path: { trigger_id: id }, body: {} })).trigger as ShownOnce).url;
 }
 
 export function removeHook(id: string) {
@@ -440,7 +440,7 @@ export function removeHook(id: string) {
     key: hooksQuery.queryKey,
     wait: true,
     optimistic: (list: Hook[] | undefined) => list?.filter((h) => h.id !== id),
-    send: (idempotencyKey) => api.post(`/api/v2/triggers/${enc(id)}/delete`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/triggers/{trigger_id}/delete', { path: { trigger_id: id }, body: {} }, { idempotencyKey }),
   });
 }
 
@@ -450,7 +450,8 @@ export async function signHook(id: string, preset: string, secret?: string): Pro
   const r = await write<{ trigger: { signing_secret?: string; replayed?: boolean } }>({
     key: hooksQuery.queryKey,
     optimistic: (list: Hook[] | undefined) => list?.map((h) => (h.id === id ? { ...h, signed: true, preset } : h)),
-    send: (idempotencyKey) => api.post(`/api/v2/triggers/${enc(id)}/signing`, { preset, ...(secret ? { secret } : {}) }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/triggers/{trigger_id}/signing', { path: { trigger_id: id }, body: { preset, ...(secret ? { secret } : {}) } }, { idempotencyKey }),
   });
   return { secret: secret ? undefined : r.trigger.signing_secret, replayed: r.trigger.replayed };
 }
@@ -459,7 +460,7 @@ export function signHookOff(id: string) {
   return write<unknown>({
     key: hooksQuery.queryKey,
     optimistic: (list: Hook[] | undefined) => list?.map((h) => (h.id === id ? { ...h, signed: false, preset: 'none' } : h)),
-    send: (idempotencyKey) => api.post(`/api/v2/triggers/${enc(id)}/signing`, { off: true }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/triggers/{trigger_id}/signing', { path: { trigger_id: id }, body: { off: true } }, { idempotencyKey }),
   });
 }
 
@@ -468,7 +469,7 @@ export function updateHook(id: string, body: { name: string }) {
   return write<{ trigger: Hook }>({
     key: hooksQuery.queryKey,
     optimistic: (list: Hook[] | undefined) => list?.map((h) => (h.id === id ? { ...h, ...body } : h)),
-    send: (idempotencyKey) => api.post<{ trigger: Hook }>(`/api/v2/triggers/${enc(id)}`, body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/triggers/{trigger_id}', { path: { trigger_id: id }, body }, { idempotencyKey }),
     settle: (list: Hook[] | undefined, r) => list?.map((h) => (h.id === id && r?.trigger ? { ...h, ...r.trigger } : h)),
   });
 }
@@ -483,14 +484,14 @@ export function stripSecret(url: string): string {
 export const orgRulesQuery = (status: 'active' | 'suggested') =>
   queryOptions({
     queryKey: ['rules', 'org', status],
-    queryFn: async ({ signal }) => (await api.get<{ rules: OrgRule[] }>(`/api/v2/rules?status=${status}&limit=100`, { signal })).rules,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/rules', { query: { status, limit: 100 } }, { signal })).rules as OrgRule[],
   });
 
 /** One rule's versions and its holds from the last 30 days the reader may read: the first page of each. */
 export const ruleHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ['rules', 'history', id],
-    queryFn: ({ signal }) => api.get<RuleHistory>(`/api/v2/rules/${enc(id)}/history`, { signal }),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/rules/{rule_id}/history', { path: { rule_id: id } }, { signal })) as RuleHistory,
   });
 
 /** A Warn ("Ask: block or not") rule's breaks of the last 30 days, newest first, with their tally (backend/rule_breaks.py
@@ -502,17 +503,18 @@ export interface RuleBreaks {
 export const ruleBreaksQuery = (id: string) =>
   queryOptions({
     queryKey: ['rules', 'breaks', id],
-    queryFn: ({ signal }) => api.get<RuleBreaks>(`/api/v2/rules/${enc(id)}/breaks`, { signal }),
+    queryFn: async ({ signal }) => // each break is the conversation's RuleBreak (backend/rule_breaks.py view), an open object in the contract
+      (await operation('GET /api/v2/rules/{rule_id}/breaks', { path: { rule_id: id } }, { signal })) as unknown as RuleBreaks,
   });
 
 /** The next page of a rule's versions or holds, from its cursor. */
-export const ruleHistoryMore = (id: string, part: 'versions' | 'holds', cursor: string) =>
-  api.get<RuleHistory>(`/api/v2/rules/${enc(id)}/history?${part}_cursor=${enc(cursor)}`);
+export const ruleHistoryMore = async (id: string, part: 'versions' | 'holds', cursor: string) =>
+  (await operation('GET /api/v2/rules/{rule_id}/history', { path: { rule_id: id }, query: part === 'versions' ? { versions_cursor: cursor } : { holds_cursor: cursor } })) as RuleHistory;
 
 /** The constitution at the root of Rules: the recorded doc (GET /rules/counts), never whatever sits at its path. */
 export const constitutionQuery = queryOptions({
   queryKey: ['rules', 'constitution'],
-  queryFn: async ({ signal }) => (await api.get<{ constitution?: { id: string; title: string } | null }>('/api/v2/rules/counts', { signal })).constitution ?? null,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/rules/counts', {}, { signal })).constitution ?? null,
   ...quiet,
 });
 
@@ -537,7 +539,7 @@ export async function makeRule(text: string): Promise<{ task_id: string }> {
   const made = await write<{ task: { id: string } }>({
     key: [orgRulesQuery('suggested').queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.post<{ task: { id: string } }>('/api/v2/tasks', body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body }, { idempotencyKey }),
   });
   return { task_id: made.task.id };
 }
@@ -550,24 +552,25 @@ export interface StageRules {
 export const stageRulesQuery = (status: 'active' | 'suggested') =>
   queryOptions({
     queryKey: ['rules', 'stage', status],
-    queryFn: ({ signal }) => api.get<StageRules>(`/api/v2/stage-rules${status === 'suggested' ? '?status=suggested' : ''}`, { signal }),
+    queryFn: ({ signal }): Promise<StageRules> =>
+      operation('GET /api/v2/stage-rules', { query: status === 'suggested' ? { status: 'suggested' } : {} }, { signal }),
   });
 
 export const ruleGroupsQuery = queryOptions({
   queryKey: ['rules', 'groups'],
-  queryFn: ({ signal }) => api.get<RuleGroups>('/api/v2/rule-groups', { signal }),
+  queryFn: ({ signal }): Promise<RuleGroups> => operation('GET /api/v2/rule-groups', {}, { signal }),
 });
 
 export const dueQuery = queryOptions({
   queryKey: ['rules', 'due'],
-  queryFn: async ({ signal }) => (await api.get<{ due: DueDate[] }>('/api/v2/rules/due?next=3660d', { signal })).due,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/rules/due', { query: { next: '3660d' } }, { signal })).due as DueDate[],
 });
 
 /** One due date in full: its history and what the viewer may do. */
 export const dueOneQuery = (id: string) =>
   queryOptions({
     queryKey: ['rules', 'due', id],
-    queryFn: ({ signal }) => api.get<DueDetail>(`/api/v2/rule-due/${enc(id)}`, { signal }),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/rule-due/{due_id}', { path: { due_id: id } }, { signal })) as DueDetail,
   });
 
 export interface DueFields {
@@ -581,20 +584,20 @@ export interface DueFields {
 
 /** A due date on a rule. Its row shows when the list is read again. */
 export function addDue(rule: string, f: Required<Pick<DueFields, 'first_due' | 'repeats' | 'owner'>> & Pick<DueFields, 'task_days'>) {
-  return write<DueDetail>({
+  return write<RuleDueSaved>({
     key: dueQuery.queryKey,
     optimistic: (list: DueDate[] | undefined) => list,
-    send: (idempotencyKey) => api.post<DueDetail>(`/api/v2/rules/${enc(rule)}/due`, f, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rules/{rule_id}/due', { path: { rule_id: rule }, body: f }, { idempotencyKey }),
   });
 }
 
 /** A new date or repeat starts a new row from it (the old one keeps its marks); the answer is the live row. */
 export function updateDue(id: string, f: DueFields) {
-  return write<DueDetail>({
+  return write<RuleDueSaved>({
     key: [dueQuery.queryKey, dueOneQuery(id).queryKey],
     optimistic: (cur: DueDate[] | DueDetail | undefined) =>
       Array.isArray(cur) ? cur.map((d) => (d.id === id ? { ...d, ...(f.first_due ? { due_on: f.first_due } : {}), ...(f.owner ? { owner: f.owner } : {}) } : d)) : cur && { ...cur, ...f, due_on: f.first_due ?? cur.due_on },
-    send: (idempotencyKey) => api.post<DueDetail>(`/api/v2/rule-due/${enc(id)}`, f, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rule-due/{due_id}', { path: { due_id: id }, body: f }, { idempotencyKey }),
   });
 }
 
@@ -603,7 +606,8 @@ export function satisfyDue(id: string, dueOn?: string) {
   return write<unknown>({
     key: [dueQuery.queryKey, dueOneQuery(id).queryKey],
     optimistic: (cur: DueDate[] | DueDetail | undefined) => (Array.isArray(cur) || !cur ? cur : { ...cur, status: 'satisfied' }),
-    send: (idempotencyKey) => api.post(`/api/v2/rule-due/${enc(id)}/satisfied`, dueOn ? { due_on: dueOn } : {}, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/rule-due/{due_id}/satisfied', { path: { due_id: id }, body: dueOn ? { due_on: dueOn } : {} }, { idempotencyKey }),
   });
 }
 
@@ -612,14 +616,14 @@ export function removeDue(id: string) {
     key: dueQuery.queryKey,
     wait: true,
     optimistic: (list: DueDate[] | undefined) => list?.filter((d) => d.id !== id),
-    send: (idempotencyKey) => api.post(`/api/v2/rule-due/${enc(id)}/remove`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rule-due/{due_id}/remove', { path: { due_id: id }, body: {} }, { idempotencyKey }),
   });
 }
 
 /** Where outside rules come from (From). */
 export const ruleSourcesQuery = queryOptions({
   queryKey: ['rules', 'sources'],
-  queryFn: async ({ signal }) => (await api.get<{ sources: RuleSource[] }>('/api/v2/rule-sources?limit=200', { signal })).sources,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/rule-sources', { query: { limit: 200 } }, { signal })).sources as RuleSource[],
 });
 
 /** Files kinds no text is read from. */
@@ -628,8 +632,8 @@ const UNREAD = new Set(['image', 'media']);
 export const docFilesQuery = queryOptions({
   queryKey: ['rules', 'files'],
   queryFn: async ({ signal }) => {
-    const r = await api.get<{ files?: DocFile[] }>('/api/v2/files?limit=50', { signal });
-    return (r.files ?? []).filter((f) => f.locator !== 'remote_link' && !f.url && !UNREAD.has(f.library_kind ?? '') && !f.archived);
+    const r = await operation('GET /api/v2/files', { query: { limit: 50 } }, { signal });
+    return ((r.files ?? []) as DocFile[]).filter((f) => f.locator !== 'remote_link' && !f.url && !UNREAD.has(f.library_kind ?? '') && !f.archived);
   },
 });
 
@@ -638,8 +642,8 @@ export const docSearchQuery = (q: string) =>
   queryOptions({
     queryKey: ['rules', 'files', 'search', q],
     queryFn: async ({ signal }) => {
-      const r = await api.get<{ results?: DocFile[] }>(`/api/v2/files/search?${new URLSearchParams({ q, limit: '6' }).toString()}`, { signal });
-      return (r.results ?? []).filter((f) => !f.url && !UNREAD.has(f.library_kind ?? '') && !f.archived);
+      const r = await operation('GET /api/v2/files/search', { query: { q, limit: 6 } }, { signal });
+      return ((r.results ?? []) as DocFile[]).filter((f) => !f.url && !UNREAD.has(f.library_kind ?? '') && !f.archived);
     },
     enabled: q.trim().length > 1,
     staleTime: 30_000,
@@ -651,15 +655,14 @@ export function readDocument(b: { file_id?: string; url?: string; note: string; 
   return write<DocRead>({
     key: [ruleSourcesQuery.queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.post<DocRead>('/api/v2/rules/read', b, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rules/read', { body: b }, { idempotencyKey }),
   });
 }
 
 export const holdsQuery = queryOptions({
   queryKey: ['rules', 'holds'],
   queryFn: async ({ signal }) => {
-    const r = await api.get<{ holds: RuleHold[] } | RuleHold[]>('/api/v2/rule-holds', { signal });
-    return Array.isArray(r) ? r : r.holds;
+    return (await operation('GET /api/v2/rule-holds', {}, { signal })).holds as RuleHold[];
   },
 });
 
@@ -671,8 +674,7 @@ export const reachQuery = queryOptions({
 export const teamsQuery = queryOptions({
   queryKey: ['rules', 'teams'],
   queryFn: async ({ signal }) => {
-    const r = await api.get<Group[] | { groups: Group[] }>('/api/v2/groups', { signal });
-    return Array.isArray(r) ? r : r.groups;
+    return operation('GET /api/v2/groups', {}, { signal });
   },
 });
 
@@ -729,7 +731,7 @@ export function addOrgRule(f: OrgRuleFields) {
   return write<OrgRule>({
     key: orgRulesQuery('active').queryKey,
     optimistic: (list: OrgRule[] | undefined) => list && [...list, shown],
-    send: (idempotencyKey) => api.post<OrgRule>('/api/v2/rules', orgBody(f), { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rules', { body: orgBody(f) }, { idempotencyKey }) as Promise<OrgRule>,
     settle: (list: OrgRule[] | undefined, made) => list?.map((r) => (r.id === id ? made : r)),
     revert: (list: OrgRule[] | undefined) => list?.filter((r) => r.id !== id),
   });
@@ -739,7 +741,8 @@ export function updateOrgRule(rule: Pick<OrgRule, 'id' | 'version'>, f: OrgRuleF
   return write<OrgRule>({
     key: orgRulesQuery('active').queryKey,
     optimistic: (list: OrgRule[] | undefined) => list?.map((r) => (r.id === rule.id ? { ...r, text: f.text, if_broken: f.if_broken } : r)),
-    send: (idempotencyKey) => api.post<OrgRule>(`/api/v2/rules/${enc(rule.id)}`, { version: rule.version, ...orgEdit(f) }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/rules/{rule_id}', { path: { rule_id: rule.id }, body: { version: rule.version, ...orgEdit(f) } }, { idempotencyKey }) as Promise<OrgRule>,
     settle: (list: OrgRule[] | undefined, made) => list?.map((r) => (r.id === rule.id ? made : r)),
   });
 }
@@ -752,17 +755,21 @@ export function decideOrgRule(rule: Pick<OrgRule, 'id' | 'version' | 'status'>, 
     key: verb === 'accept' ? [from, orgRulesQuery('active').queryKey] : from,
     wait: true,
     optimistic: (list: OrgRule[] | undefined) => list?.filter((r) => r.id !== rule.id),
-    send: (idempotencyKey) =>
-      api.post(`/api/v2/rules/${enc(rule.id)}/${verb}`, { version: rule.version, ...(who?.length ? { who: someone(scopeOf(who)) } : {}) }, { idempotencyKey }),
+    send: (idempotencyKey) => {
+      const input = { path: { rule_id: rule.id }, body: { version: rule.version, ...(who?.length ? { who: someone(scopeOf(who)) } : {}) } };
+      if (verb === 'retire') return operation('POST /api/v2/rules/{rule_id}/retire', input, { idempotencyKey });
+      if (verb === 'accept') return operation('POST /api/v2/rules/{rule_id}/accept', input, { idempotencyKey });
+      return operation('POST /api/v2/rules/{rule_id}/skip', input, { idempotencyKey });
+    },
   });
 }
 
 /** A new From (a vendor, customer, government or other); one that exists by name comes back as it is. */
-export function addRuleSource(name: string, kind: string) {
+export function addRuleSource(name: string, kind: 'vendor' | 'customer' | 'government' | 'other') {
   return write<{ source: RuleSource }>({
     key: ruleSourcesQuery.queryKey,
     optimistic: (list: RuleSource[] | undefined) => list,
-    send: (idempotencyKey) => api.post<{ source: RuleSource }>('/api/v2/rule-sources', { name, kind }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/rule-sources', { body: { name, kind } }, { idempotencyKey }),
     settle: (list: RuleSource[] | undefined, r) => list && [...list.filter((x) => x.id !== r.source.id), r.source],
   });
 }
@@ -776,7 +783,7 @@ export interface StageRuleFields {
   timer: { kind: string; hours: number } | null;
   cond: Record<string, unknown>;
   jev: string;
-  then: string;
+  then: NonNullable<StageRuleBody['then']>;
   reason: string;
 }
 
@@ -787,7 +794,7 @@ export function addStageRule(f: StageRuleFields) {
   return write<StageRule>({
     key,
     optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: [...cur.items, shown] },
-    send: (idempotencyKey) => api.post<StageRule>('/api/v2/stage-rules', f, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/stage-rules', { body: f }, { idempotencyKey }),
     settle: (cur: StageRules | undefined, made) => cur && { ...cur, items: cur.items.map((r) => (r.id === id ? made : r)) },
     revert: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.filter((r) => r.id !== id) },
   });
@@ -797,7 +804,8 @@ export function updateStageRule(rule: Pick<StageRule, 'id' | 'revision'>, f: Sta
   return write<StageRule>({
     key: stageRulesQuery('active').queryKey,
     optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.map((r) => (r.id === rule.id ? { ...r, ...f, pipeline_id: f.pipeline } : r)) },
-    send: (idempotencyKey) => api.post<StageRule>(`/api/v2/stage-rules/${enc(rule.id)}`, { revision: rule.revision, ...f }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/stage-rules/{rule_id}', { path: { rule_id: rule.id }, body: { revision: rule.revision, ...f } }, { idempotencyKey }),
     settle: (cur: StageRules | undefined, made) => cur && { ...cur, items: cur.items.map((r) => (r.id === rule.id ? made : r)) },
   });
 }
@@ -808,7 +816,12 @@ export function decideStageRule(rule: Pick<StageRule, 'id' | 'revision' | 'statu
     key: verb === 'accept' ? [from, stageRulesQuery('active').queryKey] : from,
     wait: true,
     optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.filter((r) => r.id !== rule.id) },
-    send: (idempotencyKey) => api.post(`/api/v2/stage-rules/${enc(rule.id)}/${verb}`, { revision: rule.revision }, { idempotencyKey }),
+    send: (idempotencyKey) => {
+      const input = { path: { rule_id: rule.id }, body: { revision: rule.revision } };
+      if (verb === 'retire') return operation('POST /api/v2/stage-rules/{rule_id}/retire', input, { idempotencyKey });
+      if (verb === 'accept') return operation('POST /api/v2/stage-rules/{rule_id}/accept', input, { idempotencyKey });
+      return operation('POST /api/v2/stage-rules/{rule_id}/skip', input, { idempotencyKey });
+    },
   });
 }
 
@@ -831,13 +844,13 @@ export function setReach(party: string, values: ReachValues) {
 
 export const watchesQuery = queryOptions({
   queryKey: ['listening', 'watches'],
-  queryFn: async ({ signal }) => (await api.get<{ automations: Routine[] }>('/api/v2/automations?trigger=listening&limit=500', { signal })).automations,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/automations', { query: { trigger: 'listening', limit: 500 } }, { signal })).automations.map(routine),
 });
 
 export const watchQuery = (id: string) =>
   queryOptions({
     queryKey: ['listening', 'watch', id],
-    queryFn: ({ signal }) => api.get<Routine>(`/api/v2/automations/${enc(id)}`, { signal }),
+    queryFn: async ({ signal }): Promise<Routine> => routine(await operation('GET /api/v2/automations/{aid}', { path: { aid: id } }, { signal })),
   });
 
 /** One page of a watch's matches: the true total and counts by status, and the cursor of the next page (null on the last). */
@@ -885,7 +898,7 @@ export async function createWatch(name: string, me: string) {
   const made = await write<Routine>({
     key: watchesQuery.queryKey,
     optimistic: (list: Routine[] | undefined) => list,
-    send: (idempotencyKey) => api.post<Routine>('/api/v2/automations', body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/automations', { body }, { idempotencyKey }).then(routine),
     settle: (list: Routine[] | undefined, r) => list && [...list.filter((w) => w.id !== r.id), r],
   });
   return made.id;
@@ -899,6 +912,7 @@ export function setWatchTrigger(watch: Routine, trigger: Trigger, name?: string,
   return write<Routine & { push_addresses?: Record<string, string> | null }>({
     key: [watchQuery(watch.id).queryKey, watchesQuery.queryKey],
     optimistic: (cur: Routine | Routine[] | undefined) => (Array.isArray(cur) ? mapList(cur, watch.id, change) : cur && change(cur)),
-    send: (idempotencyKey) => api.patch(`/api/v2/automations/${enc(watch.id)}`, { trigger, ...(name ? { name } : {}), ...end }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('PATCH /api/v2/automations/{aid}', { path: { aid: watch.id }, body: { trigger, ...(name ? { name } : {}), ...end } }, { idempotencyKey }).then(routine),
   });
 }

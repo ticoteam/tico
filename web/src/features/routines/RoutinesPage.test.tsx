@@ -384,7 +384,7 @@ describe('One routine', () => {
     queryClient.setQueryData(versionsQuery('r1').queryKey, [
       { n: 3, actor: 'bot:growth', created_at: '2026-11-18T07:00:00Z', status: 'pending', flow: { steps: [{ id: 's1', type: 'bot_turn', bot: 'bot:growth', prompt: 'Post the numbers and the trend.' }] } },
       { n: 2, actor: 'human:me', created_at: '2026-11-17T07:00:00Z', status: 'active' },
-    ]);
+    ] as never);
     await menu(await openRoutine({ version: 2 } as Partial<Routine>), 'Versions');
     fireEvent.click(await screen.findByRole('button', { name: 'View diff' }));
     const diff = await screen.findByLabelText('Diff');
@@ -903,7 +903,7 @@ describe('Only if', () => {
   const skippedRun = (reason: string) => ({ id: 'run1', automation_id: 'r1', status: 'skipped', started_at: '2026-11-18T07:00:00Z', cost: 0, reason, steps: [], version: 1 });
   beforeEach(() => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Release', stages: [{ id: 'st-ready', name: 'Release ready' }], owner: null, done: null, closed: null }] as never);
-    queryClient.setQueryData(reposQuery.queryKey, { repositories: [{ full_name: 'acme/app' }] });
+    queryClient.setQueryData(reposQuery.queryKey, { repositories: [{ full_name: 'acme/app' }] } as never);
   });
   const event = (only_if?: { read: string; at_least?: number; none?: boolean; set_by?: string }) => ({ type: 'event', name: 'task.created', ...(only_if ? { only_if } : {}) }) as Routine['trigger'];
 

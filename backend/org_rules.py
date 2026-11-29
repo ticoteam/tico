@@ -2292,7 +2292,10 @@ def install(app, store, auth, mutate):
     @app.get(
         "/api/v2/rules/counts",
         **api_v2(
-            "Rules", "getRulesCounts", "Internal and external rules in force, due dates open, suggestions waiting"
+            "Rules",
+            "getRulesCounts",
+            "Internal and external rules in force, due dates open, suggestions waiting",
+            "RuleCounts",
         ),
     )
     def rules_counts(request: Request):
@@ -2304,7 +2307,10 @@ def install(app, store, auth, mutate):
     @app.get(
         "/api/v2/rules/due",
         **api_v2(
-            "Rules", "listRuleDue", "Due dates of rules in force: overdue, then those falling due within next days"
+            "Rules",
+            "listRuleDue",
+            "Due dates of rules in force: overdue, then those falling due within next days",
+            "RuleDueList",
         ),
     )
     def rules_due(
@@ -2335,7 +2341,10 @@ def install(app, store, auth, mutate):
     @app.get(
         "/api/v2/rules",
         **api_v2(
-            "Rules", "listRules", "The org rules, newest first, paged; mine=true adds the bot's settings as sentences"
+            "Rules",
+            "listRules",
+            "The org rules, newest first, paged; mine=true adds the bot's settings as sentences",
+            "RuleList",
         ),
     )
     def rules_list(
@@ -2370,7 +2379,12 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/rules",
-        **api_v2("Rules", "addRule", "Add an org rule: a bot's is a suggestion; only owners and admins add Everyone"),
+        **api_v2(
+            "Rules",
+            "addRule",
+            "Add an org rule: a bot's is a suggestion; only owners and admins add Everyone",
+            "RuleAdded",
+        ),
     )
     def rules_add(request: Request, body: RuleCreate):
         """Add a rule: internal (Who, optionally With) or external (Who and From). A bot's add lands as suggested; a
@@ -2405,6 +2419,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "getRuleDue",
             "One due date in full: its status, open occurrences, and its chain of edits (ended and removed rows included)",
+            "RuleDue",
         ),
     )
     def rule_due_show(request: Request, due_id: str):
@@ -2426,7 +2441,8 @@ def install(app, store, auth, mutate):
             return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
     @app.post(
-        "/api/v2/rules/{rule_id}", **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit")
+        "/api/v2/rules/{rule_id}",
+        **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit", "RuleView"),
     )
     def rules_edit(request: Request, rule_id: str, body: RuleEdit):
         """Edit a rule: only the fields sent. `version` is the rule's as read; another answers 409. A bot cannot edit;
@@ -2446,6 +2462,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "getRuleHistory",
             "One rule's versions, newest first, and the holds of it from its last 30 days you may read, each paged",
+            "RuleHistory",
         ),
     )
     def rules_history(
@@ -2472,7 +2489,9 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/rules/{rule_id}/accept",
-        **api_v2("Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only"),
+        **api_v2(
+            "Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only", "RuleDecided"
+        ),
     )
     def rules_accept(request: Request, rule_id: str, body: RuleDecide):
         """Accept a suggestion, optionally changing its Who first. Bots never accept."""
@@ -2485,7 +2504,7 @@ def install(app, store, auth, mutate):
         result = mutate(request, body, work)
         return {"rule": fresh(who, rule_id), "due": result["due"]}
 
-    @app.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside"))
+    @app.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside", "RuleDecided"))
     def rules_skip(request: Request, rule_id: str, body: RuleDecide):
         """Skip a suggestion: it is set aside, not in force."""
         who = request.state.identity
@@ -2498,7 +2517,7 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/rules/{rule_id}/retire",
-        **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back"),
+        **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back", "RuleDecided"),
     )
     def rules_retire(request: Request, rule_id: str, body: RuleDecide):
         """Retire a rule. Its due dates come back, so the caller can ask whether to remove them too."""
@@ -2512,7 +2531,12 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/rules/{rule_id}/due",
-        **api_v2("Rules", "addRuleDue", "Add a due date to a rule: first day, repeat, owner, routine lead time"),
+        **api_v2(
+            "Rules",
+            "addRuleDue",
+            "Add a due date to a rule: first day, repeat, owner, routine lead time",
+            "RuleDueSaved",
+        ),
     )
     def rules_due_add(request: Request, rule_id: str, body: DueAdd):
         """Add a due date to a rule: a first day, a repeat, an owner (a bot or a person), and the routine's lead time."""
@@ -2525,7 +2549,12 @@ def install(app, store, auth, mutate):
 
     @app.post(
         "/api/v2/rule-due/{due_id}",
-        **api_v2("Rules", "updateRuleDue", "Edit a due date; a change to first day or repeat starts a new row"),
+        **api_v2(
+            "Rules",
+            "updateRuleDue",
+            "Edit a due date; a change to first day or repeat starts a new row",
+            "RuleDueSaved",
+        ),
     )
     def rules_due_edit(request: Request, due_id: str, body: DueEdit):
         """Edit a due date. A change to first_due or repeats ends this row and starts a new one, so its history stays."""
@@ -2537,7 +2566,8 @@ def install(app, store, auth, mutate):
         return mutate(request, body, work)
 
     @app.post(
-        "/api/v2/rule-due/{due_id}/remove", **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept")
+        "/api/v2/rule-due/{due_id}/remove",
+        **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept", "RuleDueRemoved"),
     )
     def rules_due_remove(request: Request, due_id: str, body: DueRemove):
         """Remove a due date. Its history is kept."""
@@ -2554,6 +2584,7 @@ def install(app, store, auth, mutate):
             "Rules",
             "markRuleDueSatisfied",
             "Mark an occurrence met (with proof), waived or missed; due_on when two are open",
+            "RuleDueSatisfied",
         ),
     )
     def rules_due_satisfied(request: Request, due_id: str, body: DueSatisfied):
@@ -2570,7 +2601,8 @@ def install(app, store, auth, mutate):
         return mutate(request, body, work)
 
     @app.get(
-        "/api/v2/rule-sources", **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name")
+        "/api/v2/rule-sources",
+        **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name", "RuleSources"),
     )
     def rule_sources_list(request: Request, cursor: str | None = None, limit: int = LIST_DEFAULT):
         """Where external rules come from (From), by name."""
@@ -2581,7 +2613,8 @@ def install(app, store, auth, mutate):
         return {"sources": page, "next_cursor": nxt}
 
     @app.post(
-        "/api/v2/rule-sources", **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned")
+        "/api/v2/rule-sources",
+        **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned", "RuleSourceSaved"),
     )
     def rule_sources_add(request: Request, body: RuleSourceCreate):
         """Add a From (a vendor, customer, government or other). Adding one that exists by name returns it."""
