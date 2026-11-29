@@ -1,6 +1,5 @@
 {
   "backend/execution.py": {
-    "core-imports-app": 1,
-    "core-imports-module": 5
+    "core-imports-app": 1
   }
 }

@@ -116,7 +116,7 @@ def is_poll(operation, result):
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
     if operation.endswith("/complete"):
-        from .modules.channels.calls.call_sessions import CLOSED_COMPLETION
+        from .channel_hooks import CLOSED_COMPLETION
 
         # A call's closed lease has a content-free, repeatable acknowledgement.
         return result == CLOSED_COMPLETION
@@ -1018,11 +1018,15 @@ class Store:
                 from .finance.store import tico as _finance_tico
 
                 _finance_tico.watch_org(c)
-                # Tico no longer records: a meeting left waiting on audio or transcription is
-                # finished with what it has (backend/modules/channels/calls/meetings.py). Idempotent, no migration number.
-                from .modules.channels.calls.meetings import retire_capture
+                # The channels' own start-up steps (backend/channel_hooks.py started): Calls finishes a meeting left
+                # waiting on audio or transcription with what it has. Idempotent, no migration number. Every process
+                # that initializes registers first, a standalone backup restore or `manage.py init` included, so the
+                # step runs before a restore requeues service jobs (backend/backup.py restore_snapshot).
+                from .api_routing import register_modules
+                from .channel_hooks import started as channels_started
 
-                retire_capture(c)
+                register_modules()
+                channels_started(c)
                 retire_health_rows(c)
                 if seed_market and not self.settings.test_identities:
                     from . import market as Market
@@ -1535,9 +1539,9 @@ class Store:
                 # Assistant room turn as that person.
                 privacy.require_payload(c, replay_principal, result, privacy.attempt_reader(c, replay_principal, aid))
                 if '/meetings/' in operation or operation.endswith('/meetings'):
-                    from .modules.channels.calls.meeting_items import redact
+                    from .channel_hooks import calls
 
-                    result = redact(c, replay_principal, replay_auth, result)
+                    result = calls().redact(c, replay_principal, replay_auth, result)
                 if operation.startswith('/api/v2/products'):
                     from .products import replayed as products_replayed
 

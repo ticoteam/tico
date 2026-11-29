@@ -112,6 +112,7 @@ backend/counsel.py
 backend/credential_cards.py
 backend/credentials.py
 backend/decide_readout.py
+backend/decision_slots.py
 backend/delivery.py
 backend/destinations.py
 backend/devcopy.py
@@ -228,7 +229,6 @@ backend/models.py
 backend/models_preset.py
 backend/modules/channels/calls/call_items.py
 backend/modules/channels/calls/call_media.py
-backend/modules/channels/calls/call_slots.py
 backend/modules/channels/calls/calls.py
 backend/modules/channels/calls/granola_mcp.py
 backend/modules/channels/calls/live_meetings.py

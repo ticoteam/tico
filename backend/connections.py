@@ -269,21 +269,21 @@ def meetings(v, after, n):
 
 
 def meeting_rows(v):
-    from .modules.channels.calls.meeting_importers import IMPORTERS, status_of
+    from .channel_hooks import calls
     from .updates import meeting_reader
 
     if not (v.admin or meeting_reader(v.who)):
         return []
     saved = {r["source"]: dict(r) for r in v.c.execute("SELECT * FROM meeting_importers")}
     now, out = H.now(), []
-    for source, spec in IMPORTERS.items():
+    for source, spec in calls().importers().items():
         cfg = saved.get(source)
         if not cfg:
             continue
         health = v.c.execute(
             "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?", ("recording:" + source,)
         ).fetchone()
-        state = status_of(bool(cfg.get("enabled")), health, spec["interval"], now)
+        state = calls().importer_status(bool(cfg.get("enabled")), health, spec["interval"], now)
         status = {"syncing": "on", "delayed": "error"}.get(state, state)
         out.append(
             row(

@@ -16,7 +16,7 @@ from fastapi import Query, Request, Response
 
 from pydantic import Field, ValidationError
 
-from .modules.channels.calls import meetings as MS
+from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
 from . import note_outcomes
@@ -299,18 +299,16 @@ def control(c, rid):
 
 
 def save(c, meta, *, transcript=None, notes=None, readable=None):
-    old = MS.get(meta["id"], c)
-    MS.snapshot(
+    old = calls().meeting(c, meta["id"])
+    calls().save_meeting(
+        c,
         meta,
         transcript if transcript is not None else (old or {}).get("transcript_original", ""),
         notes if notes is not None else (old or {}).get("notes", ""),
-        conn=c,
         readable=readable,
     )
     control(c, meta["id"])
-    from .modules.channels.calls import meeting_audience
-
-    meeting_audience.revoke_saved(c, meta["id"])
+    calls().revoke_saved(c, meta["id"])
     # Typed notes need version history too, including intentionally empty edits.
     c.execute(
         "INSERT OR IGNORE INTO meeting_versions(meeting_id,content_hash,metadata,"
@@ -324,7 +322,7 @@ def save(c, meta, *, transcript=None, notes=None, readable=None):
 def may_write(who, record):
     """Only the company owner and the person the source belongs to may change or send it."""
     if record.get("review_state", "live") != "live":
-        return MS.filed_for(record, who)
+        return calls().filed_for(record, who)
     # A meeting saved for its participants only is the filer's, not the company owner's too.
     owner = who.role == "owner" and effective_audience(record["metadata"]) != "participants"
     return owner or (
@@ -369,13 +367,13 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
         from .context_search import readable
 
         return readable(c, who, rid)
-    record = MS.get(rid, c)
+    record = calls().meeting(c, rid)
     if not record:
         raise Problem("not_found", "Note or meeting not found", 404)
     state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
     if state and state["deleted_at"] and not include_deleted:
         raise Problem("not_found", "Note or meeting not found", 404)
-    if record.get("review_state", "live") != "live" and not MS.filed_for(record, who):
+    if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
         return record
@@ -399,7 +397,7 @@ def view(c, who, rid, *, auth, include_transcripts=False):
         **meta,
         "notes": record["notes"],
         "transcript_readable": record["transcript_readable"],
-        "meeting_context": MS.context(record),
+        "meeting_context": calls().meeting_context(record),
         "delivery": delivery,
         "version": state["version"] if state else 1,
         "turns": meta.get("turns", []),
@@ -459,9 +457,7 @@ def outbox(c, rid, who, auth):
                 **({"proposed_task_id": row["proposed_task_id"]} if "proposed_task_id" in row.keys() else {}),
             }
         )
-    from .modules.channels.calls.meeting_items import redact
-
-    return redact(c, who, auth, groups)
+    return calls().redact(c, who, auth, groups)
 
 
 def attachments(c, who, rid, uploads):
@@ -560,7 +556,9 @@ def finish_delivery(c, auth, who, rid):
     slug = delivery["destination"]
     auth.target(c, who, slug, need="write")
     text = "\n\n".join(
-        part for part in (meta.get("note"), record["notes"], record["transcript_readable"], MS.context(record)) if part
+        part
+        for part in (meta.get("note"), record["notes"], record["transcript_readable"], calls().meeting_context(record))
+        if part
     )
     linked = [
         brief(r)
@@ -1015,10 +1013,9 @@ def install_media(
             else:
                 status = "delayed"
             extra = []
-            from .modules.channels.calls.meeting_importers import ERROR_TEXT, IMPORTERS, status_of
-
+            importers = calls().importers()
             for r in c.execute("SELECT source FROM meeting_importers WHERE enabled=1"):
-                if r["source"] not in IMPORTERS:
+                if r["source"] not in importers:
                     continue
                 health = c.execute(
                     "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?",
@@ -1026,11 +1023,11 @@ def install_media(
                 ).fetchone()
                 # Its own name: `detail` is Close's, which the Close row below reads.
                 seen = json.loads(health["detail"] or "{}") if health else {}
-                state = status_of(True, health, IMPORTERS[r["source"]]["interval"], H.now())
+                state = calls().importer_status(True, health, importers[r["source"]]["interval"], H.now())
                 extra.append(
                     {
                         "id": r["source"],
-                        "name": IMPORTERS[r["source"]]["name"],
+                        "name": importers[r["source"]]["name"],
                         "status": "needs_setup" if state == "waiting" else state,
                         "last_succeeded_at": health["last_succeeded_at"] if health else None,
                         "last_attempt": seen.get("last_attempt"),
@@ -1039,7 +1036,7 @@ def install_media(
                         "imported": seen.get("imported_total", 0),
                         "error_code": seen.get("error_code", ""),
                         # Why it fails, in words, so the Sources panel can say it to anyone who opens it.
-                        "error": (seen.get("message") or ERROR_TEXT.get(seen.get("error_code") or "", ""))
+                        "error": (seen.get("message") or calls().importer_error(seen.get("error_code") or ""))
                         if seen.get("error_code")
                         else "",
                     }
@@ -1176,9 +1173,7 @@ def install_media(
                 "UPDATE media_control SET deleted_at=coalesce(deleted_at,?),version=version+1 WHERE meeting_id=?",
                 (H.now(), rid),
             )
-            from .modules.channels.calls import meeting_audience
-
-            meeting_audience.revoke_saved(c, rid)
+            calls().revoke_saved(c, rid)
             c.execute("DELETE FROM presences WHERE place=?", ("meeting:" + rid,))
             H.event(c, request.state.identity.actor, "note.deleted", rid, {"recoverable": True})
             return {"ok": True, "recoverable": True}

@@ -74,7 +74,7 @@ from . import run_diagnostics as RD
 from .store import H, P, Problem, bot_readiness, digest, encode, readiness_document
 from .config import Settings
 from . import bot_settings as BS
-from .modules.channels.calls import call_sessions
+from . import channel_hooks as CH
 from . import sources as SRC
 
 # The wait after a usage limit whose provider gave no reset time; a reported reset is used instead.
@@ -3101,9 +3101,7 @@ def turn_meeting(msg, bot):
 def meeting_model(c, settings, config, bot, runner_id, job_id, ref, *, preview=False):
     if not ref:
         return config
-    from .modules.channels.calls.live_meetings import turn_config
-
-    return turn_config(
+    return CH.calls().turn_config(
         c, settings, config, bot, ref.get("meeting_id"), runner_id, job_id, ref.get("turn_id"), preview=preview
     )
 
@@ -4797,7 +4795,7 @@ class Execution:
                 # approval, a fallback's unknown work or a named outside action holds it for review (`requeues`).
                 benched = (
                     None
-                    if row["stop_requested_at"] and call_sessions.closed_attempt(c, row["id"])
+                    if row["stop_requested_at"] and CH.calls().closed_attempt(c, row["id"])
                     else quarantine_stops.stopped_by(c, row)
                 )
                 held_back = bool(benched) and not quarantine_stops.requeues(c, row)
@@ -4816,7 +4814,7 @@ class Execution:
                     and state == "uncertain"
                     and not row["stop_requested_at"]
                     and not row["capped"]
-                    and call_sessions.recover(c, row)
+                    and CH.calls().recover(c, row)
                 )
                 if voice_restart:
                     state = retry_state = "queued"
@@ -5843,16 +5841,14 @@ class Execution:
         voice_call = live_ref.get("voice_call") if live_ref else None
         caps = json.loads(runner["capabilities"] or "[]")
         if voice_call:
-            standing = call_sessions.standing(c, voice_call, row["bot_id"], row["id"])
-            if not standing or call_sessions.CAPABILITY not in caps:
+            standing = CH.calls().standing(c, voice_call, row["bot_id"], row["id"])
+            if not standing or CH.VOICE_CAPABILITY not in caps:
                 c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["id"],))
                 if standing:
-                    call_sessions.dispatch_pending(c, standing["live_meeting_id"], row["bot_id"])
+                    CH.calls().dispatch_pending(c, standing["live_meeting_id"], row["bot_id"])
                 return {"attempt": None, "dropped": True}
         elif live_ref:
-            from .modules.channels.calls.live_meetings import claim_runner_turn
-
-            meeting_claim = claim_runner_turn(
+            meeting_claim = CH.calls().claim_turn(
                 c,
                 live_ref.get("meeting_id"),
                 live_ref.get("turn_id"),
@@ -5903,11 +5899,11 @@ class Execution:
                 config.pop(key, None)
             subscribed = [agent_subscriptions.claim_entry(str(handed[0]), payment)]
         voice_reply = False
-        if live_ref and call_sessions.is_voice(c, live_ref.get("meeting_id")):
-            spec = call_sessions.model_spec(handed[1])
-            if voice_call and spec and not call_sessions.accepts_runner(spec, caps):
+        if live_ref and CH.calls().is_voice(c, live_ref.get("meeting_id")):
+            spec = CH.calls().voice_model(handed[1])
+            if voice_call and spec and not CH.calls().accepts_runner(spec, caps):
                 c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["id"],))
-                call_sessions.dispatch_pending(c, live_ref["meeting_id"], row["bot_id"])
+                CH.calls().dispatch_pending(c, live_ref["meeting_id"], row["bot_id"])
                 return {"attempt": None, "dropped": True}
             voice_reply = True
             config = {
@@ -5929,14 +5925,12 @@ class Execution:
                     for entry in subscribed
                 )
             ):
-                from .modules.channels.calls import live_meetings
-
                 turn = c.execute(
                     "SELECT * FROM live_meeting_turns WHERE id=? AND meeting_id=? AND bot=?",
                     (live_ref.get("turn_id"), live_ref["meeting_id"], row["bot_id"]),
                 ).fetchone()
                 if turn:
-                    live_meetings._finish_pass(c, turn["meeting_id"], turn, "voice_requires_subscription")
+                    CH.calls().drop_turn(c, turn["meeting_id"], turn, "voice_requires_subscription")
                 c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["id"],))
                 return {"attempt": None, "dropped": True}
         lane = job_lane(c, row["bot_id"], followed, msg, conv)
@@ -6651,7 +6645,7 @@ class Execution:
         row = read()
         if not row or row["runner_id"] != who.runner_id:
             raise Problem("forbidden", "This execution attempt is not yours", 403)
-        if voice_control and row["stop_requested_at"] and call_sessions.closed_attempt(c, aid):
+        if voice_control and row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
             # The call closed before this request. Only the owning runner's content-free stop handshake survives.
             return row
         if (
@@ -6998,7 +6992,7 @@ class Execution:
         settle_status(c, row["bot_id"], "idle", "", claimed=row["created_at"])
         # Quiet: the bot reads it with the room next time; it does not start a run of its own. A quarantined bot's
         # full held queue withholds only this line.
-        if not call_sessions.closed_attempt(c, row["id"]):
+        if not CH.calls().closed_attempt(c, row["id"]):
             H.unless_queue_full(
                 c,
                 lambda: H.say(
@@ -7037,7 +7031,7 @@ class Execution:
         row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True)
         now = H.now()
         seconds = self.store.settings.lease_seconds
-        if row["stop_requested_at"] and call_sessions.closed_attempt(c, aid):
+        if row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
             return {"lease_until": row["lease_until"], "lease_seconds": seconds, "stop": True}
         if if_fresh:
             remaining = (H.parse_ts(row["lease_until"]) - H.parse_ts(now)).total_seconds()
@@ -7163,7 +7157,7 @@ class Execution:
 
     def start_place(self, c, who, aid, body):
         row = self.attempt(c, who, aid, voice_control=True)
-        if row["stop_requested_at"] and call_sessions.closed_attempt(c, aid):
+        if row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
             return {"reserved": False, "stop": True}
         if row["state"] != "leased":
             raise Problem("already_started", "This attempt was already started", 409)
@@ -7419,11 +7413,11 @@ class Execution:
             ),
         }
 
-    def idle_inputs(self, c, who, aid, *, voice: call_sessions.VoicePhase = "ready"):
+    def idle_inputs(self, c, who, aid, *, voice: CH.VoicePhase = "ready"):
         """A poll with no eligible queued input, without restoring or changing an attempt."""
         return self.inputs(c, who, aid, if_idle=True, voice=voice)
 
-    def inputs(self, c, who, aid, *, if_idle=False, voice: call_sessions.VoicePhase = "ready"):
+    def inputs(self, c, who, aid, *, if_idle=False, voice: CH.VoicePhase = "ready"):
         """Add eligible queued work to a running turn when its runtime can steer.
 
         A follow-up in the turn's own conversation belongs to that turn. Across conversations,
@@ -7434,7 +7428,7 @@ class Execution:
         from . import threads
 
         attempt = self.attempt(c, who, aid, active=not if_idle, voice_control=True)
-        if attempt["stop_requested_at"] and call_sessions.closed_attempt(c, aid):
+        if attempt["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
             return {"messages": [], "call_voice": {"closed": True}}
         if if_idle and (
             attempt["state"] != "running"
@@ -7455,7 +7449,7 @@ class Execution:
         if origin and origin["sender_id"] == H.TICO_ACTOR and isinstance(ref, dict) and ref.get("voice_call"):
             if attempt["stop_requested_at"]:
                 return {"messages": [], "call_voice": {"closed": True}}
-            return call_sessions.inputs(c, attempt, ref["voice_call"], self.auth, phase=voice, if_idle=if_idle)
+            return CH.calls().voice_inputs(c, attempt, ref["voice_call"], self.auth, phase=voice, if_idle=if_idle)
         if "make_page" in (origin.get("refs") or {}):
             return {"messages": []}
         if card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()):
@@ -7653,7 +7647,7 @@ class Execution:
     def events(self, c, who, aid, body):
         # Late output is archived with its historical attempt, never applied to current work.
         row = self.attempt(c, who, aid, active=False, voice_control=True)
-        if row["stop_requested_at"] and call_sessions.closed_attempt(c, aid):
+        if row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
             return {"ack_seq": max(row["last_seq"], body.events[-1].seq), "historical": True}
         from . import counsel
 
@@ -7702,7 +7696,7 @@ class Execution:
         ):
             origin = H.message(c, row["message_id"], include_deleted=True)
             if origin and origin["sender_id"] == H.TICO_ACTOR:
-                call_sessions.output(c, row, origin, voice_events)
+                CH.calls().voice_output(c, row, origin, voice_events)
         c.executemany("INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)", inserts)
         # A big output's few fields the status line reads, so it never decodes the output (backend/step_briefs.py).
         step_briefs.record(c, aid, briefs)
@@ -7986,14 +7980,14 @@ class Execution:
             body = body.model_copy(update={"outcome": "interrupted"})
         from . import counsel
 
-        voice_closed = row["stop_requested_at"] and call_sessions.closed_attempt(c, aid)
+        voice_closed = row["stop_requested_at"] and CH.calls().closed_attempt(c, aid)
         if voice_closed:
             from .models import Completion
 
             if row["state"] in ("interrupted", "failed", "completed") or (
                 row["state"] == "expired" and json.loads(row["result"] or "{}").get("outcome") == "interrupted"
             ):
-                return call_sessions.CLOSED_COMPLETION.copy()
+                return CH.CLOSED_COMPLETION.copy()
             used = body.usage
             usage = (
                 used.model_copy(
@@ -8133,7 +8127,7 @@ class Execution:
                     include_deleted=True,
                 )
                 self.stopped(c, row, msg["conversation_id"])
-            return call_sessions.CLOSED_COMPLETION.copy() if voice_closed else filed
+            return CH.CLOSED_COMPLETION.copy() if voice_closed else filed
         if late:
             H.event(
                 c,
@@ -8593,7 +8587,7 @@ class Execution:
             body.outcome == "interrupted"
             and not stopped
             and (yielded or body.text == RESTART_TEXT)
-            and call_sessions.recover(c, row)
+            and CH.calls().recover(c, row)
         )
         # The general case of the same thing: a turn that failed having streamed nothing at all,
         # no text, no tool, no token count, only the runtime's own error. When a runtime
@@ -8736,11 +8730,9 @@ class Execution:
             and msg.get("recipient_id") == "bot:" + row["bot_id"]
         ):
             if live_ref.get("voice_call"):
-                call_sessions.finish(c, live_ref["meeting_id"], aid)
+                CH.calls().finish_voice(c, live_ref["meeting_id"], aid)
             else:
-                from .modules.channels.calls.live_meetings import complete_runner_turn
-
-                complete_runner_turn(
+                CH.calls().complete_turn(
                     c,
                     live_ref.get("meeting_id"),
                     live_ref.get("turn_id"),
@@ -9465,7 +9457,7 @@ class Execution:
             self.auto_reconcile(c, attempt_id=aid)
         compute_pool.settle(c, row)
         if voice_closed:
-            return call_sessions.CLOSED_COMPLETION.copy()
+            return CH.CLOSED_COMPLETION.copy()
         return {
             **({"burst_complete": True} if burst else {}),
             "attempt_id": aid,

@@ -1156,10 +1156,10 @@ class Auth:
         inherited_private = A.qlist(sorted(private_subjects(c, who.actor)))
         parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
-        from .modules.channels.calls import call_follow_ups
-        from .modules.channels.calls.meeting_audience import participant_access_sql
+        from . import channel_hooks
 
-        participant = participant_access_sql(c, me)
+        calls = channel_hooks.calls()
+        participant = calls.participant_access_sql(c, me)
         # A person assignee reads the task as its requester does (hubdb.task_private_readable); an agent assignee gains
         # nothing, and nor does anyone's manager.
         assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
@@ -1167,7 +1167,7 @@ class Auth:
         audience = (
             f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
             f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {call_follow_ups.reader_sql(c, who.actor)})) "
+            f"OR {calls.follow_up_reader_sql(c, who.actor)})) "
             f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
         )
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
@@ -1211,8 +1211,8 @@ class Auth:
             carried_assignee = assignee_sql(who.task_actor) + " OR " if H.is_human(who.task_actor) else ""
             audience += (
                 f" AND (coalesce(private,1)=0 OR {carried_assignee}owner_id IN {carried} OR requester_id IN {carried} "
-                f"OR {reader_sql(c, who.task_actor)} OR ({participant_access_sql(c, actor)}) "
-                f"OR {call_follow_ups.reader_sql(c, who.task_actor)}{own_oks})"
+                f"OR {reader_sql(c, who.task_actor)} OR ({calls.participant_access_sql(c, actor)}) "
+                f"OR {calls.follow_up_reader_sql(c, who.task_actor)}{own_oks})"
             )
         from . import counsel
 

@@ -1,6 +1,5 @@
 {
   "backend/updates_routes.py": {
-    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

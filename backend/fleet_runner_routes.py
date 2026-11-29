@@ -2,7 +2,7 @@
 
 from . import built_on
 from . import cloud_machines
-from .modules.channels.calls.call_sessions import CLOSED_COMPLETION, VoicePhase, closed_attempt
+from .channel_hooks import CLOSED_COMPLETION, VoicePhase, calls
 from . import runner_online
 from . import runner_versions
 from . import run_header
@@ -696,7 +696,7 @@ def register(
             def ingest(c):
                 before = skill_runtime.last_seq(c, aid)  # events after it are new: a resent batch counts nothing
                 acked = execution.events(c, request.state.identity, aid, body)
-                if not (acked["historical"] and closed_attempt(c, aid)):
+                if not (acked["historical"] and calls().closed_attempt(c, aid)):
                     skill_runtime.record_runner_usage(
                         c, aid, body.events, after_seq=before
                     )  # a Skill call's name, scrubbed above
@@ -1222,7 +1222,11 @@ def register_completion(
             row = c.execute(
                 "SELECT a.bot_id, j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
             ).fetchone()
-            msg = H.message(c, row["message_id"], include_deleted=True) if row and not closed_attempt(c, aid) else None
+            msg = (
+                H.message(c, row["message_id"], include_deleted=True)
+                if row and not calls().closed_attempt(c, aid)
+                else None
+            )
             if not msg or msg["deleted_at"] is not None:
                 return None
             # A carrier-started turn answers the message it carries, so its reply is checked as going to that sender.

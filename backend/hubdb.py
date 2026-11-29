@@ -1526,12 +1526,11 @@ def task_private_readable(conn, actor, row):
     nobody = own = False
     if isinstance(actor, RunPrincipal) and actor != assistant_actor(conn):
         if actor == bot_actor(RELATIONSHIP_WORKER):
-            from . import read_cache, relationship_runs
-            from .modules.channels.calls import calls
+            from . import channel_hooks, read_cache, relationship_runs
 
             # As Auth.relationship_scope reads it, from the same snapshot cache: a run whose sponsor may no longer read
             # the relationship reads nothing.
-            auth = calls.AUTH
+            auth = channel_hooks.calls().auth()
             bound = auth and read_cache.value(
                 conn,
                 ("relationship_read_scope", actor.attempt),
@@ -1594,18 +1593,16 @@ def task_private_readable(conn, actor, row):
     inherited = private_subjects(conn, actor)
     if any(row[k] in inherited for k in ("owner_id", "requester_id")):
         return True
-    from .modules.channels.calls.meeting_audience import participant_tasks
+    from .channel_hooks import calls
 
-    if row['id'] in participant_tasks(conn, actor):
+    if row['id'] in calls().participant_tasks(conn, actor):
         return True
     task_id = row["id"]
     if "readers" not in row:
         row = _one(conn, "SELECT readers FROM tasks WHERE id=?", (task_id,)) or {}
     if task_reader(conn, actor, row):
         return True
-    from .modules.channels.calls import call_follow_ups
-
-    return call_follow_ups.thread_reader(conn, actor, task_id)
+    return calls().follow_up_reader(conn, actor, task_id)
 
 
 def assigned_tasks(conn, actor):

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import bot_settings as BS
-from backend.modules.channels.calls import call_slots as CS
+from backend import decision_slots as CS
 from backend import org_rule_check as K
 from backend import roadmaps
 from backend import thread_attention, threads, updates

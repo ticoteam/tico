@@ -36,7 +36,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import egress
-from .modules.channels.calls import call_ring
+from .channel_hooks import calls
 from . import models as M
 from .store import H as _H
 from .store import Problem
@@ -414,8 +414,7 @@ def ring_hook(app: Any, call_id: str, actors: list[str], payload: dict[str, str]
 
 def install(app: "FastAPI", store: Any) -> None:
     """The push key and a person's own subscriptions. Installed after install_credentials, so the vault is there."""
-    if ring_hook not in call_ring.HOOKS:
-        call_ring.HOOKS.append(ring_hook)
+    calls().add_ring_hook(ring_hook)
 
     @app.get(PATH + "/key")
     def push_key(request: Request) -> dict[str, str]:

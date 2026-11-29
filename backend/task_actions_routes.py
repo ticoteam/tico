@@ -634,16 +634,16 @@ def register_core(
             body = body.model_copy(update={"owner": who.actor})
         original = auth.target(c, who, body.owner, need="write")
         owner = auth.target(c, who, route(c, who.actor, original), need="write")
-        from .modules.channels.calls import meeting_audience
+        from .channel_hooks import MEETING_AUDIENCE_REFUSAL, calls
 
         meeting_participants = (
-            meeting_audience.check(c, auth, who, owner, live_id=body.live_meeting_id, roles=body.roles)
+            calls().check_audience(c, auth, who, owner, live_id=body.live_meeting_id, roles=body.roles)
             if body.live_meeting_id
             else None
         )
         if meeting_participants is not None:
             if body.visibility == "public":
-                raise Problem("meeting_audience", meeting_audience.REFUSAL, 409)
+                raise Problem("meeting_audience", MEETING_AUDIENCE_REFUSAL, 409)
             body = body.model_copy(update={"private": True})
         if not found:
             task_caps.check(c, who.actor, owner)  # the first hub check on a send (CONTRACT §1): nothing is written
@@ -973,7 +973,7 @@ def register_core(
         if body.live_meeting_id:
             filed_task = H.task(c, row["id"])
             assert filed_task is not None  # the task this call just filed
-            meeting_audience.check(
+            calls().check_audience(
                 c,
                 auth,
                 who,
@@ -984,7 +984,7 @@ def register_core(
                 requester=filed_task["requester_id"],
             )
             c.execute("UPDATE tasks SET live_meeting_id=? WHERE id=?", (body.live_meeting_id, row["id"]))
-            meeting_audience.grant(c, row["id"], meeting_participants, who.actor)
+            calls().grant_audience(c, row["id"], meeting_participants, who.actor)
         # The old `human` field is the `human` role: checked against `roles` first, then written once the task entered its
         # first stage, so the person is judged on the privacy it has there. Filing it is the right to name them, as it
         # was for the Human; `roles` keeps its own check.

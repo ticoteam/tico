@@ -1,6 +1,5 @@
 {
   "backend/task_actions_routes.py": {
-    "core-imports-module": 1,
     "no-install-closure": 2
   }
 }

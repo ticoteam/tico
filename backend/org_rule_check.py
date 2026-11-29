@@ -49,7 +49,7 @@ code then applies the verdict inside the write (`apply`). Nothing here calls an 
 - Fails open: checks Off, no engine, Decide's monthly cap, the day's call cap, the deadline, an error or a malformed
   answer let the output through with a `rules.unchecked` event. Events never carry the text. Any other failure of the
   check (a fault here, not the judge) is a 503 and the write is not made.
-- Bounded: at most `rule_check_concurrency` calls run at once in this process (`call_slots.Calls`); with every slot in
+- Bounded: at most `rule_check_concurrency` calls run at once in this process (`decision_slots.Calls`); with every slot in
   use the output goes through unchecked at once (`busy`), never waiting for one. After BREAKER_FAILURES timeouts or
   errors in a row no call is made for BREAKER_SECONDS (`breaker`), then one call probes. Each level has its own
   deadline (DEADLINES), and the call itself is cut off then (`J.within`), so an abandoned call never runs on to the
@@ -79,7 +79,7 @@ from . import groups as G
 from . import team_rules
 from . import threads as T
 from .batch_work import isolated
-from .modules.channels.calls.call_slots import NEUTRAL, Calls
+from .decision_slots import NEUTRAL, Calls
 from .store import H, Problem
 from . import sources as SRC
 from .entities import rules as DR

@@ -4,9 +4,11 @@
 import hashlib
 import json
 import logging
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from backend import bot_settings as BS
+from backend.channel_hooks import VoicePhase
+from backend.channel_hooks import VOICE_CAPABILITY as CAPABILITY
 from backend import harnesses as _harnesses
 from . import live_meetings as _live_meetings
 from backend import providers as _providers
@@ -22,10 +24,6 @@ providers: Any = _providers
 shared_bots: Any = _shared_bots
 
 log = logging.getLogger("tico.calls")
-
-CAPABILITY = "voice_sessions_v1"
-CLOSED_COMPLETION: dict[str, Any] = {"outcome": "interrupted", "message": None}
-VoicePhase = Literal["ready", "busy", "restart"]
 
 
 def model_spec(model: str | None) -> dict[str, Any] | None:

@@ -1,9 +1,10 @@
 """A meeting can only send its words to people who already have them."""
 
 from backend import live_privacy, media, read_cache, task_rights
+from backend.channel_hooks import (
+    MEETING_AUDIENCE_REFUSAL as REFUSAL,
+)  # Core's words: task_actions_routes refuses with them
 from backend.store import H, Problem
-
-REFUSAL = "Someone who would see this isn't in the meeting"
 
 
 def actors(c, auth):

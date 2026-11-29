@@ -1,7 +1,6 @@
 {
   "backend/context_search.py": {
     "core-imports-app": 1,
-    "core-imports-module": 1,
     "no-install-closure": 1
   }
 }

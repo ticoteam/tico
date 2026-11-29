@@ -535,12 +535,12 @@ def call_turn(c, who):
     in their own Assistant chat that is theirs alone (rooms.call_person: nobody else has been in it), pinned to them at
     its claim, or its turn's own job on a runner with no resident voice: the question it is answering now (the turn it
     holds, before its recorded voice deadline), within INSTRUCTION_TTL_S. Only a turn the recorder made from the
-    person's own voice counts: a 1:1 call's gathered utterance (call_voice.GATHERED_SOURCE), never a typed chat line or
+    person's own voice counts: a 1:1 call's gathered utterance (channel_hooks.GATHERED_SOURCE), never a typed chat line or
     an uploaded transcript line, in a call whose transcript holds nobody's voice but theirs, each line first written by
     the recorder for them, whatever a correction says since. Else None, and `turn` names the run's message as in their
     chat."""
     from . import rooms
-    from .modules.channels.calls.call_voice import GATHERED_SOURCE
+    from .channel_hooks import GATHERED_SOURCE
 
     if rooms.pinned_person(c, who.attempt_id) != who.actor:
         return None
@@ -581,7 +581,7 @@ def cited_message(c, cited):
     message = H.message(c, cited)
     if message:
         return message
-    from .modules.channels.calls.call_voice import GATHERED_SOURCE
+    from .channel_hooks import GATHERED_SOURCE
 
     row = c.execute(
         "SELECT t.id,t.bot,t.created_at,v.authored_by,COALESCE(NULLIF(r.root_id,''),r.id) AS room,t.voice_input,"

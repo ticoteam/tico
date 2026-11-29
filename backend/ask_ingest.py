@@ -29,7 +29,7 @@ Source access: a repeat is offered only the open items its bot may read in full 
 check). The merge is rechecked under the write (still on the plate, still readable by the asker), and a reply is
 forwarded to a merged asker only while it can still read the item; a lost right fails open with no title named.
 
-Bounded: at most `CONCURRENCY` calls run at once in this process (`call_slots.Calls`, a pool of its own apart
+Bounded: at most `CONCURRENCY` calls run at once in this process (`decision_slots.Calls`, a pool of its own apart
 from the rule checks'). With every slot in use, or the breaker open after repeated failures, the item fails open
 at once (`busy`, `breaker`) and no call is made, so no `judge.call` row is written. A call still running at
 `DEADLINE` is cut off there (`J.within`) and keeps its slot until it really ends.
@@ -41,7 +41,7 @@ import threading
 import weakref
 
 from clients import judge as J
-from .modules.channels.calls.call_slots import NEUTRAL, REFUSED, Calls
+from .decision_slots import NEUTRAL, REFUSED, Calls
 from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
 from .store import H, Problem
 
@@ -242,7 +242,7 @@ _CALLS, _CALLS_LOCK = weakref.WeakKeyDictionary(), threading.Lock()
 
 
 def calls_for(store):
-    """The store's ask ingest pool, `CONCURRENCY` slots (`call_slots.Calls`); the rule checks' pool is apart."""
+    """The store's ask ingest pool, `CONCURRENCY` slots (`decision_slots.Calls`); the rule checks' pool is apart."""
     with _CALLS_LOCK:
         calls = _CALLS.get(store)
         if calls is None:

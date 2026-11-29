@@ -107,7 +107,7 @@ def register(
         who = request.state.identity
         auth.domain(who)
         with store.read() as c:
-            from .modules.channels.calls.meetings import pending_count
+            from .channel_hooks import calls
 
             return {
                 "unread": updates.count_unread(
@@ -116,7 +116,7 @@ def register(
                     update_visible(c, who, mine, update_scope(scope)),
                     meetings=updates.meeting_reader(who),
                 ),
-                "meetings_pending": pending_count(c, who),
+                "meetings_pending": calls().pending_count(c, who),
             }
 
     @app.get("/api/v2/updates/tree")
