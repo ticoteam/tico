@@ -253,11 +253,9 @@ def test_the_sql_tool_and_the_setup_check_read_the_pages_market_serves(api):
 def test_a_page_written_while_a_combined_search_runs_is_listed_at_most_once(api, monkeypatch):
     """Review finding: the search read Market's doc ids, then Core docs and Market pages, each in its own read; a page
     committed in between was in both lists. The search reads one snapshot now."""
-    from backend import context_search
-
     _librarian(api)
     post(api, "market/pages/theses", {"body": "# Theses\n\nWombat pricing."})
-    real = context_search.market.page_doc_ids
+    real = M.page_doc_ids  # context search reaches it through Market's hook (backend/area_hooks.py), as it runs
 
     def page_doc_ids_then_a_write(c):
         ids = real(c)
@@ -267,7 +265,7 @@ def test_a_page_written_while_a_combined_search_runs_is_listed_at_most_once(api,
             )
         return ids
 
-    monkeypatch.setattr(context_search.market, "page_doc_ids", page_doc_ids_then_a_write)
+    monkeypatch.setattr(M, "page_doc_ids", page_doc_ids_then_a_write)
     found = [(r["id"], r["collection"]) for r in get(api, "context/search?q=wombat")["results"]]
     monkeypatch.undo()
     assert ("market/theses", "market") in found and len(found) == len(set(r[0] for r in found))

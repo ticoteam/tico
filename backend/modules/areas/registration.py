@@ -1,25 +1,35 @@
 # pyright: strict
-"""Finance and Market plug into Core here. Core imports neither (scripts/landmines.py `core-imports-app`): Core names
-what it needs of each in backend/area_hooks.py, and `register` fills it. backend/api_routing.py `register_modules`
-calls it once a process; calling it again changes nothing.
+"""Finance, Market and the lenses plug into Core here. Core imports none of them (scripts/landmines.py
+`core-imports-app`): Core names what it needs of each in backend/area_hooks.py, and `register` fills it.
+backend/api_routing.py `register_modules` calls it once a process; calling it again changes nothing.
 
 - Finance: whether its books are set up and its events wait (the scheduler's Finance tick), the Finance Owner's
   checks, Watch and rules digest and building the Finance Owner (backend/bookkeeper.py), where a Finance Owner's
   routine is filed (an automation's run step), a payee's bank-details digest (the vault rotation), and the bills
-  address's emailed bills and their drain (inbound mail, backend/bills_address.py).
+  address's emailed bills and their drain (inbound mail, backend/bills_address.py); the CI budget and its holds
+  (backend/ci_runs.py), the turn's Finance lines, the budget cutoffs, who edits Finance's triggers, what a reader sees
+  of the book's contacts and what the books keep from an erase (the Directory), and the Finance Owner's state and slug.
 - Market: who may post the week's briefing, the post, the page monitors' daily read, the company file's market part
   (backend/modules/market/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
-  write them (the Librarian's research requests).
+  write them (the Librarian's research requests); the market notes, the Librarian's market history, a claim readable
+  in a task, and when the daily curate routine (as shipped) has nothing to read.
+- Lenses: a lens's name, for a strategy proposal a lens filed.
 
 Each method reads its area's module when it runs, not when it registered, so the function that runs is always the
 module's current one (a test's patch included)."""
 
+from collections.abc import Iterable, Sequence
 from types import SimpleNamespace
 from typing import Any
 
-from backend import area_hooks, bills_address, bookkeeper, market, market_briefing, market_watch
+from backend import area_hooks, bills_address, bookkeeper, lenses, market, market_briefing, market_watch
 from backend.modules.market import market_company_file
+from backend.finance import brief as finance_brief
+from backend.finance import ci as finance_ci
+from backend.finance import context as finance_context
+from backend.finance import directory as finance_directory
 from backend.finance import reads as finance_reads
+from backend.finance import visible as finance_visible
 from backend.finance.core import feeds
 
 _bookkeeper: Any = bookkeeper  # untyped or loosely typed modules, used with the types they have
@@ -30,6 +40,27 @@ _finance_reads: Any = finance_reads
 _feeds: Any = feeds
 _bills_address: Any = bills_address
 _market_company_file: Any = market_company_file
+_finance_ci: Any = finance_ci
+_finance_brief: Any = finance_brief
+_finance_context: Any = finance_context
+_finance_visible: Any = finance_visible
+_finance_directory: Any = finance_directory
+_lenses: Any = lenses
+
+
+class FinanceReader:
+    """One reader's view of the book: Finance's context and the reader's view in it, read once per Directory read."""
+
+    def __init__(self, ctx: Any, view: Any) -> None:
+        self._ctx = ctx
+        self._view = view
+
+    @property
+    def everything(self) -> bool:
+        return bool(self._view.everything)
+
+    def names_shown(self, contact_ids: Sequence[str]) -> dict[str, bool]:
+        return _finance_visible.named_all_time(self._ctx, self._view, contact_ids)
 
 
 class Finance:
@@ -62,6 +93,63 @@ class Finance:
 
     def bills_drain(self, service: Any, store: Any, blobs: Any, files: Any) -> None:
         _bills_address.drain(service, store, blobs, files)
+
+    def ci_book(self, c: Any) -> Any:
+        return _finance_ci.current_book(c)
+
+    def ci_budget(self, c: Any, book: Any) -> Any:
+        return _finance_ci.ci_budget(c, book)
+
+    def ci_day_share(self, c: Any, at: str) -> tuple[Any, int | None]:
+        return _finance_ci.day_share(c, at)
+
+    def ci_day_spent(self, c: Any, book: Any, budget: Any, at: str) -> int:
+        return _finance_ci.day_spent(c, book, budget, at)
+
+    def ci_reserve(
+        self, c: Any, budget: Any, book: Any, remote_id: str, cents: int, at: str, expires_at: str
+    ) -> tuple[bool, str]:
+        return _finance_ci.reserve(c, budget, book, remote_id, cents, at, expires_at)
+
+    def ci_release(self, c: Any, hold_id: str, at: str) -> None:
+        _finance_ci.release_unused(c, hold_id, at)
+
+    def ci_post_run(
+        self, c: Any, book: Any, at: str, *, github_run_id: str, kind: str, cost_cents: int, hold_id: str
+    ) -> str:
+        return _finance_ci.post_run(
+            c, book, at, github_run_id=github_run_id, kind=kind, cost_cents=cost_cents, hold_id=hold_id
+        )
+
+    def turn_brief(self, c: Any, reader: str) -> Any:
+        return _finance_brief.for_turn(c, reader)
+
+    def cutoffs(self, c: Any, at: str | None) -> Any:
+        return _finance_reads.cutoffs(c, at)
+
+    def video_cutoff(self, c: Any, actor: str) -> Any:
+        return _finance_reads.video_cutoff(c, actor)
+
+    def hook_admin(self, c: Any, viewer: str) -> bool:
+        return bool(_finance_reads.hook_admin(c, viewer))
+
+    def reader(self, c: Any, actor: str) -> FinanceReader | None:
+        if not _finance_context.is_set_up(c):
+            return None
+        ctx = _finance_context.load(c)
+        return FinanceReader(ctx, ctx.view(actor))
+
+    def link_self(self, c: Any) -> None:
+        _finance_directory.link_self(c)
+
+    def kept_for_books(self, c: Any, entity_ids: Sequence[str], handled: Iterable[str]) -> list[str]:
+        return _finance_directory.kept_for_books(c, entity_ids, handled)
+
+    def owner_active(self, c: Any) -> bool:
+        return bool(_bookkeeper.active(c))
+
+    def owner_slug(self) -> str:
+        return str(_bookkeeper.SLUG)
 
 
 class Market:
@@ -116,11 +204,53 @@ class Market:
     def require_writer(self, who: Any) -> None:
         _market.require_writer(who)
 
+    def page_doc_ids(self, c: Any) -> frozenset[str]:
+        return frozenset(_market.page_doc_ids(c))
+
+    def notes(self, c: Any) -> list[dict[str, Any]]:
+        return _market.list_pages(c)
+
+    def note(self, c: Any, doc_id: str) -> dict[str, Any] | None:
+        return _market.read_page(c, doc_id)
+
+    def find(self, c: Any, text: str, limit: int) -> dict[str, list[dict[str, Any]]]:
+        return _market.find(c, text, limit=limit)
+
+    def event_columns(self) -> str:
+        return str(_market.EVENT_COLUMNS)
+
+    def entity(self, c: Any, entity_id: str) -> dict[str, Any] | None:
+        return _market.entity(c, entity_id)
+
+    def edge(self, c: Any, edge_id: str) -> dict[str, Any] | None:
+        return _market.edge(c, edge_id)
+
+    def for_task(self, text: str) -> str:
+        return _market._for_task(text)  # pyright: ignore[reportPrivateUsage]  Market's own wording rule
+
+    def routine_skip(self, c: Any, settings: Any, schedule: Any, local: Any) -> str | None:
+        # Only the routine as shipped: a team that changed its text may have given it other work.
+        if (
+            schedule["bot"] == _market.CURATOR.split(":", 1)[1]
+            and schedule["routine_key"] == "curate-the-market"
+            and (schedule["playbook"] or "").strip() == _market.CURATE_TEXT.strip()
+        ):
+            return _market.nothing_to_curate(c, settings, local)
+        return None
+
+
+class Lenses:
+    def name(self, lens_id: Any) -> str | None:
+        found = _lenses.lens(lens_id)
+        return found["name"] if found else None
+
 
 FINANCE = Finance()
 MARKET = Market()
+LENSES = Lenses()
 
 
 def register() -> None:
     area_hooks.register_finance(FINANCE)
     area_hooks.register_market(MARKET)
+    area_hooks.register_lenses(LENSES)

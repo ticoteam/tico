@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, NoReturn, cast
 
+from backend import area_hooks
 from backend import hubdb as H
 from backend.access import PUBLIC_MAIL
 from backend.entities import visible as V
@@ -269,9 +270,7 @@ def self_id(c: sqlite3.Connection) -> str | None:
 
 def _self_flagged(c: sqlite3.Connection) -> None:
     """Self was just made or flagged: Finance's contacts that came before it link to it now (vendor_to / customer_of)."""
-    from backend.finance import directory as finance_directory
-
-    finance_directory.link_self(c)
+    area_hooks.finance().link_self(c)
 
 
 def touches_self(c: sqlite3.Connection, *, link_id: str = "", entity_ids: Sequence[str] = ()) -> bool:
@@ -1805,9 +1804,7 @@ def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -
     if root["self"]:
         _refuse(c, actor, "kind", "self cannot be erased")
     ids = _erased_ids(c, entity_id)
-    from backend.finance import directory as finance_directory
-
-    kept = finance_directory.kept_for_books(c, ids, (table for table, _ in ERASE_STATEMENTS))
+    kept = area_hooks.finance().kept_for_books(c, ids, (table for table, _ in ERASE_STATEMENTS))
     if kept:
         # A ledger's counterparty (a contact, a bill's vendor, a project's customer) is kept for the accounting:
         # erasing it would break the books.

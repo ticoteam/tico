@@ -1,5 +1,6 @@
 """Provider and gateway routes, and the system update route."""
 
+from . import area_hooks
 from .store import H
 from fastapi.responses import JSONResponse
 from . import models as M
@@ -297,10 +298,8 @@ def register(app, auth, mutate, settings, store, telemetry, updater_only, GATEWA
         """A Finance budget for video production at its cutoff refuses new pictures and videos (`what` names them)."""
         cut = None
         try:  # a fault in Finance refuses nothing (backend/finance/limits.py)
-            from .finance import reads as finance_reads
-
             with store.read() as c:
-                cut = finance_reads.video_cutoff(c, who.actor)
+                cut = area_hooks.finance().video_cutoff(c, who.actor)
         except Exception as exc:  # noqa: BLE001  a fault in Finance refuses nothing (backend/finance/limits.py)
             telemetry.capture("finance_video_cutoff", exc)
         if cut is not None:

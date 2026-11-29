@@ -141,7 +141,7 @@ def _stable_keys(route: Any) -> list[Any]:
 
 def register_modules() -> None:
     """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py,
-    backend/modules/channels/registration.py, backend/modules/areas/registration.py for Finance and Market,
+    backend/modules/channels/registration.py, backend/modules/areas/registration.py for Finance, Market and the lenses,
     backend/modules/growth/registration.py), once a
     process: create_app does it first, `manage.py` before every Core command, and the test session at its start. A
     second call changes nothing. Core never imports a module itself; this file and backend/app.py are where it does."""
@@ -150,7 +150,7 @@ def register_modules() -> None:
     from .modules.growth import registration as growth
     from .modules.support import registration as support
 
-    areas.register()  # Finance and Market, as Core reads them (backend/area_hooks.py)
+    areas.register()  # Finance, Market and the lenses, as Core reads them (backend/area_hooks.py)
     channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
     support.register()
     growth.register()

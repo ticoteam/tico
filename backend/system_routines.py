@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, time as clock, timedelta, timezone
 
+from . import area_hooks
 from .store import H, Problem
 from .api_contract import api_v2
 
@@ -1453,10 +1454,10 @@ def listing(c, settings, now=None, who=None, auth=None, everything=False):
                 else "Opens no tasks while the General Manager is paused (Settings > Bots)"
             )
         if job.key in ("bookkeeper_check", "bookkeeper_watch", "bookkeeper_rules_digest"):
-            from .bookkeeper import active as bookkeeper_active
-
             item["note"] = (
-                None if bookkeeper_active(c) else "Opens no tasks while the Finance Owner is paused (Settings > Bots)"
+                None
+                if area_hooks.finance().owner_active(c)
+                else "Opens no tasks while the Finance Owner is paused (Settings > Bots)"
             )
         if row:
             item["last"] = {
