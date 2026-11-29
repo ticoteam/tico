@@ -95,7 +95,7 @@ const bo: Actor = { id: 'bot:0191-bo', kind: 'agent', name: 'Bo', slug: 'bo' };
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const kim: Actor = { id: 'human:p2', kind: 'person', name: 'Kim Roe' };
 const directory = (actors: Actor[]) => ({ actors, byId: Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.slug ?? a.id.slice(6), a]])) });
-const design: Group = { id: 'g1', name: 'Design', parent: '', lead: '', bots: ['0190-ana'], people: ['p1', 'p2'] };
+const design: Group = { id: 'g1', name: 'Design', parent: '', lead: '', bots: ['0190-ana'], bot_slugs: ['ana'], people: ['p1', 'p2'], order: 0 };
 const led: Group = { ...design, lead: 'human:p1', people: ['p1'] };
 const anaRow = { id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3, machine: { runner_id: 'r1', label: 'Studio', generation: 2 }, users: [{ id: 'p1', name: 'Pat Doe' }] } as AgentRow;
 const studio = { id: 'r1', label: 'Studio', online: true, bots: ['0190-ana'], readiness: { runtimes: { codex: { installed: true, authenticated: 'missing' } } } } as unknown as Computer;
@@ -163,9 +163,9 @@ function teams() {
   seed({
     actors: [ana, bo, pat],
     groups: [
-      { id: 'g1', name: 'Design', parent: '', lead: '', bots: ['0190-ana'], people: ['p1'] },
-      { id: 'g2', name: 'Brand', parent: 'g1', lead: '', bots: ['0191-bo'], people: [] },
-      { id: 'g3', name: 'Sales', parent: '', lead: '', bots: [], people: [] },
+      { id: 'g1', name: 'Design', parent: '', lead: '', bots: ['0190-ana'], bot_slugs: ['ana'], people: ['p1'], order: 0 },
+      { id: 'g2', name: 'Brand', parent: 'g1', lead: '', bots: ['0191-bo'], bot_slugs: ['bo'], people: [], order: 1 },
+      { id: 'g3', name: 'Sales', parent: '', lead: '', bots: [], bot_slugs: [], people: [], order: 2 },
     ],
     roster: [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', description: 'Writes copy', revision: 3 }, { id: '0191-bo', slug: 'bo', display_name: 'Bo', revision: 1 }],
   });
@@ -473,7 +473,7 @@ describe("An agent's Settings", () => {
 
   it('reopens the model picker with the saved model after cancelling a draft', async () => {
     const agent = { ...anaRow, model: 'standard' };
-    const models = { models: [{ id: 'standard', label: 'Standard' }, { id: 'advanced', label: 'Advanced' }], harnesses: [] };
+    const models = { models: [{ id: 'standard', label: 'Standard' }, { id: 'advanced', label: 'Advanced' }], harnesses: [], default: {}, enabled_providers: [] };
     serve((url) => (url === '/api/employees' ? ok([agent]) : url === '/api/v2/models' ? ok(models) : undefined));
     queryClient.setQueryData(agentsQuery.queryKey, [agent]);
     queryClient.setQueryData(modelsQuery.queryKey, models);

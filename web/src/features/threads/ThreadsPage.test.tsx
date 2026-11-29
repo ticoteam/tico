@@ -725,7 +725,7 @@ describe('People in a thread @s177', () => {
 });
 
 describe('Thread settings @s178', () => {
-  beforeEach(() => queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Design', parent: '', lead: '', bots: [], people: [] }]));
+  beforeEach(() => queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Design', parent: '', lead: '', bots: [], bot_slugs: [], people: [], order: 0 }]));
   const settings = async (t: Thread) => {
     serve();
     queryClient.setQueryData(threadKeys.view('t1'), t);

@@ -55,7 +55,8 @@ import {
 /* What the teammate, computer and cloud-agent calls put on the wire: method, URL, body and Idempotency-Key (a fresh
    key reads `key`; a key the call derives from its write's key keeps its suffix; a call that passes none still gets
    one from `api`). The typed calls (operation, src/api/client.ts) must send what the hand-built `api` calls sent
-   before them. */
+   before them, but for two the server reads the same: the media list sends `media=true` for `media=1` (a FastAPI
+   bool), and a seat's cancel-request sends no body for `{}` (its route reads none). */
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -159,7 +160,7 @@ describe('teammate reads', () => {
         "GET /api/v2/bots/scout/files?limit=20",
         "GET /api/v2/bots/scout/files?limit=20&q=q3+plan",
         "GET /api/v2/tool-guides?q=send+mail&limit=20",
-        "GET /api/v2/bots/scout/files?media=1&limit=6",
+        "GET /api/v2/bots/scout/files?media=true&limit=6",
         "GET /api/v2/bots/scout/repositories",
         "GET /api/v2/repositories",
         "GET /api/v2/profiles",
@@ -196,8 +197,8 @@ describe('teammate writes', () => {
     await unlistTool('scout', 'mail send');
     await setAgentRepos('scout', { mode: 'chosen', chosen: ['acme/app'] } as never);
     await setPaidBy('scout', 'claude', { subscription: 's1' } as never);
-    await setProfile('scout', 'builder');
-    await setProfile('scout', 'builder', true);
+    await setProfile('scout', 'doer');
+    await setProfile('scout', 'custom', true);
     await setTeammateAccess('person', 'human:ana', { see: { everyone: true }, read: { everyone: true }, write: { everyone: false } } as never);
     await setTeammateAccess('team', 'g 1', { see: { everyone: true }, read: { everyone: false }, write: { everyone: false } } as never);
     expect(writes()).toMatchInlineSnapshot(`
@@ -210,8 +211,8 @@ describe('teammate writes', () => {
         "DELETE /api/v2/bots/scout/tool-guides/mail%20send null key",
         "PUT /api/v2/bots/scout/repositories {"mode":"chosen","chosen":["acme/app"]} key",
         "PUT /api/v2/bots/scout/subscriptions {"subscriptions":{"claude":{"subscription":"s1"}}} key",
-        "POST /api/v2/bots/scout/profile {"profile":"builder","expected_revision":1} key",
-        "POST /api/v2/bots/scout/profile {"profile":"builder","expected_revision":1,"confirm_drop_rules":true} key",
+        "POST /api/v2/bots/scout/profile {"profile":"doer","expected_revision":1} key",
+        "POST /api/v2/bots/scout/profile {"profile":"custom","expected_revision":1,"confirm_drop_rules":true} key",
         "PUT /api/v2/humans/human%3Aana/access {"see":{"everyone":true},"read":{"everyone":true},"write":{"everyone":false},"revision":0} key",
         "PUT /api/v2/groups/g%201/access {"see":{"everyone":true},"read":{"everyone":false},"write":{"everyone":false},"revision":0} key",
       ]
@@ -262,7 +263,7 @@ describe('teammate writes', () => {
         "POST /api/v2/website-tools/t1/accounts/a1/browser/input {"kind":"text","text":"hi"} key",
         "POST /api/v2/cloud-agents/ag%2F1/add {"name":"Scout"} key",
         "POST /api/v2/cloud-agents/ag%201/request {"note":"please"} key",
-        "POST /api/v2/seats/seat%2F1/cancel-request {} key",
+        "POST /api/v2/seats/seat%2F1/cancel-request null key",
       ]
     `);
   });

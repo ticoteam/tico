@@ -69,7 +69,8 @@ import {
 
 /* What the company, strategy, market, goals, products and risk calls put on the wire: method, URL, body and
    Idempotency-Key (a fresh key reads `key`; a key the call derives from its write's key keeps its suffix). The typed
-   calls (operation, src/api/client.ts) must send what the hand-built `api` calls sent before them. The clock is fixed
+   calls (operation, src/api/client.ts) must send what the hand-built `api` calls sent before them, but for one: the file search writes its space as `+`
+   (URLSearchParams), which the server reads the same as `%20`. The clock is fixed
    (a Sunday, which no call reads) so the dated reads have one URL. */
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -204,7 +205,7 @@ describe('company reads', () => {
         "GET /api/v2/risks/r%201?limit=200",
         "GET /api/v2/matters?open=true&limit=200&offset=0",
         "GET /api/v2/matters?kind=dispute&limit=200&offset=0",
-        "GET /api/v2/files/search?q=deed%20%26%20co&limit=6",
+        "GET /api/v2/files/search?q=deed+%26+co&limit=6",
         "GET /api/v2/risk/obligations?risk=r%2F1",
         "GET /api/v2/tasks/t%201/files",
         "GET /api/v2/entities/find/person?name=Ana%20B&limit=5",
