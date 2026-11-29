@@ -1,0 +1,5 @@
+{
+  "backend/modules/market/market_strategy.py": {
+    "no-install-closure": 1
+  }
+}

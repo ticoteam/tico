@@ -16,6 +16,7 @@ import asyncio
 
 from fastapi import Request
 
+from . import area_hooks
 from . import models as M
 from . import rooms
 from .assistant import Internal
@@ -74,8 +75,6 @@ RESEARCH_PLAYBOOK = "playbooks/research-a-section.md"
 def research_target(c, target):
     """What a research request adds to: an internal doc, a market page or a market entity, as
     (kind, id, title). Locked docs are refused here: the Librarian could not save its edit."""
-    from . import market
-
     doc = c.execute(
         "SELECT id,title,path,locked FROM docs WHERE (id=? OR path=?) AND archived=0", (target, target)
     ).fetchone()
@@ -83,7 +82,7 @@ def research_target(c, target):
         if doc["locked"]:
             raise Problem("locked", "This doc is locked: unlock it first so the " + NAME + " can add to it", 409)
         return "doc", doc["id"], doc["title"] or doc["path"]
-    page = next((p for p in market.PAGES if p[0] == target and p[0] != "market/weekly-delta"), None)
+    page = next((p for p in area_hooks.market().pages() if p[0] == target and p[0] != "market/weekly-delta"), None)
     if page:
         return "market page", page[0], page[1]
     row = c.execute(
@@ -117,9 +116,7 @@ def research(c, auth, who, body):
         raise Problem("librarian_off", "The " + NAME + " is off", 409)
     kind, target, title = research_target(c, body.target.strip())
     if kind != "doc":
-        from . import market
-
-        market.require_writer(who)  # the market is the owner's and the Librarian's to change
+        area_hooks.market().require_writer(who)  # the market is the owner's and the Librarian's to change
     section = body.section.strip()
     where = f'the section "{section}" of the {kind} "{title}"' if section else f'the {kind} "{title}"'
     text = "\n".join(
