@@ -121,8 +121,9 @@ ends, with no prompt open, and that reply is the turn's, in the same thread; the
 and the reply has ended (its closing `usage_update`), or 10 seconds after the last one ended with no reply begun. Only
 the turn's own work holds it: a command an earlier turn left running does not. What it asks meanwhile is answered as
 during the prompt. `agy` says nothing over ACP of a child agent's end, so the turn reads `agy`'s own records of it under
-`antigravity-acp/brain/` (as T3 Code does: a child is at work until it reports in its parent's inbox, is killed or is
-parked; every 5 seconds, bounded in size, never through a link). A schedule or child is waited for until it ends, the
+the app-data folder Tico starts it with, `antigravity-cli/brain/` (T3 Code's own folder is `antigravity-acp`). As T3
+Code does, a child is at work until it reports in its parent's inbox, is killed or is parked; the records are read
+every 5 seconds, bounded in size, never through a link. A schedule or child is waited for until it ends, the
 turn is stopped or the run's time is up. As `agy` can lose a command's end, a turn waiting only on commands with nothing
 heard for 30 minutes ends as completed; the process stays past the idle time while that work runs, and what it says
 after the turn ended goes to the thread as a late reply, above. A Stop while the turn waits ends it at once and sends `session/cancel`, which stops
