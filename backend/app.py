@@ -2440,7 +2440,8 @@ def _install_features(
     api_routing.include(app, mcp_connect.router)  # Tools: remote MCP servers, by token or OAuth sign-in
     from . import browser_commands
 
-    browser_commands.install(app, store, auth, mutate)  # website tools' browser: bots' verbs, computers, live view
+    browser_commands.wire(app, store)
+    api_routing.include(app, browser_commands.router)  # website tools' browser: bots' verbs, computers, live view
     from .finance import actions as finance_vault
 
     finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
@@ -2803,9 +2804,10 @@ def _install_features(
 
     sleep_idle.wire(app, settings=settings, store=store, auth=auth)
     api_routing.include(app, sleep_idle.router)
-    from .cloud_machines import install as install_cloud_machines
+    from . import cloud_machines
 
-    install_cloud_machines(app, settings, store, auth, execution, mutate)
+    cloud_machines.wire(app, settings, store, execution)
+    api_routing.include(app, cloud_machines.router)
     from . import compute_pool
 
     api_routing.include(app, compute_pool.router)
@@ -2837,9 +2839,10 @@ def _install_features(
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
     api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
-    from .browser_exit import install as install_browser_exit
+    from . import browser_exit
 
-    install_browser_exit(app, store, auth, mutate, execution, screen_sessions, app.state.vault)
+    browser_exit.wire(app, execution=execution, sessions=screen_sessions, vault=app.state.vault)
+    api_routing.include(app, browser_exit.router)
 
     api_routing.include(app, web_routes.router)  # /next before anything else could answer it (backend/web_routes.py)
     api_routing.include(app, brand_icons.router)
