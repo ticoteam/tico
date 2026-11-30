@@ -509,6 +509,31 @@ MOVED += (
 )
 
 
+# The last non-Finance Core route modules whose install closures became module routers (no-install-closure, wave 7).
+# factory_manager is not here: nothing installed its route before or after (its router is never included).
+MOVED += (
+    "assistant",
+    "automations",
+    "bills_address",
+    "bot_settings_routes",
+    "browser_commands",
+    "browser_exit",
+    "claude_login",
+    "cloud_machines",
+    "credential_cards",
+    "credentials",
+    "docs",
+    "entities.routes",
+    "events",
+    "file_library",
+    "file_signings",
+    "files",
+    "flow_opinions",
+    "integrations",
+    "media",
+)
+
+
 def test_moved_route_modules_answer_from_module_handlers(api):
     """Every route a moved module serves is one of its module-level handlers, added from its router: none is a
     function built inside an install closure (its qualified name would read `install.<locals>.handler`)."""
@@ -520,6 +545,16 @@ def test_moved_route_modules_answer_from_module_handlers(api):
             served[module].append(endpoint.__qualname__)
     assert {name: found for name, found in served.items() if not found} == {}
     assert {name: [q for q in found if "<locals>" in q] for name, found in served.items()} == {n: [] for n in MOVED}
+
+
+def test_the_factory_manager_route_stays_on_a_router_nothing_includes(api):
+    """factory_manager's installer was never called, so the app serves no Factory Manager route. Its route now sits on
+    a module router that nothing includes: still not served, and no install closure is left."""
+    from backend import factory_manager
+
+    assert not hasattr(factory_manager, "install")
+    assert [route.path for route in factory_manager.router.routes] == ["/api/v2/factories/{factory_id}/manager"]
+    assert not [r for r in api.app.routes if getattr(r, "path", "") == "/api/v2/factories/{factory_id}/manager"]
 
 
 def test_injected_deps_resolve_without_a_worker_thread(monkeypatch):
