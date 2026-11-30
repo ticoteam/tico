@@ -2817,6 +2817,20 @@ def test_light_plans_keep_checks_with_an_explicit_input_link(tmp_path, changed, 
         assert test not in selected("backend/other.py", event)["python"]
 
 
+@pytest.mark.parametrize("changed", ["backend/thread_record.py", "backend/thread_post.py", "backend/thread_create.py"])
+def test_an_edit_to_a_threads_split_module_keeps_the_tests_an_edit_to_threads_ran(changed, repo_map):
+    # M-3b moved threads.py's write path and thread creation into these modules. threads.py is a hub the map stops at,
+    # so without explicit links an edit here dropped delivery from the queue and SQL parity from both plans, and an
+    # edit to thread_create.py dropped Gmail watch, which builds its root with threads._insert_thread.
+    queue = set(light_plan([changed], "merge_group", repo_map, added=[])["python"])
+    assert {"backend/tests/test_threads_delivery.py", "backend/tests/test_sql_parity.py"} <= queue
+    for event in checks.NARROW:
+        plan = set(light_plan([changed], event, repo_map, added=[])["python"])
+        assert "backend/tests/test_sql_parity.py" in plan, event
+        if changed == "backend/thread_create.py":
+            assert "backend/tests/test_gmail_watch.py" in plan, event
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_cli_command_change_runs_the_cli_spec_test_even_in_a_light_plan(event, repo_map):
     # Nov 13: #3598 added `tico growth source push src_1 --file signups.csv` in clients/commands/strategy.py; its light
