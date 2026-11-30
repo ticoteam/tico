@@ -235,34 +235,32 @@ def _create_from(c: Any, principal: Any, plan: Any):
         participants=bots,
     )
     now = T._now()  # pyright: ignore[reportPrivateUsage]
-    # a missing row raised this TypeError at the first `row["id"]` below, before anything was written
-    row = got(row)
     if audience in ("members", "personal"):
         for who, role in [(actor, "owner")] + [(m, "member") for m in resolved]:
             c.execute(
                 "INSERT OR IGNORE INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (T._new_id(), row["id"], who, role, actor, now, now),  # pyright: ignore[reportPrivateUsage]
+                (T._new_id(), got(row)["id"], who, role, actor, now, now),  # pyright: ignore[reportPrivateUsage]
             )
     for who in [actor] + resolved:
-        T._follow(c, row["id"], who, "starter" if who == actor else "joined", 0)  # pyright: ignore[reportPrivateUsage]
+        T._follow(c, got(row)["id"], who, "starter" if who == actor else "joined", 0)  # pyright: ignore[reportPrivateUsage]
     if plan.get("pin_for_members"):
         for who in dict.fromkeys([actor] + [m for m in resolved if m.startswith("human:")]):
             c.execute(
                 "INSERT INTO thread_pins(id,thread_id,actor,pinned,created_at,updated_at) VALUES(?,?,?,1,?,?) "
                 "ON CONFLICT(thread_id,actor) DO UPDATE SET pinned=1, updated_at=excluded.updated_at",
-                (T._new_id(), row["id"], who, now, now),  # pyright: ignore[reportPrivateUsage]
+                (T._new_id(), got(row)["id"], who, now, now),  # pyright: ignore[reportPrivateUsage]
             )
-    T._event(c, actor, "thread.created", row["id"], {"audience": audience, "members": resolved})  # pyright: ignore[reportPrivateUsage]
+    T._event(c, actor, "thread.created", got(row)["id"], {"audience": audience, "members": resolved})  # pyright: ignore[reportPrivateUsage]
     T._emit_thread_created(c, row)  # pyright: ignore[reportPrivateUsage]
     T._audit(  # pyright: ignore[reportPrivateUsage]
         c,
         actor,
-        "thread:" + row["id"],
+        "thread:" + got(row)["id"],
         None,
         {
             "audience": audience,
-            "title_length": len(row["subject"] or ""),
+            "title_length": len(got(row)["subject"] or ""),
             "members": resolved,
             **({"pinned_for_members": True} if plan.get("pin_for_members") else {}),
         },
@@ -411,22 +409,22 @@ def search(c: Any, v: Any, query: Any, *, limit: Any = 20, before: Any = None):
     T = _T()
     from . import thread_search
 
-    v = T.viewer(None, v)
+    viewer = T.viewer(None, v)
     # A person finds what a timeline shows: Tico's notices to a bot have no seq (H.run_notice).
-    shown = "" if v.is_bot else " AND m.seq IS NOT NULL"
+    shown = "" if viewer.is_bot else " AND m.seq IS NOT NULL"
     found = cast(
         dict[str, Any],
         thread_search.search(  # pyright: ignore[reportUnknownMemberType]
             c,
             query,
-            thread_sql=T.readable_sql(c, v, "cv"),
-            message_sql=f"({T.message_sql(c, v, 'm')}){shown}",
-            readable=lambda m: T.message_readable(c, v, m),  # pyright: ignore[reportUnknownLambdaType]
+            thread_sql=T.readable_sql(c, viewer, "cv"),
+            message_sql=f"({T.message_sql(c, viewer, 'm')}){shown}",
+            readable=lambda m: T.message_readable(c, viewer, m),  # pyright: ignore[reportUnknownLambdaType]
             limit=limit,
             before=before,
         ),
     )
-    known = v.known(c)
+    known = viewer.known(c)
     refs_of = (
         {
             r[0]: r[1]
@@ -438,7 +436,7 @@ def search(c: Any, v: Any, query: Any, *, limit: Any = 20, before: Any = None):
         if found["hits"]
         else {}
     )
-    named = T.shown_names(c, v, [h["thread_id"] for h in found["hits"] if not h["title"]])
+    named = T.shown_names(c, viewer, [h["thread_id"] for h in found["hits"] if not h["title"]])
     hits: list[dict[str, Any]] = []
     for hit in found["hits"]:  # the sender's `source` needs the message's refs (a Tico line's kind)
         shown = known.message(

@@ -82,6 +82,17 @@ def test_moved_code_reaches_threads_names_only_through_T(module):
     assert not bare, f"{module.__name__} reads {sorted(bare)} bare; read them as T.<name>"
 
 
+def _names_any(node):
+    """`Any`, `typing.Any` or the string "Any": a cast to it erases the type whichever way it is written."""
+    return ast.unparse(node) in ("Any", "typing.Any") or (isinstance(node, ast.Constant) and node.value == "Any")
+
+
+def test_the_cast_check_sees_any_however_it_is_written():
+    calls = [ast.parse(text, mode="eval").body for text in ('cast(Any, x)', 'cast("Any", x)', 'cast(typing.Any, x)')]
+    assert all(_names_any(call.args[0]) for call in calls)
+    assert not _names_any(ast.parse("cast(dict[str, Any], x)", mode="eval").body.args[0])
+
+
 @pytest.mark.parametrize("module", TYPED, ids=lambda m: m.__name__)
 def test_a_typed_module_reads_threads_and_hubdb_as_their_own_types(module):
     """`_T()` carries no return annotation (basedpyright infers the threads module), nothing rebinds a module as Any
@@ -94,7 +105,7 @@ def test_a_typed_module_reads_threads_and_hubdb_as_their_own_types(module):
     casts = [
         ast.unparse(n)
         for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and ast.unparse(n.func) == "cast" and n.args and ast.unparse(n.args[0]) == "Any"
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "cast" and n.args and _names_any(n.args[0])
     ]
     assert casts == []
 
@@ -239,3 +250,34 @@ def test_the_none_narrowings_raise_what_the_bare_read_raised():
         thread_narrow.has(missing, "startswith")
     assert str(narrowed_attr.value) == str(bare_attr.value)
     assert (narrowed_attr.value.name, narrowed_attr.value.obj) == (bare_attr.value.name, bare_attr.value.obj)
+
+
+def test_a_missing_new_row_fails_where_main_failed_after_minting_the_member_id(monkeypatch):
+    # Main's members insert built `(_new_id(), row["id"], ...)`: the id was minted, then the missing row raised.
+    # Narrowing the row any earlier would raise before `_new_id` runs and change what a patched `_new_id` sees.
+    minted = []
+    real = threads._new_id
+
+    def spy():
+        minted.append(real())
+        return minted[-1]
+
+    monkeypatch.setattr(threads, "_insert_thread", lambda *a, **kw: None)
+    monkeypatch.setattr(threads, "_new_id", spy)
+    plan = {
+        "title": "Budget",
+        "audience": "members",
+        "audience_group_id": None,
+        "members": [],
+        "task_id": None,
+        "kind": "chat",
+        "pin_for_members": False,
+    }
+
+    class Unwritten:
+        def execute(self, *args):
+            raise AssertionError("nothing is written for a thread that has no row")
+
+    with pytest.raises(TypeError, match="'NoneType' object is not subscriptable"):
+        threads._create_from(Unwritten(), "human:ann", plan)
+    assert len(minted) == 1

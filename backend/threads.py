@@ -52,7 +52,7 @@ import os
 import secrets
 import time
 import uuid
-from typing import Any
+from typing import Any, TypedDict
 
 from . import people as P
 from . import read_cache
@@ -124,9 +124,18 @@ MAX_INLINE_ROWS = 1000  # a page opens no deeper branches past this many inline 
 MAX_BRANCH_LEVELS = 16
 BRANCH_CHECKS = 200  # restricted rows a branch count checks one by one per level
 
+
+class Posting(TypedDict):
+    """What `post` sets in POSTING while it writes (thread_post._post)."""
+
+    origin: dict[str, Any]
+    attachments: bool
+    via: Any
+
+
 # Set while `post` writes, so `record` knows the message came through the new door: only then do mentions of other
 # teammates wake them and the loop guard count it. A legacy writer (hubdb.say from an older route) keeps its own rules.
-POSTING: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("threads_posting", default=None)
+POSTING: contextvars.ContextVar[Posting | None] = contextvars.ContextVar("threads_posting", default=None)
 
 _MEETING_PREFIX = "live-meeting:"  # live_privacy.ROOM_PREFIX (test_threads_privacy checks they agree)
 
@@ -382,7 +391,7 @@ class Viewer:
         """The `thread_members.actor` values that name this viewer: itself and its groups."""
         return [self.actor] + ["group:" + g for g in self.chain(c)]
 
-    def known(self, c):
+    def known(self, c: Any):
         """Which people a thread answer may name to this viewer (teammate_access.Known), asked once a request."""
         if self._known is None:
             from . import teammate_access
@@ -449,7 +458,7 @@ def _group_ids(c: Any):
     return list((views.roster(c, shared=True).get("org_groups") or {}).keys())
 
 
-def viewer(auth: Any, who: Any):
+def viewer(auth: Any, who: Any) -> Viewer:
     return who if isinstance(who, Viewer) else Viewer(auth, who)
 
 

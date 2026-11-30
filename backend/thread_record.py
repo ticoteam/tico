@@ -148,7 +148,7 @@ def _ref_strings(refs: Any) -> list[str] | None:
     return out
 
 
-def restricted_for(conv: Any, refs: Any, in_reply_to: Any, attachments: Any = False, c: Any = None) -> int:
+def restricted_for(conv: Any, refs: Any, in_reply_to: Any, attachments: bool | None = False, c: Any = None) -> int:
     """1 when the message needs the per-message check: a reply to anything but a plain message (`_plain_parent`), files,
     a task or meeting thread, or refs that are not plainly harmless (an unknown key or shape, a string that names a
     task, or with `c`, any task's id), the same nested walk the per-message check makes (task_privacy.message_tasks)."""
@@ -181,11 +181,12 @@ def stamp(c: Any, row: Any, conv: Any, refs: Any):
     """Before hubdb._write_message inserts `row`: origin, revision 0 and the restricted flag. The seq and the
     thread's counters come from the insert trigger."""
     T = _T()
-    origin: dict[str, Any] = (T.POSTING.get() or {}).get("origin") or {}
+    posting = T.POSTING.get()  # read once: nothing below sets it (only `_post` does, around the whole write)
+    origin = (posting.get("origin") if posting else None) or {}
     row["origin_id"] = str(origin.get("origin_id") or "") or T.mint_origin(c)
     row["revision"] = int(origin.get("revision") or 0)
     row["restricted"] = T.restricted_for(
-        conv, refs, row.get("in_reply_to"), (T.POSTING.get() or {}).get("attachments"), c
+        conv, refs, row.get("in_reply_to"), posting.get("attachments") if posting else None, c
     )
     if row["restricted"] and row.get("in_reply_to"):
         from .live_privacy import sources  # pyright: ignore[reportUnknownVariableType]

@@ -45,7 +45,7 @@ already read. Without it the admins are read from the database (`access.owner_an
 
 import json
 import sqlite3
-from typing import Any
+from typing import Any, overload
 
 from . import bot_access as A
 from . import people as P
@@ -1075,7 +1075,13 @@ class Known:
             names = {key: name for key, name in names.items() if key not in self.people}
         return sources.message_source(names, message)
 
+    @overload
+    def message(self, message: dict[str, Any]) -> dict[str, Any]: ...
+    @overload
+    def message(self, message: Any) -> Any: ...
     def message(self, message):
+        """A message as this reader may see it: a dict comes back as a dict (its denied pages removed, its `source`
+        set, unseen people blanked); anything else comes back as it was."""
         if isinstance(message, dict):
             from .files import readable_page_refs
 
