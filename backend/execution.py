@@ -673,9 +673,14 @@ def finance_run_hold(c, bot, job_id):
 
 def finance_run_ended(c, job_id, turn_id):
     """Settle the job's run hold at the run's priced Gateway cost, or release it when nothing was Gateway-billed. Stamped
-    with the hub's clock, as the claim's hold is (its own `at`), not the wall clock."""
+    with the hub's clock, as the claim's hold is (its own `at`), not the wall clock. The hold is the job's, and a retried
+    claim keeps it (finance/runs.py hold): while another attempt runs the job, an older attempt's late end leaves it."""
     from .finance import actions as finance
 
+    if c.execute(
+        "SELECT 1 FROM attempts WHERE job_id=? AND id<>? AND state IN ('leased','running') LIMIT 1", (job_id, turn_id)
+    ).fetchone():
+        return
     c.execute("SAVEPOINT finance_settle")
     try:
         finance.run_ended(c, job_id, turn_id, H.now())
@@ -2653,6 +2658,9 @@ class Execution:
 
         run_diagnostics.restored(c, row["id"])
         c.execute("UPDATE jobs SET state='running' WHERE id=?", (row["job_id"],))
+        # Its lapse released the run's Finance hold (expire): hold it again. A refusal at a budget's cutoff is ignored,
+        # as capacity is: the turn on the Mac runs on either way.
+        finance_run_hold(c, row["bot_id"], row["job_id"])
         c.execute(
             "UPDATE jobs SET state='input' WHERE attempt_id=? AND state='uncertain' AND id<>?",
             (row["id"], row["job_id"]),

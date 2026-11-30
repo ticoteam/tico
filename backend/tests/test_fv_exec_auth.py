@@ -313,6 +313,52 @@ def test_finance_run_holds_released_on_expire_hand_back_and_file_result(api):
     assert _open_run_holds(api, a_file["job_id"]) == []
 
 
+def test_late_result_of_an_old_attempt_keeps_the_newer_attempts_finance_hold(api):
+    """A run hold is keyed by job and a retried claim reuses it: attempt A's late end must not settle or release the
+    hold attempt B, which now runs the same job, holds."""
+    _enable_ai_budget(api, amount=1000)
+    machine, _, a = setup_attempt(api)
+    job = a["job_id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.shift(H.now(), seconds=-30), a["id"]))
+        api.app.state.execution.expire(c, attempt_ids=[a["id"]])
+        # A silent lapse makes the job wait 15 s before its next start (wait_unstarted): let that pass.
+        c.execute("UPDATE holds SET until_at=? WHERE holdable_id=?", (H.shift(H.now(), seconds=-1), job))
+    ready(api, machine, ["ops"])
+    b = claim(api, machine)
+    assert b and b["job_id"] == job and b["id"] != a["id"]
+    held = _open_run_holds(api, job)
+    assert len(held) == 1
+
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT * FROM attempts WHERE id=?", (a["id"],)).fetchone()
+        api.app.state.execution.file_result(c, row, Completion(outcome="completed", last_seq=0, text="Late."))
+    assert [h["id"] for h in _open_run_holds(api, job)] == [held[0]["id"]]
+
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "interrupted", "last_seq": 0}, machine["token"])
+    assert [h["id"] for h in _open_run_holds(api, job)] == [held[0]["id"]]
+
+    # B's own end still settles it.
+    post(api, f"attempts/{b['id']}/complete", {"outcome": "interrupted", "last_seq": 0}, machine["token"])
+    assert _open_run_holds(api, job) == []
+
+
+def test_a_lapsed_run_its_computer_brings_back_is_held_on_the_budget_again(api):
+    """expire() releases a lapsed run's hold; when its runner reports in and restore() brings the turn back, the run
+    is held again, so other claims cannot spend the budget it is still using."""
+    _enable_ai_budget(api, amount=1000)
+    machine, _, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "th-1"}, token=machine["token"])
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.shift(H.now(), seconds=-120), a["id"]))
+        api.app.state.execution.expire(c, attempt_ids=[a["id"]])
+    assert _open_run_holds(api, a["job_id"]) == []
+    post(api, f"attempts/{a['id']}/renew", {}, token=machine["token"])
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT state FROM attempts WHERE id=?", (a["id"],)).fetchone()[0] == "running"
+    assert len(_open_run_holds(api, a["job_id"])) == 1
+
+
 # ---- Bug 5: validate_identity() re-validates revoked/expired human_tokens and make_page Assistant attempt leases
 
 
