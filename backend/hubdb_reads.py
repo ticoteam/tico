@@ -597,6 +597,7 @@ def tasks(
     after: Any = None,
     keys_only: Any = False,
     per_stage: Any = False,
+    per_stage_limit: int | None = None,
 ):
     """Tasks, newest work first. `visible` is a WHERE fragment over the task's own columns (from
     `Auth.task_sql`), so a caller's page and its `offset` are cut in the query. `updated_since` is a stored timestamp.
@@ -701,6 +702,25 @@ def tasks(
         return conn.execute(
             "SELECT id, title, number" + sql[len("SELECT *") :] + f" ORDER BY {ordering}", args
         ).fetchall()
+    if per_stage_limit is not None:
+        cap = max(1, int(per_stage_limit))
+        ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM ("
+                f"SELECT id, stage_id, ROW_NUMBER() OVER (PARTITION BY stage_id ORDER BY {ordering}) AS rn"
+                + sql[len("SELECT *") :]
+                + ") WHERE rn <= ? ORDER BY stage_id, rn",
+                (*args, cap),
+            )
+        ]
+        stage_by_id: dict[Any, Any] = {}
+        for part in H.chunks(ids):
+            read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
+            stage_by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+        rows = [stage_by_id[ident] for ident in ids if ident in stage_by_id]
+        H.hydrate_task_tags(conn, rows)
+        return rows
     page = (*args, -1 if limit is None else max(1, int(limit)), max(0, int(offset)))
     if order != "finished" and limit is not None:
         # The page's ids first, then its full rows. Sorting `SELECT *` copied every visible task's body into the
@@ -711,11 +731,11 @@ def tasks(
                 "SELECT id" + sql[len("SELECT *") :] + f" ORDER BY {ordering} LIMIT ? OFFSET ?", page
             )
         ]
-        found: dict[Any, Any] = {}
+        by_id: dict[Any, Any] = {}
         for part in H.chunks(ids):
             read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
-            found.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
-        rows = [found[ident] for ident in ids if ident in found]
+            by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+        rows = [by_id[ident] for ident in ids if ident in by_id]
     else:
         read = conn.execute(
             f"SELECT * FROM {H.TASKS} tasks"

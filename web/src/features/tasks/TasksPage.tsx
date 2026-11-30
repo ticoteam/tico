@@ -33,6 +33,7 @@ import {
   isFiltered,
   listParams,
   loadMore,
+  loadStageMore,
   pipelinesQuery,
   pipelineTasksQuery,
   refreshLoaded,
@@ -147,8 +148,10 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     : undefined;
   const fold = (id: string, open: boolean) => setFolds(open ? folds.filter((x) => x !== id) : [...folds, id]);
   const more = cut ? () => void loadMore(pipeline, filters) : undefined;
+  const moreStage = (stage: string) => void loadStageMore(pipeline, stage, filters);
+  const stageAfter = tasks.stageAfter;
   const body: BodyProps | null = p
-    ? { p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
+    ? { p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
     : null;
   const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
@@ -361,6 +364,10 @@ interface BodyProps {
   fold: (stage: string, open: boolean) => void;
   /** Read the next page; only while the server has one. */
   more: (() => void) | undefined;
+  /** Read remaining rows for one truncated stage. */
+  moreStage: (stage: string) => void;
+  /** Per-stage continuation cursors returned after loading more for a stage. */
+  stageAfter?: Record<string, string | null>;
   /** The server holds more than was read. */
   cut: boolean;
   /** A stage's count: what was read when that is all, else the Floor's, else none. */
@@ -457,7 +464,7 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
 /** Where a board card lands: a stage's column. */
 const COLUMN = '.col[data-target^="stage:"]';
 
-function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking, toggle, onEdit }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onEdit }: BodyProps) {
   const move = useAction('tasks.move');
   const [renaming, setRenaming] = useState<string | null>(null);
   // Dragging only moves: a card let go over another stage's column moves there.
@@ -485,15 +492,19 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
     <>
       {p.stages.map((s) => {
         const list = groups.get(s.id) ?? [];
+        const total = countOf(s.id, list.length);
+        const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
+        const stageCut = stageTruncated || cut;
+        const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         const waits = list.filter((t) => waitsOnMe(t, needs)).length;
         const folded = !list.length || folds.includes(s.id);
         return (
           <BoardColumn
             key={s.id}
             name={s.name}
-            count={countOf(s.id, list.length)}
+            count={total}
             folded={folded}
-            onToggle={list.length ? () => fold(s.id, folded) : undefined}
+            onToggle={list.length ? () => fold(s.id, folded) : stageTruncated ? () => moreStage(s.id) : undefined}
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
             menu={
@@ -521,7 +532,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
               list={yoursFirst(list, needs)}
               cap={COL_CAP}
               show={COL_SHOW}
-              more={more}
+              more={stageMore}
               height={CARD_H}
               measure
               draw={(t) => (
@@ -537,7 +548,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
               )}
               moreRow={(n, open) => (
                 <button key="more" className="col-more" type="button" onClick={open}>
-                  {moreText(n, cut)}
+                  {moreText(n, stageCut)}
                 </button>
               )}
             />
@@ -549,7 +560,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, cut, countOf, picking,
   );
 }
 
-function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, toggle, onNew, onEdit, edit }: BodyProps & { edit?: boolean }) {
+function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew, onEdit, edit }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
@@ -560,12 +571,16 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
         .filter((s) => groups.get(s.id)?.length)
         .map((s) => {
           const list = groups.get(s.id) ?? [];
+          const total = countOf(s.id, list.length);
+          const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
+          const stageCut = stageTruncated || cut;
+          const stageMore = stageTruncated ? () => moreStage(s.id) : more;
           return (
             <Section
               key={s.id}
               name={s.name}
               editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
-              count={countOf(s.id, list.length)}
+              count={total}
               open={!folds.includes(s.id)}
               onOpenChange={(o) => fold(s.id, o)}
               target={`stage:${s.id}`}
@@ -586,7 +601,7 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
                 list={yoursFirst(list, needs)}
                 cap={LIST_CAP}
                 show={LIST_SHOW}
-                more={more}
+                more={stageMore}
                 height={cards ? PHONE_ROW_H : ROW_H}
                 measure={cards}
                 draw={(t) => (
@@ -608,7 +623,7 @@ function Sections({ p, rows, needs, folds, fold, more, cut, countOf, picking, to
                     />
                   </Movable>
                 )}
-                moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
+                moreRow={(n, open) => <RowMore key="more" n={n} cut={stageCut} onClick={open} />}
               />
             </Section>
           );

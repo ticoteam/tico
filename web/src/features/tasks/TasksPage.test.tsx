@@ -647,8 +647,38 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     await waitFor(() => expect(within(inbox).getByText('1200')).toBeTruthy());
     const params = new URLSearchParams(reads[0]?.split('?')[1]);
     expect(params.get('counts')).toBe('stage');
+    expect(params.get('per_stage_limit')).toBe('50');
     expect(params.get('brief')).toBe('true');
     expect(within(screen.getByRole('region', { name: 'Doing' })).getByText('0')).toBeTruthy();
+  });
+
+  it('loads remaining rows for a truncated stage without dropping its count', async () => {
+    const reads: string[] = [];
+    serve((url) => {
+      if (url.startsWith('/api/v2/tasks?')) {
+        reads.push(url);
+        const params = new URLSearchParams(url.split('?')[1]);
+        if (params.get('stage') === 's1') {
+          return {
+            status: 200,
+            body: { tasks: [task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Verify staging', 's1')], cursor: 'c2' },
+          };
+        }
+        return {
+          status: 200,
+          body: { tasks: [task('a1', 7, 'Fix the export', 's1')], cursor: 'c1', counts: { total: 2, stage: { s1: 2 } } },
+        };
+      }
+      return { status: 200, body: {} };
+    });
+    queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
+    queryClient.setQueryData(['flow'], { count: 0, items: [] });
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    const inbox = await screen.findByRole('region', { name: 'Inbox' });
+    fireEvent.click(await within(inbox).findByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByRole('link', { name: /Verify staging/ })).toBeTruthy();
+    expect(within(inbox).getByText('2')).toBeTruthy();
+    expect(reads.some((u) => u.includes('stage=s1') && u.includes('limit=500'))).toBe(true);
   });
 
   it('opens the next server page when no stage has enough rows to virtualize', async () => {

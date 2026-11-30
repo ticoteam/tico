@@ -108,6 +108,8 @@ export interface TaskPage {
   counts?: NonNullable<TaskList['counts']>;
   /** Kept here, not sent: the rows per stage when `counts` was read, so a move since (shown first or live) shows in it. */
   counted?: Record<string, number>;
+  /** Kept here, not sent: per-stage `next_after` cursor after loading more rows for a stage. */
+  stageAfter?: Record<string, string | null>;
 }
 
 const perStage = (tasks: readonly TaskItem[], into: Record<string, number> = {}) => {
@@ -156,6 +158,8 @@ const SERVER_SORT: Partial<Record<Sort, string>> = { newest: 'newest', oldest: '
 
 /** The server's most, one page at a time (backend/task_list_routes.py). */
 const PAGE = 500;
+/** Initial rows per stage on a pipeline board read, so busy stages never starve quieter stages. */
+const STAGE_PAGE = 50;
 
 /**
  * The list key's params, in the server's words. `pipeline`, `status` and `owner` are what the stream's matcher reads,
@@ -165,7 +169,7 @@ const PAGE = 500;
 export type TaskListParams = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
 
 export function listParams(pipeline: string, f: Filters): TaskListParams {
-  const p: TaskListParams = { pipeline, status: 'open', limit: PAGE, counts: 'stage', brief: true };
+  const p: TaskListParams = { pipeline, status: 'open', per_stage_limit: STAGE_PAGE, counts: 'stage', brief: true };
   if (f.owner) p.owner = f.owner;
   if (f.tag) p.label = f.tag;
   if (f.late) p.late = true;
@@ -257,6 +261,39 @@ const loading = new Set<string>();
 
 /** The next page of a pipeline's open list, added to the same cache entry (so the stream keeps patching it). */
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
+
+/** Load remaining rows for one stage into the pipeline's open list cache entry. */
+export async function loadStageMore(pipeline: string, stage: string, f: Filters): Promise<void> {
+  const params = listParams(pipeline, f);
+  const key = keys.tasks.list(params);
+  const id = `${JSON.stringify(key)}::${stage}`;
+  const have = queryClient.getQueryData<TaskPage>(key);
+  if (!have || loading.has(id)) return;
+  const cursor = have.stageAfter?.[stage];
+  if (cursor === null) return;
+  loading.add(id);
+  try {
+    const { per_stage_limit: _psl, counts: _c, ...base } = params;
+    const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
+    const page = await operation('GET /api/v2/tasks', { query });
+    queryClient.setQueryData<TaskPage>(key, (cur) => {
+      if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
+      const seen = new Set(cur.tasks.map((t) => t.id));
+      const fresh = page.tasks.filter((t) => !seen.has(t.id));
+      const counted = cur.counted && perStage(fresh, { ...cur.counted });
+      return {
+        ...cur,
+        tasks: [...cur.tasks, ...fresh],
+        stageAfter: { ...cur.stageAfter, [stage]: page.next_after ?? null },
+        ...(counted && { counted }),
+      };
+    });
+  } catch {
+    toast({ text: "Couldn't read more", kind: 'failed' });
+  } finally {
+    loading.delete(id);
+  }
+}
 
 /** The next page of any list read with these params. */
 export async function loadMoreOf(params: TaskListParams): Promise<void> {

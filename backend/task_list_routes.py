@@ -46,6 +46,7 @@ LIST_FILTERS = frozenset(
         "lane",
         "label",
         "limit",
+        "per_stage_limit",
         "offset",
         "sort",
         "number",
@@ -209,6 +210,9 @@ router = api_routing.router()
         parameters={
             "counts": "stage: also answer `counts`, the number of tasks these filters select in each stage across "
             "every page (the rows a reader may not read are never counted). Not with changed_after",
+            "per_stage_limit": "Cap each stage independently (1–200 rows per stage in the chosen sort) instead of "
+            "a single global limit across stages, so busy stages never hide quieter stages on a board. Not with "
+            "after, offset, changed_after or sort=priority",
             "exact": "true: an owner or requester that names nobody answers 422, never the list without that "
             "filter (a client asking for one person's tasks must not get every task)",
             "link": "<source>:<type>:<key>[@<connection_id>] (jira:issue:PROJ-12@tool_1, github:pr:acme/app#7) or "
@@ -244,6 +248,7 @@ def tasks(
     lane: str | None = None,
     label: str | None = None,
     limit: int = 500,
+    per_stage_limit: int | None = None,
     offset: int = 0,
     sort: str = "queue",
     number: int | None = None,
@@ -299,6 +304,17 @@ def tasks(
     with store.read_transaction() as c:
         if limit < 1 or limit > 500:
             raise Problem("limit", "limit is between 1 and 500", 422)
+        if per_stage_limit is not None:
+            if per_stage_limit < 1 or per_stage_limit > 200:
+                raise Problem("per_stage_limit", "per_stage_limit is between 1 and 200", 422)
+            if pipeline is None:
+                raise Problem("per_stage_limit", "per_stage_limit is a pipeline board read: pass pipeline", 422)
+            if changed_after is not None or after is not None or offset or sort == "priority":
+                raise Problem(
+                    "per_stage_limit",
+                    "per_stage_limit is a whole board read: not with after, offset, changed_after or sort=priority",
+                    422,
+                )
         if offset < 0:
             raise Problem("offset", "offset is zero or greater", 422)
         if sort not in ("queue", "finished", "priority", "newest", "oldest"):
@@ -476,6 +492,9 @@ def tasks(
                 )
                 rows, sorting = _priority_list(c, visible_tasks, who, owner, requester, stage_id, filters, limit)
                 last = next_offset = None
+            elif per_stage_limit is not None:
+                rows, last = visible_tasks(c, who, owner, requester, per_stage_limit=per_stage_limit, **filters)
+                next_offset = None
             else:
                 rows, last = visible_tasks(c, who, owner, requester, limit=limit, offset=offset, keyset=True, **filters)
                 next_offset = offset + limit if last is not None else None
@@ -1137,6 +1156,7 @@ def readers(auth):
         narrow=None,
         keyset=False,
         per_stage=False,
+        per_stage_limit=None,
         ids_only=False,
         **more,
     ):
@@ -1161,6 +1181,9 @@ def readers(auth):
         )
         if per_stage:
             return H.tasks(c, per_stage=True, **selection)
+        if per_stage_limit is not None:
+            rows = H.tasks(c, per_stage_limit=per_stage_limit, **selection)
+            return task_views(rows, c, who, visible_sql), None
         if ids_only:
             return [row[0] for row in H.tasks(c, limit=None, keys_only=True, **selection)]
         rows = H.tasks(c, limit=limit + 1, offset=offset, **selection)

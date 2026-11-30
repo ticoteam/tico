@@ -46,7 +46,7 @@ describe('task reads by operation', () => {
   it('reads a pipeline list with its params as the query, in their order', async () => {
     answer = () => page;
     await queryClient.fetchQuery(pipelineTasksQuery('p 1', { owner: 'human:ana', q: 'a b' }));
-    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&limit=500&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
+    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&per_stage_limit=50&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
   });
 
   it('searches by words and by the number a board shows', async () => {
@@ -92,7 +92,7 @@ describe('a task list key', () => {
   // pages, the stream's patches and Flow's refetch on an availability change still find them.
   it('keeps the string values the lists were cached under', () => {
     expect(pipelineTasksQuery('ops', { late: true }).queryKey).toEqual([
-      'tasks', 'list', { pipeline: 'ops', status: 'open', limit: 500, counts: 'stage', brief: 'true', late: 'true' },
+      'tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true', late: 'true' },
     ]);
     expect(taskHitsQuery('E-12', 5).queryKey).toEqual(['tasks', 'list', { search: 'E-12', limit: 5, brief: 'true', hits: 'true' }]);
     expect(flowListQuery(flowListParams(undefined, 'open')).queryKey).toEqual([
@@ -106,8 +106,8 @@ describe('a task list key', () => {
   it('sends the typed params on the wire while the cache keeps the written ones', async () => {
     answer = () => page;
     await queryClient.fetchQuery(pipelineTasksQuery('ops', {}));
-    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=ops&status=open&limit=500&counts=stage&brief=true']);
-    expect(queryClient.getQueryData(['tasks', 'list', { pipeline: 'ops', status: 'open', limit: 500, counts: 'stage', brief: 'true' }])).toEqual(page);
+    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=ops&status=open&per_stage_limit=50&counts=stage&brief=true']);
+    expect(queryClient.getQueryData(['tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true' }])).toEqual(page);
   });
 });
 
