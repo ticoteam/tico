@@ -54,6 +54,7 @@ import type {
   WebhookUpdate,
 } from '@/api/schema';
 import { keys, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
+import { sessionEpoch } from '@/data/held';
 import type { Mark, Signed } from './signing';
 import type { DocsSearchResults } from '@/api/schema';
 
@@ -169,30 +170,79 @@ export function createDoc(input: { title: string; body: string; path?: string })
   });
 }
 
+type DocChange = { version: number; body?: string; title?: string; path?: string };
+
+/* Saves of one doc, one at a time (FV-17): `tail` settles when the last save asked has; `moved` maps a version our own
+   save went out on to the version the server answered, so a save made on a version only our own saves moved past
+   goes on the newest one (someone else's change still makes it stale: 409); `pending` is what is asked and not yet
+   answered, in order, so an earlier answer never covers a later edit. It goes once nothing is pending. */
+interface DocSaves {
+  tail: Promise<unknown>;
+  moved: Map<number, number>;
+  pending: { n: number; change: DocChange }[];
+}
+const docSaves = new Map<string, DocSaves>();
+let docSaveCount = 0;
+
+const editOf = ({ version: _version, ...rest }: DocChange) => rest;
+
 /** Save a doc's text or title. `version` is the one the person was editing: the server refuses a stale one (409). */
-export function saveDoc(id: string, change: { version: number; body?: string; title?: string; path?: string }) {
+export function saveDoc(id: string, change: DocChange) {
   const at = new Date().toISOString();
-  // The open doc and its row in the list both change at once.
+  // one queue per doc and session: a save made after a sign-out never waits behind, or goes on a version from, the
+  // signed-out person's saves
+  const epoch = sessionEpoch();
+  const queue = `${epoch}:${id}`;
+  const saves = docSaves.get(queue) ?? { tail: Promise.resolve(), moved: new Map<number, number>(), pending: [] };
+  docSaves.set(queue, saves);
+  const n = ++docSaveCount;
+  saves.pending.push({ n, change });
+  const before = saves.tail;
+  let done!: () => void;
+  saves.tail = new Promise<void>((r) => (done = r));
+  // The open doc and its row in the list both change at once; the version shown stays the server's.
   const show = (cur: Doc | DocPages | undefined) => {
     if (!cur) return cur;
     if ('pages' in cur)
       return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, title: change.title ?? d.title, path: change.path ?? d.path, updated_at: at } : d)));
-    return { ...cur, ...change, version: change.version + 1, updated_at: at };
+    return { ...cur, ...editOf(change), updated_at: at };
   };
-  return write<InternalDocResult>({
-    key: [['docs', 'detail', id], docsListQuery.queryKey],
-    optimistic: show,
-    send: (idempotencyKey) => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: change }, { idempotencyKey }),
-    settle: (cur: Doc | DocPages | undefined, answer) => (cur && !('pages' in cur) ? answer.doc : cur),
+  const send = async (idempotencyKey: string) => {
+    await before;
+    // signed out (or in as someone else) while it waited: never send it under the session there is now
+    if (sessionEpoch() !== epoch) throw new Error('Signed out before this save was sent');
+    let version = change.version;
+    while (saves.moved.has(version)) version = saves.moved.get(version) as number;
+    const answer = await operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { ...change, version } }, { idempotencyKey });
+    if (answer.doc.version > version) saves.moved.set(version, answer.doc.version);
+    return answer;
+  };
+  const settle = (cur: Doc | DocPages | undefined, answer: InternalDocResult) => {
+    if (!cur || 'pages' in cur) return cur;
+    // something newer is already here (the stream, a read): keep it
+    if (cur.version > answer.doc.version) return cur;
+    const later = saves.pending.filter((p) => p.n > n).map((p) => editOf(p.change));
+    return Object.assign({ ...answer.doc }, ...later) as Doc;
+  };
+  return write<InternalDocResult>({ key: [['docs', 'detail', id], docsListQuery.queryKey], optimistic: show, send, settle }).finally(() => {
+    saves.pending = saves.pending.filter((p) => p.n !== n);
+    // nothing queued: a later save is made on what the doc shows then, and is sent as it is
+    if (!saves.pending.length && docSaves.get(queue) === saves) docSaves.delete(queue);
+    // a save refused before its turn (offline) still lets the next one go only after the one before it
+    void before.then(done);
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
 
 export function restoreDoc(id: string, version: number) {
+  const epoch = sessionEpoch();
   return write<InternalDocResult>({
     key: ['docs', 'detail', id],
     optimistic: (cur: Doc | undefined) => cur,
     send: (idempotencyKey) => operation('POST /api/v2/docs/{doc_id}/restore', { path: { doc_id: id }, body: { version } }, { idempotencyKey }),
     settle: (_cur: Doc | undefined, answer) => answer.doc,
+  }).finally(() => {
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
 
@@ -387,7 +437,8 @@ export async function signFile(file: string, version: number, name: string, sign
   fd.append('marks', JSON.stringify(marks.map((m) => ({ kind: m.kind, page: m.page }))));
   fd.append('file', new Blob([signed as BlobPart], { type: 'application/pdf' }), name);
   const answer = await write({
-    key: ['files', 'versions', file],
+    // a refusal (409: the file changed meanwhile) reads the file's own view again too
+    key: [fileVersionsQuery(file).queryKey, fileQuery(file).queryKey],
     optimistic: (cur: unknown) => cur,
     wait: true,
     send: (idempotencyKey) => operation('POST /api/v2/files/{fid}/signings', { path: { fid: file }, body: fd }, { idempotencyKey }),

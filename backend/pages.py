@@ -764,13 +764,14 @@ class Pages:
     def shared_memory(c, row):
         """An entity's one memory page is read by everyone who sees the entity: no narrowed audience, not a chat's file
         and not on a private task. A page that fewer may read would hold the entity's one memory slot unseen."""
-        from .files import restricted_page_rows
+        from .files import Files, restricted_page_rows
 
+        kind, _, scope_task = str(row["scope"]).partition(":")
+        tasks = [row["task_id"], scope_task if kind == "task" else None]
         if (
-            str(row["scope"]).startswith("conversation:")
+            kind == "conversation"
             or restricted_page_rows(c, [row["id"]]).get(row["id"])
-            or row["task_id"]
-            and H.task_private(c, H.task(c, row["task_id"]))
+            or Files.private_source(c, row["id"], tasks)
         ):
             raise Problem(
                 "validation",

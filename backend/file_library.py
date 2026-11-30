@@ -304,7 +304,7 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
         adopt_attachments(c, store.settings, limit)
     with store.read() as c:
         todo = c.execute(
-            "SELECT f.id,f.title,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
+            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
             "LEFT JOIN file_text_state s ON s.file_id=f.id "
             "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
             "WHERE f.state<>'deleted' AND (s.file_id IS NULL OR s.version<>f.current_version) "
@@ -323,13 +323,14 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
                     text = extract(mime, blobs.get(r["digest"]))
                 except Exception:
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
-        found.append((r["id"], r["current_version"], r["title"], text))
+        found.append((r["id"], r["current_version"], text))
     if found:
         with store.transaction() as c:
-            for fid, version, title, text in found:
-                now = c.execute("SELECT current_version,state FROM bot_files WHERE id=?", (fid,)).fetchone()
+            for fid, version, text in found:
+                # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
+                now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
                 if now and now["current_version"] == version and now["state"] != "deleted":
-                    index(c, fid, version, title, text)
+                    index(c, fid, version, now["title"], text)
     return len(found)
 
 
@@ -716,6 +717,18 @@ def purge_rows(c, actor, row):
         "UPDATE bot_files SET title='Deleted file',state='deleted',archived=1,url=NULL,current_version=0,"
         "identity=?,last_activity_at=? WHERE id=?",
         ("deleted:" + fid, now, fid),
+    )
+    # Its tasks' document approvals drop it and list it again while its links and pins still name them; a requirement
+    # it was attached to stops waiting on it (page_verdicts.WAITING_SQL).
+    from . import task_pages
+    from .files import list_again
+
+    task_pages.submit_linked(c, fid, None, actor)
+    list_again(c, fid, own=True)
+    c.execute(
+        "UPDATE requirement_pages SET replaced_at=? WHERE file_id=? AND replaced_at IS NULL "
+        "AND visit_id IN (SELECT id FROM visits WHERE left_at IS NULL)",
+        (now, fid),
     )
     release_blobs(c, blob_ids, now)
     unindex(c, fid)

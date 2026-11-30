@@ -63,6 +63,8 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `DesktopShellAndCallLifecycle` | `desktop/src/main/shell.ts`, `callWindow.ts`, `web/src/desktop/index.ts` | NoZombieCallWindow, RendererCallIdParity, NoUnsolicitedReloadOfLiveCompany, CancelledAddNeverCommits, NoLatchedQuitWithLiveCall |
 | `MergeQueueSourceActions` | `backend/source_actions.py` run, `backend/item_sources/github.py` carry_out, recorded, gave_up, tracked; `backend/task_engine.py` on_delete; `backend/merge_order.py` | NoMergeOfUnapprovedOrDeletedTask, NoStaleMergeOkGreen, NoStrandedActiveVisit, MergeOrderPreserved |
 | `RoleAndSessionRevocation` | `backend/auth.py` validate_identity, fresh_identity, tico_principal; `events.py`, `webhook_delivery.py`, `access.py` leave | NoStaleRoleEscalation, NoSuspendedOwnerBypass, NoAssistantReElevation, NoPostRevocationStreamDelivery, NoPostRevocationWebhookDelivery |
+| `DocsOptimisticLockAndSync` | `backend/docs.py` edit; `web/src/features/library/queries.ts` saveDoc; `web/src/data/optimistic.ts` write | NoLostUpdate, NoSpuriousConflict, PendingEditsShown, NoConfirmedRollback, VersionsListFresh, NoCrossSessionData |
+| `PageVerdictsAndDocAttachments` | `backend/page_verdicts.py` owe, run; `backend/task_pages.py` attach, submit; `backend/file_library.py` purge_rows | NoStalledVerdict, NoGhostWaiter |
 
 Each spec's header names the function every action stands for, and what the model leaves out. The fixes the
 `ApplyFixes = TRUE` side describes land in their own pull requests; until one does, that model describes the design the

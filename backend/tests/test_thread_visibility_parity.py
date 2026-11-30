@@ -118,13 +118,14 @@ def world(api):
     assign(api, machine, "ops")
     ready(api, machine, ["ops"])
     attempt = claim(api, machine, "ops")
-    with store.transaction() as c:
-        c.execute("UPDATE attempts SET task_id=? WHERE id=?", (own["id"], attempt["id"]))
     as_bot(api, "finance")
+    # Made bot-wide before the run carries private work: a file a private task's run wrote stays on its task.
     made = page(api, attempt, title="Audience secret")
     assert made.status_code == 200, made.text
     fid = made.json()["page"]["file_id"]
     ok(call(api, "PATCH", "files/" + fid, "ben-test", {"promote": True}))
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET task_id=? WHERE id=?", (own["id"], attempt["id"]))
 
     company = create_thread(api, title="All hands", audience="company")["id"]
     legal = make_group(api, "Legal", people=["cara"])["id"]

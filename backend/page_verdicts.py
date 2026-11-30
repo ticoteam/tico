@@ -155,10 +155,20 @@ def owe(conn: "sqlite3.Connection", file_id: str, version: int, key: str) -> Row
     """The verdict row for a page version and rubric hash, made owed (due now) when there is none. Attaching a page calls
     it, so the Jev step finds the page without reading every requirement."""
     found = get(conn, file_id, version, key)
-    if found:
-        return found
     H = _h()
     now = H.now()
+    if found and found["verdict"] is None:
+        # Put off as an orphan (run: no open task waited on it) and attached again: due when it would have been without
+        # the orphan's wait. That is now, or the end of a failed call's retry wait, which `record` set from its
+        # `updated_at` (a deferral leaves `updated_at` as it was).
+        tries = int(found["tries"] or 0)
+        due = H.shift(found["updated_at"], seconds=RETRY_S[min(tries, len(RETRY_S)) - 1]) if tries else now
+        due = max(due, now)
+        if str(found["next_try_at"] or "") > due:
+            conn.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=?", (due, found["id"]))
+            found = get(conn, file_id, version, key)
+    if found:
+        return found
     conn.execute(
         "INSERT INTO page_verdicts (id, file_id, version, rubric_hash, next_try_at, created_at, updated_at) "
         "VALUES (?,?,?,?,?,?,?)",
@@ -401,20 +411,22 @@ def run(store: Any, now: str | None = None) -> int:
     H = _h()
     now = str(now or H.now())
     jobs: list[tuple[Row, Row, Row]] = []
-    orphans: list[str] = []
+    orphans: list[Row] = []
     with store.read() as c:
         for row in owed(c, now, BATCH):
             pages = _waiting(c, row)
             if not pages:
-                orphans.append(str(row["id"]))
+                orphans.append(row)
                 continue
             asked, attachment = _job(c, row, pages[0])
             jobs.append((row, asked, attachment))
     if orphans:
         with store.transaction() as c:
             later = H.shift(now, hours=ORPHAN_WAIT_H)
-            for verdict_id in orphans:
-                c.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=? AND verdict IS NULL", (later, verdict_id))
+            for row in orphans:
+                if _waiting(c, row):
+                    continue  # attached again since the read: still due
+                c.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=? AND verdict IS NULL", (later, row["id"]))
     given = 0
     # One page owed against several requirements is read once, and small pages share a call (PJ.judge_many).
     results = PJ.judge_many(store, [(asked, attachment) for _row, asked, attachment in jobs])

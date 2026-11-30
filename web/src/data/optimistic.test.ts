@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
-import { clearHeld, connectionChanged, heldCount, shouldHold } from './held';
+import { clearHeld, connectionChanged, heldCount, sessionEpoch, shouldHold } from './held';
 import { NeedsConnection, QUIET_STALE_MS, quietRoot, write } from './optimistic';
 import { queryClient } from './query-client';
 
@@ -258,5 +258,103 @@ describe('write', () => {
     fail2(new ApiError(403, 'forbidden', 'No'));
     await expect(sent2).rejects.toBeInstanceOf(ApiError);
     expect(queryClient.getQueryData(runs2)).toEqual([{ id: 'real-2' }]);
+  });
+
+  describe('a sign-out while a write is in flight (FV-17 bug 6)', () => {
+    // What sign-out does (live/stream.ts signedOut, start's Sign out): the held queue goes, then every query.
+    const signOut = () => {
+      clearHeld();
+      queryClient.clear();
+    };
+
+    it('puts nothing of the signed-out person back when the answer lands afterwards', async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      let answer!: (v: Row) => void;
+      const sent = write({
+        key,
+        optimistic: rename('Mine'),
+        send: () => new Promise<Row>((res) => (answer = res)),
+        settle: (cur: List | undefined, row: Row) => ({ tasks: [...(cur?.tasks ?? []), row] }),
+      });
+      signOut();
+      answer({ id: 't1', title: 'Private plan v2' });
+      await expect(sent).resolves.toEqual({ id: 't1', title: 'Private plan v2' });
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+      expect(queryClient.getQueryCache().find({ queryKey: key })).toBeUndefined();
+    });
+
+    it('puts nothing back when the refusal lands afterwards, revert or not', async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      const other = ['tasks', 'list', { status: 'done' }];
+      queryClient.setQueryData<List>(other, { tasks: [{ id: 't2', title: 'Private budget' }] });
+      let fail!: (e: unknown) => void;
+      let failOther!: (e: unknown) => void;
+      const sent = write({ key, optimistic: rename('Mine'), send: () => new Promise((_, rej) => (fail = rej)) });
+      const sentOther = write({
+        key: other,
+        // a remove whose revert puts the person's row back in whatever the list holds then
+        optimistic: (cur: List) => ({ tasks: cur.tasks.filter((t) => t.id !== 't2') }),
+        revert: (cur: List | undefined) => ({ tasks: [{ id: 't2', title: 'Private budget' }, ...(cur?.tasks ?? [])] }),
+        send: () => new Promise((_, rej) => (failOther = rej)),
+      });
+      signOut();
+      fail(new ApiError(409, 'task_changed', 'Changed'));
+      failOther(new ApiError(422, 'validation', 'No'));
+      await expect(sent).rejects.toBeInstanceOf(ApiError);
+      await expect(sentOther).rejects.toBeInstanceOf(ApiError);
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+      expect(queryClient.getQueryData(other)).toBeUndefined();
+    });
+
+    it('puts nothing back for a held write the sign-out dropped', async () => {
+      connectionChanged('offline');
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      const sent = write({ key, optimistic: rename('Mine'), offline: 'hold', send: () => Promise.resolve({}) });
+      expect(heldCount()).toBe(1);
+      connectionChanged('signed-out');
+      signOut();
+      await expect(sent).rejects.toThrow('Signed out before it was sent');
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    });
+
+    it('does not hold a write whose send failed on the network after a sign-out', async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      let fail!: (e: unknown) => void;
+      const sent = write({ key, optimistic: rename('Mine'), offline: 'hold', send: () => new Promise((_, rej) => (fail = rej)) });
+      signOut();
+      fail(new ApiError(0, 'network', 'The server did not answer', true));
+      await expect(sent).rejects.toBeInstanceOf(ApiError);
+      expect(heldCount()).toBe(0);
+    });
+
+    it("does not taint the next session's write on the same key", async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      let fail!: (e: unknown) => void;
+      const old = write({ key, optimistic: rename('Mine'), send: () => new Promise((_, rej) => (fail = rej)) });
+      signOut();
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Plan' }] });
+      const refused = new ApiError(422, 'validation', 'No');
+      let failNew!: (e: unknown) => void;
+      const fresh = write({ key, optimistic: rename('Theirs'), send: () => new Promise((_, rej) => (failNew = rej)) });
+      fail(new ApiError(409, 'task_changed', 'Changed'));
+      await expect(old).rejects.toBeInstanceOf(ApiError);
+      failNew(refused);
+      await expect(fresh).rejects.toBe(refused);
+      // untainted, its refusal puts back what the new session read, rather than reading it all again
+      expect(titles()).toEqual(['Plan']);
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    });
+
+    it('counts sessions: a sign-out by clearHeld or by the stream moves the epoch on, nothing else does', () => {
+      const first = sessionEpoch();
+      connectionChanged('offline');
+      connectionChanged('live');
+      expect(sessionEpoch()).toBe(first);
+      connectionChanged('signed-out');
+      const second = sessionEpoch();
+      expect(second).toBeGreaterThan(first);
+      clearHeld();
+      expect(sessionEpoch()).toBeGreaterThan(second);
+    });
   });
 });
