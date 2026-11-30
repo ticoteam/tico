@@ -1,0 +1,486 @@
+# pyright: strict
+"""C4, read state: read marks (`mark_read`, `mark_all_read`), what is unread (`unread`, `unread_message_sql`), revived
+roots, a task thread's open and hidden checks, and the sub-thread summaries.
+
+Split out of threads.py, which re-exports every name here, so `threads.mark_read` and `from .threads import ...`
+callers are unchanged. This module imports nothing from threads at load, so threads can import it; it reaches threads'
+names (its own moved ones too) through `_T()` when it runs, so a test that patches `threads.MANY_DELIVERIES` patches every
+caller. The contract is docs/dev/threads-contract.md.
+"""
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, cast
+
+from . import read_cache
+from .store import H as _hubdb
+
+H: Any = _hubdb  # hubdb is partly typed: read it as Any, as the strict hubdb splits read their untyped modules
+
+# What threads re-exports: the private ones too, which threads itself and its callers use.
+__all__ = [
+    "mark_read",
+    "_read_to",
+    "task_opened",
+    "mark_all_read",
+    "unread_message_sql",
+    "unread",
+    "DM_WITH_SHOWN",
+    "_SUBTREE",
+    "_SUBTREE_OPEN",
+    "FINISHED_TASKS",
+    "_finish_sql",
+    "revived_roots",
+    "REVIVED_CHUNK",
+    "revived_within",
+    "revival_scope",
+    "_revived_roots",
+    "prime_checks",
+    "task_open_sql",
+    "task_hidden",
+    "_subtree_mark",
+    "MANY_DELIVERIES",
+    "_many_deliveries",
+    "_subtree_unread_sql",
+    "subtree_summaries",
+    "_backfill_floor",
+    "unread_dms",
+]
+
+
+def _T() -> Any:
+    from . import threads
+
+    return threads
+
+
+# ----------------------------------------------------------------------------- C4: read state
+def mark_read(c: Any, v: Any, thread_id: Any, seq: Any):
+    """Advance the viewer's read mark in this thread (max wins: another device may be ahead)."""
+    T = _T()
+    v = T.viewer(None, v)
+    _, _, row = T._require_thread(c, v, thread_id)
+    seq = min(max(int(seq or 0), 0), int(row.get("last_seq") or 0))
+    return {"thread_id": row["id"], "last_read_seq": T._read_to(c, row, v.actor, seq)}
+
+
+def _read_to(c: Any, row: Any, actor: Any, seq: Any):
+    """Move `actor`'s read mark in a thread up to `seq` (never back), and read the deliveries up to it. Returns the mark."""
+    T = _T()
+    now = T._now()
+    c.execute(
+        "INSERT INTO thread_followers(id,thread_id,actor,following,notify,reason,last_read_seq,created_at,"
+        "updated_at) VALUES(?,?,?,0,'live','read',?,?,?) ON CONFLICT(thread_id,actor) DO UPDATE SET "
+        "last_read_seq=MAX(last_read_seq,excluded.last_read_seq), updated_at=excluded.updated_at "
+        "WHERE excluded.last_read_seq>last_read_seq",
+        (T._new_id(), row["id"], actor, seq, now, now),
+    )
+    c.execute(
+        "UPDATE message_deliveries SET state='read', read_at=?, updated_at=? WHERE recipient=? AND thread_id=? "
+        "AND state IN ('pending','delivered') AND message_id IN (SELECT id FROM messages WHERE conversation_id=? "
+        "AND seq<=?) AND recipient NOT LIKE 'bot:%'",
+        (now, now, actor, row["id"], row["id"], seq),
+    )
+    got = c.execute(
+        "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (row["id"], actor)
+    ).fetchone()
+    return got[0] if got else seq
+
+
+def task_opened(c: Any, conversation: Any, actor: Any, requester: Any, notice: Any):
+    """A task's own thread, as hubdb.task_create makes it (a thread of its own, not a chat it was filed from). Its maker
+    reads the thread up to now, so the notice their own action wrote is not unread for them. The requester gets no
+    delivery for the "New task from" notice: it is task news (hubdb.task_news), shown on the task only."""
+    T = _T()
+    row = T.thread_row(c, conversation["id"])
+    if row is None:
+        return
+    if H.is_human(actor):
+        T._read_to(c, row, actor, int(row.get("last_seq") or 0))
+    message = H.message(c, notice["id"]) if notice and notice.get("id") else None
+    if message and H.is_human(requester) and requester != actor:
+        T._insert_delivery(c, message, requester, row, T.root_of(c, row), "none", "member")
+
+
+def mark_all_read(c: Any, v: Any, thread_id: Any, ago_ms: Any = None):
+    """Read up to now in the thread and every sub-thread under it; with `ago_ms`, only what was written by then."""
+    T = _T()
+    v = T.viewer(None, v)
+    row = T.require(c, v, thread_id)
+    path = row.get("path") or f"/{row['id']}/"
+    by = None
+    if ago_ms:
+        by = (datetime.now(timezone.utc) - timedelta(milliseconds=ago_ms)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    n = 0
+    for sub in c.execute(
+        "SELECT id, last_seq FROM conversations WHERE path LIKE ? ESCAPE '\\'",
+        (path.replace("%", "\\%").replace("_", "\\_") + "%",),
+    ).fetchall():
+        seq = sub["last_seq"]
+        if by:
+            seq = c.execute(
+                "SELECT COALESCE(MAX(seq),0) FROM messages WHERE conversation_id=? AND created_at<=?", (sub["id"], by)
+            ).fetchone()[0]
+        T.mark_read(c, v, sub["id"], seq)
+        n += 1
+    return {"threads": n}
+
+
+def unread_message_sql(m: Any = "m", *, me: Any = "?", delivery: Any = None):
+    """What makes a message unread for a reader once it is past their mark (contract §5), as SQL over a messages row:
+    written by a person or delivered to the reader, not their own, and not history written back. Takes the reader's actor twice. Every surface
+    that counts unread (the thread, the sidebar, DMs, email digests) reads this one rule. `delivery`, when given, is the
+    already joined unique delivery for this message and reader; `me` can name a shared SQL parameter."""
+    T = _T()
+    delivered = (
+        H.delivery_counts_sql(m, delivery + '.recipient', delivery + '.reason')
+        if delivery
+        else f"EXISTS (SELECT 1 FROM message_deliveries unread_d WHERE unread_d.message_id={m}.id "
+        f"AND unread_d.recipient={me} AND {H.delivery_counts_sql(m, 'unread_d.recipient', 'unread_d.reason')})"
+    )
+    return (
+        f"{m}.deleted_at IS NULL AND {m}.sender_id<>{me} AND NOT {T._backfill_sql(m)} "
+        f"AND ({m}.sender_id LIKE 'human:%' OR {delivered})"
+    )
+
+
+def unread(c: Any, v: Any, thread_id: Any, *, follower: Any = None):
+    """{unread, activity}: messages after the viewer's mark written by a person or delivered to the viewer (not their
+    own) count; other bot posts only make it active."""
+    T = _T()
+    v = T.viewer(None, v)
+    row = T.thread_row(c, thread_id)
+    if row is None:
+        return {"unread": 0, "activity": False}
+    f = (
+        follower
+        if follower is not None
+        else c.execute(
+            "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (row["id"], v.actor)
+        ).fetchone()
+    )
+    # No follower row: the viewer has read nothing here, so the mark is 0 and the contract's rule counts every human or
+    # addressed message (a deliveries-only count missed the humans in a sub-thread the viewer never followed).
+    # What the migration carried over is never unread (no read marks came with it), nor is imported history.
+    mark = max(0 if f is None else (f[0] if not isinstance(f, int) else f), T._backfill_floor(c, v))
+    if int(row.get("last_seq") or 0) <= mark:
+        return {"unread": 0, "activity": False}
+    n = c.execute(
+        f"SELECT COUNT(*) FROM messages m WHERE m.conversation_id=? AND m.seq>? AND {T.unread_message_sql()}",
+        (row["id"], mark, v.actor, v.actor),
+    ).fetchone()[0]
+    return {"unread": n, "activity": True}
+
+
+# How many of a DM's other people a thread view names; a title shows three and counts the rest.
+DM_WITH_SHOWN = 4
+# The threads of a root that are not archived or closed, with the viewer's mark in each (`_subtree_mark`): what its row
+# in a list sums up.
+_SUBTREE = "conversations s LEFT JOIN thread_followers f ON f.thread_id=s.id AND f.actor={me} "
+_SUBTREE_OPEN = "s.archived_at IS NULL AND s.closed_at IS NULL"
+
+
+FINISHED_TASKS = "'done','closed'"
+
+
+def _finish_sql(t: Any = "t"):
+    """SQL: when the task `t` last finished: its latest move into a Done or Closed stage, else its timestamps."""
+    return (
+        f"COALESCE((SELECT MAX(h.created_at) FROM history_events h WHERE h.subject_type='task' "
+        f"AND h.subject_id={t}.id AND h.kind='move' "
+        f"AND h.new IN (SELECT id FROM stages WHERE kind IN ('done','closed'))),"
+        f"{t}.closed_at,{t}.done_at,{t}.updated_at)"
+    )
+
+
+def revived_roots(c: Any, v: Any, roots: Any = None, *, per_row: Any = False):
+    """The root ids (of `roots`, else every finished-task thread) that a post the viewer reads brings back. A plain post
+    (not restricted, no legacy audience) is counted in SQL by task_open_sql. A restricted or legacy post is read as any
+    other message is (message_readable: its thread, task privacy, meetings, legacy readers), so a reader who may not
+    read it is not shown that the thread has moved again. The posts are read whole and their checks primed together
+    (`prime_checks`), and the answer for every root is kept for the snapshot: the rail and its Catch up walk both ask."""
+    T = _T()
+    v = T.viewer(None, v)
+    if roots is None:
+        from . import task_privacy
+
+        # Everything readable_sql and the per-message checks read from the viewer, so a snapshot that ever serves two
+        # viewers never hands one the other's answer.
+        key = ("revived_roots", repr(cast(Any, task_privacy).actor(v.who)), v.role, v.runner_turn)
+        return read_cache.value(c, key, lambda: T._revived_roots(c, v, None), shared=True)
+    return T._revived_roots(c, v, roots, per_row=per_row)
+
+
+REVIVED_CHUNK = 400  # roots per revival query when a caller names them (revived_within)
+
+
+def revived_within(c: Any, v: Any, within: Any, args: Any = None, *, source: Any = "conversations r"):
+    """revived_roots for only the finished-task roots that match `within` (SQL over a conversations row `r`, with
+    `args`): the roots a caller's own query could return, so a page that lists no task threads (the rail's lists,
+    Browse) checks none, and Catch up checks only the ones its reader is in, not every finished task in the company.
+    Each root's answer is kept for the snapshot, so the rail's lists and its Catch up walk check a root once. `source`
+    is the FROM naming `r` (an INDEXED BY whose WHERE terms `within` holds)."""
+    T = _T()
+    return T.revival_scope(c, v, within, args, source=source)[1]
+
+
+def revival_scope(
+    c: Any, v: Any, within: Any, args: Any = None, *, source: Any = "conversations r"
+) -> tuple[frozenset[Any], frozenset[Any]]:
+    """(the finished-task roots that match `within`, those of them a post brings back): revived_within, with the roots
+    it checked, so a caller can test every other finished-task root out without reading its posts."""
+    T = _T()
+    v = T.viewer(None, v)
+    roots = [
+        row[0]
+        for row in c.execute(
+            # The task's status by its key, per row: a caller's `within` that names its few roots by id is read from
+            # them, never crossed with every finished task's id.
+            f"SELECT r.id FROM {source} WHERE r.parent_id IS NULL AND EXISTS (SELECT 1 FROM tasks ft "
+            f"WHERE ft.id=r.task_id AND ft.status IN ({T.FINISHED_TASKS})) AND ({within})",
+            args or {},
+        )
+    ]
+    if not roots:
+        return frozenset(), frozenset()
+    from . import task_privacy
+
+    values = read_cache.cache(c)
+    key = ("revived_root", repr(cast(Any, task_privacy).actor(v.who)), v.role, v.runner_turn)
+    known: dict[Any, Any] = values.setdefault(key, {}) if values is not None else {}
+    missing = sorted(set(roots) - known.keys())
+    for start in range(0, len(missing), T.REVIVED_CHUNK):
+        part = missing[start : start + T.REVIVED_CHUNK]
+        found = T._revived_roots(c, v, part)
+        known.update({root: root in found for root in part})
+    return frozenset(roots), frozenset(root for root in roots if known[root])
+
+
+def _revived_roots(c: Any, v: Any, roots: Any, *, per_row: Any = False):
+    """`per_row`: the roots are few (one thread's view), so their readable check is readable_sql's per-row form, not
+    the list of every readable root it otherwise builds."""
+    T = _T()
+    from . import task_privacy
+
+    scope = f" AND r.id IN {T._qlist(sorted(roots))}" if roots is not None else ""
+    rows: list[Any] = []
+    for m in c.execute(
+        "SELECT r.id AS revived_root, m.* FROM tasks t JOIN conversations r ON r.task_id=t.id AND r.parent_id IS NULL "
+        "JOIN conversations s ON s.root_id=r.id JOIN messages m ON m.conversation_id=s.id "
+        f"WHERE t.status IN ({T.FINISHED_TASKS}) AND {T.readable_sql(c, v, 'r', per_row=per_row)}{scope} "
+        "AND m.kind<>'notice' AND m.deleted_at IS NULL "
+        "AND (m.restricted IS NULL OR m.restricted<>0 OR m.legacy_audience IS NOT NULL) "
+        f"AND m.created_at>{T._finish_sql('t')}"
+    ).fetchall():
+        message = dict(m)
+        rows.append((message.pop("revived_root"), message))
+    T.prime_checks(c, [message for _, message in rows])
+    # Each post's own thread (a sub-thread may be narrower than its root) in one read, then the per-message check.
+    places, _ = T.read_threads(c, v, [message["conversation_id"] for _, message in rows])
+    tasks = {p["task_id"] for p in places.values() if p.get("task_id")}
+    H.prime_tasks(c, tasks, with_tags=False)  # the thread checks read each task row; the per-message checks its parties
+    cast(Any, task_privacy)._task_rows(c, tasks)
+    found: set[Any] = set()
+    for root_id, message in rows:
+        place = places.get(message["conversation_id"])
+        if (
+            root_id not in found
+            and place is not None
+            and T.thread_readable(c, v, place)
+            and T.message_readable(c, v, message, thread_checked=True)
+        ):
+            found.add(root_id)
+    return frozenset(found)
+
+
+def prime_checks(c: Any, rows: Any):
+    """Before the per-message check of these stored rows: seed the message lookups with them and the messages they reply
+    to, the tasks and pages their refs name, and runs named by either together, so a reader
+    with hundreds of bot replies to check costs a fixed number of statements, not several per reply."""
+    if not rows:
+        return
+    from . import provenance_clock, task_privacy
+
+    ancestry = H.prime_message_rows(c, rows) or rows
+    runs, every = cast("set[Any]", set()), cast("list[Any]", [H._json(r["refs"], {}) or {} for r in ancestry])
+    for refs in every:
+        run = cast("dict[str, Any]", refs).get("run") if isinstance(refs, dict) else None
+        aid = (cast("dict[str, Any]", refs).get("turn_id") if isinstance(refs, dict) else None) or (
+            cast("dict[str, Any]", run).get("attempt_id") if isinstance(run, dict) else None
+        )
+        if isinstance(aid, str) and aid:
+            runs.add(aid)
+    cast(Any, task_privacy).prime_references(c, every)  # the tasks and pages their refs could name
+    # A run whose tasks were worked out since the last provenance change needs only its messages; the rest (after any
+    # new message, so most loads) get their whole provenance read together.
+    cast(Any, task_privacy).prime_attempts(
+        c, [aid for aid in runs if not cast(Any, provenance_clock).known(c, ("attempt_tasks", aid))]
+    )
+    cast(Any, task_privacy).prime_attempt_messages(c, runs)
+    cast(Any, task_privacy).prime_reply_chains(c, runs)
+
+
+def task_open_sql(c: Any, v: Any, r: Any = "r", revived: Any = frozenset(), *, per_row: Any = False):
+    """SQL: a thread on a task is open unless its task is done or closed and no post the viewer reads has come
+    since: a plain post in its subtree (readable_sql on the sub-thread), or a root in `revived` (revived_roots). A notice
+    (what the task's own changes write into its thread) is not a post. The finish is the task's latest move to Done or Closed, so
+    a later edit to the task neither hides a thread someone posted in nor brings a finished one back. `per_row`: the
+    post's readable check is readable_sql's per_row form, for a query that reaches this check for few rows."""
+    T = _T()
+    v = T.viewer(None, v)
+    plain = (
+        f"EXISTS (SELECT 1 FROM conversations s JOIN messages m ON m.conversation_id=s.id WHERE s.root_id={r}.id "
+        f"AND m.kind<>'notice' AND m.deleted_at IS NULL AND m.restricted=0 AND m.legacy_audience IS NULL "
+        f"AND m.created_at>{T._finish_sql('t')} AND {T.readable_sql(c, v, 's', per_row=per_row)})"
+    )
+    kept = f" OR {r}.id IN {T._qlist(sorted(revived))}" if revived else ""
+    return (
+        f"NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id={r}.task_id AND t.status IN ({T.FINISHED_TASKS}) "
+        f"AND NOT ({plain}{kept}))"
+    )
+
+
+def task_hidden(c: Any, v: Any, root_id: Any):
+    """Whether the rail leaves this root out for its task: finished, and no post the viewer reads since. One root, so its
+    readable checks are per row: building the list of every readable thread and task cost more than the rest of a
+    thread's view (13 ms each at 19k conversations)."""
+    T = _T()
+    v = T.viewer(None, v)
+    revived = T.revived_roots(c, v, [root_id], per_row=True)
+    row = c.execute(
+        f"SELECT {T.task_open_sql(c, v, 'r', revived, per_row=True)} FROM conversations r WHERE r.id=?",
+        (root_id,),
+    ).fetchone()
+    return row is not None and not row[0]
+
+
+def _subtree_mark(c: Any, v: Any):
+    """A viewer's mark in a subtree's row, as SQL: their read point, and at least what the migration carried over, which
+    is never unread (`unread`)."""
+    T = _T()
+    return f"MAX(COALESCE(f.last_read_seq,0),{int(T._backfill_floor(c, v))})"
+
+
+# A reader with more deliveries than this has its delivered bot posts found from the roots asked for, not by walking
+# every delivery to them (`_subtree_unread_sql`).
+MANY_DELIVERIES = 1000
+
+
+def _many_deliveries(c: Any, v: Any):
+    """Whether this reader has more than MANY_DELIVERIES deliveries: read once a Viewer, at most that many index rows."""
+    T = _T()
+    if v._many_deliveries is None:
+        v._many_deliveries = (
+            c.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM message_deliveries WHERE recipient=? LIMIT ?)",
+                (v.actor, T.MANY_DELIVERIES + 1),
+            ).fetchone()[0]
+            > T.MANY_DELIVERIES
+        )
+    return v._many_deliveries
+
+
+def _subtree_unread_sql(c: Any, v: Any, root_ids: Any):
+    """(SQL, args) for unread candidates in these roots' open subtrees. The human half seeks messages_thread_human from
+    each thread's mark. The bot half reaches the reader's delivered bot posts one of two ways. Most readers have a few
+    hundred deliveries at most, and it walks them all. A reader with thousands (MANY_DELIVERIES) would pay for all of
+    them on every chunk of roots, so for them it seeks each unread thread's messages past its mark (messages_thread_seq)
+    and probes each one's delivery to this reader. Either way the thread is the message's own, never the delivery's copy
+    of it, and plain bot history is not scanned to discover it is not unread. A delivery is unique per (message,
+    recipient), and the halves are disjoint, so UNION ALL counts each once."""
+    T = _T()
+    mark, subtree = T._subtree_mark(c, v), T._SUBTREE.format(me=":me")
+    args = {"me": v.actor, **{f"root{i}": root for i, root in enumerate(root_ids)}}
+    marks = ",".join(f":root{i}" for i in range(len(root_ids)))
+    columns = (
+        "SELECT s.root_id AS root, s.id AS thread, s.last_unread_seq, m.id, m.seq, "
+        "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
+    )
+    where = f"s.root_id IN ({marks}) AND {T._SUBTREE_OPEN} AND s.last_unread_seq>{mark} AND m.seq>{mark}"
+    delivered = f"m.sender_id NOT LIKE 'human:%' AND {where} AND {T.unread_message_sql(me=':me', delivery='d')}"
+    bots = (
+        f"FROM {subtree}CROSS JOIN messages m INDEXED BY messages_thread_seq ON m.conversation_id=s.id "
+        f"CROSS JOIN message_deliveries d ON d.message_id=m.id AND d.recipient=:me WHERE {delivered}"
+        if T._many_deliveries(c, v)
+        else "FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN messages m ON "
+        f"m.id=d.message_id CROSS JOIN {subtree}WHERE s.id=m.conversation_id AND d.recipient=:me AND {delivered}"
+    )
+    return (
+        columns + f"FROM {subtree}CROSS JOIN messages m INDEXED BY messages_thread_human ON "
+        f"m.conversation_id=s.id WHERE {where} AND m.sender_id LIKE 'human:%' "
+        f"AND {T.unread_message_sql(me=':me')} UNION ALL " + columns + bots,
+        args,
+    )
+
+
+def subtree_summaries(c: Any, v: Any, root_ids: Any):
+    """Per root, for this viewer, from the counters of its whole subtree (contract §5): {root id: {"unread",
+    "activity", "activity_seq", "last_message_at"}}, and `new_at` when what is new starts in a sub-thread: the oldest
+    unread message, else the sub-thread with the newest activity. A reply under an old parent may be pages up the root's
+    timeline, so a row opens the place itself. Asked of the rows a page lists, so its cost follows the page."""
+    T = _T()
+    v = T.viewer(None, v)
+    out, newest, oldest = cast("dict[Any, Any]", {}), cast("dict[Any, Any]", {}), cast("dict[Any, Any]", {})
+    subtree, mark = T._SUBTREE.format(me=":me"), T._subtree_mark(c, v)
+    for part in H.chunks(list(dict.fromkeys(root_ids))):
+        unread_sql, args = T._subtree_unread_sql(c, v, part)
+        marks = ",".join(f":root{i}" for i in range(len(part)))
+        # One pass holds both counters and unread, including threads with no unread. Candidates come from the human
+        # index and this reader's deliveries, never through the company's plain bot history.
+        # With one MIN, SQLite takes m.id from the oldest unread row; the other bare columns belong to this thread.
+        for r in c.execute(
+            f"WITH unread AS ({unread_sql}) "
+            f"SELECT s.root_id AS root, s.id AS thread, s.last_seq AS seq, s.last_message_at AS at, "
+            f"s.last_seq>{mark} AS active, COUNT(m.seq) AS n, MIN(m.seq) AS oldest, m.id AS message "
+            f"FROM {subtree}LEFT JOIN unread m ON m.thread=s.id "
+            f"WHERE s.root_id IN ({marks}) AND {T._SUBTREE_OPEN} GROUP BY s.root_id, s.id",
+            args,
+        ):
+            root = r["root"]
+            summary = out.setdefault(root, {"unread": 0, "activity": False, "activity_seq": 0, "last_message_at": None})
+            summary["activity_seq"] = max(summary["activity_seq"], int(r["seq"] or 0))
+            if r["at"] is not None and (summary["last_message_at"] is None or r["at"] > summary["last_message_at"]):
+                summary["last_message_at"] = r["at"]
+            if r["active"]:
+                summary["activity"] = True
+                if root not in newest or r["seq"] > newest[root]["seq"]:
+                    newest[root] = r
+            summary["unread"] += r["n"]
+            if r["n"] and (root not in oldest or r["oldest"] < oldest[root]["oldest"]):
+                oldest[root] = r
+    for root, summary in out.items():
+        target = oldest.get(root) or newest.get(root)
+        if target and (root in oldest or target["thread"] != root):
+            summary["new_at"] = (
+                None
+                if target["thread"] == root
+                else {"thread_id": target["thread"], "message_id": target["message"] if root in oldest else None}
+            )
+    return out
+
+
+def _backfill_floor(c: Any, v: Any):
+    """The last seq the threads migration carried over, 0 on an install that had nothing to carry. Read once per
+    Viewer: a sidebar asks for it per thread."""
+    T = _T()
+    if v._backfill is None:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (T.MIGRATION_KEY,)).fetchone()
+        v._backfill = int(cast("dict[str, Any]", H._json(row[0], {}) or {}).get("seq") or 0) if row else 0
+    return v._backfill
+
+
+def unread_dms(c: Any, v: Any, *, limit: Any = 50):
+    """The viewer's DMs with unread messages, newest first (Needs attention)."""
+    T = _T()
+    v = T.viewer(None, v)
+    out: list[Any] = []
+    for r in c.execute(
+        "SELECT c.* FROM conversations c JOIN thread_followers f ON f.thread_id=c.id AND f.actor=? "
+        f"WHERE COALESCE(c.audience,{T._derived_audience('c')}) IN ('personal','participants') "
+        "AND c.parent_id IS NULL AND c.last_unread_seq>f.last_read_seq ORDER BY c.last_unread_seq DESC LIMIT ?",
+        (v.actor, max(1, min(int(limit), T.MAX_PAGE))),
+    ).fetchall():
+        if T.thread_readable(c, v, r["id"]):
+            u = T.unread(c, v, r["id"])
+            if u["unread"]:
+                out.append({"thread_id": r["id"], "title": r["subject"] or "", **u})
+    return out
