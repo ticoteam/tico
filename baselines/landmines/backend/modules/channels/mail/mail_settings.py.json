@@ -1,5 +1,0 @@
-{
-  "backend/modules/channels/mail/mail_settings.py": {
-    "no-install-closure": 1
-  }
-}
