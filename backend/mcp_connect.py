@@ -39,6 +39,8 @@ import threading
 import time
 from typing import Any, NamedTuple, cast
 from urllib.parse import SplitResult, quote, urlencode, urlsplit
+import sqlite3
+from contextlib import AbstractContextManager
 
 import httpx
 from fastapi import Request
@@ -1027,7 +1029,7 @@ def _admin(request: Request, store: Store) -> Any:
     validate_identity: Any = _auth().validate_identity
 
     who = request.state.identity
-    with store.read() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         validate_identity(c, who)
         TA.require(c, who, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=_vault(request).auth)
     return who
@@ -1105,7 +1107,7 @@ def finish_mcp_sign_in(
     tool_id = finish(store, _vault(request), store.settings, code[:4000], state[:200], error[:200])
     if tool_id is None:
         return RedirectResponse("/#/tools", status_code=302)
-    with store.read() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         signed = c.execute(
             "SELECT 1 FROM credentials WHERE tool_id=? AND kind=? AND ciphertext IS NOT NULL", (tool_id, OAUTH)
         ).fetchone()

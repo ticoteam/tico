@@ -15,6 +15,8 @@ readable by the reader, else the update shows without its source.
 import json
 import re
 from datetime import timezone
+from typing import cast
+import sqlite3
 
 from fastapi import Request
 from pydantic import Field
@@ -318,10 +320,13 @@ def history(
         row = c.execute("SELECT seen_at FROM bot_memory_seen WHERE actor=? AND bot=?", (who.actor, bot)).fetchone()
         # Before a first visit, only the last few days count as new, not years of history reported at once.
         seen, column = (row["seen_at"], "reported_at") if row else (H.shift(H.now(), days=-NEW_DAYS), "committed_at")
-        unseen = c.execute(
-            f"SELECT count(*) FROM bot_memory_updates WHERE bot=? AND {column}>? AND {visible}",
-            (bot, seen, *values),
-        ).fetchone()[0]
+        unseen = cast(
+            sqlite3.Row,
+            c.execute(
+                f"SELECT count(*) FROM bot_memory_updates WHERE bot=? AND {column}>? AND {visible}",
+                (bot, seen, *values),
+            ).fetchone(),
+        )[0]
         base = commit_base(c, bot, store.settings.github_owner)
         # Only a commit that reached the shared repository has an address to open.
         updates = [

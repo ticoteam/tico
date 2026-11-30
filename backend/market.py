@@ -16,7 +16,8 @@ import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+import sqlite3
 
 import yaml
 from fastapi import Query, Request
@@ -2242,7 +2243,7 @@ def entities(
         sql = "SELECT * FROM entities" + clause + " ORDER BY name, id"
         if limit is None:
             return {"entities": [_entity_row(r) for r in H._rows(c.execute(sql, args))]}
-        total = c.execute("SELECT count(*) FROM entities" + clause, args).fetchone()[0]
+        total = cast(sqlite3.Row, c.execute("SELECT count(*) FROM entities" + clause, args).fetchone())[0]
         rows = [_entity_row(r) for r in c.execute(sql + " LIMIT ? OFFSET ?", (*args, limit, offset))]
         return {"entities": rows, "total": total, "next_offset": offset + limit if offset + limit < total else None}
 

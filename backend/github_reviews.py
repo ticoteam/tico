@@ -5,7 +5,9 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -218,7 +220,9 @@ def review(request: Request, body: ReviewRequest, deps: Injected):
                 409,
             )
     issuer = reviewer.for_bot(bot)
-    token, _ = issuer.mint([repository], {"pull_requests": "write", "metadata": "read"}, diagnose=issuer is primary)
+    token, _ = issuer.mint(  # pyright: ignore[reportAssignmentType] - two items without include_cache_status
+        [repository], {"pull_requests": "write", "metadata": "read"}, diagnose=issuer is primary
+    )
     headers = {"Authorization": "Bearer " + token}
     path = f"/repos/{repository}/pulls/{body.number}"
     current = issuer._call("GET", path, headers=headers)
@@ -236,7 +240,7 @@ def review(request: Request, body: ReviewRequest, deps: Injected):
         body.body.rstrip() + "\n\n" if body.body.strip() else ""
     ) + f"VERDICT: {body.verdict} PR #{body.number} head {body.head}"
     # Commit the claim before the external write: an ambiguous response must not submit twice.
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         _permitted_repository(c, who, repository, store, primary)
         stamp = H.now()
         inserted = c.execute(
@@ -256,7 +260,7 @@ def review(request: Request, body: ReviewRequest, deps: Injected):
     if response.status_code != 200:
         if response.status_code in (400, 403, 404, 422):
             # A definite refusal created no review. Ambiguous responses retain the fence.
-            with store.transaction() as c:
+            with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
                 c.execute(
                     "DELETE FROM idempotency WHERE binding='github_review' AND actor=? AND operation=? AND key=? "
                     "AND response IS NULL",
@@ -297,7 +301,7 @@ def review(request: Request, body: ReviewRequest, deps: Injected):
         "url": result.get("html_url"),
         "verdict": body.verdict,
     }
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         c.execute(
             "UPDATE idempotency SET response=?,state='completed',updated_at=? "
             "WHERE binding='github_review' AND actor=? AND operation=? AND key=?",

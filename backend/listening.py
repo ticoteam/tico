@@ -34,6 +34,9 @@ import time
 from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import Request
 from pydantic import Field
@@ -1403,7 +1406,7 @@ def source_address(request: Request, source_id: str, body: Contract, deps: Injec
 def push(token: str, body: ListeningSave, deps: Injected):
     """A push source's address: no sign-in, the token is the right. The body is Save's."""
     store = deps.store
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         found = c.execute("SELECT id FROM listening_sources WHERE token_hash=?", (_digest(token),)).fetchone()
         if not found:
             raise Problem("not_found", "No such address", 404)

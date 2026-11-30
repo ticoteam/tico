@@ -1,6 +1,6 @@
 """Learn scoring, pending Update deliveries and the Learnings page (docs/learnings.md)."""
 
-from typing import Any
+from typing import Any, cast
 import difflib
 import json
 import logging
@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import sqlite3
 
 from fastapi import Request
 
@@ -1202,9 +1203,10 @@ def nights(request: Request, deps: Injected, before: str = "", limit: int = PAGE
                     "night": r["night"],
                     "status": r["status"],
                     "updates": sum(len(s["entries"]) for group in sections.values() for s in group),
-                    "recipients": c.execute(
-                        "SELECT count(*) FROM learning_deliveries WHERE run_id=?", (r["id"],)
-                    ).fetchone()[0],
+                    "recipients": cast(
+                        sqlite3.Row,
+                        c.execute("SELECT count(*) FROM learning_deliveries WHERE run_id=?", (r["id"],)).fetchone(),
+                    )[0],
                 }
             )
         last = rows[limit - 1] if len(rows) > limit else None

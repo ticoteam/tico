@@ -35,6 +35,9 @@ import logging
 import secrets
 import time
 import urllib.parse
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
@@ -620,7 +623,7 @@ def google_callback(request: Request, deps: Injected, state: str = "", code: str
     store = deps.store
     settings = store.settings
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         expire(c)
         row = (
             c.execute("SELECT * FROM google_connects WHERE oauth_state=? AND status='signing_in'", (state,)).fetchone()
@@ -695,7 +698,7 @@ def google_disconnect(request: Request, body: M.Empty, deps: Injected):
     mutate(request, body, work)
     refresh = held.pop("refresh", None)
     if refresh and not revoke_at_google(refresh):
-        with store.transaction() as c:
+        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
             c.execute(
                 "UPDATE google_connects SET kind='not_revoked',updated_at=? "
                 "WHERE person_id=? AND operation_id=? AND status='disconnected'",

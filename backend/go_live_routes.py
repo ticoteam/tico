@@ -56,7 +56,9 @@ def wire(
         telemetry=telemetry,
     )
     app.state.go_live_routes_services = services
-    execution.readiness_reported = functools.partial(_finish_pending_go_live, auth=auth, services=services)
+    execution.readiness_reported = functools.partial(  # pyright: ignore[reportAttributeAccessIssue] - Execution starts it as None
+        _finish_pending_go_live, auth=auth, services=services
+    )
 
 
 def _services(request: Request) -> Services:

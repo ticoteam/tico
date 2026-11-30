@@ -25,6 +25,9 @@ import time
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 import jwt
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -1134,7 +1137,7 @@ def set_permissions(request: Request, body: PermissionsBody, deps: Injected):
     who = request.state.identity
     channel_hooks.mail().require_person(who)
     chosen = {name: bool(getattr(body, name)) for name in PERMISSIONS}
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         require_admin(c, who, settings.credential_admins)
         c.execute(
             "INSERT INTO registry_metadata(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1165,7 +1168,7 @@ def make_setup_code(request: Request, body: DomainBody, deps: Injected):
     store = deps.store
     settings = store.settings
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         require_admin(c, who, settings.credential_admins)
         domain = clean_domain(body.domain)
         code = secrets.token_urlsafe(32)
@@ -1280,7 +1283,7 @@ def disconnect_workspace(request: Request, deps: Injected):
     store = deps.store
     settings = store.settings
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         require_admin(c, who, settings.credential_admins)
         removed = c.execute("DELETE FROM google_workspaces").rowcount
         H.event(c, who.actor, "google.workspace.disconnect", "", {"rows": removed})
@@ -1297,7 +1300,7 @@ def set_oauth_client(request: Request, body: OAuthClientBody, deps: Injected):
     who = request.state.identity
     if settings.google_oauth_client_id and settings.google_oauth_client_secret:
         raise Problem("env_client", "This server's environment sets the Google app, so it cannot be changed here", 409)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         require_admin(c, who, settings.credential_admins)
         sealed = _cipher().seal(c, OAUTH_CONTEXT, body.client_secret)
         now = H.now()
@@ -1323,7 +1326,7 @@ def remove_oauth_client(request: Request, deps: Injected):
     store = deps.store
     settings = store.settings
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         require_admin(c, who, settings.credential_admins)
         c.execute("DELETE FROM google_oauth_clients WHERE singleton=1")
         H.event(c, who.actor, "google.oauth_client.remove", "", {})

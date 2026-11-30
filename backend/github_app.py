@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote, urlencode, urlparse
+import sqlite3
+from contextlib import AbstractContextManager
 
 import httpx
 import jwt
@@ -2445,7 +2447,7 @@ def manifest_form(
         # Always asked for a personal account, so one acceptance covers repository creation once it is built.
         administration = True
     nonce = secrets.token_urlsafe(24)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         c.execute("DELETE FROM github_app_states WHERE created_at<?", (time.time() - STATE_TTL,))
         c.execute(
             "INSERT INTO github_app_states(nonce,actor,org,administration,created_at,account_type) VALUES(?,?,?,?,?,?)",
@@ -2580,7 +2582,7 @@ def callback(request: Request, deps: Injected, code: str = "", state: str = ""):
     store = deps.store
     service = _services(request).service
     who = getattr(request.state, "identity", None)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         row = c.execute("SELECT * FROM github_app_states WHERE nonce=?", (state,)).fetchone()
         mine = row is not None and who is not None and who.role == "owner" and row["actor"] == who.actor
         # Single use, and only in the session that started it.
@@ -2626,7 +2628,7 @@ def finish(request: Request, body: GitHubAppFinish, deps: Injected):
     store = deps.store
     service = _services(request).service
     who = _owner(request)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         row = _live_state(c, body.state)
         if not row or row["actor"] != who.actor:
             raise _invalid_state()
@@ -2663,7 +2665,7 @@ def authorize_link(request: Request, deps: Injected):
     if account_kind(row) != PERSONAL:
         raise Problem("github_account", "Only a personal account is authorized this way", 409)
     nonce = secrets.token_urlsafe(24)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         c.execute("DELETE FROM github_user_states WHERE created_at<?", (time.time() - STATE_TTL,))
         c.execute(
             "INSERT INTO github_user_states(nonce,actor,created_at) VALUES(?,?,?)", (nonce, who.actor, time.time())
@@ -2709,7 +2711,7 @@ def authorized(
         return RedirectResponse("/#/tools/github?github=declined", status_code=302)
     if installation_id and not state:
         return _installed_without_state(who, installation_id, code, service, store)
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         found = c.execute("SELECT * FROM github_user_states WHERE nonce=?", (state,)).fetchone() if state else None
         if found:
             c.execute("DELETE FROM github_user_states WHERE nonce=?", (state,))
@@ -3595,7 +3597,7 @@ def create_product_repo(request: Request, body: ProductRepoCreate, deps: Injecte
             if problem.code != "github_create_outcome_unknown":
                 # A definite GitHub rejection is replayable. If this write fails, the operation
                 # remains pending and future requests fail closed instead of issuing another POST.
-                with store.transaction() as c:
+                with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
                     c.execute(
                         "UPDATE idempotency "
                         "SET state='refused',error_code=?,error_detail=?,error_status=?,updated_at=? "
@@ -3618,7 +3620,7 @@ def create_product_repo(request: Request, body: ProductRepoCreate, deps: Injecte
         # error here leaves the pre-call pending binding; a retry reports unknown and never
         # creates another repository or adopts an existing one.
         try:
-            with store.transaction() as c:
+            with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
                 validate_identity(c, who)
                 current = c.execute(
                     "SELECT state,request_hash,response FROM idempotency "

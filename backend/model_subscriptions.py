@@ -14,7 +14,9 @@ import base64
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import FastAPI, Request
 from pydantic import Field, SecretStr
@@ -3790,7 +3792,7 @@ def connect_value(request: Request, lid: str, body: SubscriptionConnected, deps:
     settings = deps.settings
     vault = _services(request).vault
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         if (
             who.role != "runner"
             or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
@@ -3804,7 +3806,7 @@ def refresh(request: Request, body: SubscriptionRefresh, deps: Injected):
     store = deps.store
     vault = _services(request).vault
     who = request.state.identity
-    with store.transaction() as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         if (
             who.role != "runner"
             or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
