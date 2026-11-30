@@ -8,6 +8,7 @@ from backend import (
     cloud_machines,
     compute_pool,
     execution,
+    gateway_connection,
     models,
     models_preset,
     plan_exits,
@@ -431,6 +432,30 @@ def test_managed_checkout_mismatch_returns_to_base_and_waits_for_worker_readines
     post(api, "runners/heartbeat", prepared, token=burst["token"])
     assert get(api, PREP, token=burst["token"])[0]["bot"] == "ops"
     assert claim(api, base, "ops")["job_id"] == job
+
+
+def test_a_late_burst_hand_back_forgets_what_the_run_was_handed(api, fleet, scaler):
+    # The lease lapses under a burst start that never ran; its late checkout-mismatch report settles it. What the claim
+    # handed it for the Gateway is forgotten then, as an ordinary hand-back forgets it (FV-15).
+    store, base, burst = fleet
+    enable_scaler(api, store)
+    queue(api)
+    (entry,) = get(api, PREP, token=burst["token"])
+    heartbeat(api, burst, entry, lease=True, revision="a" * 12)
+    attempt = claim(api, burst, "ops")
+    aid = attempt["id"]
+    with store.transaction() as c:
+        gateway_connection.hand_out(c, aid, {"model": gateway_connection.MODEL_PREFIX + "synthetic"})
+        c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.shift(H.now(), seconds=-1), aid))
+    post(
+        api,
+        f"attempts/{aid}/complete",
+        {"outcome": "interrupted", "last_seq": 0, "burst_checkout": "mismatch"},
+        burst["token"],
+    )
+    with store.read() as c:
+        assert c.execute("SELECT state FROM attempts WHERE id=?", (aid,)).fetchone()[0] == "expired"
+        assert gateway_connection.handed(c, aid) == {}
 
 
 @pytest.mark.parametrize("issue", ["unpublished", "quota", "fallback"])
