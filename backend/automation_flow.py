@@ -966,6 +966,8 @@ ACTION_ARGS = {
         "body": "the task's text",
         "owner": "a person id or a bot slug (default the automation's owner)",
         "due": "a date (YYYY-MM-DD) for the task; a due-date trigger's due day by default",
+        "reuse": "one open task per break: {keys: [\"kind:value\", ...] strongest first, event, comment, title_has}; "
+        "a later call for the same break comments on the open task instead",
     },
     "assign": {"owner": "required: a person id or a bot slug", "text": "a note on the change (or note)"},
     "note": {"text": "the note (or note)", "bot": "with no task on the run: the bot to tell"},
