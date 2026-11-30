@@ -421,6 +421,41 @@ MOVED += (
     "model_subscriptions",
 )
 
+# Core route modules T to Z whose install closures became module routers (no-install-closure, wave 6).
+MOVED += (
+    "tags",
+    "task_bulk_routes",
+    "task_caps",
+    "task_comments_routes",
+    "task_factories_routes",
+    "task_followers_routes",
+    "task_links_routes",
+    "task_list_routes",
+    "task_moves_routes",
+    "team_build",
+    "thread_catchup",
+    "thread_tasks",
+    "tico_notices",
+    "tico_storage",
+    "tool_guides",
+    "tool_proxy",
+    "tool_settings",
+    "tool_templates",
+    "triggers",
+    "turn_budgets",
+    "turns",
+    "updates_routes",
+    "usage",
+    "views",
+    "visuals",
+    "watchers",
+    "web_push",
+    "webhooks",
+    "website_tools",
+    "why_here",
+    "worktrees",
+)
+
 # Core route modules N-S whose install closures became module routers (no-install-closure, wave 5).
 MOVED += (
     "needs_order",
