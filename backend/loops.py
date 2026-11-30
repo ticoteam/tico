@@ -6,7 +6,9 @@ registry per run of the lifespan, each pass run under `request_guard`.
   thread), the seconds between passes (`every`: a number, or a callable read after each pass, so a loop that sets its
   own pace keeps doing so), whether it rests before its first pass (`wait_first`) and what a failed pass does
   (`on_error`: by default nothing, and the next pass tries again). It counts its passes and failures and says whether
-  a pass is in flight, so a test reads where a loop is instead of guessing from the clock.
+  a pass is in flight in its task (`running`) and whether its work still runs on a thread (`in_thread`): a pass whose
+  await the way out cancelled is no longer running, but its thread runs on until its work returns, and only then is
+  the pass counted. A test reads where a loop is instead of guessing from the clock.
 - `Loops` is one lifespan run's registry. It starts each Periodic as a worker of that run (backend/lifespan_workers.py
   `Workers`: its way out waits for the worker, cancels it at the deadline and fences a pass's thread), refuses a second
   loop of one name, and every loop in it ends on the run's one stop event. A rest ends the moment that event is set; a
@@ -75,10 +77,11 @@ class Periodic:
     wait_first: bool = False
     on_error: Callable[[Exception], object] = _ignore
     rest: Callable[[asyncio.Event, float], Awaitable[bool]] = rest
-    passes: int = field(default=0, init=False)  # passes ended, failed ones too
+    passes: int = field(default=0, init=False)  # passes whose work ended on its thread, failed ones too
     failures: int = field(default=0, init=False)
     last_error: str = field(default="", init=False)  # the type name of the last failure, never its message
-    running: bool = field(default=False, init=False)  # a pass is in flight
+    running: bool = field(default=False, init=False)  # a pass is in flight in the loop's task
+    in_thread: bool = field(default=False, init=False)  # a pass's work runs on its thread, cancelled or not
 
     def interval(self) -> float:
         return self.every() if callable(self.every) else self.every
@@ -89,9 +92,18 @@ class Periodic:
             return
         while not stop.is_set():
             with request_guard(self):
-                await offload(self.name, self.work)
+                await offload(self.name, self._pass)
             if await self.rest(stop, self.interval()):
                 return
+
+    def _pass(self) -> object:
+        """One pass's work, on its thread: the pass ends, and is counted, when its work does."""
+        self.in_thread = True
+        try:
+            return self.work()
+        finally:
+            self.in_thread = False
+            self.passes += 1
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -100,6 +112,7 @@ class Periodic:
             "failures": self.failures,
             "last_error": self.last_error,
             "running": self.running,
+            "in_thread": self.in_thread,
         }
 
 
@@ -123,7 +136,6 @@ def request_guard(loop: Periodic) -> Generator[None]:
             log.error("Loop %s could not report its failed pass", loop.name, exc_info=True)
     finally:
         loop.running = False
-        loop.passes += 1
         for var, token in reversed(tokens):
             var.reset(token)
 

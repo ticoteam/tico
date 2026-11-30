@@ -158,7 +158,7 @@ def test_request_guard_ends_a_failed_pass_and_puts_the_values_back():
     finally:
         hubdb_audit.VIA.reset(token)
     assert [type(exc) for exc in errors] == [KeyError]
-    assert (periodic.passes, periodic.failures, periodic.running) == (1, 1, False)
+    assert (periodic.failures, periodic.running) == (1, False)
 
 
 def test_request_guard_lets_a_cancel_through():
@@ -178,9 +178,9 @@ def test_a_guard_entered_while_its_loop_has_a_pass_in_flight_raises_and_changes_
             with request_guard(periodic):
                 pass
         assert hubdb_audit.VIA.get() == "assistant", "the refused guard set nothing"
-        assert (periodic.running, periodic.passes) == (True, 0), "the pass in flight is still in flight"
+        assert (periodic.running, periodic.failures) == (True, 0), "the pass in flight is still in flight"
         hubdb_audit.VIA.reset(token)
-    assert (periodic.running, periodic.passes, periodic.failures) == (False, 1, 0)
+    assert (periodic.running, periodic.failures) == (False, 0)
 
 
 def test_an_on_error_that_fails_is_logged_and_the_loop_goes_on(caplog):
@@ -270,12 +270,15 @@ def test_the_way_out_waits_for_a_pass_in_flight():
         "failures": 0,
         "last_error": "",
         "running": False,
+        "in_thread": False,
         "ended": True,
     }
 
 
-def test_a_loop_cancelled_mid_pass_ends_and_runs_no_further_pass():
-    # The way out's deadline cancels a worker still running: the loop's task ends cancelled, at once.
+def test_a_pass_the_deadline_cancels_is_no_longer_running_but_its_thread_is_waited_for(monkeypatch):
+    # The way out's deadline cancels a loop whose pass is still on its thread: the loop's task ends at once and runs no
+    # further pass, but the pass is not counted as ended, and the way out still waits for its thread.
+    monkeypatch.setattr(lifespan_workers, "SHUTDOWN_SECONDS", 0.1)  # the deadline, reached while the pass is held
     entered, hold, calls = threading.Event(), threading.Event(), []
     stop = loop = None
 
@@ -292,18 +295,24 @@ def test_a_loop_cancelled_mid_pass_ends_and_runs_no_further_pass():
         loop = asyncio.get_running_loop()
         workers = lifespan_workers.Workers(Store(), Telemetry())
         stop = asyncio.Event()
+        workers.on_stop("loops", stop.set)
         registry = Loops(workers, stop)
         task = registry.start(Periodic("cloud_machines", work, every=0))
         assert await asyncio.to_thread(entered.wait, HANG)
-        task.cancel()
-        hold.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait_for(task, HANG)
-        return task.cancelled(), registry.get("cloud_machines")
+        teardown = asyncio.ensure_future(workers.shutdown())
+        try:
+            await asyncio.wait([task], timeout=HANG)
+            held = (task.cancelled(), registry.snapshot()[0], [name for name, *_ in workers.threads], teardown.done())
+        finally:
+            hold.set()
+        await asyncio.wait_for(teardown, HANG)
+        return held, registry.snapshot()[0]
 
-    cancelled, periodic = asyncio.run(go())
+    (cancelled, during, threads, torn_down), after = asyncio.run(go())
     assert cancelled and calls == [True]
-    assert (periodic.running, periodic.failures) == (False, 0), "a cancel is not a failed pass"
+    assert (during["running"], during["in_thread"], during["passes"], during["failures"]) == (False, True, 0, 0)
+    assert threads == ["cloud_machines"] and not torn_down, "the way out still waits for the pass's thread"
+    assert (after["in_thread"], after["passes"], after["failures"], after["ended"]) == (False, 1, 0, True)
 
 
 def test_the_registry_refuses_a_second_loop_of_one_name_and_a_start_after_the_stop():
@@ -364,14 +373,14 @@ def runs_of(store, job):
 
 
 def a_real_pass_fails(app, periodic, table):
-    """One real pass of `periodic` (its own tick, on a thread, under the guard) against a store whose `table` is gone,
-    so the pass fails where a broken database would fail it. Returns the system routines its failure recorded
-    (Settings > Routines; a quiet "Done" of a job that does not apply here is not kept)."""
+    """Two real passes of `periodic` (its own tick, on a thread, under the guard) against a store whose `table` is gone,
+    so each fails where a broken database would fail it, and the first failure does not end the loop. Returns the system routines its failure recorded
+    (Settings > Routines keeps the last run of each; a quiet "Done" of a job that does not apply here is not kept)."""
     with app.state.store.transaction() as c:
         c.execute(f"ALTER TABLE {table} RENAME TO gone_{table}")
-    periodic.rest = Script([], stop_at=2 if periodic.wait_first else 1)
+    periodic.rest = Script([], stop_at=3 if periodic.wait_first else 2)
     run(periodic)
-    assert (periodic.passes, periodic.failures, periodic.last_error) == (1, 1, "OperationalError")
+    assert (periodic.passes, periodic.failures, periodic.last_error) == (2, 2, "OperationalError"), "the loop went on"
     with app.state.store.read() as c:
         return [row[0] for row in c.execute("SELECT job FROM system_runs WHERE ok=0")]
 
@@ -388,7 +397,7 @@ def test_the_directory_ticks_at_once_then_every_minute_and_a_failure_goes_to_tel
         periodic.work()
     assert calls == [True], "the server's own timer records its run (Settings > Routines)"
     a_real_pass_fails(app, app.state.directory.periodic(telemetry), "registry_metadata")
-    assert telemetry.captured == [("directory", "OperationalError")]
+    assert telemetry.captured == [("directory", "OperationalError")] * 2
 
 
 def test_doc_sources_tick_at_once_then_every_five_seconds_and_a_failure_is_logged(app, caplog):
@@ -396,7 +405,9 @@ def test_doc_sources_tick_at_once_then_every_five_seconds_and_a_failure_is_logge
     assert (periodic.name, periodic.interval(), periodic.wait_first) == ("docs", 5, False)
     with caplog.at_level(logging.ERROR, logger="tico.doc_sources"):
         a_real_pass_fails(app, periodic, "doc_sources")
-    (record,) = [record for record in caplog.records if record.name == "tico.doc_sources"]
+    records = [record for record in caplog.records if record.name == "tico.doc_sources"]
+    assert len(records) == 2
+    record = records[0]
     assert record.getMessage() == "Doc source worker failed" and record.exc_info
 
 
@@ -429,4 +440,4 @@ def test_cloud_machines_rest_tick_seconds_first_then_look_and_a_failure_is_logge
     with caplog.at_level(logging.ERROR, logger=cloud_machines.log.name):
         assert a_real_pass_fails(app, periodic, "registry_metadata") == ["cloud_machines"]
     looked = [record.getMessage() for record in caplog.records if record.name == cloud_machines.log.name]
-    assert looked == ["Cloud machines look failed"]
+    assert looked == ["Cloud machines look failed"] * 2
