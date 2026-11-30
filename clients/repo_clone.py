@@ -5,11 +5,13 @@ computer's git settings nor the cloned repository can reroute the token or run c
 a failure says. The runner clones a placed bot's own repository itself (runner-rs/src/fetchrepo.rs), the same way.
 """
 
+import base64
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 # The leading empty value clears helpers inherited from the machine's git config for github.com,
 # so a stale keychain entry cannot win over the scoped token.
@@ -28,6 +30,15 @@ NOISE = re.compile(
     r"resolving deltas|updating files|checking out files|warning: clone succeeded)",
     re.I,
 )
+MASK = "***"
+# Anything shaped like a credential, masked whoever's it is: the shapes runner_support/redact.py masks in git output.
+CREDENTIAL_SHAPES = [
+    (re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.I), r"\1" + MASK + "@"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9._-]{16,}|github_pat_[A-Za-z0-9_]{16,})"), MASK),
+    (re.compile(r"\b((?:proxy-)?authorization\s*:\s*)(?:(?:basic|bearer|token)\s+)?\S+", re.I), r"\1" + MASK),
+    (re.compile(r"\b(basic|bearer)\s+[A-Za-z0-9+/._~-]{8,}=*", re.I), r"\1 " + MASK),
+    (re.compile(r"\b(password|oauth_refresh_token|access_token|token)\s*=\s*\S+", re.I), r"\1=" + MASK),
+]
 
 
 def environment(token, helper=STATIC_HELPER):
@@ -56,12 +67,33 @@ def git_environment(source):
     return env
 
 
+def forms(secret):
+    """`secret` as git or curl may write it: itself, URL-quoted, and base64 (alone or in a Basic `user:secret`)."""
+    found = {secret, quote(secret, safe=""), quote_plus(secret)}
+    for raw in (secret, "x-access-token:" + secret):
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            text = encode(raw.encode()).decode()
+            found |= {text, text.rstrip("=")}
+    return found
+
+
+def scrub(text, secrets=()):
+    """`text` with every form of `secrets` and anything shaped like a credential masked. Fails closed."""
+    try:
+        known = {form for s in secrets if s and len(s) >= 8 for form in forms(s)}
+        for form in sorted(known, key=len, reverse=True):
+            text = text.replace(form, MASK)
+        for pattern, replacement in CREDENTIAL_SHAPES:
+            text = pattern.sub(replacement, text)
+        return text
+    except Exception:  # noqa: BLE001 - a scrub that fails shows nothing of the text rather than all of it
+        return "[redacted: error]"
+
+
 def failure(output, secrets=(), limit=240):
-    """Why git failed, in its own last few meaningful lines, with `secrets` and any user:password@ masked."""
-    text = str(output or "").replace("\r", "\n")
-    for secret in sorted({s for s in secrets if s and len(s) >= 8}, key=len, reverse=True):
-        text = text.replace(secret, "***")
-    text = re.sub(r"(://)[^/\s:@]+:[^/\s@]+@", r"\1***@", text)
+    """Why git failed, in its own last few meaningful lines, with `secrets` and credential shapes masked."""
+    # Scrubbed whole, before anything is cut: a token cut in half no longer looks like one.
+    text = scrub(str(output or "").replace("\r", "\n"), secrets)
     lines = list(dict.fromkeys(" ".join(raw.split()) for raw in text.splitlines()))
     reasons = [line for line in lines if line and not NOISE.match(line)]
     said = " / ".join(line[:200] for line in reasons[-3:])
