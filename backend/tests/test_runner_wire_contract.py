@@ -320,7 +320,7 @@ def test_late_output_is_historical_and_a_late_result_is_still_taken(api):
 
 
 # Route-level settlement characterization (task E-1, before any execution.complete extraction): the completion route
-# (fleet_runner_routes.register_completion, app._mutation, store.mutate) as the runner meets it, under its own
+# (fleet_runner_routes.complete, app._mutation, store.mutate) as the runner meets it, under its own
 # `complete:{aid}` Idempotency-Key. Plain posts, not `exchange`: these pin behaviour, not new golden fixtures.
 
 

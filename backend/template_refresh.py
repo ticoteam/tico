@@ -10,23 +10,19 @@ updated, removed, and kept because the bot or a person changed them. It moves th
 """
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import bot_settings as BS
 from . import hubdb as H
 from . import models as M
 from . import releases
 from . import runner_versions
+from .deps import Injected
 from .store import Problem
-
-if TYPE_CHECKING:
-    from fastapi import FastAPI
-
-    from .auth import Auth
-    from .store import Store
 
 Path = Annotated[str, Field(min_length=1, max_length=300)]
 FILES = ("added", "updated", "removed", "kept")
@@ -78,15 +74,17 @@ def record(c: Any, who: Any, bot: str, body: TemplateRefresh) -> dict[str, Any]:
     return {"recorded": True, "template_version": version}
 
 
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    @app.post("/api/v2/bots/{bot}/template/refresh")
-    def report(request: Request, bot: str, body: TemplateRefresh) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """The computer running a bot reports bringing its files up to the release's template."""
-        who = request.state.identity
-        if who.role != "runner":
-            raise Problem("forbidden", "Only the computer running a bot reports its template refresh", 403)
+router = api_routing.router()
 
-        def write(c: Any) -> dict[str, Any]:
-            return record(c, who, str((_resolve(c, bot) or {}).get("id", bot)), body)
 
-        return mutate(request, body, write)
+@router.post("/api/v2/bots/{bot}/template/refresh")
+def report(request: Request, bot: str, body: TemplateRefresh, deps: Injected) -> Any:
+    """The computer running a bot reports bringing its files up to the release's template."""
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem("forbidden", "Only the computer running a bot reports its template refresh", 403)
+
+    def write(c: Any) -> dict[str, Any]:
+        return record(c, who, str((_resolve(c, bot) or {}).get("id", bot)), body)
+
+    return deps.mutate(request, body, write)

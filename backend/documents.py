@@ -4,7 +4,8 @@ backend/market.py narrative pages). Company docs are `backend/docs.py`, served f
 
 from fastapi import Request
 
-from . import area_hooks
+from . import api_routing, area_hooks
+from .deps import Injected
 from .store import Problem
 
 
@@ -16,26 +17,29 @@ def document(c, auth, who, doc_id):
     return page
 
 
-def install_documents(app, store, auth, mutate):
-    @app.get("/api/company-docs")
-    def catalog(request: Request, collection: str = "market"):
-        """The market page's notes. Company docs are `/api/v2/docs`."""
-        who = request.state.identity
-        auth.domain(who)
-        if collection != "market":
-            raise Problem("collection", "Company docs moved to /api/v2/docs; this lists the market notes only", 422)
-        with store.read() as c:
-            pages = area_hooks.market().notes(c)
-            return {
-                "collection": collection,
-                "collection_counts": {"market": len(pages)},
-                "documents": [{k: v for k, v in page.items() if k != "content"} for page in pages],
-                "proposals": [],
-                "errors": [],
-                "sync": {"running": False, "state": None, "error": None},
-            }
+router = api_routing.router()
 
-    @app.get("/api/company-docs/{doc_id:path}")
-    def detail(request: Request, doc_id: str):
-        with store.read() as c:
-            return document(c, auth, request.state.identity, doc_id)
+
+@router.get("/api/company-docs")
+def catalog(request: Request, deps: Injected, collection: str = "market"):
+    """The market page's notes. Company docs are `/api/v2/docs`."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    if collection != "market":
+        raise Problem("collection", "Company docs moved to /api/v2/docs; this lists the market notes only", 422)
+    with deps.store.read() as c:
+        pages = area_hooks.market().notes(c)
+        return {
+            "collection": collection,
+            "collection_counts": {"market": len(pages)},
+            "documents": [{k: v for k, v in page.items() if k != "content"} for page in pages],
+            "proposals": [],
+            "errors": [],
+            "sync": {"running": False, "state": None, "error": None},
+        }
+
+
+@router.get("/api/company-docs/{doc_id:path}")
+def detail(request: Request, doc_id: str, deps: Injected):
+    with deps.store.read() as c:
+        return document(c, deps.auth, request.state.identity, doc_id)

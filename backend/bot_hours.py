@@ -22,7 +22,8 @@ from datetime import datetime, time, timedelta, timezone
 
 from fastapi import Request
 
-from . import views
+from . import api_routing, views
+from .deps import Injected
 from .store import H, P
 from .updates import ZONE
 
@@ -214,13 +215,18 @@ class Counter:
         return answer
 
 
-def install(app, store, auth):
-    counter = app.state.bot_hours = Counter()
+def wire(app):
+    """The app's Counter, made once per app where the old install stood (its runs and answer are kept per app)."""
+    app.state.bot_hours = Counter()
 
-    @app.get("/api/v2/overview/bot-hours")
-    def bot_hours(request: Request):
-        """The Overview's bot hours against human hours: the last 7 days and one row a week (Monday to Sunday in the
-        company's time zone) for up to 12 weeks. Totals only, the same for every person."""
-        views.human_only(request.state.identity)  # the Overview is a page for people
-        with store.read_transaction() as c:
-            return counter.cached(c)
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/overview/bot-hours")
+def bot_hours(request: Request, deps: Injected):
+    """The Overview's bot hours against human hours: the last 7 days and one row a week (Monday to Sunday in the
+    company's time zone) for up to 12 weeks. Totals only, the same for every person."""
+    views.human_only(request.state.identity)  # the Overview is a page for people
+    with deps.store.read_transaction() as c:
+        return request.app.state.bot_hours.cached(c)

@@ -5,20 +5,18 @@ Strategy Owner from one's own chart, and the pages whose first-visit intro a per
 
 import json
 import re
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from fastapi import Request
 
+from . import api_routing
 from . import models as M
 from . import strategy_bot as strategy_bot_module
 from . import task_privacy
 from . import views as views_module
 from .store import H as hubdb, Problem, encode
 from .api_contract import api_v2
-
-if TYPE_CHECKING:
-    from fastapi import FastAPI
+from .deps import Injected
 
 H: Any = hubdb
 strategy_bot: Any = strategy_bot_module
@@ -107,63 +105,70 @@ def seen_union(c: Any, actor: str, value: dict[str, str]) -> dict[str, str]:
     return kept
 
 
-def register(app: "FastAPI", auth: Any, mutate: "Callable[..., Any]", store: Any) -> None:
-    @app.get(
-        "/api/v2/preferences/{key}",
-        **api_v2(
-            "Team",
-            "getPreference",
-            "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, chart.hide_strategy_bot, meetings.auto_share, ui.tracker_seen_at, intros.seen); null when unset",
-            "PreferenceValue",
-        ),
-    )
-    def preference(request: Request, key: str) -> dict[str, Any]:
-        """One of the caller's own preferences; null when it has none."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        known(key)
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/preferences/{key}",
+    **api_v2(
+        "Team",
+        "getPreference",
+        "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, chart.hide_strategy_bot, meetings.auto_share, ui.tracker_seen_at, intros.seen); null when unset",
+        "PreferenceValue",
+    ),
+)
+def preference(request: Request, key: str, deps: Injected) -> dict[str, Any]:
+    """One of the caller's own preferences; null when it has none."""
+    auth: Any = deps.auth
+    store: Any = deps.store
+    who: Any = request.state.identity
+    auth.domain(who)
+    known(key)
+    with store.read() as c:
+        row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (who.actor, key)).fetchone()
+        return {"key": key, "value": json.loads(row[0]) if row else None}
+
+
+@router.post(
+    "/api/v2/preferences/{key}",
+    **api_v2(
+        "Team",
+        "setPreference",
+        "Keep one of your own preferences; a value is at most 4 KB (intros.seen adds its pages to those kept)",
+        "PreferenceValue",
+    ),
+)
+def set_preference(request: Request, key: str, body: M.Preference, deps: Injected) -> Any:
+    """Keep one of the caller's own preferences."""
+    auth: Any = deps.auth
+    store: Any = deps.store
+    who: Any = request.state.identity
+    # The model's bare dict | list (its OpenAPI shape) reads as partially unknown: any JSON value is kept.
+    value: Any = cast(Any, body).value
+    auth.domain(who)
+    check(who, key, value)
+    if not request.headers.get("idempotency-key"):
+        # An unchanged value (a page re-saving what it read) answers from a read: no writer wait.
         with store.read() as c:
-            row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (who.actor, key)).fetchone()
-            return {"key": key, "value": json.loads(row[0]) if row else None}
-
-    @app.post(
-        "/api/v2/preferences/{key}",
-        **api_v2(
-            "Team",
-            "setPreference",
-            "Keep one of your own preferences; a value is at most 4 KB (intros.seen adds its pages to those kept)",
-            "PreferenceValue",
-        ),
-    )
-    def set_preference(request: Request, key: str, body: M.Preference) -> Any:
-        """Keep one of the caller's own preferences."""
-        who: Any = request.state.identity
-        # The model's bare dict | list (its OpenAPI shape) reads as partially unknown: any JSON value is kept.
-        value: Any = cast(Any, body).value
-        auth.domain(who)
-        check(who, key, value)
-        if not request.headers.get("idempotency-key"):
-            # An unchanged value (a page re-saving what it read) answers from a read: no writer wait.
-            with store.read() as c:
-                same = c.execute(
-                    "SELECT 1 FROM preferences WHERE actor=? AND key=? AND value=?",
-                    (who.actor, key, encode(value)),
-                ).fetchone()
-                if same:
-                    privacy.guard_write(c, getattr(request.state, "privacy_source", who), request.url.path, auth)
+            same = c.execute(
+                "SELECT 1 FROM preferences WHERE actor=? AND key=? AND value=?",
+                (who.actor, key, encode(value)),
+            ).fetchone()
             if same:
-                return {"key": key, "value": value}
+                privacy.guard_write(c, getattr(request.state, "privacy_source", who), request.url.path, auth)
+        if same:
+            return {"key": key, "value": value}
 
-        def work(c: Any) -> dict[str, Any]:
-            at = H.now()
-            kept = seen_union(c, who.actor, value) if key == "intros.seen" else value
-            c.execute(
-                "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
-                "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (who.actor, key, encode(kept), at),
-            )
-            if key == strategy_bot.HIDE_PREF:
-                strategy_bot.mirror_hide(c, who.actor, encode(value), at)
-            return {"key": key, "value": kept}
+    def work(c: Any) -> dict[str, Any]:
+        at = H.now()
+        kept = seen_union(c, who.actor, value) if key == "intros.seen" else value
+        c.execute(
+            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (who.actor, key, encode(kept), at),
+        )
+        if key == strategy_bot.HIDE_PREF:
+            strategy_bot.mirror_hide(c, who.actor, encode(value), at)
+        return {"key": key, "value": kept}
 
-        return mutate(request, body, work)
+    return deps.mutate(request, body, work)

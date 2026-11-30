@@ -24,11 +24,15 @@ ever signed in. A server that somehow has none gets it here, the way the first s
 import re
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import FastAPI, Request, Response
 
+from . import api_routing
+from . import models as M
 from . import store as store_module
+from .deps import Injected
 from .store import H, Problem
 
 if TYPE_CHECKING:
@@ -164,62 +168,85 @@ def turn_off(c: sqlite3.Connection, who: Any) -> dict[str, Any]:
     return {**view(c), "token_revoked": revoked}
 
 
-def register(app: FastAPI, auth: Any, store: Any, mutate: Callable[..., Any]) -> None:
-    """The trade is open to anyone holding the secret; the status and the switch are the owner's."""
-    from . import models as M, personal_tokens
-    from . import client_ip as client_ips
-    from .mcp import PATH as MCP_PATH
+@dataclass(frozen=True)
+class Services:
+    failures: Any  # wrong tries per address (owner_link.Failures), one count per app
+
+
+def wire(app: FastAPI) -> None:
+    """The app's count of wrong tries, made where the routes are added."""
     from .owner_link import Failures
 
+    app.state.setup_handoff_services = Services(failures=Failures())
+
+
+def services(request: Request) -> Services:
+    return request.app.state.setup_handoff_services
+
+
+def owner(request: Request) -> Any:
+    who: Any = request.state.identity
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner sees or turns off the setup handoff", 403)
+    return who
+
+
+# The trade is open to anyone holding the secret; the status and the switch are the owner's.
+router = api_routing.router()
+
+
+@router.post(PATH)
+def setup_handoff(request: Request, response: Response, body: M.SetupHandoff, deps: Injected) -> dict[str, Any]:
+    """Trade the one-time setup secret for the owner's personal token. No sign-in: the secret is the credential."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    from . import client_ip as client_ips
+    from .mcp import PATH as MCP_PATH
+
     settings: "Settings" = auth.settings
-    failures: Any = Failures()
+    failures = services(request).failures
     address = cast(Callable[[Request, "Settings"], str], cast(Any, client_ips).client_ip)
+    if not settings.setup_handoff_hash:
+        raise Problem("not_found", "Not found", 404)
+    ip = address(request, settings)
+    if failures.blocked(ip):
+        raise Problem("rate_limited", "Too many tries from this address. Wait a few minutes.", 429)
+    with store.transaction() as c:
+        made = redeem(c, auth, body.secret)
+    if not made:
+        failures.note(ip)
+        raise Problem("gone", GONE, 410)
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "token": made["token"],
+        "token_id": made["id"],
+        "label": made["label"],
+        "expires_at": made["expires_at"],
+        "mcp_url": settings.runner_url + MCP_PATH,
+        "team_url": settings.public_url,
+    }
+
+
+@router.get(PATH)
+def setup_handoff_status(request: Request, deps: Injected) -> dict[str, Any]:
+    """Whether the handoff is waiting, used, expired or off, and which token it made."""
+    store: Any = deps.store
+    owner(request)
+    with store.read() as c:
+        return view(c)
+
+
+@router.post(OFF_PATH)
+def setup_handoff_off(request: Request, body: M.Empty, deps: Injected) -> Any:
+    """Turn the handoff off: an unused secret stops working and the token it made is revoked. From a signed-in
+    browser, like every change to API tokens."""
+    from . import personal_tokens
+
     no_minting = cast(Callable[[Any, str], None], personal_tokens.no_minting)
+    who = owner(request)
+    no_minting(who, "Turn off the setup handoff")
 
-    def owner(request: Request) -> Any:
-        who: Any = request.state.identity
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner sees or turns off the setup handoff", 403)
-        return who
+    def off(c: sqlite3.Connection) -> dict[str, Any]:
+        return turn_off(c, who)
 
-    @app.post(PATH)
-    def setup_handoff(request: Request, response: Response, body: M.SetupHandoff) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Trade the one-time setup secret for the owner's personal token. No sign-in: the secret is the credential."""
-        if not settings.setup_handoff_hash:
-            raise Problem("not_found", "Not found", 404)
-        ip = address(request, settings)
-        if failures.blocked(ip):
-            raise Problem("rate_limited", "Too many tries from this address. Wait a few minutes.", 429)
-        with store.transaction() as c:
-            made = redeem(c, auth, body.secret)
-        if not made:
-            failures.note(ip)
-            raise Problem("gone", GONE, 410)
-        response.headers["Cache-Control"] = "no-store"
-        return {
-            "token": made["token"],
-            "token_id": made["id"],
-            "label": made["label"],
-            "expires_at": made["expires_at"],
-            "mcp_url": settings.runner_url + MCP_PATH,
-            "team_url": settings.public_url,
-        }
-
-    @app.get(PATH)
-    def setup_handoff_status(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Whether the handoff is waiting, used, expired or off, and which token it made."""
-        owner(request)
-        with store.read() as c:
-            return view(c)
-
-    @app.post(OFF_PATH)
-    def setup_handoff_off(request: Request, body: M.Empty) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Turn the handoff off: an unused secret stops working and the token it made is revoked. From a signed-in
-        browser, like every change to API tokens."""
-        who = owner(request)
-        no_minting(who, "Turn off the setup handoff")
-
-        def off(c: sqlite3.Connection) -> dict[str, Any]:
-            return turn_off(c, who)
-
-        return mutate(request, body, off)
+    return deps.mutate(request, body, off)
