@@ -325,6 +325,24 @@ def test_an_owed_queue_mooted_while_an_earlier_call_is_out_is_never_carried_out(
     assert gh.prs[(REPO, 2)]["queue_state"] != "queued"
 
 
+def test_an_owed_queue_whose_visit_closed_without_an_undo_is_settled_not_left_owed(company):
+    """FV-14 bug 2a, review. A visit can close with its queue still owed and no undo owed for it (a move on to Done
+    runs no undo). The re-check before the call must settle that queue as moot: left owed, it would come back in
+    every batch, and fifty of them would crowd out every other action."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+        c.execute("UPDATE visits SET left_at=entered_at, how='met' WHERE task_id=? AND left_at IS NULL", (task_id,))
+    MQ.run(company, gh)
+    with company.read() as c:
+        states = [r[0] for r in c.execute(
+            "SELECT e.state FROM effects e JOIN visits v ON v.id = e.visit_id WHERE v.task_id=? AND e.kind='act'",
+            (task_id,),
+        )]
+    assert states == ["moot"]
+    assert queue_calls(gh) == []
+
+
 def due_now(company):
     """Every owed action is due now: a failed call's retry wait has passed."""
     with company.transaction() as c:
