@@ -34,13 +34,15 @@ CHECK_ALSO = {
     "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
     "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
     # views.py's split (M-8a): views.py is a hub the map stops at, so these are the tests that exercise each module's
-    # moved code through `views.<name>` (they read or patch one of its names).
+    # moved code through `views.<name>` (they read or patch one of its names), or reach it through another module's
+    # moved code: conversation_execution reads machine and queued_label, and the chat snapshot route runs it.
     "backend/views_machines.py": tuple(
         f"backend/tests/test_{name}.py"
         for name in (
             "agent_subscriptions",
             "bot_tools",
             "cloud_sleep",
+            "execution_recovery_dependencies",
             "holds",
             "models_preset",
             "org_turns",
@@ -50,7 +52,10 @@ CHECK_ALSO = {
             "turn_cap",
         )
     ),
-    "backend/views_conversations.py": ("backend/tests/test_execution_recovery_dependencies.py",),
+    "backend/views_conversations.py": (
+        "backend/tests/test_execution_recovery_dependencies.py",
+        "backend/tests/test_run_view.py",
+    ),
     "backend/views_needs.py": tuple(
         f"backend/tests/test_{name}.py"
         for name in (

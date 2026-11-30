@@ -2853,7 +2853,10 @@ def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(
     [
         ("backend/views_machines.py", "backend/tests/test_holds.py"),
         ("backend/views_machines.py", "backend/tests/test_status_reads.py"),
+        # Cross-domain: conversation_execution (chat runs) reads machine and queued_label (computers).
+        ("backend/views_machines.py", "backend/tests/test_execution_recovery_dependencies.py"),
         ("backend/views_conversations.py", "backend/tests/test_execution_recovery_dependencies.py"),
+        ("backend/views_conversations.py", "backend/tests/test_run_view.py"),
         ("backend/views_needs.py", "backend/tests/test_needs_share.py"),
         ("backend/views_needs.py", "backend/tests/test_needs_order.py"),
     ],
