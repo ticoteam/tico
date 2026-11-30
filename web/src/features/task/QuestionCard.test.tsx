@@ -56,6 +56,28 @@ describe('QuestionCard', () => {
     expect(sent).toEqual([{ url: '/api/v2/tasks/t1/comments', body: { text: 'Yes', ask: 'qmark:q1' } }]);
   });
 
+  it('shows and sends an answer’s label alone, never the agent’s |hint, and keeps the question’s detail', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <QuestionCard id="qmark:q1" task="t1" line="❓ Remove the pricing section?" detail="It still lists the old plans." choices={['Remove it now|Section comes off the live page', 'Keep it']} who="bot:gm" />
+      </QueryClientProvider>,
+    );
+    const box = card();
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Keep it', 'Remove it now']);
+    expect(box.textContent).not.toContain('Section comes off the live page');
+    expect(within(box).getByText('It still lists the old plans.')).toBeTruthy();
+    fireEvent.click(within(box).getByRole('button', { name: 'Remove it now' }));
+    await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ text: 'Remove it now', ask: 'qmark:q1' }]));
+  });
+
+  it('keeps two answers whole when their labels are the same, never one button', async () => {
+    show(['Plan A | East', 'Plan A | West']);
+    const box = card();
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Plan A | West', 'Plan A | East']);
+    fireEvent.click(within(box).getByRole('button', { name: 'Plan A | West' }));
+    await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ text: 'Plan A | West', ask: 'qmark:q1' }]));
+  });
+
   it('shows an old free-text question with the reply box alone, which answers it', async () => {
     show();
     const box = card();
