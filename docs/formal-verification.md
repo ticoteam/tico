@@ -76,10 +76,11 @@ prints what it saw; the script records both fresh on every run:
   sign-out. It must conform to the fixed model (exit 0).
 - `clear-during-flush`: the race the model found. A write is being sent, the person signs out, a new write is held,
   the old send answers, the queue goes live again and the new write's send answers. With the queue fix the new write
-  is kept and delivered, and the run conforms (exit 0). Main's `held.ts` drops it unsent at the old send's answer: the
-  fixed model refuses that step (exit 20) and the model of main allows it and breaks NoSilentDrop (exit 12).
-  `HELD_DROP_FIXED` in `scripts/check_formal.py` says which of the two `held.ts` does today; the pull request that
-  lands the queue fix sets it to `True`, and the check names the change when the code and the pin disagree.
+  is kept and delivered, and the run conforms (exit 0). Before that fix, `held.ts` dropped it unsent at the old send's
+  answer: the fixed model refuses that step (exit 20) and the model of main allows it and breaks NoSilentDrop (exit
+  12), which the recorded fixture `formal/traces/HeldWrites-clear-during-flush.jsonl` still checks.
+  `HELD_DROP_FIXED` in `scripts/check_formal.py` says which of the two `held.ts` does (`True` since the queue fix),
+  and the check names the change when the code and the pin disagree.
 
 Only these schedules are checked against the code: a change to `held.ts` that alters what happens in either one stops
 it conforming, so the model and the test change in the same pull request. A change that shows only in another order

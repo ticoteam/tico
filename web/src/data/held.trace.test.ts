@@ -106,7 +106,7 @@ it("records a run of the held queue that the HeldWrites model allows", async () 
 
 // The race the model found: a sign-out while a send is out, a new write held, then the old send answers. The queue
 // must keep the new write and send it on the next return to live. Nothing is asserted about what the queue does here:
-// scripts/check_formal.py compares the run with the model, and says whether held.ts still drops the write.
+// scripts/check_formal.py compares the run with the model, and says whether held.ts drops the write again.
 it("records the held queue through a sign-out while a send is in flight", async () => {
   const t = recorder("clear-during-flush");
   t.observe(null);

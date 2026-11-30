@@ -41,10 +41,10 @@ FORMAL = ROOT / "formal"
 VERSION = "0.4.3"
 TRACE_TEST = "src/data/held.trace.test.ts"
 # Whether web/src/data/held.ts keeps a write held while an older send is in flight across a sign-out (FV-7's queue
-# fix). False: main still drops it, and the clear-during-flush run must be refused by the fixed model (20) and break
-# NoSilentDrop under the model of main (12). The pull request that lands the fix sets it to True, and the run must then
-# conform to the fixed model (0).
-HELD_DROP_FIXED = False
+# fix, on main since #5640). True: the clear-during-flush run must conform to the fixed model (0). False was main
+# before the fix, which dropped it: the run was refused by the fixed model (20) and broke NoSilentDrop under the model
+# of main (12); the recorded fixture below keeps that run.
+HELD_DROP_FIXED = True
 # Recorded runs kept as files, with the exit `everystate conform` must give for each config. The clear-during-flush
 # run is what main's held.ts did before the fix (a write held while a send was in flight was dropped unsent): the fixed
 # model refuses it (20), and the model of main allows it and so breaks NoSilentDrop (12).
