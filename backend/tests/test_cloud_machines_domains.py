@@ -1,0 +1,153 @@
+"""The domains split out of cloud_machines.py: every moved name still reads as `cloud_machines.<name>` and is the moved
+module's own object, each domain module loads without cloud_machines (so cloud_machines can import it at its top), and
+the moved code reaches cloud_machines' names, its imports included, at call time, so a test that patches
+`cloud_machines.<name>` (now, decide, TRANSPORT, compute_pool) patches the moved callers too. Moved code logs as
+`backend.cloud_machines`."""
+
+import builtins
+import re
+import subprocess
+import symtable
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from backend import cloud_machines as CM
+from backend import cloud_machines_manager, cloud_machines_views
+
+ROOT = Path(__file__).resolve().parents[2]
+
+MOVED = {
+    cloud_machines_manager: ("Manager",),
+    cloud_machines_views: (
+        "ASLEEP",
+        "WAKE_SPENT",
+        "problem_words",
+        "OUT_OF_CREDIT_WAIT",
+        "credit_refused",
+        "any_credit_stop",
+        "out_of_credit",
+        "waiting",
+        "_wake_spent",
+        "COMING_ON_ITS_WAY",
+        "COMING_HELD",
+        "coming_status",
+        "coming_key",
+        "coming",
+        "coming_rows",
+        "homes",
+        "view",
+        "shown_note",
+        "machine_view",
+        "shown",
+        "change",
+        "size_fields",
+        "shared_view",
+        "change_shared",
+        "manage",
+        "removable",
+        "present",
+        "deleted",
+        "remove",
+        "_remove",
+        "machine_name",
+        "disk_words",
+        "health",
+    ),
+}
+# What the moved modules may read as bare globals: their accessor and typing. Everything else goes through `CM.`.
+BARE = {"_CM", "Any", "cast"}
+
+
+@pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in MOVED.items() for n in names])
+def test_each_moved_name_is_the_same_object_through_cloud_machines(module, name):
+    assert getattr(CM, name) is getattr(module, name)
+    if callable(getattr(module, name)):
+        assert getattr(module, name).__module__ == module.__name__
+
+
+def test_each_domain_lists_what_cloud_machines_re_exports():
+    for module, names in MOVED.items():
+        assert sorted(getattr(module, "__all__")) == sorted(names), module.__name__
+
+
+@pytest.mark.parametrize("module", sorted(m.__name__ for m in MOVED))
+def test_a_domain_module_loads_without_cloud_machines(module):
+    probe = f"import sys, {module}; print('backend.cloud_machines' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False", done.stderr
+
+
+def _bare_globals(source, name):
+    """Each (scope, name) a function or method of the module reads as a global."""
+
+    def walk(table):
+        for child in table.get_children():
+            if child.get_type() == "function":
+                for symbol in child.get_symbols():
+                    if symbol.is_global() and symbol.is_referenced():
+                        yield child.get_name(), symbol.get_name()
+            yield from walk(child)
+
+    return set(walk(symtable.symtable(source, name, "exec")))
+
+
+@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_moved_code_reads_no_cloud_machines_name_bare(module):
+    # A bare `now()` or `H` in moved code would be the module's own binding (or a NameError): a patch of
+    # `cloud_machines.now` would no longer reach it.
+    read = _bare_globals(Path(module.__file__).read_text(), module.__file__)
+    assert sorted((scope, name) for scope, name in read if name not in BARE and not hasattr(builtins, name)) == []
+
+
+@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_every_cloud_machines_name_a_moved_module_reads_is_on_cloud_machines(module):
+    # The moved code reaches cloud_machines' names at call time (`CM.H`, `CM.json`): an import cloud_machines no longer
+    # uses itself must stay, or the moved code fails only when it runs.
+    read = set(re.findall(r"\bCM\.(\w+)", Path(module.__file__).read_text()))
+    assert read
+    assert sorted(name for name in read if not hasattr(CM, name)) == []
+
+
+@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_moved_code_logs_as_cloud_machines(module):
+    assert not hasattr(module, "log")
+    assert CM.log.name == "backend.cloud_machines"
+
+
+def test_a_patch_of_cloud_machines_problems_reaches_the_moved_problem_words(monkeypatch):
+    # PROBLEMS stays in cloud_machines.py (it names OFFLINE_RESTARTING at load); the views read it there.
+    assert CM.problem_words("stuck") == "Started, but its work did not run there"
+    assert CM.problem_words(CM.OFFLINE_RESTARTING) == "Restarting"
+    monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "Stuck"})
+    assert CM.problem_words("stuck") == "Stuck"
+    assert CM.problem_words("hq:busy") == "Didn't start (busy): trying again"
+
+
+def test_a_patch_of_an_import_on_cloud_machines_reaches_the_moved_manager(monkeypatch):
+    # burst_state reads compute_pool through cloud_machines, as it did when it was cloud_machines' own.
+    current = {"start_asked_at": None, "create_asked_at": None, "drain_started_at": None}
+    running = {"state": "running", "pending": None}
+    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: False))
+    assert CM.Manager.burst_state(None, current, running, 50, {}) == {"drain_started_at": 50}
+    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: True))
+    assert CM.Manager.burst_state(None, current, running, 50, {}) == {}
+    stopping = {"state": "running", "pending": "stop"}
+    assert CM.Manager.burst_state(None, current, stopping, 50, {}) == {"state": "stopping"}
+
+
+def test_a_patch_of_cloud_machines_now_reaches_the_moved_health(monkeypatch):
+    # health asks for deletions older than DELETION_WARN by cloud_machines' clock; off a cloud company with none, it
+    # says nothing.
+    asked = []
+
+    def execute(sql, args=()):
+        asked.append(args)
+        return SimpleNamespace(fetchall=lambda: [])
+
+    monkeypatch.setattr(CM, "now", lambda: 1_000_000.0)
+    monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
+    assert CM.health(SimpleNamespace(execute=execute), skip=frozenset({"r-2", "r-1"})) is None
+    assert asked == [(1_000_000.0 - CM.DELETION_WARN, '["r-1", "r-2"]')]
