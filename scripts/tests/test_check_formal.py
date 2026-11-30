@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -66,6 +67,7 @@ def fake(tmp_path):
 @pytest.fixture(autouse=True)
 def no_real_fixtures(monkeypatch):
     monkeypatch.setattr(check_formal, "FIXTURES", [])
+    monkeypatch.setattr(check_formal, "PY_TRACES", [])
 
 
 def test_the_real_formal_folder_keeps_its_layout(monkeypatch):
@@ -244,12 +246,17 @@ def test_a_run_past_the_time_limit_is_not_checked_and_the_rest_still_run(tmp_pat
     assert "ran past" in results[1].detail
 
 
-def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake):
+def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake, monkeypatch):
+    def no_pytest(root):
+        raise check_formal.Missing("pytest is not installed")
+
+    monkeypatch.setattr(check_formal, "find_pytest", no_pytest)
     results = check_formal.check(fake, trace=True, formal=spec_dir(tmp_path), root=tmp_path)
-    assert [(r.name, r.ok) for r in results[-3:]] == [
+    assert [(r.name, r.ok) for r in results[-4:]] == [
         ("held.ts trace", None),
         ("stream.ts trace", None),
         ("session.ts trace", None),
+        ("backend traces", None),
     ]
 
 
@@ -326,6 +333,123 @@ def test_every_stream_and_call_run_must_conform_to_the_fixed_model(tmp_path, fak
     assert [(r.name, r.ok) for r in results] == list(
         zip([f"conform {n}.jsonl to LiveStream (LiveStream.cfg)" for n in STREAM.runs], ok, strict=True)
     )
+
+
+def test_no_trace_leaves_out_the_backend_runs_and_never_looks_for_pytest(tmp_path, fake, monkeypatch):
+    def unexpected(root):
+        raise AssertionError("--no-trace looked for pytest")
+
+    monkeypatch.setattr(check_formal, "find_pytest", unexpected)
+    results = check_formal.check(fake, trace=False, formal=spec_dir(tmp_path), root=tmp_path)
+    assert "backend traces" not in [r.name for r in results]
+
+
+def fake_python(path, has_pytest):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\nexit {0 if has_pytest else 1}\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_pytest_comes_from_the_repository_venv_then_this_python(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_formal.sys, "executable", str(fake_python(tmp_path / "bin" / "python3", True)))
+    assert check_formal.find_pytest(tmp_path) == [str(tmp_path / "bin" / "python3"), "-m", "pytest"]
+    venv = fake_python(tmp_path / ".venv" / "bin" / "python", True)
+    assert check_formal.find_pytest(tmp_path) == [str(venv), "-m", "pytest"]
+
+
+def test_no_python_with_pytest_is_missing_not_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_formal.sys, "executable", str(fake_python(tmp_path / "bin" / "python3", False)))
+    fake_python(tmp_path / ".venv" / "bin" / "python", False)
+    with pytest.raises(check_formal.Missing):
+        check_formal.find_pytest(tmp_path)
+
+
+# A stand-in for `python -m pytest`: it writes the runs WRITE names into TICO_FORMAL_TRACE_DIR and exits EXIT.
+FAKE_PYTEST = """#!{python}
+import os, pathlib, sys
+for name in os.environ.get("WRITE", "").split():
+    (pathlib.Path(os.environ["TICO_FORMAL_TRACE_DIR"]) / (name + ".jsonl")).write_text("{{}}\\n")
+print("1 passed")
+sys.exit(int(os.environ.get("EXIT", "0")))
+"""
+
+RUNS = [("Queue", "tests/test_queue_trace.py", ("plain", "race"))]
+
+
+@pytest.fixture
+def fake_pytest(tmp_path):
+    exe = tmp_path / "bin" / "fake-pytest"
+    exe.parent.mkdir(exist_ok=True)
+    exe.write_text(FAKE_PYTEST.format(python=sys.executable))
+    exe.chmod(0o755)
+    return [str(exe)]
+
+
+@pytest.mark.parametrize(
+    ("write", "exit_code", "error"),
+    [
+        ("Queue-plain Queue-race", "0", None),
+        ("Queue-plain", "0", "did not write ['Queue-race']"),
+        ("Queue-plain Queue-race", "1", "failed (exit 1)"),
+    ],
+)
+def test_the_backend_harness_must_pass_and_write_every_run(tmp_path, fake_pytest, monkeypatch, write, exit_code, error):
+    monkeypatch.setattr(check_formal, "PY_TRACES", RUNS)
+    monkeypatch.setenv("WRITE", write)
+    monkeypatch.setenv("EXIT", exit_code)
+    dest = tmp_path / "runs"
+    dest.mkdir()
+    if error is None:
+        check_formal.python_trace(dest, fake_pytest, tmp_path)
+        assert sorted(p.name for p in dest.iterdir()) == ["Queue-plain.jsonl", "Queue-race.jsonl"]
+    else:
+        with pytest.raises(RuntimeError, match=re.escape(error)):
+            check_formal.python_trace(dest, fake_pytest, tmp_path)
+
+
+def backend_runs(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    for name in ("plain", "race"):
+        (runs / f"Queue-{name}.jsonl").write_text("{}\n")
+    return runs
+
+
+@pytest.mark.parametrize(
+    ("exits", "ok"),
+    [
+        ({"Queue_race__Queue_broken": "20"}, [True, True, True]),
+        ({"Queue_plain__Queue": "20", "Queue_race__Queue_broken": "20"}, [False, True, True]),  # code left its model
+        (
+            {"Queue_race__Queue_broken": "0"},
+            [True, True, False],
+        ),  # main's model allows it: the run no longer shows the fix
+    ],
+)
+def test_each_backend_run_conforms_and_a_fix_run_is_refused_by_main(tmp_path, fake, monkeypatch, exits, ok):
+    monkeypatch.setattr(check_formal, "PY_TRACES", RUNS)
+    monkeypatch.setattr(check_formal, "REFUSED_BY_MAIN", {("Queue", "race")})
+    for key, code in exits.items():
+        monkeypatch.setenv(f"CONFORM_{key}", code)
+    results = check_formal.python_results(fake, backend_runs(tmp_path), spec_dir(tmp_path))
+    assert [r.name for r in results] == [
+        "conform Queue-plain.jsonl to Queue (Queue.cfg)",
+        "conform Queue-race.jsonl to Queue (Queue.cfg)",
+        "conform Queue-race.jsonl to Queue (Queue.broken.cfg)",
+    ]
+    assert [r.ok for r in results] == ok
+
+
+def test_a_backend_harness_named_but_not_there_is_a_layout_problem(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_formal, "PY_TRACES", [*RUNS, ("Lease", "tests/test_lease_trace.py", ("plain",))])
+    formal = spec_dir(tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_queue_trace.py").write_text("")
+    assert check_formal.lint(formal) == [
+        "backend trace: Lease.tla is missing",
+        "backend trace: tests/test_lease_trace.py is missing",
+    ]
 
 
 def test_offline_never_downloads(tmp_path, monkeypatch):

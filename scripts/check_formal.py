@@ -1,11 +1,14 @@
-"""Model-check the TLA+ specs under formal/ with everystate, and check that recorded runs of the real web code are
-behaviours of their models: the held-changes queue (web/src/data/held.ts, formal/HeldWrites.tla), the live stream
+"""Model-check the TLA+ specs under formal/ with everystate, and check that recorded runs of real code are behaviours
+of their models: on the web, the held-changes queue (web/src/data/held.ts, formal/HeldWrites.tla), the live stream
 (web/src/live/stream.ts, formal/LiveStream.tla) and the call session (web/src/features/calls/session.ts,
-formal/TicoWebCallLifecycle.tla). docs/formal-verification.md says what each spec is for and how to read a failure.
+formal/TicoWebCallLifecycle.tla); in the backend, the claim, steer and completion code (formal/ExecutionSteerAndClaim.tla)
+and the Tico Meet call code (formal/TicoMeetCallAccess.tla). docs/formal-verification.md says what each spec is for and
+how to read a failure.
 
-    python3 scripts/check_formal.py              every spec, the trace fixtures, and fresh runs of the three harnesses
+    python3 scripts/check_formal.py              every spec, the trace fixtures, and fresh runs of every harness
     python3 scripts/check_formal.py --offline    the same, with an everystate already installed (never npx's download)
-    python3 scripts/check_formal.py --no-trace   leave out the fresh runs (they need web/node_modules)
+    python3 scripts/check_formal.py --no-trace   leave out the fresh runs (the web ones need web/node_modules, the
+                                                 backend ones a pytest with the backend's packages)
     python3 scripts/check_formal.py --lint       only the layout rules below; needs no everystate
 
 Each spec is checked three ways:
@@ -23,9 +26,14 @@ queue. `queue` (hold, flush, a network failure, a success, a
 refusal, a sign-out) must conform to HeldWrites.cfg. `clear-during-flush` is the race the model found; what it must
 give is pinned by HELD_DROP_FIXED below, so a change to held.ts in either direction is seen.
 
+The backend runs are pytest harnesses (PY_TRACES) that drive the real code through normal and racing schedules and
+write each run as JSON Lines into the folder TICO_FORMAL_TRACE_DIR names (backend/tests/helpers/formal_trace.py). Each
+run must conform to the fixed model (0); a run in REFUSED_BY_MAIN shows a fix, so the model of main before it must
+refuse it (20). pytest is the repository's .venv Python's, else this Python's.
+
 everystate is found on PATH, then in node_modules/.bin (the repository's or web/'s), then run as `npx --yes
-everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for the traces,
-web/node_modules) is not here, so not everything was checked.
+everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for a trace,
+web/node_modules or pytest) is not here, so not everything was checked.
 """
 
 import argparse
@@ -77,6 +85,39 @@ FIXTURES = [
 ]
 # The invariant held.ts's clear-during-flush run breaks under the model of main while HELD_DROP_FIXED is False.
 HELD_DROP_BREAKS = "NoSilentDrop"
+# The pytest harnesses that record live backend runs: (model, test file, the runs it must write).
+PY_TRACES = [
+    (
+        "ExecutionSteerAndClaim",
+        "backend/tests/test_formal_execution_trace.py",
+        (
+            "steer-then-complete",
+            "input-races-completion",
+            "expire-restore",
+            "stale-completion-vs-newer-claim",
+            "late-completion-after-expiry",
+        ),
+    ),
+    (
+        "TicoMeetCallAccess",
+        "backend/tests/test_formal_calls_trace.py",
+        (
+            "revoked-rejoin",
+            "leave",
+            "rejoin-before-removal-check",
+            "rejoin-while-removal-out",
+            "replay-start",
+            "end-while-recorder-starts",
+        ),
+    ),
+]
+# Runs whose steps only the fixed model allows (FV-5's restore of steered input, FV-6's removal re-check and the
+# recorder stopped when the call ended while it started): the model of main before the fix refuses each (exit 20).
+REFUSED_BY_MAIN = {
+    ("ExecutionSteerAndClaim", "expire-restore"),
+    ("TicoMeetCallAccess", "rejoin-before-removal-check"),
+    ("TicoMeetCallAccess", "end-while-recorder-starts"),
+}
 TIMEOUT_S = 300
 
 
@@ -178,6 +219,15 @@ def lint(formal=FORMAL):
             problems.append(f"{where}: exit 12 must name the invariant the run breaks")
         elif breaks not in promises((formal / cfg).read_text(encoding="utf-8")):
             problems.append(f"{where}: {breaks} is not one of the promises {cfg} checks")
+    for path, spec, cfg, _ in FIXTURES:
+        for needed in (path, f"{spec}.tla", cfg):
+            if not (formal / needed).is_file():
+                problems.append(f"trace fixture: {needed} is missing")
+    for spec, test, _ in PY_TRACES:
+        if not (formal / f"{spec}.tla").is_file():
+            problems.append(f"backend trace: {spec}.tla is missing")
+        if not (formal.parent / test).is_file():
+            problems.append(f"backend trace: {test} is missing")
     return problems
 
 
@@ -366,6 +416,53 @@ def live_results(everystate, dest, formal=FORMAL):
     return results
 
 
+def find_pytest(root=ROOT):
+    """A Python that has pytest, as a command list: the repository's .venv (it has the backend's packages), else this
+    one."""
+    for python in (root / ".venv" / "bin" / "python", Path(sys.executable)):
+        if python.is_file():
+            try:
+                found = subprocess.run(
+                    [str(python), "-c", "import pytest"], capture_output=True, timeout=60, check=False
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if found.returncode == 0:
+                return [str(python), "-m", "pytest"]
+    raise Missing("pytest is not installed (run scripts/dev_setup.sh): the backend traces were not recorded")
+
+
+def python_trace(dest, pytest, root=ROOT):
+    """Run the backend trace harnesses with TICO_FORMAL_TRACE_DIR=`dest`: each run is written there as
+    <model>-<run>.jsonl. A failing harness or a run it did not write is an error."""
+    env = {**os.environ, "TICO_FORMAL_TRACE_DIR": str(dest)}
+    tests = [test for _, test, _ in PY_TRACES]
+    code, out, err = run([*pytest, "-q", "-n", "2", "-p", "no:cacheprovider", *tests], root, env)
+    missing = [
+        f"{spec}-{name}"
+        for spec, _, names in PY_TRACES
+        for name in names
+        if not (dest / f"{spec}-{name}.jsonl").is_file()
+    ]
+    if code != 0 or missing:
+        tail = (out + err).strip().splitlines()[-15:]
+        raise RuntimeError(
+            f"the backend trace tests failed (exit {code}) or did not write {missing}:\n" + "\n".join(tail)
+        )
+
+
+def python_results(everystate, dest, formal=FORMAL):
+    """Each backend run conforms to its fixed model; a run in REFUSED_BY_MAIN is refused by the model of main."""
+    results = []
+    for spec, _, names in PY_TRACES:
+        for name in names:
+            trace = dest / f"{spec}-{name}.jsonl"
+            results.append(conform(everystate, trace, spec, f"{spec}.cfg", 0, formal))
+            if (spec, name) in REFUSED_BY_MAIN:
+                results.append(conform(everystate, trace, spec, f"{spec}.broken.cfg", 20, formal))
+    return results
+
+
 def check(everystate, trace=True, formal=FORMAL, root=ROOT):
     results = [Result("layout", False, p) for p in lint(formal)]
     for spec in sorted(formal.glob("*.tla")):
@@ -390,13 +487,22 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
                     results.append(Result(harness.label, False, str(exc)))
                 else:
                     results.extend(harness_results(everystate, harness, Path(tmp), formal))
+        with tempfile.TemporaryDirectory(prefix="backend-trace-") as tmp:
+            try:
+                python_trace(Path(tmp), find_pytest(root), root)
+            except Missing as exc:
+                results.append(Result("backend traces", None, f"not checked: {exc}"))
+            except RuntimeError as exc:
+                results.append(Result("backend traces", False, str(exc)))
+            else:
+                results.extend(python_results(everystate, Path(tmp), formal))
     return results
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--offline", action="store_true", help="use an installed everystate only")
-    parser.add_argument("--no-trace", action="store_true", help="leave out the fresh web trace runs")
+    parser.add_argument("--no-trace", action="store_true", help="leave out the fresh web and backend trace runs")
     parser.add_argument("--lint", action="store_true", help="only the layout rules")
     args = parser.parse_args(argv)
     if args.lint:

@@ -17,7 +17,7 @@ Three tiers, cheapest first:
 
 ```sh
 npm install -g everystate@0.4.3           # once; or let the script use npx
-python3 scripts/check_formal.py           # every model, the trace fixtures, and fresh held.ts runs
+python3 scripts/check_formal.py           # every model, the trace fixtures, fresh held.ts and backend runs
 python3 scripts/check_formal.py --offline # only an installed everystate (what the pre-push hook runs)
 python3 scripts/check_formal.py --lint    # the config rules alone, no everystate needed
 
@@ -26,11 +26,11 @@ everystate HeldWrites.tla                              # one model, reads HeldWr
 everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main before its fix
 ```
 
-`scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, or a traced web
-module (`held.ts`, `stream.ts`, `session.ts`) or its trace test changes, and only with an everystate already on the
-computer: it never downloads one, and says "skipped" otherwise. GitHub CI runs the full `formal` job (all models,
-fixtures, and live conform traces) on every ready pull request from this repository and on every merge queue group
-(`.github/workflows/pr-checks.yml`).
+`scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, a traced web
+module (`held.ts`, `stream.ts`, `session.ts`) or its trace test, a backend trace harness or the backend code it traces
+changes, and only with an everystate already on the computer: it never downloads one, and says "skipped" otherwise.
+GitHub CI runs the full `formal` job (all models, fixtures, and live conform traces) on every ready pull request from
+this repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
 
 Each model has two configs, and the script checks both:
 
@@ -108,6 +108,30 @@ handle, the join's step, the held stream) is left to the model.
 runs recorded on the code before FV-7's fixes (`df2be63930^`). Each must not conform to the fixed model (exit 20) and
 must break its own promise under the model of main (exit 12): AtMostOneRetryTimer, NoGhostOnServer (`call`),
 NoLeakedMicTrack (`races`), NoCallAfterSignOut (`sign-out`, `sign-out-live`) and NoPoisonedLoader (`load-fail`).
+
+### The backend runs
+
+Two pytest harnesses do the same for backend code, against the real SQLite store and API. Each test drives one
+schedule, reads the model's variables back from the tables after every step, and, with `TICO_FORMAL_TRACE_DIR` set
+(the script sets it to a temporary folder), writes the run there as `<Model>-<run>.jsonl`
+(`backend/tests/helpers/formal_trace.py`). Without it they are ordinary tests of the same schedules.
+
+- `backend/tests/test_formal_execution_trace.py` (`ExecutionSteerAndClaim.tla`, `execution.py` and its claim, input,
+  lapse and completion modules): a message steered in before completion; a message sent after the runner last read its
+  inputs, which waits for the next attempt; an expired attempt restored with its steered input; a stale completion
+  after a newer attempt claimed the retried job, which is only filed and changes nothing; a late completion with no
+  newer attempt, which settles what its attempt held.
+- `backend/tests/test_formal_calls_trace.py` (`TicoMeetCallAccess.tla`, `modules/channels/calls/calls.py`): a revoked
+  participant taken out of the room and refused until access is back; a leave; a rejoin after the sweep read the
+  departure but before its re-check; a rejoin while LiveKit's removal is out (it waits on the participant's lock); a
+  replayed start; an End while the recorder is still starting.
+
+Every run must conform to the fixed model (exit 0). `REFUSED_BY_MAIN` in `scripts/check_formal.py` names the runs only
+the fix allows (the restore, the rejoin before the re-check, the End during the recorder start): the model of main
+before the fix must refuse each (exit 20), so a run that stops exercising its fix is seen. Each harness module's
+docstring says how the tables read as the model, and what it does not cover: the model's Revoke is the thread change
+and the next sweep's `_keep_to_thread` together, and `finish()` marking every active participant left at the End is
+not in the model, so the runs end the call only with Ben out of it.
 
 Only these schedules are checked against the code: a change to `held.ts` that alters what happens in either one stops
 it conforming, so the model and the test change in the same pull request. A change that shows only in another order

@@ -176,12 +176,12 @@ else
 fi
 
 # 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
-# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts and web/src/features/calls/session.ts
-# conform to their models. Offline: it uses an everystate already installed and never downloads one, and leaves out
-# the web runs without web/node_modules. A few seconds.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$'
+# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts and
+# of the backend's execution and call code conform to their models. Offline: it uses an everystate already installed
+# and never downloads one, and leaves out the web runs without web/node_modules. Under a minute.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$'
 if ! touched "$formal_inputs"; then
-  skip "formal models (everystate)" "no file under formal/ or a traced web module (held.ts, stream.ts, session.ts) changed"
+  skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend code changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
   job "formal layout (configs)" python3 scripts/check_formal.py --lint
   skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
