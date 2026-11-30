@@ -39,8 +39,17 @@ import json
 import logging
 import threading
 import weakref
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import cast
 
 from clients import judge as J
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
+from .deps import Injected
+from .models import Contract
 from .decision_slots import NEUTRAL, REFUSED, Calls
 from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
 from .store import H, Problem
@@ -1047,100 +1056,111 @@ def _replay_judge(store, engine, qset, own, person_name, prepared):
     return out
 
 
-def install(app, store, auth):
-    from fastapi import Request
-    from pydantic import Field
-    from .models import Contract
-    from .store import Problem
+router = api_routing.router()
 
-    def person_of(who):
-        if who.role not in ("owner", "human") or not H.is_human(who.actor):
-            raise Problem("identity", "What bots may put on you is a person's own setting", 403)
-        return who.actor
 
-    @app.get("/api/v2/ask-ingest/settings")
-    def ingest_settings(request: Request):
-        """The caller's "What bots may put on you" and the team default."""
-        who = request.state.identity
-        auth.domain(who)
-        person = person_of(who)
-        with store.read() as c:
-            return {
-                "settings": settings(c, person),
-                "team": team_default(c),
-                "modes": list(MODES),
-                "may_edit_team": auth.company_role(who) in ("owner", "admin"),
-            }
+def _person_of(who):
+    if who.role not in ("owner", "human") or not H.is_human(who.actor):
+        raise Problem("identity", "What bots may put on you is a person's own setting", 403)
+    return who.actor
 
-    class Settings(Contract):
-        mode: str = Field(max_length=20)
-        budget: int
-        # Accept a legacy value without using a separate chores budget.
-        chores_budget: int | None = Field(default=None, exclude=True)
-        criteria: list[str] = Field(default_factory=list, max_length=MAX_CRITERIA)
-        team: bool = False
 
-    @app.put("/api/v2/ask-ingest/settings")
-    def ingest_settings_save(request: Request, body: Settings):
-        """Save the caller's own settings, or with `"team": true` the team default (an owner or admin). `mode` is `off`
-        or `on`; `rehearsal`, retired, is saved as `on`. The next item uses them; nothing already on a plate moves."""
-        who = request.state.identity
-        auth.domain(who)
-        person = person_of(who)
-        target = TEAM if body.team else person
-        if target == TEAM and auth.company_role(who) not in ("owner", "admin"):
-            raise Problem("identity", "Only an owner or admin sets the team default", 403)
-        with store.transaction() as c:
-            try:
-                return {"settings": save(c, who.actor, target, body.model_dump()), "team": target == TEAM}
-            except ValueError as exc:
-                raise Problem("validation", str(exc), 422)
+@router.get("/api/v2/ask-ingest/settings")
+def ingest_settings(request: Request, deps: Injected):
+    """The caller's "What bots may put on you" and the team default."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    person = _person_of(who)
+    with store.read() as c:
+        return {
+            "settings": settings(c, person),
+            "team": team_default(c),
+            "modes": list(MODES),
+            "may_edit_team": auth.company_role(who) in ("owner", "admin"),
+        }
 
-    @app.delete("/api/v2/ask-ingest/settings")
-    def ingest_settings_reset(request: Request):
-        """Back to the team default: the caller's own settings are removed; the next item uses the team's."""
-        who = request.state.identity
-        auth.domain(who)
-        person = person_of(who)
-        with store.transaction() as c:
-            c.execute("DELETE FROM ask_ingest_settings WHERE person=?", (person,))
-            H.event(c, who.actor, "ask_ingest.settings", person, {"reset": True})
-            return {"settings": settings(c, person)}
 
-    class Replay(Contract):
-        person: str = Field(max_length=200)
-        date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-        offset: int = Field(default=0, ge=0)
-        limit: int = Field(default=REPLAY_PAGE, ge=1, le=REPLAY_PAGE)
+class Settings(Contract):
+    mode: str = Field(max_length=20)
+    budget: int
+    # Accept a legacy value without using a separate chores budget.
+    chores_budget: int | None = Field(default=None, exclude=True)
+    criteria: list[str] = Field(default_factory=list, max_length=MAX_CRITERIA)
+    team: bool = False
 
-    @app.post("/api/v2/ask-ingest/replay")
-    def ingest_replay(request: Request, body: Replay):
-        """Replay one past day (UTC) for a person, a page at a time, to see what On would do
-        with each bot item. The person, or an owner or admin. Nothing on any plate moves."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            person = H.resolve_actor(c, body.person)
-        if not person or not H.is_human(person):
-            raise Problem("not_found", "no such person", 404)
-        if person != who.actor and auth.company_role(who) not in ("owner", "admin"):
-            raise Problem("identity", "A replay is the person's own, or an owner's or admin's", 403)
-        start = f"{body.date}T00:00:00"
+
+@router.put("/api/v2/ask-ingest/settings")
+def ingest_settings_save(request: Request, body: Settings, deps: Injected):
+    """Save the caller's own settings, or with `"team": true` the team default (an owner or admin). `mode` is `off`
+    or `on`; `rehearsal`, retired, is saved as `on`. The next item uses them; nothing already on a plate moves."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    person = _person_of(who)
+    target = TEAM if body.team else person
+    if target == TEAM and auth.company_role(who) not in ("owner", "admin"):
+        raise Problem("identity", "Only an owner or admin sets the team default", 403)
+    with store.transaction() as c:
         try:
-            end = _next_day(body.date)
-        except ValueError:
-            raise Problem("validation", "date is YYYY-MM-DD", 422)
-        try:
-            return replay(
-                store,
-                app.state.judge,
-                person,
-                start,
-                end,
-                body.offset,
-                body.limit,
-                viewer=who.actor,
-                can_read=lambda c, task: _reads(auth, c, who, task),
-            )
-        except LookupError as exc:
-            raise Problem("state", str(exc), 409)
+            return {"settings": save(c, who.actor, target, body.model_dump()), "team": target == TEAM}
+        except ValueError as exc:
+            raise Problem("validation", str(exc), 422)
+
+
+@router.delete("/api/v2/ask-ingest/settings")
+def ingest_settings_reset(request: Request, deps: Injected):
+    """Back to the team default: the caller's own settings are removed; the next item uses the team's."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    person = _person_of(who)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        c.execute("DELETE FROM ask_ingest_settings WHERE person=?", (person,))
+        H.event(c, who.actor, "ask_ingest.settings", person, {"reset": True})
+        return {"settings": settings(c, person)}
+
+
+class Replay(Contract):
+    person: str = Field(max_length=200)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=REPLAY_PAGE, ge=1, le=REPLAY_PAGE)
+
+
+@router.post("/api/v2/ask-ingest/replay")
+def ingest_replay(request: Request, body: Replay, deps: Injected):
+    """Replay one past day (UTC) for a person, a page at a time, to see what On would do
+    with each bot item. The person, or an owner or admin. Nothing on any plate moves."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        person = H.resolve_actor(c, body.person)
+    if not person or not H.is_human(person):
+        raise Problem("not_found", "no such person", 404)
+    if person != who.actor and auth.company_role(who) not in ("owner", "admin"):
+        raise Problem("identity", "A replay is the person's own, or an owner's or admin's", 403)
+    start = f"{body.date}T00:00:00"
+    try:
+        end = _next_day(body.date)
+    except ValueError:
+        raise Problem("validation", "date is YYYY-MM-DD", 422)
+    try:
+        return replay(
+            store,
+            request.app.state.judge,
+            person,
+            start,
+            end,
+            body.offset,
+            body.limit,
+            viewer=who.actor,
+            can_read=lambda c, task: _reads(auth, c, who, task),
+        )
+    except LookupError as exc:
+        raise Problem("state", str(exc), 409)
