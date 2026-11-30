@@ -306,6 +306,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             )
             E.compute_pool.settle(c, row)
             E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
+            E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
             return {"attempt_id": aid, "outcome": "interrupted", "message": None, "burst_complete": True}
         return self.hand_back(c, row, body, burst_return=True)
     if planned and (row["stop_requested_at"] or not E.planned_yield_available(c, row)):
