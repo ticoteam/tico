@@ -23,9 +23,15 @@ else:
     import flake_detect
 
 ROOT = Path(__file__).resolve().parents[1]
-# Checks whose inputs arrive through an HTTP request or catalog discovery.
+# Checks whose inputs arrive through an HTTP request or catalog discovery, or through a facade: the threads split's
+# modules reach their tests through backend/threads.py's re-exports (test_gmail_watch.py builds its root with
+# threads._insert_thread, now in thread_create.py), and threads.py is a hub the map does not follow.
+_THREAD_SQL = ("backend/tests/test_sql_parity.py",)
 CHECK_ALSO = {
-    "backend/threads.py": ("backend/tests/test_sql_parity.py",),
+    "backend/threads.py": _THREAD_SQL,
+    "backend/thread_record.py": _THREAD_SQL,
+    "backend/thread_post.py": _THREAD_SQL,
+    "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
     "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
 }
 
@@ -1591,11 +1597,18 @@ def queue_jobs(changed):
 NARROW = {"pull_request": {"depth": 1, "shards": 10}, "merge_group": {"depth": 2, "shards": 19}}
 NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
-# The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops.
+# The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
+# threads split's modules (thread_record, thread_post, thread_create) were threads.py, whose direct tests (delivery
+# among them) a change to that code ran before the split.
 QUEUE_HUB_INPUTS = {
-    "backend/threads.py": "backend/thread_attention.py",
-    "backend/store.py": "backend/threads.py",
-    "backend/hubdb.py": "backend/waiting_on.py",
+    "backend/threads.py": (
+        "backend/thread_attention.py",
+        "backend/thread_record.py",
+        "backend/thread_post.py",
+        "backend/thread_create.py",
+    ),
+    "backend/store.py": ("backend/threads.py",),
+    "backend/hubdb.py": ("backend/waiting_on.py",),
 }
 TIMINGS_FILE = "scripts/test-timings.json"
 
@@ -1702,8 +1715,8 @@ def narrow(picked, changed, event, added=None, root=ROOT, graph=None):
         graph = graph or DependencyMap(root)
         level = reach_levels(names, mode["depth"], added, root, graph)
         if event == "merge_group":
-            for hub, source in QUEUE_HUB_INPUTS.items():
-                if source in names and (hop := level.get(hub)) in (1, 2):
+            for hub, sources in QUEUE_HUB_INPUTS.items():
+                if any(source in names for source in sources) and (hop := level.get(hub)) in (1, 2):
                     for test in graph.run_by.get(hub, ()):
                         if is_test(test):
                             level[test] = min(level.get(test, hop + 1), hop + 1)
