@@ -2231,14 +2231,14 @@ def _install_features(
     roadmaps.wire(app, mover=mover)
     api_routing.include(app, roadmaps.internal_router)
     api_routing.include(app, roadmaps.router)
-    from .service_keys import install_service_keys
+    from . import service_keys
 
-    install_service_keys(app, store, auth, mutate)
+    api_routing.include(app, service_keys.router)
     # People's own Claude Code (docs/skills.md, People's Claude Code): the helper's devices, then its marketplace.
     from . import skill_devices, skill_marketplace
 
-    skill_devices.install(app, store, auth, mutate, settings)
-    skill_marketplace.install(app, store, auth, settings)
+    api_routing.include(app, skill_devices.router)
+    api_routing.include(app, skill_marketplace.router)
     install_views(app, store, auth, mutate, task_view)
 
     @app.get("/api/v2/attempts/{aid}/goal")
@@ -2520,7 +2520,8 @@ def _install_features(
     api_routing.include(app, profiles.router)
     from . import screening
 
-    screening.install(app, store, auth, mutate)  # prompt-injection screening at webhooks, mail, ideas and watchers
+    screening.wire(app, store=store, auth=auth)  # prompt-injection screening at webhooks, mail, ideas and watchers
+    api_routing.include(app, screening.router)
     from . import finance_routes
 
     finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
@@ -2689,24 +2690,25 @@ def _install_features(
 
     personal_alerts.wire(app, store=store, settings=settings, auth=auth)
     api_routing.include(app, personal_alerts.router)
-    from .shared_bots import install as install_branches
+    from . import shared_bots
 
-    install_branches(app, store, auth, mutate, settings_admin, execution)
+    shared_bots.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, shared_bots.router)
     from . import bot_copy
 
     bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
     api_routing.include(app, bot_copy.router)
     # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
     # `skills/suggestions` are not skill names.
-    from .skill_usage import install as install_skill_usage
+    from . import skill_usage
 
-    install_skill_usage(app, store, auth)
+    api_routing.include(app, skill_usage.router)
     from . import skill_suggestions
 
     api_routing.include(app, skill_suggestions.router)
-    from .skills import install as install_skills
+    from . import skills
 
-    install_skills(app, store, auth, mutate)
+    api_routing.include(app, skills.router)
     from . import subscription_identity, subscription_refresh, subscriptions
 
     # A plan's weekly read on its computer, a subscription's name, then the subscriptions themselves.
@@ -2726,9 +2728,7 @@ def _install_features(
     from . import report_order
 
     api_routing.include(app, report_order.router)
-    from .settings_catalog import install as install_settings_catalog
-
-    install_settings_catalog(app, store, auth, settings)
+    api_routing.include(app, settings_catalog.router)
     from .modules.support import support
 
     support.wire(app, census)

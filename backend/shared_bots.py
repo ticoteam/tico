@@ -1,13 +1,24 @@
 """Branches share their original's definition and repository, with personal work and computers."""
 
 import json
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
+from fastapi import Request
+
+from . import api_routing
+from .deps import Injected
+from .models import BotBranch
 from .store import H, Problem, encode, repo_url
 from . import profiles
 from . import bot_settings as BS
 from . import read_cache
 from .slugs import slugify
+
+if TYPE_CHECKING:
+    from .execution import Execution
+    from .settings_admin import SettingsAdmin
 
 # What a branch takes from its original at every claim. Everything else (its name, its person,
 # its computer) is the branch's own.
@@ -342,47 +353,67 @@ def cascade_restore(c, actor, source):
         H.event(c, actor, "bot.branch_restored", slug, {"source": source, "status": previous})
 
 
-def install(app, store, auth, mutate, settings_admin, execution):
-    from fastapi import Request
-    from .models import BotBranch
+@dataclass(frozen=True)
+class Services:
+    settings_admin: "SettingsAdmin"
 
-    @app.post("/api/v2/bots/{bot}/branches")
-    @app.post("/api/v2/bots/{bot}/copies")
-    def branch(request: Request, bot: str, body: BotBranch):
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(
-            request,
-            body,
-            lambda c: add_copy(
-                c,
-                who,
-                (H.resolve_bot(c, bot) or {}).get("id", bot),
-                body.runner_id,
-                settings_admin,
-                execution,
-                store.settings.github_owner,
-            ),
-        )
 
-    @app.get("/api/v2/bots/{bot}/branches")
-    def branches(request: Request, bot: str):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            auth.require_read(c, who, bot)
-            source = source_of(declared(c, bot)) or bot
-            auth.require_read(c, who, source)
-            return {
-                "original": source,
-                "shared": bool(declared(c, source).get("shared")),
-                "branches": [
-                    settings_admin.definition(c, slug)
-                    for slug in copies(c, source)
-                    if auth.bot_access(c, who, slug)["read"]
-                ],
-            }
+def wire(app: Any, *, settings_admin: "SettingsAdmin") -> None:
+    """The settings admin the branch routes read a definition with, kept on the app where the old install call stood."""
+    app.state.shared_bots_services = Services(settings_admin=settings_admin)
+
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/bots/{bot}/branches")
+@router.post("/api/v2/bots/{bot}/copies")
+def branch(request: Request, deps: Injected, bot: str, body: BotBranch):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    services: Services = request.app.state.shared_bots_services
+    settings_admin = services.settings_admin
+    execution: Execution = request.app.state.execution
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(
+        request,
+        body,
+        lambda c: add_copy(
+            c,
+            who,
+            (H.resolve_bot(c, bot) or {}).get("id", bot),
+            body.runner_id,
+            settings_admin,
+            execution,
+            store.settings.github_owner,
+        ),
+    )
+
+
+@router.get("/api/v2/bots/{bot}/branches")
+def branches(request: Request, deps: Injected, bot: str):
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.shared_bots_services
+    settings_admin = services.settings_admin
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        auth.require_read(c, who, bot)
+        source = source_of(declared(c, bot)) or bot
+        auth.require_read(c, who, source)
+        return {
+            "original": source,
+            "shared": bool(declared(c, source).get("shared")),
+            "branches": [
+                settings_admin.definition(c, slug)
+                for slug in copies(c, source)
+                if auth.bot_access(c, who, slug)["read"]
+            ],
+        }
 
 
 def retire_assignments(c):

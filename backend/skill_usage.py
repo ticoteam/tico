@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Query, Request
 
+from . import api_routing
 from . import bot_settings as BS
 from . import hubdb as H
 from . import skill_catalog as SC
@@ -32,6 +33,7 @@ from . import skills as SK
 from .harnesses import reports_skill_uses
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 KEEP_DAYS = 90
 WATERMARK_KEY = "skill_usage_rollup"  # registry_metadata: when the last rollup started
@@ -693,95 +695,109 @@ def targets(c, auth, who, has_it: Collection[str] = ()):
     return {"admin": admin, "me": {"type": me[0], "id": me[1]}, "bots": bots, "people": people, "teams": teams}
 
 
-def install(app, store, auth):
-    """The read routes. Installed before backend/skills.py's, so `skills/usage`, `skills/installed` and
-    `skills/install-targets` are not read as a skill's name."""
+def _reader(request, auth):
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in SK.PEOPLE_AND_BOTS:
+        raise Problem("forbidden", "Skills are read by people and bots", 403)
+    return who
 
-    def reader(request):
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in SK.PEOPLE_AND_BOTS:
-            raise Problem("forbidden", "Skills are read by people and bots", 403)
-        return who
 
-    @app.get(
-        "/api/v2/skills/usage",
-        **api_v2(
-            "Skills",
-            "listSkillUsage",
-            "Each skill's use over 7 or 30 days: by trigger, people and bots, last used, top users (admins; others see themselves)",
-            "SkillUsageOverview",
-        ),
-    )
-    def skills_usage(request: Request, days: int = Query(default=30)):
-        """Each skill's use over the last 7 or 30 days: by trigger, how many people and bots, last used, and the top
-        users (admins; anyone else sees only themselves there)."""
-        who = reader(request)
-        shipped = SC.shipped(store.settings.catalog_dir)
-        with store.read() as c:
-            ships = SC.shipped_to(c, store.settings.catalog_dir)
-            return overview(c, auth, who, _days(days), shipped=shipped, ships=ships)
+# The read routes. Included before backend/skills.py's, so `skills/usage`, `skills/installed` and
+# `skills/install-targets` are not read as a skill's name.
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/skills/install-targets",
-        **api_v2(
-            "Skills",
-            "listSkillInstallTargets",
-            "Who the caller may install a skill for: writable bots, people, and teams as current members",
-            "SkillInstallTargets",
-        ),
-    )
-    def skills_install_targets(
-        request: Request,
-        skill: str = Query(default="", max_length=80, description="Leave out the bots whose role ships this skill"),
-    ):
-        """Who the caller may install for: bots they can write, people, and teams as their current members. With
-        `skill`, the bots whose role already ships a skill of that name are left out: they have it in their repository,
-        and installing it would give them a second copy (backend/skills.py refuses it)."""
-        who = reader(request)
-        with store.read() as c:
-            has_it = (
-                {b for b, names in SC.shipped_to(c, store.settings.catalog_dir).items() if skill in names}
-                if skill
-                else set()
-            )
-            return targets(c, auth, who, has_it)
 
-    @app.get(
-        "/api/v2/skills/installed",
-        **api_v2(
-            "Skills",
-            "listMySkillInstalls",
-            "Your installs and those of the bots you may write, desired and staged, with updates available",
-        ),
-    )
-    def skills_installed(request: Request):
-        """The caller's installs and those of the bots they may write, with desired and staged versions."""
-        who = reader(request)
-        with store.read() as c:
-            return installed(c, auth, who)
+@router.get(
+    "/api/v2/skills/usage",
+    **api_v2(
+        "Skills",
+        "listSkillUsage",
+        "Each skill's use over 7 or 30 days: by trigger, people and bots, last used, top users (admins; others see themselves)",
+        "SkillUsageOverview",
+    ),
+)
+def skills_usage(request: Request, deps: Injected, days: int = Query(default=30)):
+    """Each skill's use over the last 7 or 30 days: by trigger, how many people and bots, last used, and the top
+    users (admins; anyone else sees only themselves there)."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    shipped = SC.shipped(store.settings.catalog_dir)
+    with store.read() as c:
+        ships = SC.shipped_to(c, store.settings.catalog_dir)
+        return overview(c, auth, who, _days(days), shipped=shipped, ships=ships)
 
-    @app.get(
-        "/api/v2/skills/{name}/usage",
-        **api_v2(
-            "Skills",
-            "getSkillUsage",
-            "One skill's use: totals, per actor, the last 20 uses with readable links, and install coverage",
-            "SkillUsageDetail",
-        ),
-    )
-    def skill_usage(request: Request, name: str, days: int = Query(default=30)):
-        """One skill's use: totals, per actor and the last 20 uses (admins see everyone; anyone else their own), each
-        use's task or thread when the caller may read it, and the installs' coverage (used, unused or unknown). For a
-        skill Tico ships that the directory does not have, its bots' daily counts (`source: tico`)."""
-        who = reader(request)
-        shipped = SC.shipped(store.settings.catalog_dir)
-        with store.read() as c:
-            ships = SC.shipped_to(c, store.settings.catalog_dir) if name in shipped else {}
-            listed = SK._skill(c, name)
-            if name in shipped and not (listed and not listed["deleted_at"]):
-                return shipped_detail(c, auth, who, name, _days(days), ships=ships)
-            return detail(c, auth, who, name, _days(days), ships=ships)
+
+@router.get(
+    "/api/v2/skills/install-targets",
+    **api_v2(
+        "Skills",
+        "listSkillInstallTargets",
+        "Who the caller may install a skill for: writable bots, people, and teams as current members",
+        "SkillInstallTargets",
+    ),
+)
+def skills_install_targets(
+    request: Request,
+    deps: Injected,
+    skill: str = Query(default="", max_length=80, description="Leave out the bots whose role ships this skill"),
+):
+    """Who the caller may install for: bots they can write, people, and teams as their current members. With
+    `skill`, the bots whose role already ships a skill of that name are left out: they have it in their repository,
+    and installing it would give them a second copy (backend/skills.py refuses it)."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    with store.read() as c:
+        has_it = (
+            {b for b, names in SC.shipped_to(c, store.settings.catalog_dir).items() if skill in names}
+            if skill
+            else set()
+        )
+        return targets(c, auth, who, has_it)
+
+
+@router.get(
+    "/api/v2/skills/installed",
+    **api_v2(
+        "Skills",
+        "listMySkillInstalls",
+        "Your installs and those of the bots you may write, desired and staged, with updates available",
+    ),
+)
+def skills_installed(request: Request, deps: Injected):
+    """The caller's installs and those of the bots they may write, with desired and staged versions."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    with store.read() as c:
+        return installed(c, auth, who)
+
+
+@router.get(
+    "/api/v2/skills/{name}/usage",
+    **api_v2(
+        "Skills",
+        "getSkillUsage",
+        "One skill's use: totals, per actor, the last 20 uses with readable links, and install coverage",
+        "SkillUsageDetail",
+    ),
+)
+def skill_usage(request: Request, deps: Injected, name: str, days: int = Query(default=30)):
+    """One skill's use: totals, per actor and the last 20 uses (admins see everyone; anyone else their own), each
+    use's task or thread when the caller may read it, and the installs' coverage (used, unused or unknown). For a
+    skill Tico ships that the directory does not have, its bots' daily counts (`source: tico`)."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    shipped = SC.shipped(store.settings.catalog_dir)
+    with store.read() as c:
+        ships = SC.shipped_to(c, store.settings.catalog_dir) if name in shipped else {}
+        listed = SK._skill(c, name)
+        if name in shipped and not (listed and not listed["deleted_at"]):
+            return shipped_detail(c, auth, who, name, _days(days), ships=ships)
+        return detail(c, auth, who, name, _days(days), ships=ships)
 
 
 def words(found):

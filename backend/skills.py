@@ -18,6 +18,7 @@ from fastapi import Query, Request
 
 from clients import botcopy
 from clients import skills as bundles
+from . import api_routing
 from . import brand
 from . import hubdb as H
 from . import models as M
@@ -25,6 +26,7 @@ from . import skill_catalog as SC
 from . import skill_library as SL
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 PEOPLE_AND_BOTS = (
     "owner",
@@ -705,417 +707,457 @@ def rescreen(c, auth, who, pid):
     return {"proposal": _proposal_view(_proposal(c, pid))}
 
 
-def install(app, store, auth, mutate):
-    def reader(request):
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in PEOPLE_AND_BOTS:
-            raise Problem("forbidden", "Skills are read by people and bots", 403)
-        return who
+def _reader(request, auth):
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in PEOPLE_AND_BOTS:
+        raise Problem("forbidden", "Skills are read by people and bots", 403)
+    return who
 
-    # Fixed paths first: `skills/proposals`, `skills/installs` must not be read as a skill's name.
-    @app.post(
-        "/api/v2/skills/proposals",
-        status_code=201,
-        **api_v2(
-            "Skills",
-            "proposeSkill",
-            "Propose a skill or an update as its whole folder of text files; an admin approves it after screening",
-            "SkillProposalResult",
-        ),
-    )
-    def skill_propose(request: Request, body: M.SkillPropose):
-        """Propose a skill or an update: the whole folder as text files. A bot or a person may; an admin approves. The bundle is
-        checked here (the same rules as `tico skill submit`), and screening follows before anyone can approve it."""
-        who = reader(request)
-        return mutate(request, body, lambda c: propose(c, auth, who, body))
 
-    @app.get(
-        "/api/v2/skills/proposals",
-        **api_v2(
-            "Skills",
-            "listSkillProposals",
-            "Proposals waiting for an OK (status=all or a status for history): admins see all, anyone else their own",
-            "SkillProposals",
-        ),
-    )
-    def skill_proposals(request: Request, status: str = Query(default="pending")):
-        """The proposals waiting for an OK: admins see every one, anyone else their own. Newest first, at most 200. A
-        decided proposal is history (an approved one is the skill's version); `status` names one to read it anyway,
-        `all` every status."""
-        who = reader(request)
-        if status != "all" and status not in REVIEWED:
-            raise Problem("validation", "status is pending, approved, declined, withdrawn or all", 422)
-        with store.read() as c:
-            clauses, args = [], []
-            if status != "all":
-                clauses.append("p.status=?")
-                args.append(status)
-            if not _admin(auth, who):
-                typ, ident = _actor(c, who)
-                clauses.append("p.proposed_by_type=? AND p.proposed_by_id=?")
-                args.extend([typ, ident])
-            where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-            rows = c.execute(_PROPOSAL_SQL + where + " ORDER BY p.created_at DESC LIMIT 200", args).fetchall()
-            return {"proposals": [_proposal_view(dict(row)) for row in rows]}
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/skills/proposals/{pid}",
-        **api_v2(
-            "Skills",
-            "getSkillProposal",
-            "A proposal with its files, its diff, whether the skill moved on, and its latest screening",
-            "SkillProposalDetail",
-        ),
-    )
-    def skill_proposal(request: Request, pid: str):
-        """A proposal with its files, its diff against the version it was based on, whether the skill has moved on since (then
-        `diff_latest` too), and its latest screening. Its proposer and admins only."""
-        who = reader(request)
-        with store.read() as c:
-            row = _proposal(c, pid)
-            if not (_admin(auth, who) or _mine(c, who, row)):
-                raise Problem("forbidden", "Only an admin or the one who proposed it reads it", 403)
-            proposal = dict(row)
-            files = _json(row["files"], [])
-            base = _version_by_id(c, row["base_version_id"])
-            skill = _skill(c, row["name"])
-            latest = _version_by_id(c, skill["latest_version_id"]) if skill else None
-            stale = (skill["latest_version_id"] if skill else None) != row["base_version_id"]
-            value = {
-                "proposal": _proposal_view(proposal),
-                "files": files,
-                "diff": _diff(_json(base["files"], []) if base else [], files),
-                "stale": stale,
-                "screening": None,
+
+# Fixed paths first: `skills/proposals`, `skills/installs` must not be read as a skill's name.
+@router.post(
+    "/api/v2/skills/proposals",
+    status_code=201,
+    **api_v2(
+        "Skills",
+        "proposeSkill",
+        "Propose a skill or an update as its whole folder of text files; an admin approves it after screening",
+        "SkillProposalResult",
+    ),
+)
+def skill_propose(request: Request, deps: Injected, body: M.SkillPropose):
+    """Propose a skill or an update: the whole folder as text files. A bot or a person may; an admin approves. The bundle is
+    checked here (the same rules as `tico skill submit`), and screening follows before anyone can approve it."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+    return mutate(request, body, lambda c: propose(c, auth, who, body))
+
+
+@router.get(
+    "/api/v2/skills/proposals",
+    **api_v2(
+        "Skills",
+        "listSkillProposals",
+        "Proposals waiting for an OK (status=all or a status for history): admins see all, anyone else their own",
+        "SkillProposals",
+    ),
+)
+def skill_proposals(request: Request, deps: Injected, status: str = Query(default="pending")):
+    """The proposals waiting for an OK: admins see every one, anyone else their own. Newest first, at most 200. A
+    decided proposal is history (an approved one is the skill's version); `status` names one to read it anyway,
+    `all` every status."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    if status != "all" and status not in REVIEWED:
+        raise Problem("validation", "status is pending, approved, declined, withdrawn or all", 422)
+    with store.read() as c:
+        clauses, args = [], []
+        if status != "all":
+            clauses.append("p.status=?")
+            args.append(status)
+        if not _admin(auth, who):
+            typ, ident = _actor(c, who)
+            clauses.append("p.proposed_by_type=? AND p.proposed_by_id=?")
+            args.extend([typ, ident])
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = c.execute(_PROPOSAL_SQL + where + " ORDER BY p.created_at DESC LIMIT 200", args).fetchall()
+        return {"proposals": [_proposal_view(dict(row)) for row in rows]}
+
+
+@router.get(
+    "/api/v2/skills/proposals/{pid}",
+    **api_v2(
+        "Skills",
+        "getSkillProposal",
+        "A proposal with its files, its diff, whether the skill moved on, and its latest screening",
+        "SkillProposalDetail",
+    ),
+)
+def skill_proposal(request: Request, deps: Injected, pid: str):
+    """A proposal with its files, its diff against the version it was based on, whether the skill has moved on since (then
+    `diff_latest` too), and its latest screening. Its proposer and admins only."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    with store.read() as c:
+        row = _proposal(c, pid)
+        if not (_admin(auth, who) or _mine(c, who, row)):
+            raise Problem("forbidden", "Only an admin or the one who proposed it reads it", 403)
+        proposal = dict(row)
+        files = _json(row["files"], [])
+        base = _version_by_id(c, row["base_version_id"])
+        skill = _skill(c, row["name"])
+        latest = _version_by_id(c, skill["latest_version_id"]) if skill else None
+        stale = (skill["latest_version_id"] if skill else None) != row["base_version_id"]
+        value = {
+            "proposal": _proposal_view(proposal),
+            "files": files,
+            "diff": _diff(_json(base["files"], []) if base else [], files),
+            "stale": stale,
+            "screening": None,
+        }
+        if stale:
+            value["diff_latest"] = _diff(_json(latest["files"], []) if latest else [], files)
+        screen = _latest_screening(c, pid)
+        if screen:
+            value["screening"] = _screening_view(screen)
+        return value
+
+
+@router.post(
+    "/api/v2/skills/proposals/{pid}/approve",
+    **api_v2(
+        "Skills",
+        "approveSkillProposal",
+        "Admins approve a screened proposal as the skill's next version",
+        "SkillApproved",
+    ),
+)
+def skill_approve(request: Request, deps: Injected, pid: str, body: M.SkillApprove):
+    """An admin approves a screened proposal (409 not_screened or stale otherwise): the next version of the skill."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+    return mutate(request, body, lambda c: approve(c, auth, who, pid, body.acknowledged))
+
+
+@router.post(
+    "/api/v2/skills/proposals/{pid}/decline",
+    **api_v2(
+        "Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason", "SkillProposalResult"
+    ),
+)
+def skill_decline(request: Request, deps: Injected, pid: str, body: M.SkillDecline):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+    return mutate(request, body, lambda c: decline(c, auth, who, pid, body.reason))
+
+
+@router.post(
+    "/api/v2/skills/proposals/{pid}/withdraw",
+    **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal", "SkillProposalResult"),
+)
+def skill_withdraw(request: Request, deps: Injected, pid: str, body: M.Empty):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+    return mutate(request, body, lambda c: withdraw(c, auth, who, pid))
+
+
+@router.post(
+    "/api/v2/skills/proposals/{pid}/rescreen",
+    **api_v2(
+        "Skills",
+        "rescreenSkillProposal",
+        "Admins or the proposer send a pending proposal back to screening",
+        "SkillProposalResult",
+    ),
+)
+def skill_rescreen(request: Request, deps: Injected, pid: str, body: M.Empty):
+    """Screen the proposal again (an admin or its proposer): approval waits for the new screen."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+    return mutate(request, body, lambda c: rescreen(c, auth, who, pid))
+
+
+@router.get(
+    "/api/v2/skills/installs",
+    **api_v2(
+        "Skills",
+        "listSkillInstalls",
+        "The installs of one bot or person, with what is wanted and what is staged there",
+    ),
+)
+def skill_installs(request: Request, deps: Injected, target_type: str = Query(...), target_id: str = Query(...)):
+    """The installs of one bot or person, with what is wanted and what is staged there."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    if target_type not in ("Bot", "Human"):
+        raise Problem("validation", "target_type is Bot or Human", 422)
+    with store.read() as c:
+        if target_type == "Bot":
+            bot = H.resolve_bot(c, target_id)
+            if not bot:
+                raise Problem("not_found", "No such bot", 404)
+            target_id = bot["id"]
+            auth.require_see(c, who, target_id)
+        elif not _may_see(c, auth, who, "Human", target_id):
+            raise Problem("forbidden", "Only that person or an admin sees their installs", 403)
+        return [
+            _install_view(row) for row in _installs(c, "i.target_type=? AND i.target_id=?", (target_type, target_id))
+        ]
+
+
+@router.delete(
+    "/api/v2/skills/installs/{iid}",
+    **api_v2(
+        "Skills",
+        "uninstallSkill",
+        "Take a skill off a bot or person, with the rights to install it",
+        "SkillUninstalled",
+    ),
+)
+def skill_uninstall(request: Request, deps: Injected, iid: str):
+    """Take a skill off a bot or person: the same rights as installing it."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+
+    def work(c):
+        row = _row(c, "SELECT * FROM skill_installs WHERE id=?", (iid,))
+        if not row:
+            raise Problem("not_found", "No such install", 404)
+        _target(c, auth, who, row["target_type"], row["target_id"])
+        c.execute("DELETE FROM skill_installs WHERE id=?", (iid,))
+        H.event(
+            c,
+            who.actor,
+            "skill.uninstalled",
+            iid,
+            {"target_type": row["target_type"], "target_id": row["target_id"]},
+        )
+        return {"id": iid, "deleted": True}
+
+    return mutate(request, M.Empty(), work)
+
+
+@router.get(
+    "/api/v2/skills",
+    **api_v2(
+        "Skills",
+        "listSkills",
+        "Every skill the company has, the directory's and the ones Tico ships with its roles, by job function and words",
+        "SkillList",
+    ),
+)
+def skills_list(
+    request: Request,
+    deps: Injected,
+    q: str = Query(default="", max_length=200, description="Words the name, description or function holds"),
+    function: str = Query(
+        default="", max_length=80, description="One job function, or `other` for any other value or none"
+    ),
+):
+    """Every skill the company has, one row per name: the directory's (each with its latest approved version, how
+    many installs it has and the first few of them the caller may see, `on`) and the ones Tico ships in its role
+    templates (`source: tico`, on the bots made from those roles). `from_tico` marks Tico's own: its library's
+    (backend/skill_library.py) while its latest version is Tico's. One of those that a role also ships is on its
+    installs and on those bots (`on_count` both, each bot once); the company's own skill of a shipped name is on its
+    installs only. `q` keeps the rows whose name, description and function hold every word; `function`
+    keeps one job function. `functions` counts the rows `q` keeps, per function."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    shipped = SC.shipped(store.settings.catalog_dir)
+    with store.read() as c:
+        # Every name is searched and counted; only the first LIST_CAP the filter keeps get their versions and installs.
+        names = c.execute(
+            "SELECT s.id, s.name, s.description, s.function, " + _FROM_TICO + " AS from_tico FROM skills s "
+            "LEFT JOIN skill_versions v ON v.id = s.latest_version_id WHERE s.deleted_at IS NULL ORDER BY s.name"
+        ).fetchall()
+        directory = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "description": r["description"],
+                "function": r["function"] or (shipped[r["name"]]["function"] if r["name"] in shipped else None),
+                "source": "directory",
+                "from_tico": bool(r["from_tico"]),
             }
-            if stale:
-                value["diff_latest"] = _diff(_json(latest["files"], []) if latest else [], files)
-            screen = _latest_screening(c, pid)
-            if screen:
-                value["screening"] = _screening_view(screen)
-            return value
+            for r in names
+        ]
+        listed = {r["name"] for r in names}
+        directory = [row for row in directory if _holds(row, q)]
+        extra = [entry for name, entry in shipped.items() if name not in listed and _holds(entry, q)]
+        template_bots = _TemplateBots(c, auth, who)
+        found = sorted(directory + _shipped_rows(template_bots, extra), key=lambda row: row["name"])
+        kept = [row for row in found if _in_function(row, function)]
+        ids = [row["id"] for row in kept if row["source"] == "directory"][:LIST_CAP]
+        details = _directory_details(c, ids)
+        on = _installed_on(c, auth, who, ids)
+        shown = set(ids)
+        # The bots made from a role that ships a directory skill have it too (backend/skill_catalog.py).
+        # The bots made from a role that ships a skill Tico's own directory row holds have it too
+        # (backend/skill_catalog.py); the company's own skill of that name is another skill, on its installs only.
+        merged = [row for row in kept if row["id"] in shown and row["from_tico"] and row["name"] in shipped]
+        installed = _installed_bots(c, [row["id"] for row in merged])
+        out = []
+        for row in kept:
+            if row["source"] == "directory":
+                if row["id"] not in shown:
+                    continue
+                r = details[row["id"]]
+                row["latest"] = (
+                    {"number": r["number"], "sha256": r["sha256"], "approved_at": r["approved_at"]}
+                    if r["number"] is not None
+                    else None
+                )
+                row["installs_count"] = row["on_count"] = r["installs_count"]
+                row["on"] = on.get(row["id"], [])
+                if row["from_tico"] and row["name"] in shipped:
+                    has = installed.get(row["id"], set())
+                    bots = [b for b in template_bots.of(shipped[row["name"]]) if b["id"] not in has]
+                    row["on"] = (row["on"] + [{"type": "Bot", **bot} for bot in bots])[:ON_CAP]
+                    row["on_count"] += len(bots)
+            out.append(row)
+    return {"skills": out, "functions": _function_counts(found)}
 
-    @app.post(
-        "/api/v2/skills/proposals/{pid}/approve",
-        **api_v2(
-            "Skills",
-            "approveSkillProposal",
-            "Admins approve a screened proposal as the skill's next version",
-            "SkillApproved",
-        ),
-    )
-    def skill_approve(request: Request, pid: str, body: M.SkillApprove):
-        """An admin approves a screened proposal (409 not_screened or stale otherwise): the next version of the skill."""
-        who = reader(request)
-        return mutate(request, body, lambda c: approve(c, auth, who, pid, body.acknowledged))
 
-    @app.post(
-        "/api/v2/skills/proposals/{pid}/decline",
-        **api_v2(
-            "Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason", "SkillProposalResult"
-        ),
-    )
-    def skill_decline(request: Request, pid: str, body: M.SkillDecline):
-        who = reader(request)
-        return mutate(request, body, lambda c: decline(c, auth, who, pid, body.reason))
-
-    @app.post(
-        "/api/v2/skills/proposals/{pid}/withdraw",
-        **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal", "SkillProposalResult"),
-    )
-    def skill_withdraw(request: Request, pid: str, body: M.Empty):
-        who = reader(request)
-        return mutate(request, body, lambda c: withdraw(c, auth, who, pid))
-
-    @app.post(
-        "/api/v2/skills/proposals/{pid}/rescreen",
-        **api_v2(
-            "Skills",
-            "rescreenSkillProposal",
-            "Admins or the proposer send a pending proposal back to screening",
-            "SkillProposalResult",
-        ),
-    )
-    def skill_rescreen(request: Request, pid: str, body: M.Empty):
-        """Screen the proposal again (an admin or its proposer): approval waits for the new screen."""
-        who = reader(request)
-        return mutate(request, body, lambda c: rescreen(c, auth, who, pid))
-
-    @app.get(
-        "/api/v2/skills/installs",
-        **api_v2(
-            "Skills",
-            "listSkillInstalls",
-            "The installs of one bot or person, with what is wanted and what is staged there",
-        ),
-    )
-    def skill_installs(request: Request, target_type: str = Query(...), target_id: str = Query(...)):
-        """The installs of one bot or person, with what is wanted and what is staged there."""
-        who = reader(request)
-        if target_type not in ("Bot", "Human"):
-            raise Problem("validation", "target_type is Bot or Human", 422)
-        with store.read() as c:
-            if target_type == "Bot":
-                bot = H.resolve_bot(c, target_id)
-                if not bot:
-                    raise Problem("not_found", "No such bot", 404)
-                target_id = bot["id"]
-                auth.require_see(c, who, target_id)
-            elif not _may_see(c, auth, who, "Human", target_id):
-                raise Problem("forbidden", "Only that person or an admin sees their installs", 403)
-            return [
-                _install_view(row)
-                for row in _installs(c, "i.target_type=? AND i.target_id=?", (target_type, target_id))
-            ]
-
-    @app.delete(
-        "/api/v2/skills/installs/{iid}",
-        **api_v2(
-            "Skills",
-            "uninstallSkill",
-            "Take a skill off a bot or person, with the rights to install it",
-            "SkillUninstalled",
-        ),
-    )
-    def skill_uninstall(request: Request, iid: str):
-        """Take a skill off a bot or person: the same rights as installing it."""
-        who = reader(request)
-
-        def work(c):
-            row = _row(c, "SELECT * FROM skill_installs WHERE id=?", (iid,))
-            if not row:
-                raise Problem("not_found", "No such install", 404)
-            _target(c, auth, who, row["target_type"], row["target_id"])
-            c.execute("DELETE FROM skill_installs WHERE id=?", (iid,))
-            H.event(
-                c,
-                who.actor,
-                "skill.uninstalled",
-                iid,
-                {"target_type": row["target_type"], "target_id": row["target_id"]},
-            )
-            return {"id": iid, "deleted": True}
-
-        return mutate(request, M.Empty(), work)
-
-    @app.get(
-        "/api/v2/skills",
-        **api_v2(
-            "Skills",
-            "listSkills",
-            "Every skill the company has, the directory's and the ones Tico ships with its roles, by job function and words",
-            "SkillList",
-        ),
-    )
-    def skills_list(
-        request: Request,
-        q: str = Query(default="", max_length=200, description="Words the name, description or function holds"),
-        function: str = Query(
-            default="", max_length=80, description="One job function, or `other` for any other value or none"
-        ),
-    ):
-        """Every skill the company has, one row per name: the directory's (each with its latest approved version, how
-        many installs it has and the first few of them the caller may see, `on`) and the ones Tico ships in its role
-        templates (`source: tico`, on the bots made from those roles). `from_tico` marks Tico's own: its library's
-        (backend/skill_library.py) while its latest version is Tico's. One of those that a role also ships is on its
-        installs and on those bots (`on_count` both, each bot once); the company's own skill of a shipped name is on its
-        installs only. `q` keeps the rows whose name, description and function hold every word; `function`
-        keeps one job function. `functions` counts the rows `q` keeps, per function."""
-        who = reader(request)
-        shipped = SC.shipped(store.settings.catalog_dir)
-        with store.read() as c:
-            # Every name is searched and counted; only the first LIST_CAP the filter keeps get their versions and installs.
-            names = c.execute(
-                "SELECT s.id, s.name, s.description, s.function, " + _FROM_TICO + " AS from_tico FROM skills s "
-                "LEFT JOIN skill_versions v ON v.id = s.latest_version_id WHERE s.deleted_at IS NULL ORDER BY s.name"
-            ).fetchall()
-            directory = [
-                {
-                    "id": r["id"],
-                    "name": r["name"],
-                    "description": r["description"],
-                    "function": r["function"] or (shipped[r["name"]]["function"] if r["name"] in shipped else None),
-                    "source": "directory",
-                    "from_tico": bool(r["from_tico"]),
-                }
-                for r in names
-            ]
-            listed = {r["name"] for r in names}
-            directory = [row for row in directory if _holds(row, q)]
-            extra = [entry for name, entry in shipped.items() if name not in listed and _holds(entry, q)]
-            template_bots = _TemplateBots(c, auth, who)
-            found = sorted(directory + _shipped_rows(template_bots, extra), key=lambda row: row["name"])
-            kept = [row for row in found if _in_function(row, function)]
-            ids = [row["id"] for row in kept if row["source"] == "directory"][:LIST_CAP]
-            details = _directory_details(c, ids)
-            on = _installed_on(c, auth, who, ids)
-            shown = set(ids)
-            # The bots made from a role that ships a directory skill have it too (backend/skill_catalog.py).
-            # The bots made from a role that ships a skill Tico's own directory row holds have it too
-            # (backend/skill_catalog.py); the company's own skill of that name is another skill, on its installs only.
-            merged = [row for row in kept if row["id"] in shown and row["from_tico"] and row["name"] in shipped]
-            installed = _installed_bots(c, [row["id"] for row in merged])
-            out = []
-            for row in kept:
-                if row["source"] == "directory":
-                    if row["id"] not in shown:
-                        continue
-                    r = details[row["id"]]
-                    row["latest"] = (
-                        {"number": r["number"], "sha256": r["sha256"], "approved_at": r["approved_at"]}
-                        if r["number"] is not None
-                        else None
-                    )
-                    row["installs_count"] = row["on_count"] = r["installs_count"]
-                    row["on"] = on.get(row["id"], [])
-                    if row["from_tico"] and row["name"] in shipped:
-                        has = installed.get(row["id"], set())
-                        bots = [b for b in template_bots.of(shipped[row["name"]]) if b["id"] not in has]
-                        row["on"] = (row["on"] + [{"type": "Bot", **bot} for bot in bots])[:ON_CAP]
-                        row["on_count"] += len(bots)
-                out.append(row)
-        return {"skills": out, "functions": _function_counts(found)}
-
-    @app.get(
-        "/api/v2/skills/{name}",
-        **api_v2(
-            "Skills",
-            "getSkill",
-            "One skill: its versions and the installs the caller may see, or the roles and bots of one Tico ships",
-            "SkillDetail",
-        ),
-    )
-    def skill_detail(request: Request, name: str):
-        """One skill: its versions (no files) and the installs the caller may see. One Tico ships also has `shipped`: the
-        roles that ship it and the bots made from them the caller may see, and its files when the directory has no
-        version of it."""
-        who = reader(request)
-        entry = SC.shipped(store.settings.catalog_dir).get(name)
-        with store.read() as c:
-            skill = None if name in bundles.RESERVED else _skill(c, name)
-            skill = None if skill and skill["deleted_at"] else skill  # retired (backend/skill_library.py): not listed
-            extra = {"shipped": _shipped_view(c, auth, who, store, entry, with_files=not skill)} if entry else {}
-            if not skill:
-                if not entry:
-                    raise Problem("not_found", f"No skill named {name}", 404)
-                return {
-                    "skill": {
-                        "id": None,
-                        "name": name,
-                        "description": entry["description"],
-                        "function": entry["function"],
-                        "source": "tico",
-                        "from_tico": True,
-                        "latest": None,
-                    },
-                    "versions": [],
-                    "installs": [],
-                    **extra,
-                }
-            versions = c.execute(
-                "SELECT * FROM skill_versions WHERE skill_id=? ORDER BY number DESC", (skill["id"],)
-            ).fetchall()
-            latest = _version_by_id(c, skill["latest_version_id"])
-            installs = [
-                _install_view(row)
-                for row in _installs(c, "i.skill_id=?", (skill["id"],))
-                if _may_see(c, auth, who, row["target_type"], row["target_id"])
-            ]
+@router.get(
+    "/api/v2/skills/{name}",
+    **api_v2(
+        "Skills",
+        "getSkill",
+        "One skill: its versions and the installs the caller may see, or the roles and bots of one Tico ships",
+        "SkillDetail",
+    ),
+)
+def skill_detail(request: Request, deps: Injected, name: str):
+    """One skill: its versions (no files) and the installs the caller may see. One Tico ships also has `shipped`: the
+    roles that ship it and the bots made from them the caller may see, and its files when the directory has no
+    version of it."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(request, auth)
+    entry = SC.shipped(store.settings.catalog_dir).get(name)
+    with store.read() as c:
+        skill = None if name in bundles.RESERVED else _skill(c, name)
+        skill = None if skill and skill["deleted_at"] else skill  # retired (backend/skill_library.py): not listed
+        extra = {"shipped": _shipped_view(c, auth, who, store, entry, with_files=not skill)} if entry else {}
+        if not skill:
+            if not entry:
+                raise Problem("not_found", f"No skill named {name}", 404)
             return {
                 "skill": {
-                    "id": skill["id"],
-                    "name": skill["name"],
-                    "description": skill["description"],
-                    "function": skill["function"] or (entry["function"] if entry else None),
-                    "source": "directory",
-                    "from_tico": _from_tico(c, skill),
-                    "latest": _version_view(latest) if latest else None,
+                    "id": None,
+                    "name": name,
+                    "description": entry["description"],
+                    "function": entry["function"],
+                    "source": "tico",
+                    "from_tico": True,
+                    "latest": None,
                 },
-                "versions": [_version_view(row) for row in versions],
-                "installs": installs,
+                "versions": [],
+                "installs": [],
                 **extra,
             }
+        versions = c.execute(
+            "SELECT * FROM skill_versions WHERE skill_id=? ORDER BY number DESC", (skill["id"],)
+        ).fetchall()
+        latest = _version_by_id(c, skill["latest_version_id"])
+        installs = [
+            _install_view(row)
+            for row in _installs(c, "i.skill_id=?", (skill["id"],))
+            if _may_see(c, auth, who, row["target_type"], row["target_id"])
+        ]
+        return {
+            "skill": {
+                "id": skill["id"],
+                "name": skill["name"],
+                "description": skill["description"],
+                "function": skill["function"] or (entry["function"] if entry else None),
+                "source": "directory",
+                "from_tico": _from_tico(c, skill),
+                "latest": _version_view(latest) if latest else None,
+            },
+            "versions": [_version_view(row) for row in versions],
+            "installs": installs,
+            **extra,
+        }
 
-    @app.get(
-        "/api/v2/skills/{name}/versions/{number}",
-        **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files", "SkillVersionResult"),
-    )
-    def skill_version(request: Request, name: str, number: int):
-        """One approved version, with its files."""
-        reader(request)
-        with store.read() as c:
-            skill = _skill_or_404(c, name)
-            version = _version(c, skill["id"], number)
-            if not version:
-                raise Problem("not_found", f"{name} has no version {number}", 404)
-            return {"skill": name, "version": _version_view(version, with_files=True)}
 
-    @app.post(
-        "/api/v2/skills/{name}/installs",
-        **api_v2(
-            "Skills", "installSkill", "Install a skill for one bot or person, at the latest version or pinned to one"
-        ),
-    )
-    def skill_install(request: Request, name: str, body: M.SkillInstall):
-        """Install a skill for one bot or person, latest or pinned to a version. Explicit only: nothing reaches later joiners."""
-        who = reader(request)
+@router.get(
+    "/api/v2/skills/{name}/versions/{number}",
+    **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files", "SkillVersionResult"),
+)
+def skill_version(request: Request, deps: Injected, name: str, number: int):
+    """One approved version, with its files."""
+    store = deps.store
+    auth = deps.auth
+    _reader(request, auth)
+    with store.read() as c:
+        skill = _skill_or_404(c, name)
+        version = _version(c, skill["id"], number)
+        if not version:
+            raise Problem("not_found", f"{name} has no version {number}", 404)
+        return {"skill": name, "version": _version_view(version, with_files=True)}
 
-        def work(c):
-            return _install_view(
-                _install_row(
-                    c,
-                    _install(
-                        c,
-                        auth,
-                        who,
-                        _skill_or_404(c, name),
-                        body.target_type,
-                        body.target_id,
-                        body.version_policy,
-                        body.pinned_version,
-                        SC.shipped_to(c, store.settings.catalog_dir),
-                    ),
-                )
-            )
 
-        return mutate(request, body, work)
+@router.post(
+    "/api/v2/skills/{name}/installs",
+    **api_v2("Skills", "installSkill", "Install a skill for one bot or person, at the latest version or pinned to one"),
+)
+def skill_install(request: Request, deps: Injected, name: str, body: M.SkillInstall):
+    """Install a skill for one bot or person, latest or pinned to a version. Explicit only: nothing reaches later joiners."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
 
-    @app.post(
-        "/api/v2/skills/{name}/installs/bulk",
-        **api_v2(
-            "Skills", "installSkillForTargets", "Install a skill for several bots or people at once, all or nothing"
-        ),
-    )
-    def skill_install_bulk(request: Request, name: str, body: M.SkillInstallBulk):
-        """Install for several targets at once, all or nothing: each target is checked before any row is written. A bot
-        whose role already ships a skill of this name is left out (`left_out`): it has it in its repository."""
-        who = reader(request)
-
-        def work(c):
-            skill = _skill_or_404(c, name)
-            from_role = SC.shipped_to(c, store.settings.catalog_dir)
-            left_out = []
-            ids = [
+    def work(c):
+        return _install_view(
+            _install_row(
+                c,
                 _install(
                     c,
                     auth,
                     who,
-                    skill,
-                    t.target_type,
-                    t.target_id,
+                    _skill_or_404(c, name),
+                    body.target_type,
+                    body.target_id,
                     body.version_policy,
                     body.pinned_version,
-                    from_role,
-                    left_out,
-                )
-                for t in body.targets
-            ]
-            return {
-                "installs": [
-                    _install_view(_install_row(c, install_id)) for install_id in dict.fromkeys(ids) if install_id
-                ],
-                "left_out": left_out,
-            }
+                    SC.shipped_to(c, store.settings.catalog_dir),
+                ),
+            )
+        )
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/skills/{name}/installs/bulk",
+    **api_v2("Skills", "installSkillForTargets", "Install a skill for several bots or people at once, all or nothing"),
+)
+def skill_install_bulk(request: Request, deps: Injected, name: str, body: M.SkillInstallBulk):
+    """Install for several targets at once, all or nothing: each target is checked before any row is written. A bot
+    whose role already ships a skill of this name is left out (`left_out`): it has it in its repository."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _reader(request, auth)
+
+    def work(c):
+        skill = _skill_or_404(c, name)
+        from_role = SC.shipped_to(c, store.settings.catalog_dir)
+        left_out = []
+        ids = [
+            _install(
+                c,
+                auth,
+                who,
+                skill,
+                t.target_type,
+                t.target_id,
+                body.version_policy,
+                body.pinned_version,
+                from_role,
+                left_out,
+            )
+            for t in body.targets
+        ]
+        return {
+            "installs": [_install_view(_install_row(c, install_id)) for install_id in dict.fromkeys(ids) if install_id],
+            "left_out": left_out,
+        }
+
+    return mutate(request, body, work)

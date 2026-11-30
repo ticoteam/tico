@@ -4,8 +4,8 @@
             {
                 "code": "reportOperatorIssue",
                 "range": {
-                    "startColumn": 33,
-                    "endColumn": 57,
+                    "startColumn": 29,
+                    "endColumn": 53,
                     "lineCount": 1
                 }
             }
