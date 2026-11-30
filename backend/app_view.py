@@ -209,7 +209,11 @@ def app_view_turn(request: Request, bot: str, body: M.BotAppView, deps: Injected
     if not auth.bot_admin(who) or who.support or (who.via and not who.confirmed):
         raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
     with store.transaction() as c:
-        return turn(c, who, bot_id(c, auth, who, bot), body.on)
+        bot_row = bot_id(c, auth, who, bot)
+        # Again under the write's lock, on the role and the Admins as stored now: a demotion since the request began.
+        if not auth.bot_admin(auth.fresh_identity(c, who)):
+            raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
+        return turn(c, who, bot_row, body.on)
 
 
 @router.post(

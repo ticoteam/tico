@@ -54,6 +54,12 @@ def _services(request: Request) -> Services:
     return request.app.state.access_routes_services
 
 
+def _again(auth: Any, gate: Callable[..., Any], who: Any, what: str) -> Callable[[Any], None]:
+    """The route's owner or admin check again under the write's lock, on the role as stored now (Auth.fresh_identity):
+    a request that authenticated before a transfer or a demotion changes nothing."""
+    return lambda c: gate(auth.fresh_identity(c, who), what)
+
+
 # create_app includes this router, then account_routes' (backend/account_routes.py), then adds org_routes'.
 router = api_routing.router()
 
@@ -82,7 +88,7 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
         )
         return {"member_bot_limit": body.member_bot_limit}
 
-    result = mutate(request, body, work)
+    result = mutate(request, body, work, check=_again(auth, admin_only, who, "sets the bot limit"))
     with store.read() as c:
         auth.sync_access(c)
     return result
@@ -100,15 +106,17 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     who = request.state.identity
     sent = {name for name, value in body.model_dump().items() if value is not None}
     if sent and sent <= set(team_rules.ADMIN_RULES):
-        admin_only(who, "changes " + ", ".join(sorted(sent)))
+        gate, what = admin_only, "changes " + ", ".join(sorted(sent))
     else:
-        owner_only(who, "changes the team's rules")
+        gate, what = owner_only, "changes the team's rules"
+    gate(who, what)
     # A retry of a request made before the rename hashed the rules' old names (team_rules.OLD_NAMES).
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
     result = mutate(
         request,
         body,
         lambda c: team_rules.save(c, who.actor, body.model_dump()),
+        check=_again(auth, gate, who, what),
         retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in body.model_dump().items()},
     )
     with store.read() as c:
@@ -173,11 +181,17 @@ def page_chat_card(request: Request, body: M.PageChatCard, deps: Injected):
 @router.put("/api/v2/page-owners/{page}")
 def page_owner_set(request: Request, page: str, body: M.PageOwnerSet, deps: Injected):
     """Set or clear a page's owner. The owner or an admin; the page follows at its next load."""
+    auth = deps.auth
     mutate = deps.mutate
     admin_only = _services(request).admin_only
     who = request.state.identity
     admin_only(who, "changes a page's owner")
-    return mutate(request, body, lambda c: page_owners.save(c, who.actor, page, body.bot))
+    return mutate(
+        request,
+        body,
+        lambda c: page_owners.save(c, who.actor, page, body.bot),
+        check=_again(auth, admin_only, who, "changes a page's owner"),
+    )
 
 
 @router.put("/api/v2/access/allow")
@@ -208,7 +222,7 @@ def access_allow_save(request: Request, body: M.AccessAllowUpdate, deps: Injecte
             "allowed_domains": after["allowed_domains"],
         }
 
-    result = mutate(request, body, work)
+    result = mutate(request, body, work, check=_again(auth, owner_only, who, "changes who may sign in"))
     with store.read() as c:
         auth.sync_access(c)
     return result
@@ -240,7 +254,7 @@ def access_owner_transfer(request: Request, body: M.OwnerTransfer, deps: Injecte
         )
         return {"owner": record["email"], "revision": record["revision"]}
 
-    result = mutate(request, body, work)
+    result = mutate(request, body, work, check=_again(auth, owner_only, who, "transfers ownership"))
     with store.read() as c:
         auth.sync_access(c)
     return result
@@ -304,6 +318,7 @@ def access_person_add(request: Request, body: M.AccessPersonAdd, deps: Injected)
         who = delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
         if who.role not in ("owner", "human"):
             raise Problem("forbidden", "Only people add people", 403)
+        who = auth.fresh_identity(c, who)  # the role as stored now, under the write's lock
         email = Access._valid_email(body.email)
         roster = views.roster(c)
         domains_ = Access.company_domains(c, settings, auth.owner_email)
@@ -422,6 +437,7 @@ def access_person_edit(request: Request, pid: str, body: M.AccessPersonEdit, dep
 
     def work(c):
         who = delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
+        who = auth.fresh_identity(c, who)  # the role and the Admins as stored now, under the write's lock
         admin_only(who, "edits people here")
         if body.left:
             raise Problem("forbidden", "Mark someone as left from their profile, which also ends their tokens", 422)

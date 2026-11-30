@@ -832,7 +832,8 @@ def group_create(request: Request, body: M.GroupCreate, deps: Injected):
 
     def work(c):
         auth.domain(who)
-        return create(c, auth, settings, who, body)
+        # The owner or admin check reads the role and the Admins as stored now, under the write's lock.
+        return create(c, auth, settings, auth.fresh_identity(c, who), body)
 
     return mutate(request, body, work)
 
@@ -854,7 +855,8 @@ def group_update(request: Request, gid: str, body: M.GroupUpdate, deps: Injected
 
     def work(c):
         auth.domain(who)
-        return update(c, auth, settings, who, gid, body)
+        # The owner or admin check reads the role and the Admins as stored now, under the write's lock.
+        return update(c, auth, settings, auth.fresh_identity(c, who), gid, body)
 
     return mutate(request, body, work)
 
@@ -874,6 +876,7 @@ def group_delete(request: Request, gid: str, deps: Injected):
 
     def work(c):
         auth.domain(who)
-        return delete(c, auth, who, gid)
+        # The owner or admin check reads the role and the Admins as stored now, under the write's lock.
+        return delete(c, auth, auth.fresh_identity(c, who), gid)
 
     return mutate(request, M.Empty(), work)

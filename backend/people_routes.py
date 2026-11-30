@@ -119,6 +119,7 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
     def work(c):
         deps.auth.domain(caller)
         who = services(request).delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
+        who = deps.auth.fresh_identity(c, who)  # the owner role as stored now, under the write's lock
         roster = views.roster(c)
         person = P.person(pid, roster)
         if person and person.get("hidden") and body.left:
@@ -129,6 +130,10 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
             raise Problem("forbidden", "Only the owner takes someone off the org chart", 403)
         if body.left and pid == H.actor_id(who.actor):
             raise Problem("forbidden", "You cannot take yourself off the org chart", 403)
+        if body.left and str(person.get("email") or "").strip().lower() == deps.auth.owner_email:
+            raise Problem(
+                "forbidden", "Hand the company to someone else before taking its owner off the org chart", 403
+            )
         if not may_edit_person(c, who, pid, deps.auth):
             raise Problem("forbidden", "You cannot edit this person's profile", 403)
         if body.reports_to is not None:
@@ -272,6 +277,8 @@ def person_remove(request: Request, pid: str, deps: Injected):
             raise Problem("has_history", people_remove.KEEPS, 409)
 
     def work(c):
+        if deps.auth.fresh_identity(c, who).role != "owner":
+            raise Problem("forbidden", "Only the owner removes someone", 403)
         roster = views.roster(c)
         people_remove.remove(c, who.actor, roster, person(c))
         return {"person": pid, "removed": True}
