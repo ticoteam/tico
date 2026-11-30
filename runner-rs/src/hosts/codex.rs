@@ -369,6 +369,9 @@ struct Shared {
     sweep_reports: Mutex<Vec<Value>>,
     active_turn: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Turns failed by `retry_stalled` whose `turn/completed` has not yet arrived from Codex: still active on the
+    /// process so `turn_running` keeps refusing to park/hand off the host until Codex actually ends the turn.
+    stalled_turns: Mutex<HashSet<String>>,
     token_seen: Mutex<HashMap<String, [i64; 3]>>,
     /// A subagent's thread to the thread that started it and the turn it started in, set once when first seen: its tool
     /// calls are reported on that turn, whichever turn of the parent's runs when they come.
@@ -458,6 +461,7 @@ impl CodexHost {
             sweep_reports: Mutex::new(Vec::new()),
             active_turn: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            stalled_turns: Mutex::new(HashSet::new()),
             token_seen: Mutex::new(HashMap::new()),
             children: Mutex::new(HashMap::new()),
             tools_sent: Mutex::new(HashSet::new()),
@@ -809,13 +813,26 @@ impl CodexHost {
                 }
             }
         }
-        keeper
-            .put(thread, key, Kept(Some(self.clone())), held)
-            .await;
-        // A lease lost at any time before it was kept is seen here, once it is in the keeper: taken out and stopped.
+        // A lease already lost before handing off is stopped directly by the caller, never parked.
         if lost.load(Ordering::SeqCst) {
-            keeper.release(thread).await;
             return false;
+        }
+        let Some(id) = keeper
+            .put_tracked(thread, key, Kept(Some(self.clone())), held)
+            .await
+        else {
+            // `put_tracked` already stopped this host when `lend("")` failed.
+            return true;
+        };
+        #[cfg(test)]
+        if let Some(hook) = tests::AFTER_PARK.with(|hook| hook.borrow_mut().take()) {
+            hook().await;
+        }
+        // A lease lost while handing off releases ONLY our parked entry (never a newer session or one a subsequent
+        // attempt already took out). Ownership now belongs to the keeper/next attempt, so never tell the caller to
+        // stop `self` a second time.
+        if lost.load(Ordering::SeqCst) {
+            keeper.release_if(thread, id).await;
         }
         true
     }
@@ -869,7 +886,31 @@ impl CodexHost {
         // the replacement, while the old process identities and scope still describe this turn.
         let replacing = self.0.reaped.lock().unwrap().is_some();
         if replacing {
+            // The stop blanks `lease-token` for the process it ends; the replacement reads the same file, so it gets
+            // back the token the attempt had lent.
+            // A file that cannot be read is refused here, before the stop blanks it, never taken as no token.
+            let lent = match self
+                .0
+                .tokens
+                .as_ref()
+                .map(|dir| read_lease_token(&dir.join("lease-token")))
+            {
+                Some(Ok(token)) => Some(token).filter(|token| !token.is_empty()),
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(failed(format!(
+                        "Could not read the turn's token for the restarted Codex app-server: {e}"
+                    )));
+                }
+                _ => None,
+            };
             self.stop_and_reap().await.map_err(failed)?;
+            if let (Some(dir), Some(token)) = (&self.0.tokens, lent) {
+                if !crate::warm::write_token_for(&dir.join("lease-token"), &token, None) {
+                    return Err(failed(
+                        "Could not give the restarted Codex app-server the turn's token",
+                    ));
+                }
+            }
             let previous = self.0.sweep.lock().unwrap().take();
             if let Some(previous) = previous {
                 if let Some(report) = self.sweep_reaped(previous).await {
@@ -989,6 +1030,7 @@ impl CodexHost {
             for (_, slot) in host.0.pending.lock().unwrap().drain() {
                 let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
             }
+            host.fail_compacting("codex app-server exited");
         });
         let host = self.clone();
         tokio::spawn(async move {
@@ -1009,6 +1051,7 @@ impl CodexHost {
                     let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
                 }
             }
+            host.fail_compacting("codex app-server exited");
             let code = super::return_code(&status);
             host.emit(json!({"kind": "error", "error": crate::run_diagnostics::process_reason(code, &_stderr.tail()), "exit_code": code, "process_exit": true}));
             gone.store(true, Ordering::SeqCst);
@@ -1071,10 +1114,15 @@ impl CodexHost {
             )
             .await;
         }
+        let revoked = self.revoke_token();
         tokio::time::timeout_at(deadline, async {
             let child = self.0.child.lock().unwrap().take();
             if let Some((stopper, _)) = child {
-                let grace = Duration::from_secs(5);
+                let grace = if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                };
                 if self.0.sweep.lock().unwrap().is_some() {
                     stopper.terminate_child(grace);
                 } else {
@@ -1083,6 +1131,7 @@ impl CodexHost {
             }
             drop(self.0.stdin.lock().await.take());
             self.0.alive.store(false, Ordering::SeqCst);
+            self.fail_compacting("codex app-server exited");
             if let Some(mut reaped) = reaped {
                 reaped
                     .wait_for(|gone| *gone)
@@ -1493,6 +1542,7 @@ impl CodexHost {
                 }
                 let key = finished.clone().unwrap_or_default();
                 self.0.retrying.lock().unwrap().remove(&key);
+                self.0.stalled_turns.lock().unwrap().remove(&key);
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
@@ -1680,7 +1730,21 @@ impl CodexHost {
         let Some(r) = stalled else {
             return;
         };
+        // Marked stalled before it shows as done, so `turn_running` never reads it as ended in between; a turn Codex
+        // ended meanwhile (its `turn/completed` already marked it done) loses the mark again.
+        self.0
+            .stalled_turns
+            .lock()
+            .unwrap()
+            .insert(turn.to_string());
+        #[cfg(test)]
+        tests::BETWEEN_STALL_MARKS.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(self);
+            }
+        });
         if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
+            self.0.stalled_turns.lock().unwrap().remove(turn);
             return;
         }
         // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
@@ -2449,14 +2513,59 @@ impl CodexHost {
         }
     }
 
+    /// Fail every pending compaction wait (reader/reaper exit or stop) and wake waiters immediately.
+    fn fail_compacting(&self, message: &str) {
+        let mut changed = false;
+        for slot in self.0.compacting.lock().unwrap().values_mut() {
+            if slot.is_none() {
+                *slot = Some(Err(message.into()));
+                changed = true;
+            }
+        }
+        if changed {
+            self.0.compacted.notify_waiters();
+        }
+    }
+
+    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
+    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
+    fn revoke_token(&self) -> bool {
+        self.0.tokens.as_ref().is_none_or(|dir| {
+            let lease = dir.join("lease-token");
+            crate::warm::write_token_for(&lease, "", None) || {
+                let _ = std::fs::remove_file(&lease);
+                false
+            }
+        })
+    }
+
     /// Compacts a resumed thread (`thread/compact/start`) and returns once the app server says it is done, so the
     /// turn that follows runs on the shorter transcript. The thread's turn_completed ends the caller's wait.
     pub async fn compact(&self, thread_id: &str) -> Result<String, HostError> {
+        struct CompactGuard<'a> {
+            host: &'a CodexHost,
+            thread_id: &'a str,
+        }
+        impl Drop for CompactGuard<'_> {
+            fn drop(&mut self) {
+                self.host
+                    .0
+                    .compacting
+                    .lock()
+                    .unwrap()
+                    .remove(self.thread_id);
+            }
+        }
+
         self.0
             .compacting
             .lock()
             .unwrap()
             .insert(thread_id.into(), None);
+        let _guard = CompactGuard {
+            host: self,
+            thread_id,
+        };
         let waiting = self.0.compacted.notified();
         tokio::pin!(waiting);
         waiting.as_mut().enable();
@@ -2483,6 +2592,9 @@ impl CodexHost {
                     {
                         break result;
                     }
+                    if !self.alive() {
+                        break Err("codex app-server exited".into());
+                    }
                     if tokio::time::timeout_at(end, waiting.as_mut())
                         .await
                         .is_err()
@@ -2494,7 +2606,7 @@ impl CodexHost {
                 }
             }
         };
-        self.0.compacting.lock().unwrap().remove(thread_id);
+        drop(_guard);
         ended.map_err(failed)?;
         Ok(self.control_completed(thread_id))
     }
@@ -2567,8 +2679,10 @@ impl CodexHost {
     /// A turn of `thread_id` is running: one begun whose `turn/completed` has not come (it can come before
     /// `start_turn` notes the turn as active).
     fn turn_running(&self, thread_id: &str) -> bool {
-        self.active_turn(thread_id)
-            .is_some_and(|turn| !self.0.done_turns.lock().unwrap().contains(&turn))
+        self.active_turn(thread_id).is_some_and(|turn| {
+            !self.0.done_turns.lock().unwrap().contains(&turn)
+                || self.0.stalled_turns.lock().unwrap().contains(&turn)
+        })
     }
 
     pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), HostError> {
@@ -2672,6 +2786,7 @@ impl Session for Kept {
             let host = host.clone();
             Box::pin(async move {
                 let Some(host) = host else { return };
+                let _ = host.revoke_token();
                 let stopper = host
                     .0
                     .child
@@ -2697,8 +2812,13 @@ impl Drop for Kept {
     fn drop(&mut self) {
         let Some(host) = self.0.take() else { return };
         if host.alive() {
+            let revoked = host.revoke_token();
             if let Some((stopper, _)) = host.0.child.lock().unwrap().as_ref() {
-                stopper.terminate(Duration::from_secs(5));
+                stopper.terminate(if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                });
             }
         }
     }
@@ -2974,12 +3094,40 @@ fn steer_turn_over(message: &str) -> bool {
     .any(|m| message.contains(m))
 }
 
+/// The most a `lease-token` file may hold; a token is far shorter.
+const LEASE_TOKEN_MAX: usize = 4096;
+
+/// Read a `lease-token` file, refusing one longer than [`LEASE_TOKEN_MAX`] without reading it whole.
+fn read_lease_token(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(LEASE_TOKEN_MAX as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > LEASE_TOKEN_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the token file is too long to be a token",
+        ));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     thread_local! {
         /// Whether the last sweep (`sweep_reaped`) read the process's sign-in file to mask it.
         pub(super) static SWEPT_SIGN_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        /// Set by a test: run once by `release` after it parked the host and before it reads `lost` again.
+        pub(super) static AFTER_PARK: std::cell::RefCell<Option<AfterPark>> =
+            const { std::cell::RefCell::new(None) };
+        /// Set by a test: called by `retry_stalled` between its two marks of the expired turn.
+        pub(super) static BETWEEN_STALL_MARKS: std::cell::RefCell<Option<Box<dyn Fn(&CodexHost)>>> =
+            const { std::cell::RefCell::new(None) };
     }
+
+    pub(super) type AfterPark =
+        Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
     #[tokio::test(start_paused = true)]
     async fn a_reaper_that_never_finishes_cannot_hold_the_attempt_open() {
@@ -5026,8 +5174,8 @@ for line in sys.stdin:
             }
             assert!(!host.release(Some(&th), None, &AtomicBool::new(lost)).await);
             assert_eq!(keeper.count(), 0);
-            // One whose lease was lost is taken back out of the keeper and stopped.
-            assert!(!lost || !host.alive());
+            // One whose lease was lost is never parked: it is left to its caller to stop (execute.rs `stop_host`).
+            assert!(!lost || host.alive());
             host.finish_turn().await;
         }
         std::fs::remove_dir_all(dir).ok();
@@ -5418,6 +5566,253 @@ for line in sys.stdin:
         assert!(tails.iter().all(|t| !t.contains("synthetic-")), "{tails:?}");
         kept.finish_turn().await;
         drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn retry_stalled_keeps_turn_running_until_turn_completed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        host.0
+            .active_turn
+            .lock()
+            .unwrap()
+            .insert("th-1".into(), "turn-1".into());
+        host.0.retrying.lock().unwrap().insert(
+            "turn-1".into(),
+            Retrying {
+                run: 1,
+                thread: "th-1".into(),
+                err: json!({"message": "rate limited"}),
+                text: "rate limited".into(),
+            },
+        );
+        // A release polling `turn_running` reads it between the two marks too.
+        let between = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = between.clone();
+        BETWEEN_STALL_MARKS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |host: &CodexHost| {
+                seen.set(Some(host.turn_running("th-1")))
+            }))
+        });
+        host.retry_stalled("turn-1", 1).await;
+        BETWEEN_STALL_MARKS.with(|hook| hook.borrow_mut().take());
+        assert_eq!(
+            between.get(),
+            Some(true),
+            "the expired turn read as ended between its marks"
+        );
+        assert!(
+            host.turn_running("th-1"),
+            "stalled turn must remain running until Codex sends turn/completed"
+        );
+        // Once Codex sends turn/completed, turn_running becomes false.
+        host.on_notification(
+            "turn/completed",
+            &json!({"threadId": "th-1", "turn": {"id": "turn-1", "status": "interrupted"}}),
+        );
+        assert!(!host.turn_running("th-1"));
+    }
+
+    #[tokio::test]
+    async fn compact_fails_immediately_on_exit_cleans_on_drop_and_stop_blanks_lease_token() {
+        // 1. App-server exits mid-compaction: compact() fails immediately (never waits COMPACT_TIMEOUT).
+        let dir = std::env::temp_dir().join(format!(
+            "codex-compact-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(
+            &dir.join("codex"),
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys, time
+mode = os.environ.get("FAKE_COMPACT_MODE", "exit")
+tok_out = os.environ.get("TOKEN_AT_TERM", "")
+def on_term(*_):
+    if tok_out:
+        tok_path = os.environ.get("HUB_TOKEN", "").removeprefix("tico-file:")
+        val = open(tok_path).read() if tok_path and os.path.exists(tok_path) else "MISSING"
+        with open(tok_out, "w") as f:
+            f.write(val)
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"id": mid, "result": {"userAgent": "codex/0.172.0"}}), flush=True)
+    elif m == "thread/start":
+        print(json.dumps({"id": mid, "result": {"thread": {"id": "thr_1"}}}), flush=True)
+    elif m == "thread/compact/start":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+        if mode == "exit":
+            sys.exit(1)
+while True:
+    time.sleep(0.1)
+"#,
+        );
+        let mut env = Env::new();
+        env.insert(
+            "PATH".into(),
+            format!(
+                "{}:{}",
+                dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        env.insert("FAKE_COMPACT_MODE".into(), "exit".into());
+        let host = CodexHost::on_home(env.clone(), tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &turn_settings("tok", "gpt-5.5"))
+            .await
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(5), host.compact(&th))
+            .await
+            .expect("compact() must not hang when app-server exits");
+        assert!(res.is_err(), "{res:?}");
+        assert!(host.0.compacting.lock().unwrap().is_empty());
+
+        // 2. Dropping a pending compact() future cleans up `compacting` via Drop guard.
+        let mut env_hang = env.clone();
+        env_hang.insert("HUB_TOKEN".into(), "secret-codex-tok".into());
+        env_hang.insert("FAKE_COMPACT_MODE".into(), "hang".into());
+        env_hang.insert(
+            "TOKEN_AT_TERM".into(),
+            dir.join("at-term").display().to_string(),
+        );
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 4));
+        let host2 = CodexHost::on_home(env_hang, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        let settings = turn_settings("secret-codex-tok", "gpt-5.5");
+        host2.start().await.unwrap();
+        let lease_file = host2.0.tokens.as_ref().unwrap().join("lease-token");
+        assert_eq!(
+            std::fs::read_to_string(&lease_file).unwrap(),
+            "secret-codex-tok"
+        );
+        let th2 = host2.start_thread("ops", &settings).await.unwrap();
+        {
+            let fut = host2.compact(&th2);
+            let _ = tokio::time::timeout(Duration::from_millis(150), fut).await;
+        }
+        assert!(
+            host2.0.compacting.lock().unwrap().is_empty(),
+            "Drop guard must remove thread from compacting when compact() is cancelled"
+        );
+
+        // 3. stop_and_reap() blanks `lease-token` before sending SIGTERM.
+        host2.stop_and_reap().await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("at-term")).unwrap(),
+            "",
+            "codex stop_and_reap must blank lease-token before SIGTERM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// An attempt whose lease is lost just after it parked its app-server stops only the session it parked: the next
+    /// attempt, which took that process and parked it again meanwhile, keeps it running.
+    #[tokio::test]
+    async fn a_lease_lost_after_the_handoff_never_stops_the_next_attempts_process() {
+        let (dir, mut env) = kept_rig("codex-kept-handoff");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let first = CodexHost::on_home(env.clone(), events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let th = first_turn(&first, &turn_settings("turn-1", "gpt-5.5"), "Hi").await;
+        let lost = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(std::sync::Mutex::new(None));
+        {
+            let (keeper, env, th, lost, second) = (
+                keeper.clone(),
+                env.clone(),
+                th.clone(),
+                lost.clone(),
+                second.clone(),
+            );
+            AFTER_PARK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    Box::pin(async move {
+                        // The next attempt takes the parked process, runs its turn and parks it again; then the first
+                        // attempt's lease is seen lost.
+                        let next = CodexHost::on_home(env, events(), None)
+                            .with_keeper(keeper)
+                            .unwrap();
+                        let two = turn_settings("turn-2", "gpt-5.5");
+                        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+                        kept.lend_started(&two).unwrap();
+                        let turn = kept.start_turn(&th, "Go on", None).await.unwrap();
+                        ended(&kept, &turn).await;
+                        assert!(kept.release(Some(&th), None, &AtomicBool::new(false)).await);
+                        *second.lock().unwrap() = Some((next, kept));
+                        lost.store(true, Ordering::SeqCst);
+                    })
+                }))
+            });
+        }
+        assert!(first.release(Some(&th), None, &lost).await);
+        let (next, kept) = second.lock().unwrap().take().expect("the next attempt ran");
+        assert_eq!(
+            keeper.count(),
+            1,
+            "the next attempt's session is still kept"
+        );
+        assert!(kept.alive(), "the next attempt's app-server still runs");
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An app-server started again in place of one that exited reads the turn's token, not the blank its stop wrote.
+    #[tokio::test]
+    async fn a_restarted_app_server_still_has_the_turns_token() {
+        let (dir, mut env) = kept_rig("codex-kept-restart");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        host.start().await.unwrap();
+        let file = host.0.tokens.clone().unwrap().join("lease-token");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        host.start().await.unwrap();
+        assert!(host.alive());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        // One whose token cannot be read is not started without it.
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
+        std::fs::remove_dir(&file).unwrap();
+        // Nor one whose token file is too big to be a token: it is refused before it is read whole.
+        std::fs::write(&file, vec![b'x'; LEASE_TOKEN_MAX + 1]).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
+        host.stop_and_reap().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 }

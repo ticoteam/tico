@@ -508,6 +508,34 @@ fn main() {
     std::process::exit(rt.block_on(async move { start(cli.command, config).await }));
 }
 
+/// A stop signal's stream: tokio's `Signal`, or a test's channel.
+trait StopSignal {
+    fn next(&mut self) -> impl std::future::Future<Output = ()>;
+}
+
+impl StopSignal for tokio::signal::unix::Signal {
+    async fn next(&mut self) {
+        self.recv().await;
+    }
+}
+
+/// Until the runner is to stop now. When it drains on stop (runner::drains_on_stop), a first SIGTERM starts the
+/// drain (`drain`, Runner::shut_down) and a second SIGTERM or a SIGINT stops at once; a SIGINT always stops at once.
+async fn until_stop(
+    drains: bool,
+    term: &mut impl StopSignal,
+    int: &mut impl StopSignal,
+    drain: impl FnOnce(),
+) {
+    if drains {
+        tokio::select! {
+            _ = term.next() => drain(),
+            _ = int.next() => return,
+        }
+    }
+    tokio::select! { _ = term.next() => {}, _ = int.next() => {} }
+}
+
 async fn start(command: Command, config: config::Config) -> i32 {
     let client =
         client::Client::new(&config.url(), &config.token(), 10, 1).unwrap_or_else(|e| fail(&e));
@@ -606,11 +634,10 @@ async fn start(command: Command, config: config::Config) -> i32 {
         use tokio::signal::unix::{signal, SignalKind};
         let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
         let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
-        if runner::drains_on_stop() {
-            // SIGTERM: finish the running turns (Runner::shut_down); a second SIGTERM or a SIGINT stops at once.
-            tokio::select! { _ = term.recv() => stopper.shut_down(), _ = int.recv() => {} }
-        }
-        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        until_stop(runner::drains_on_stop(), &mut term, &mut int, || {
+            stopper.shut_down()
+        })
+        .await;
         stopper
             .stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -695,5 +722,57 @@ mod build_id_tests {
             );
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), id);
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_signal_tests {
+    use super::{until_stop, StopSignal};
+    use std::time::Duration;
+
+    impl StopSignal for tokio::sync::mpsc::UnboundedReceiver<()> {
+        async fn next(&mut self) {
+            if self.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// A first SIGINT stops a runner that drains on stop at once, and starts no drain; a SIGTERM drains first and the
+    /// next signal of either kind stops it.
+    #[tokio::test]
+    async fn a_first_sigint_stops_a_draining_runner_at_once() {
+        for drains in [true, false] {
+            let (term_tx, mut term) = tokio::sync::mpsc::unbounded_channel();
+            let (int_tx, mut int) = tokio::sync::mpsc::unbounded_channel();
+            int_tx.send(()).unwrap();
+            let mut drained = false;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                until_stop(drains, &mut term, &mut int, || drained = true),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("a first SIGINT was swallowed (drains {drains})"));
+            assert!(!drained, "a SIGINT starts no drain");
+            drop(term_tx);
+        }
+        let (term_tx, mut term) = tokio::sync::mpsc::unbounded_channel();
+        let (int_tx, mut int) = tokio::sync::mpsc::unbounded_channel::<()>();
+        term_tx.send(()).unwrap();
+        let drained = std::cell::Cell::new(false);
+        let stop = until_stop(true, &mut term, &mut int, || drained.set(true));
+        tokio::pin!(stop);
+        // Polled once: the first SIGTERM starts the drain and the wait goes on.
+        tokio::select! {
+            biased;
+            _ = stop.as_mut() => panic!("one SIGTERM stopped a draining runner at once"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(drained.get());
+        term_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .expect("a second SIGTERM stops at once");
+        drop(int_tx);
     }
 }
