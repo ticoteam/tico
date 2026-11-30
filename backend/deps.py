@@ -9,6 +9,10 @@ such a module builds its routes):
   store   the app's Store (backend/store.py)
   auth    the app's Auth (backend/auth.py)
   mutate  the app's write path (app._mutation): mutate(request, body, work) runs work(c) in one keyed transaction
+  settings  the app's Settings (backend/config.py)
+
+A service only some module needs (a rule check, a reader built in create_app) is not added here: that module keeps
+it in its own `Services` on `app.state`, set where its old install call stood (backend/thread_api.py is one).
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from fastapi import Depends, Request
 
 if TYPE_CHECKING:
     from .auth import Auth
+    from .config import Settings
     from .store import Store
 
 
@@ -29,6 +34,7 @@ class Deps:
     store: Store
     auth: Auth
     mutate: Callable[..., Any]
+    settings: Settings
 
 
 def get_deps(request: Request) -> Deps:

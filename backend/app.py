@@ -196,7 +196,9 @@ def _configure_app(
     flight.register_timing(app)
 
     mutate = _mutation(auth, store)
-    app.state.deps = deps.Deps(store=store, auth=auth, mutate=mutate)  # route modules' services (backend/deps.py)
+    app.state.deps = deps.Deps(
+        store=store, auth=auth, mutate=mutate, settings=settings
+    )  # route modules' services (backend/deps.py)
 
     mover, task_view, task_views, visible_tasks = task_list_routes.readers(auth)
 
