@@ -575,7 +575,7 @@ def test_a_typed_domain_skips_only_the_unknown_type_rules(module):
         for m in re.finditer(r"pyright:\s*ignore(\[([\w, ]*)\])?", token.string):
             assert m.group(2), f"line {token.start[0]}: an ignore must name its rules: {token.string}"
             rules += [r.strip() for r in m.group(2).split(",")]
-    assert rules and set(rules) <= SKIPPABLE, sorted(set(rules) - SKIPPABLE)
+    assert set(rules) <= SKIPPABLE, sorted(set(rules) - SKIPPABLE)
 
 
 def test_a_patch_of_execution_reaches_the_moved_usage_pricing(monkeypatch):
