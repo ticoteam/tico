@@ -438,3 +438,72 @@ def test_an_approval_that_no_longer_fits_stores_no_figure(books):
         stored = FA.action(c, str(asked.action_id)).reason
         assert not any(ch.isdigit() for ch in stored), stored
         assert "Software" in FR.action_for(c, OWNER, asked.action_id)["reason"]
+
+
+def test_reask_rolls_back_planner_writes_and_logs_gating_denial(books, monkeypatch):
+    """When approval_decided() delegates to _reask() and _plan() raises gating.Denied, any partial DB writes from
+    _plan() are rolled back via savepoint AND the gating denial is still recorded in fin_rule_runs."""
+    with books.transaction() as c:
+        parent = _software(c)
+        asked = _coder_asks(c, parent)
+        assert (asked.status, asked.approver) == ("needs_approval", "human:cara")
+        # Add a gate rule that denies budget_create for bot:coder when re-planned during _reask().
+        rule = act(
+            c,
+            OWNER,
+            "rule_create",
+            {
+                "name": "Block coder budgets",
+                "when": {"kind": "budget_create", "actor": "bot:coder"},
+                "outcome": {"outcome": "deny", "reason": "coder may not create budgets now"},
+                "examples": [{"input": {"kind": "budget_create", "actor": "bot:coder"}, "expect": "deny"}],
+            },
+        )
+        assert rule.status == "committed", rule
+        give(c, "human:cara", asked.approval_id)
+        # Force approval_decided() into _reask() via a verify() mismatch (changing approval_hash on the stored row).
+        c.execute("UPDATE fin_actions SET approval_hash='stale-hash' WHERE id=?", (asked.action_id,))
+
+        real_planner = FA.PLANNERS["budget_create"]
+
+        def dirty_planner(ctx, who, payload):
+            ctx.c.execute(
+                "INSERT INTO registry_metadata(key, value) VALUES(?, ?)",
+                ("fin-reask-dirty-write", "should-rollback"),
+            )
+            return real_planner(ctx, who, payload)
+
+        monkeypatch.setitem(FA.PLANNERS, "budget_create", dirty_planner)
+        closed = FA.approval_decided(c, asked.approval_id, AT)
+        assert closed is not None and closed.status == "denied", closed
+        # Partial planner write inside _reask() was rolled back by the savepoint.
+        assert c.execute("SELECT value FROM registry_metadata WHERE key='fin-reask-dirty-write'").fetchone() is None
+        # The gating.Denied audit run was persisted outside the rolled-back savepoint.
+        runs = c.execute(
+            "SELECT rule_id, outcome FROM fin_rule_runs WHERE action_id=? AND json_extract(outcome, '$.outcome')='deny'",
+            (asked.action_id,),
+        ).fetchall()
+        assert len(runs) == 1 and str(runs[0]["rule_id"]) == str(rule.result["rule_id"])
+
+
+def test_reask_with_nobody_to_decide_rolls_back_planner_writes(books, monkeypatch):
+    """When the re-planned change has nobody but the requester to decide it, _reask() closes it failed and the
+    re-plan's partial writes are rolled back with the savepoint."""
+    with books.transaction() as c:
+        parent = _software(c)
+        asked = _coder_asks(c, parent)
+        give(c, "human:cara", asked.approval_id)
+        c.execute("UPDATE fin_actions SET approval_hash='stale-hash' WHERE id=?", (asked.action_id,))
+        real_planner = FA.PLANNERS["budget_create"]
+
+        def dirty_planner(ctx, who, payload):
+            ctx.c.execute(
+                "INSERT INTO registry_metadata(key, value) VALUES(?, ?)", ("fin-reask-nobody", "should-rollback")
+            )
+            return real_planner(ctx, who, payload)
+
+        monkeypatch.setitem(FA.PLANNERS, "budget_create", dirty_planner)
+        monkeypatch.setattr(FA, "_decider", lambda ctx, row, gate, who: "")
+        closed = FA.approval_decided(c, asked.approval_id, AT)
+        assert closed is not None and (closed.status, closed.code) == ("failed", FA.DENIED), closed
+        assert c.execute("SELECT value FROM registry_metadata WHERE key='fin-reask-nobody'").fetchone() is None
