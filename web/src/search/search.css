@@ -20,7 +20,9 @@
 .pal-group .count{font-weight:var(--w-text)}
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-.pal-ask{position:relative;margin-top:calc(var(--s-3) - 1px);color:var(--ink)}
+/* Ask Tico sits under the list, out of the results Enter and the arrows move over: a button, pressed or clicked */
+.pal-foot{flex:none;padding:0 var(--s-1h) var(--s-1h)}
+.pal-ask{position:relative;width:100%;margin-top:calc(var(--s-3) - 1px);border:0;background:none;font-family:inherit;font-size:inherit;text-align:left;cursor:pointer;color:var(--ink)}
 .pal-ask::before{content:"";position:absolute;left:-6px;right:-6px;top:-6px;border-top:1px solid var(--line-strong)}
 .pal-ask b{font-weight:var(--w-strong)}
 .pal .sr-none{padding:calc(var(--s-6) + var(--s-1)) var(--s-2) calc(var(--s-5) + var(--s-0))}

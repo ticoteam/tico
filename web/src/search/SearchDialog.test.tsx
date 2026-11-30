@@ -96,7 +96,7 @@ describe('Search @s1209', () => {
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
   });
 
-  it('finds a teammate by name and opens their page; the last row hands the words to Tico', async () => {
+  it('finds a teammate by name and opens their page; a button under the results hands the words to Tico', async () => {
     // a choice runs through the action layer (shell.goTo), which moves this router
     const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
     bind({ router });
@@ -110,8 +110,8 @@ describe('Search @s1209', () => {
     fireEvent.change(field, { target: { value: 'QA' } });
     const people = await screen.findByRole('group', { name: 'People' });
     expect(within(people).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
-    const options = screen.getAllByRole('option');
-    expect(options.at(-1)?.textContent).toContain('Ask Tico about QA');
+    expect(screen.getAllByRole('option').some((o) => o.textContent?.includes('Ask Tico'))).toBe(false);
+    expect(screen.getByRole('button', { name: 'Ask Tico about QA' })).toBeTruthy();
     fireEvent.click(within(people).getByRole('option', { name: /QA Owner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
     expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull();
