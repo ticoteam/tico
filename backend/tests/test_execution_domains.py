@@ -2,14 +2,21 @@
 own object, each domain module loads without execution (so execution can import it at its top), and moved code reaches
 execution's names at call time, so a test that patches `execution.<name>` (job_refusal, CLAIMED_BUSY, time) patches
 the moved callers too. The second wave moved methods of `Execution`: the class keeps each as an attribute that is the
-moved module's function, so `Execution.<name>`, `self.<name>` and a patch of either still reach it."""
+moved module's function, so `Execution.<name>`, `self.<name>` and a patch of either still reach it. The third wave
+(task 5097) moved a run's end (execution_complete) and lapsed or handed-back work (execution_lapses) the same way, but
+reaches execution through the typed module (`from . import execution as E` inside each function) rather than an
+`-> Any` accessor, so basedpyright checks every call into execution, and strict mode is relaxed only line by line
+for the unknown types of untyped legacy code."""
 
+import ast
 import builtins
+import io
 import json
 import re
 import subprocess
 import symtable
 import sys
+import tokenize
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +25,7 @@ import pytest
 from backend import execution
 from backend import execution_claims, execution_held, execution_limits, execution_retry_facts
 from backend import execution_inputs, execution_machines, execution_picking, execution_review
+from backend import execution_complete, execution_lapses
 from backend.execution import Execution
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -293,9 +301,33 @@ METHODS = {
         "_hand_to_operator",
         "_tell_maintainer",
     ),
+    # The third wave (task 5097).
+    execution_complete: (
+        "stamp_reply",
+        "file_result",
+        "no_usage_reason",
+        "cache_write_split",
+        "run_usage",
+        "complete",
+        "account_failure",
+    ),
+    execution_lapses: ("expire", "tell_held", "settle_unstarted", "return_payer_claim", "hand_back", "restore"),
 }
+TYPED = (execution_complete, execution_lapses)  # reach execution through the typed module, with no `-> Any` accessor
 STATIC = {"waking", "awake", "held_answer", "claim_runner_status", "fold_behind", "record_source_thread", "input_reply"}
 STATIC |= {"_update_choice", "_held_resumed", "_held_choice", "_cut_off_note", "_covered", "_say_settled"}
+STATIC |= {"no_usage_reason", "cache_write_split"}
+# What strict mode may be told to skip, line by line, in TYPED modules: the unknown-type rules (a value from untyped
+# legacy code) and a legacy module's private helper the code called before it moved. Standard mode, which checked
+# this code in execution.py, runs none of them; any other rule must be fixed in code.
+SKIPPABLE = {
+    "reportUnknownMemberType",
+    "reportUnknownArgumentType",
+    "reportUnknownVariableType",
+    "reportUnknownParameterType",
+    "reportUnknownLambdaType",
+    "reportPrivateUsage",
+}
 
 
 @pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in MOVED.items() for n in names])
@@ -496,3 +528,103 @@ def test_a_deploy_drain_record_is_dropped_only_when_every_entry_is_stamped_befor
     assert Execution.release_deploy_drains(object.__new__(Execution), c) == []
     left = {row["key"] for row in c.execute("SELECT key FROM registry_metadata")}
     assert left == {"deployment-drain:one-unstamped", "deployment-drain:one-recent", "deployment-drain:empty"}
+
+
+def _is_type_checking(node):
+    return isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
+
+
+@pytest.mark.parametrize("module", TYPED, ids=lambda m: m.__name__)
+def test_a_typed_domain_reaches_execution_only_through_the_typed_module(module):
+    # No `_E() -> Any` accessor, no `cast`, no function annotated `-> Any`: each function imports execution itself
+    # (`from . import execution as E`, read at call time, so a patch of execution.<name> reaches it), and the module
+    # imports it at load only for type checking (`Execution` for `self`), so execution can import it at its top.
+    text = Path(module.__file__).read_text()
+    assert text.startswith("# pyright: strict\n")
+    tree = ast.parse(text)
+    for node in tree.body:
+        if _is_type_checking(node):
+            assert [ast.unparse(n) for n in node.body] == ["from .execution import Execution"]
+        else:
+            assert not (isinstance(node, ast.ImportFrom) and "execution" in {a.name for a in node.names}), node.lineno
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assert node.name != "_E", node.lineno
+            assert not (node.returns and ast.unparse(node.returns) in ("Any", "'Any'")), node.name
+        if isinstance(node, ast.Call):
+            assert ast.unparse(node.func) not in ("cast", "typing.cast"), node.lineno
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None:
+            if "execution" in {a.name for a in node.names}:
+                found.append(ast.unparse(node))
+    assert found and set(found) == {"from . import execution as E"}
+    # The functions are annotated `self: "Execution"`, never `self: Any`.
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name not in STATIC:
+            assert ast.unparse(fn.args.args[0].annotation) == "'Execution'", fn.name
+
+
+@pytest.mark.parametrize("module", TYPED, ids=lambda m: m.__name__)
+def test_a_typed_domain_skips_only_the_unknown_type_rules(module):
+    text = Path(module.__file__).read_text()
+    comments = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.COMMENT]
+    rules = []
+    for token in comments:
+        assert "type: ignore" not in token.string, token.start
+        # A trailing comment can come first (`x = y  # why  # pyright: ignore[...]`), as basedpyright reads it.
+        for m in re.finditer(r"pyright:\s*ignore(\[([\w, ]*)\])?", token.string):
+            assert m.group(2), f"line {token.start[0]}: an ignore must name its rules: {token.string}"
+            rules += [r.strip() for r in m.group(2).split(",")]
+    assert rules and set(rules) <= SKIPPABLE, sorted(set(rules) - SKIPPABLE)
+
+
+def test_a_patch_of_execution_reaches_the_moved_usage_pricing(monkeypatch):
+    # run_usage prices each part with execution's providers and asks execution's gateway_connection whether it ran on
+    # the Gateway, at call time, so a patch of either reaches the moved code.
+    priced = []
+
+    def estimate(model, prompt, cached, output, requests, *, cache_writes):
+        priced.append((model, prompt, cached, output, cache_writes))
+        return 0.25, True
+
+    monkeypatch.setattr(
+        execution,
+        "providers",
+        SimpleNamespace(MODEL_BY_ID={}, runtime_provider=lambda runtime: f"via-{runtime}", estimate=estimate),
+    )
+    monkeypatch.setattr(execution, "gateway_connection", SimpleNamespace(is_tico=lambda model: False))
+    part = SimpleNamespace(
+        segments=None,
+        model="m-1",
+        runtime="claude",
+        billing="subscription",
+        input_tokens=10,
+        cached_tokens=2,
+        cache_write_tokens=4,
+        cache_write_1h_tokens=None,
+        output_tokens=5,
+        requests=None,
+        harness=None,
+        effort=None,
+        profile_used=None,
+    )
+    usage = Execution.run_usage(object.__new__(Execution), None, {}, SimpleNamespace(usage=part))
+    assert priced == [("m-1", 14, 2, 5, (0, 4))]
+    assert (usage["provider"], usage["est_cost_usd"], usage["est_cost_low"]) == ("via-claude", 0.25, 1)
+    assert usage["billing"] == "subscription" and usage["prompt_tokens"] is None
+
+
+def test_a_patch_of_the_class_reaches_the_moved_payer_return(monkeypatch):
+    # return_payer_claim hands a leased payer claim back through self.hand_back (still Execution's attribute), and
+    # expires a stopped one through self.expire, so a patch of the class reaches the moved code.
+    handed, expired = [], []
+    monkeypatch.setattr(Execution, "hand_back", lambda self, c, row, body, **kw: handed.append((row["id"], kw)))
+    monkeypatch.setattr(Execution, "expire", lambda self, c, **kw: expired.append(kw))
+
+    class Leased:
+        def execute(self, sql, args):
+            assert args == ("a-1", "runner-1") and "stop_requested_at IS NULL" in sql
+            return SimpleNamespace(fetchone=lambda: {"id": "a-1", "stop_requested_at": None})
+
+    assert Execution.return_payer_claim(object.__new__(Execution), Leased(), "runner-1", "a-1") is True
+    assert handed == [("a-1", {"payer": True})] and expired == []
