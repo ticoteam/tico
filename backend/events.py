@@ -71,7 +71,6 @@ from .api_contract import api_v2, ref as schema_ref
 from .events_triggers import (
     Trigger as Trigger,
     _NOW as _NOW,
-    TABLE as TABLE,
     _row as _row,
     _needs as _needs,
     _changed as _changed,
@@ -101,7 +100,6 @@ from .events_triggers import (
     SETUP_TRIGGERS as SETUP_TRIGGERS,
     NEEDS as NEEDS,
     _RETIRED as _RETIRED,
-    _trigger_sql as _trigger_sql,
 )
 from .events_runner_triggers import (
     RUNNER_KINDS as RUNNER_KINDS,
@@ -196,7 +194,16 @@ BATCH = 500
 TAIL_SPAN = 500  # newest changes a round of streams reads once for all of them (_Snapshot)
 MAX_FILTER = 20  # conversation=, bot=, task= and party= values per stream
 
-# The log's table, its trigger helpers and the triggers themselves: backend/events_triggers.py.
+# The log's trigger helpers and the triggers themselves: backend/events_triggers.py. The table and the statements
+# that install the triggers stay here, with ensure.
+TABLE = [
+    "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
+    "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
+    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
+    # far more run output.
+    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
+]
 
 
 def needs_moved(c, people, kind):
@@ -255,6 +262,10 @@ def queue_voice_inputs(c, store, call_id, bot):
         seq = inserted.lastrowid
         # Transcription and the voice ticker write outside a request's change-log wrapper.
         c.after_commit.append(lambda: runner_bell(store).observe(seq))
+
+
+def _trigger_sql(name, event, table, when, body):
+    return f"CREATE TRIGGER {name} AFTER {event} ON {table}" + (f" WHEN {when}" if when else "") + f" BEGIN {body} END"
 
 
 def ensure(c):

@@ -1,17 +1,17 @@
 # pyright: strict
-"""The change log's table and what writes its rows from inside the database: the trigger helpers, the triggers of tasks,
+"""What writes the change log's rows from inside the database: the trigger helpers, the triggers of tasks,
 messages, meetings, letters, files and bots, the setup-gap triggers, and the tables each trigger needs before it is
 installed (events.py's docstring says what each topic carries).
 
-events.py re-exports every name here as the same object, installs the triggers (ensure) and keeps all that writes or
-reads the log at run time. Nothing here imports events: it is checked as itself, and has no import cycle.
+events.py re-exports every name here as the same object, and keeps the log's table and the statements that install
+the triggers (TABLE, _trigger_sql, ensure: the DDL backend/migrations/ddl_allowlist.txt counts for it) and all that
+writes or reads the log at run time. Nothing here imports events: it is checked as itself, and has no import cycle.
 """
 
 # What events re-exports: the private ones too, which events itself and its tests use.
 __all__ = [
     "Trigger",
     "_NOW",
-    "TABLE",
     "_row",
     "_needs",
     "_changed",
@@ -41,21 +41,12 @@ __all__ = [
     "SETUP_TRIGGERS",
     "NEEDS",
     "_RETIRED",
-    "_trigger_sql",
 ]
 
 Trigger = tuple[str, str, str, str | None, str]  # (name, event, table, WHEN or None, body), as ensure reads it
 
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
-TABLE = [
-    "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
-    "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
-    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
-    # far more run output.
-    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
-]
 
 
 def _row(
@@ -982,10 +973,6 @@ _RETIRED = [
     "changes_task_asks_insert",
     "changes_task_asks_update",
 ]
-
-
-def _trigger_sql(name: str, event: str, table: str, when: str | None, body: str) -> str:
-    return f"CREATE TRIGGER {name} AFTER {event} ON {table}" + (f" WHEN {when}" if when else "") + f" BEGIN {body} END"
 
 
 for _name in (
