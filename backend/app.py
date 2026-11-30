@@ -193,7 +193,7 @@ def _configure_app(
     # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
     app.router.route_class = api_routing.TicoRoute
 
-    flight.register_timing(app)
+    api_routing.include(app, flight.timing_router)
 
     mutate = _mutation(auth, store)
     app.state.deps = deps.Deps(
@@ -257,9 +257,10 @@ def _configure_app(
         app, admin_only, auth, mutate, onboarding, owner_only, recruiter, settings, settings_admin, store
     )
 
-    people_routes.register_profile(
-        app, auth, lambda *args, **kwargs: delegated_identity(*args, **kwargs), mutate, settings, store, visual_view
+    people_routes.wire(
+        app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
     )
+    api_routing.include(app, people_routes.router)
 
     (
         chat_place,
@@ -2587,7 +2588,8 @@ def _install_features(
     from .health import install as install_health
 
     install_health(app, store, auth, settings)
-    flight.install(app, store, auth)
+    flight.wire(app)
+    api_routing.include(app, flight.router)
     from .assistant import install as install_assistant
 
     install_assistant(app, store, auth, mutate, onboarding)
@@ -2727,13 +2729,14 @@ def _install_features(
 
     install_browser_exit(app, store, auth, mutate, execution, screen_sessions, app.state.vault)
 
-    web_routes.register(app, settings)  # /next before anything else could answer it (backend/web_routes.py)
-    brand_icons.register(app)
+    api_routing.include(app, web_routes.router)  # /next before anything else could answer it (backend/web_routes.py)
+    api_routing.include(app, brand_icons.router)
+    app.mount("/assets", brand_icons.files(), name="assets")
     if settings.demo:
         from .modules.demo import demo
 
         demo.install(app, auth, settings)
-    web_routes.register_page(app, settings)  # last: every address nothing above answered is the web app's page
+    api_routing.include(app, web_routes.page_router)  # last: every address nothing above answered is the web app's page
     from . import cors
 
     cors.install(app, settings)  # last, so it is outermost: a preflight is answered before sign-in
