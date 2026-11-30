@@ -882,8 +882,10 @@ class Manager:
             with self.store.read() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
-                live: dict[str, Any] = CM.row(c, key) or {}
-                unbound = CM.unplaced(c, key) or bool(live.get("move_drain"))
+                unbound = CM.unplaced(c, key)
+                if not unbound:  # the row is read only when unplaced says no, as before the split
+                    live: dict[str, Any] = CM.row(c, key) or {}
+                    unbound = bool(live.get("move_drain"))
             if unbound:  # a write only when there is one to make
                 with self.store.transaction() as c:
                     CM.bind(c, self.execution, key)

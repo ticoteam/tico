@@ -5,6 +5,7 @@ the moved code reaches cloud_machines' names, its imports included, at call time
 `backend.cloud_machines`."""
 
 import builtins
+import contextlib
 import re
 import subprocess
 import symtable
@@ -151,3 +152,56 @@ def test_a_patch_of_cloud_machines_now_reaches_the_moved_health(monkeypatch):
     monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
     assert CM.health(SimpleNamespace(execute=execute), skip=frozenset({"r-2", "r-1"})) is None
     assert asked == [(1_000_000.0 - CM.DELETION_WARN, '["r-1", "r-2"]')]
+
+
+@pytest.mark.parametrize(
+    ("unplaced", "drain", "calls"),
+    [
+        (True, None, ["unplaced", "bind", "row"]),  # unplaced: bound at once, the row not read first
+        (False, {"move_drain": 1}, ["unplaced", "row", "bind", "row"]),  # a drain for a move is bound again
+        (False, None, ["unplaced", "row", "row"]),
+    ],
+)
+def test_a_bot_row_is_read_for_its_move_drain_only_when_unplaced_says_no(monkeypatch, unplaced, drain, calls):
+    # step's look at a bot's own row: unplaced() reads the machine itself, so the row is read again only as the
+    # fallback, as before the split. The last read ends the look (no row).
+    seen = []
+    reads = iter([None] if unplaced else [drain, None])
+    monkeypatch.setattr(CM, "burst_key", lambda key: False)
+    monkeypatch.setattr(CM, "unplaced", lambda c, key: seen.append("unplaced") or unplaced)
+    monkeypatch.setattr(CM, "bind", lambda c, execution, key: seen.append("bind"))
+    monkeypatch.setattr(CM, "row", lambda c, key: seen.append("row") or next(reads))
+
+    class Store:
+        def read(self):
+            return contextlib.nullcontext(None)
+
+        transaction = read
+
+    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
+    assert manager.step(None, "builder", 100.0) is None
+    assert seen == calls
+
+
+def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
+    # A views-only change selects this file, not test_cloud_machines.py: the overdue-deletion summary runs here too.
+    old = [
+        {"machine_id": "m-1", "bot": CM.SHARED, "slug": None, "total": 2},
+        {"machine_id": "m-2", "bot": "b-1", "slug": "ada", "total": 2},
+    ]
+
+    class Rows(list):
+        def fetchall(self):
+            return list(self)
+
+    def execute(sql, args=()):
+        return Rows(old if "cloud_machine_deletions" in sql else [])
+
+    monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
+    monkeypatch.setattr(CM, "homes", lambda c: {})
+    monkeypatch.setattr(CM, "rows", lambda c: {})
+    assert CM.health(SimpleNamespace(execute=execute)) == {
+        "status": "warn",
+        "summary": "2 cloud machine deletions waiting over 24 hours: shared (_shared): m-1; ada: m-2. "
+        "Old disks may still cost money.",
+    }
