@@ -2503,16 +2503,19 @@ def _install_features(
 
     bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
     api_routing.include(app, outcome_stats.router)
-    from .modules.channels.calls.live_meetings import install_live_meetings
+    from .modules.channels.calls import live_meetings
 
-    install_live_meetings(app, store, auth, mutate)
-    from .modules.channels.calls.calls import install_calls
+    live_meetings.wire(app)
+    api_routing.include(app, live_meetings.router)
+    from .modules.channels.calls import call_follow_ups, calls
 
-    install_calls(app, store, auth, mutate)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
-    from .modules.channels.calls.call_notes import install_call_notes
+    calls.wire(app)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
+    api_routing.include(app, call_follow_ups.router)
+    api_routing.include(app, calls.router)
+    from .modules.channels.calls import call_notes
 
-    install_call_notes(
-        app, store, auth, mutate
+    api_routing.include(
+        app, call_notes.router
     )  # the meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py)
     from .modules.channels.mail.mail import install_mail
 

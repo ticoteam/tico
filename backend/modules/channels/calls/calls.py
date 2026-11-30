@@ -43,13 +43,15 @@ from typing import Literal
 from fastapi import Query, Request
 from pydantic import Field
 
-from backend import audit_log, gateway_connection, google_meet, google_workspace, teammate_access, threads
+from backend import api_routing, audit_log, gateway_connection, google_meet, google_workspace, teammate_access, threads
 from backend.modules.channels.calendar import calendar_api
 from . import call_items, call_prep, call_media, call_ring, call_sessions, call_voice, live_meetings
 from backend.models import Contract
 from backend.store import H, Problem
 from backend.views import human_only
 from backend.api_contract import api_v2
+from backend.deps import Injected
+from backend.deps import of as deps_of
 
 log = logging.getLogger("tico.calls")
 
@@ -2698,9 +2700,10 @@ class Calls:
         return True
 
 
-def install_calls(app, store, auth, write):
-    """The call routes and the media port. `write` is the app's idempotent write (as live meetings use). Tests set
+def wire(app):
+    """The media port, the app's Calls and its prep, and the live meeting hooks the call routes rely on. Tests set
     app.state.call_media to a fake before the first call; without the Tico Meet settings it is None and calls are off."""
+    store, auth = app.state.deps.store, app.state.deps.auth
     global AUTH, CALLS
     AUTH = auth
     if project_reply not in live_meetings.REPLY_HOOKS:
@@ -2717,372 +2720,435 @@ def install_calls(app, store, auth, write):
         config = call_media.config_from_env()
         app.state.call_media = call_media.LiveKitMedia(config) if config else None
     calls = app.state.calls = CALLS = Calls(app, store, auth)
-    prep = app.state.call_prep = call_prep.Prep(app, store, calls)
-    from . import call_follow_ups
+    app.state.call_prep = call_prep.Prep(app, store, calls)
 
-    call_follow_ups.install(app, auth, write)
 
-    @app.get(
-        "/api/v2/threads/{thread_id}/calls",
-        **api_v2(
-            "Calls",
-            "listCalls",
-            "The calls in a thread, newest first, a page at a time: before=<next_before> reads the next page",
-            "CallList",
-        ),
-    )
-    def list_calls(request: Request, thread_id: str, limit: int = 25, before: str = ""):
-        """A thread's calls, newest first, a page at a time. `next_before` is the cursor for the next page, or null.
-        `providers` is what the viewer could start, in the order `auto` tries them; `available` is whether that is
-        anything. `next_scheduled` is the thread's soonest scheduled call, whatever the page."""
-        who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-        size = min(max(limit, 1), LIST_LIMIT)
-        at, _, call_id = before.partition("|")
-        with store.read() as c:
-            threads.require(c, threads.viewer(auth, who), thread_id)
-            offered = calls.providers(c, who)
-            address = google_workspace.google_address(c, who.actor) or ""
-            found = [
-                {**_summary(r), **calls.provider_fields(c, r, who, address=address)}
-                for r in c.execute(
-                    "SELECT * FROM calls WHERE thread_id=? AND (?='' OR started_at<? OR (started_at=? AND id<?)) "
-                    "ORDER BY started_at DESC, id DESC LIMIT ?",
-                    (thread_id, before, at, at, call_id, size + 1),
-                )
-            ]
-        shown, used = [], 256
-        for item in found[:size]:
-            cost = len(json.dumps(item).encode()) + 1
-            if shown and used + cost > CALL_LIST_BYTES:
-                break  # the first call of a page always fits
-            used += cost
-            shown.append(item)
-        more = len(found) > len(shown)
-        with store.read() as c:
-            upcoming = calls.next_scheduled(c, who, thread_id)
-        return {
-            "calls": shown,
-            "next_before": f"{shown[-1]['started_at']}|{shown[-1]['id']}" if more else None,
-            "available": bool(offered),
-            "providers": offered,
-            "next_scheduled": upcoming,
-        }
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/threads/{thread_id}/calls",
-        **api_v2(
-            "Calls",
-            "startCall",
-            "Start a call in a thread you can write to: provider auto (Google Meet when your Workspace mailbox has it, else Tico Meet), google_meet or tico. A Google Meet start makes the space, posts the call's card and rings. With starts_at and ends_at the call is scheduled instead: a Tico Meet call, one event on your calendar, started by its first join",
-            "Call",
-        ),
-    )
-    def start_call(request: Request, thread_id: str, body: StartCall):
-        """Start a call. A Google Meet start makes its space before the write, outside any transaction; a retry with the
-        same idempotency key is answered from the first answer and makes no second space (the lock keeps two copies
-        sent at once from both making one). A scheduled start writes its calendar event the same way."""
-        who = request.state.identity
-        key = request.headers.get("idempotency-key") or ""
-        if body.starts_at is not None or body.ends_at is not None:
-            return schedule_call(request, who, key, thread_id, body)
-        entry = calls.start_lock(who.actor, key)
-        try:
-            with entry[0]:
-                replayed = calls.replayed(request, who)
-                provider, space = "tico", None
-                if not replayed:
-                    with store.read() as c:
-                        provider = calls.choose(c, who, thread_id, body.provider, body.speak_replies, body.bots)
-                    if provider == "google_meet":
-                        try:
-                            space = calls.make_space(who)
-                        except Problem:
-                            with store.read() as c:
-                                fallback = body.provider == "auto" and "tico" in calls.providers(c, who)
-                            if not fallback:
-                                raise
-                            provider = "tico"  # auto: Google could not make it, and Tico Meet can
-                result = write(
+
+@router.get(
+    "/api/v2/threads/{thread_id}/calls",
+    **api_v2(
+        "Calls",
+        "listCalls",
+        "The calls in a thread, newest first, a page at a time: before=<next_before> reads the next page",
+        "CallList",
+    ),
+)
+def list_calls(request: Request, thread_id: str, deps: Injected, limit: int = 25, before: str = ""):
+    """A thread's calls, newest first, a page at a time. `next_before` is the cursor for the next page, or null.
+    `providers` is what the viewer could start, in the order `auto` tries them; `available` is whether that is
+    anything. `next_scheduled` is the thread's soonest scheduled call, whatever the page."""
+    store = deps.store
+    auth = deps.auth
+    calls = request.app.state.calls
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+    size = min(max(limit, 1), LIST_LIMIT)
+    at, _, call_id = before.partition("|")
+    with store.read() as c:
+        threads.require(c, threads.viewer(auth, who), thread_id)
+        offered = calls.providers(c, who)
+        address = google_workspace.google_address(c, who.actor) or ""
+        found = [
+            {**_summary(r), **calls.provider_fields(c, r, who, address=address)}
+            for r in c.execute(
+                "SELECT * FROM calls WHERE thread_id=? AND (?='' OR started_at<? OR (started_at=? AND id<?)) "
+                "ORDER BY started_at DESC, id DESC LIMIT ?",
+                (thread_id, before, at, at, call_id, size + 1),
+            )
+        ]
+    shown, used = [], 256
+    for item in found[:size]:
+        cost = len(json.dumps(item).encode()) + 1
+        if shown and used + cost > CALL_LIST_BYTES:
+            break  # the first call of a page always fits
+        used += cost
+        shown.append(item)
+    more = len(found) > len(shown)
+    with store.read() as c:
+        upcoming = calls.next_scheduled(c, who, thread_id)
+    return {
+        "calls": shown,
+        "next_before": f"{shown[-1]['started_at']}|{shown[-1]['id']}" if more else None,
+        "available": bool(offered),
+        "providers": offered,
+        "next_scheduled": upcoming,
+    }
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/calls",
+    **api_v2(
+        "Calls",
+        "startCall",
+        "Start a call in a thread you can write to: provider auto (Google Meet when your Workspace mailbox has it, else Tico Meet), google_meet or tico. A Google Meet start makes the space, posts the call's card and rings. With starts_at and ends_at the call is scheduled instead: a Tico Meet call, one event on your calendar, started by its first join",
+        "Call",
+    ),
+)
+def start_call(request: Request, thread_id: str, body: StartCall, deps: Injected):
+    """Start a call. A Google Meet start makes its space before the write, outside any transaction; a retry with the
+    same idempotency key is answered from the first answer and makes no second space (the lock keeps two copies
+    sent at once from both making one). A scheduled start writes its calendar event the same way."""
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    key = request.headers.get("idempotency-key") or ""
+    if body.starts_at is not None or body.ends_at is not None:
+        return _schedule_call(request, who, key, thread_id, body)
+    entry = calls.start_lock(who.actor, key)
+    try:
+        with entry[0]:
+            replayed = calls.replayed(request, who)
+            provider, space = "tico", None
+            if not replayed:
+                with store.read() as c:
+                    provider = calls.choose(c, who, thread_id, body.provider, body.speak_replies, body.bots)
+                if provider == "google_meet":
+                    try:
+                        space = calls.make_space(who)
+                    except Problem:
+                        with store.read() as c:
+                            fallback = body.provider == "auto" and "tico" in calls.providers(c, who)
+                        if not fallback:
+                            raise
+                        provider = "tico"  # auto: Google could not make it, and Tico Meet can
+            result = write(
+                request,
+                body,
+                retry_body=lambda _c, _result: _start_hashed_before_voice(body),
+                fn=lambda c: calls.start(
+                    c,
+                    who,
+                    thread_id,
+                    body.title,
+                    body.speak_replies,
+                    provider=provider,
+                    space=space,
+                    bots=body.bots,
+                ),
+            )
+    finally:
+        calls.start_unlock(who.actor, key, entry)
+    if result.get("provider", "tico") == "tico" and (not replayed or calls.media_pending(result["id"])):
+        calls.begin_media(result["id"])  # a retry starts it only for a live call whose media never started
+    if not replayed:
+        calls.ring_started(result["id"])
+    return result
+
+
+def _schedule_call(request, who, key, thread_id, body):
+    """Book a call for later. Its calendar event is written first; a calendar that refuses it leaves no call, and a
+    write that fails after a Google event was made takes the event back. A retry is answered from its stored
+    answer before its times are checked again, so one sent after its start time passed still gets it."""
+    deps = deps_of(request)
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    entry = calls.start_lock(who.actor, key)
+    try:
+        with entry[0]:
+            plan = None
+            if not calls.replayed(request, who):
+                when = booking(body.starts_at, body.ends_at)
+                with store.read() as c:
+                    plan = calls.schedule_plan(c, who, thread_id, body.title, when, body.bots, key)
+                calls.schedule_event(plan)
+            try:
+                return write(
                     request,
                     body,
-                    retry_body=lambda _c, _result: _start_hashed_before_voice(body),
                     fn=lambda c: calls.start(
                         c,
                         who,
                         thread_id,
                         body.title,
                         body.speak_replies,
-                        provider=provider,
-                        space=space,
-                        bots=body.bots,
+                        provider="tico",
+                        bots=plan["bots"] if plan else body.bots,
+                        scheduled=plan,
                     ),
                 )
-        finally:
-            calls.start_unlock(who.actor, key, entry)
-        if result.get("provider", "tico") == "tico" and (not replayed or calls.media_pending(result["id"])):
-            calls.begin_media(result["id"])  # a retry starts it only for a live call whose media never started
-        if not replayed:
-            calls.ring_started(result["id"])
-        return result
+            except BaseException:
+                if plan is not None:
+                    calls.unschedule_event(plan)
+                raise
+    finally:
+        calls.start_unlock(who.actor, key, entry)
 
-    def schedule_call(request, who, key, thread_id, body):
-        """Book a call for later. Its calendar event is written first; a calendar that refuses it leaves no call, and a
-        write that fails after a Google event was made takes the event back. A retry is answered from its stored
-        answer before its times are checked again, so one sent after its start time passed still gets it."""
-        entry = calls.start_lock(who.actor, key)
-        try:
-            with entry[0]:
-                plan = None
-                if not calls.replayed(request, who):
-                    when = booking(body.starts_at, body.ends_at)
-                    with store.read() as c:
-                        plan = calls.schedule_plan(c, who, thread_id, body.title, when, body.bots, key)
-                    calls.schedule_event(plan)
-                try:
-                    return write(
-                        request,
-                        body,
-                        fn=lambda c: calls.start(
-                            c,
-                            who,
-                            thread_id,
-                            body.title,
-                            body.speak_replies,
-                            provider="tico",
-                            bots=plan["bots"] if plan else body.bots,
-                            scheduled=plan,
-                        ),
-                    )
-                except BaseException:
-                    if plan is not None:
-                        calls.unschedule_event(plan)
-                    raise
-        finally:
-            calls.start_unlock(who.actor, key, entry)
 
-    @app.get(
-        "/api/v2/calls/upcoming",
-        **api_v2(
-            "Calls",
-            "listUpcomingCalls",
-            "The scheduled calls you are in, soonest first, with who is in them",
-            "CallUpcoming",
-        ),
-    )
-    def upcoming_calls(request: Request):
-        who = request.state.identity
-        with store.read() as c:
-            return calls.upcoming(c, who)
+@router.get(
+    "/api/v2/calls/upcoming",
+    **api_v2(
+        "Calls",
+        "listUpcomingCalls",
+        "The scheduled calls you are in, soonest first, with who is in them",
+        "CallUpcoming",
+    ),
+)
+def upcoming_calls(request: Request, deps: Injected):
+    store = deps.store
+    calls = request.app.state.calls
+    who = request.state.identity
+    with store.read() as c:
+        return calls.upcoming(c, who)
 
-    @app.get(
-        "/api/v2/calls/ringing",
-        **api_v2("Calls", "listRingingCalls", "The live calls ringing you now, in threads you can read", "CallRinging"),
-    )
-    def ringing_calls(request: Request):
-        """The live calls ringing the caller now (page load and reconnect), in threads they can read."""
-        who = request.state.identity
-        with store.read() as c:
-            return calls.ringing(c, who)
 
-    @app.get(
-        "/api/v2/calls/live",
-        **api_v2(
-            "Calls",
-            "listLiveCalls",
-            "The live Tico Meet calls in threads you can read, newest first; with thread, that thread's alone",
-            "CallLive",
-        ),
-    )
-    def live_calls(request: Request, thread: str = Query("", max_length=200)):
-        who = request.state.identity
-        with store.read() as c:
-            return calls.live(c, who, thread)
+@router.get(
+    "/api/v2/calls/ringing",
+    **api_v2("Calls", "listRingingCalls", "The live calls ringing you now, in threads you can read", "CallRinging"),
+)
+def ringing_calls(request: Request, deps: Injected):
+    """The live calls ringing the caller now (page load and reconnect), in threads they can read."""
+    store = deps.store
+    calls = request.app.state.calls
+    who = request.state.identity
+    with store.read() as c:
+        return calls.ringing(c, who)
 
-    @app.get(
-        "/api/v2/calls/{call_id}",
-        **api_v2("Calls", "getCall", "A call: its state, people, bots and how it ended", "Call"),
-    )
-    def call_detail(request: Request, call_id: str):
-        who = request.state.identity
-        with store.read() as c:
-            return calls.readable_view(c, who, call_id)
 
-    @app.post(
-        "/api/v2/calls/{call_id}/join",
-        **api_v2(
-            "Calls",
-            "joinCall",
-            "Join a call. Tico Meet: its media URL and a token good for 5 minutes. Google Meet: the Meet link as you open it, no token",
-            "CallJoin",
-        ),
-    )
-    def join_call(request: Request, call_id: str, body: Empty):
-        """Join a call. The first join of a scheduled call reads its event live first (call_prep.Prep.at_join): one
-        cancelled on its calendar is refused, one moved starts with its new times."""
-        who = request.state.identity
-        # The person's lock first (it waits out a LiveKit removal still out for them), then the call's, so a slow
-        # removal holds up only this person's rejoin, never the call's other joins or its end.
-        with calls.call_lock(call_id, who.actor), calls.call_lock(call_id):
-            if not calls.replayed(request, who):
-                with store.read() as c:
-                    row = calls.check_join(c, who, call_id)
-                if row["state"] == "scheduled":
-                    prep.at_join(call_id)
-            result = write(
-                request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
-            )
-        if calls.take_went_live(call_id):
-            # This join started a scheduled call: its media and its ringing start here, as a start's do.
-            calls.begin_media(call_id)
-            calls.ring_started(call_id)
-        with store.read() as c:
-            row = calls.check_join(c, who, call_id)  # a token is minted only for a person who may still join
-        if _google(row):
-            return {"call": result, "url": result.get("join_url")}  # Google runs the media: no token
-        return {"call": result, **calls.token_payload(row, who.actor)}
+@router.get(
+    "/api/v2/calls/live",
+    **api_v2(
+        "Calls",
+        "listLiveCalls",
+        "The live Tico Meet calls in threads you can read, newest first; with thread, that thread's alone",
+        "CallLive",
+    ),
+)
+def live_calls(request: Request, deps: Injected, thread: str = Query("", max_length=200)):
+    store = deps.store
+    calls = request.app.state.calls
+    who = request.state.identity
+    with store.read() as c:
+        return calls.live(c, who, thread)
 
-    @app.post(
-        "/api/v2/calls/{call_id}/token",
-        **api_v2(
-            "Calls",
-            "refreshCallToken",
-            "A fresh token for a Tico Meet call you have joined; 409 not_tico_meet for a Google Meet",
-            "CallToken",
-            idempotency="Not needed: a refresh writes nothing; the header is ignored.",
-        ),
-    )
-    def refresh_token(request: Request, call_id: str):
-        who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-        with store.read() as c:
-            row = _call(c, call_id)
-            participant = _participant(c, call_id, who.actor)
-            if participant and participant["removed_at"]:
-                raise Problem("call_access_removed", "You were removed from this call; join again to get a token", 403)
-            if not readable(c, who.actor, row["thread_id"]):
-                raise Problem("not_found", "Call not found", 404)
-            if _google(row):
-                raise Problem("not_tico_meet", "This call is a Google Meet: open its link, no token is needed", 409)
-            if not participant or participant["left_at"]:
-                raise Problem("not_joined", "Join the call to get a token", 409)
-            _require_open(row)
-            return calls.token_payload(row, who.actor)
 
-    @app.post("/api/v2/calls/{call_id}/leave", **api_v2("Calls", "leaveCall", "Leave a call you joined", "Call"))
-    def leave_call(request: Request, call_id: str, body: Empty):
-        who = request.state.identity
-        result = write(request, body, lambda c: calls.leave(c, who, call_id))
-        calls.drop_from_media(call_id, who.actor)  # LiveKit drops the person now; a failure is retried by the sweep
-        return result
+@router.get(
+    "/api/v2/calls/{call_id}",
+    **api_v2("Calls", "getCall", "A call: its state, people, bots and how it ended", "Call"),
+)
+def call_detail(request: Request, call_id: str, deps: Injected):
+    store = deps.store
+    calls = request.app.state.calls
+    who = request.state.identity
+    with store.read() as c:
+        return calls.readable_view(c, who, call_id)
 
-    @app.post(
-        "/api/v2/calls/{call_id}/end",
-        **api_v2("Calls", "endCall", "End a call you started; its transcript is posted to the thread", "Call"),
-    )
-    def end_call(request: Request, call_id: str, body: Empty):
-        """End a call. Tico Meet: the End is checked and stored first, so a refused one leaves the call as it was; then
-        listening and the bots' voice stop at once, and the call answers `ended` when the speech already heard is
-        transcribed within END_WAIT_SECONDS, else `ending`, and it ends on its own once that is in."""
-        who = request.state.identity
-        with calls.call_lock(call_id):  # the decision and the end, serialized with join and change; the rest after
-            with store.read() as c:
-                row = calls.may_end(c, who, call_id)  # refuses before any speech is sent on the call's behalf
-            if row["state"] == "scheduled":
-                return cancel_call(request, who, call_id, body)
-            if _google(row) and row["state"] == "live":
-                calls.end_conference(call_id)  # best effort: Google removes everyone; the call ends either way
-            result = write(request, body, lambda c: calls.end(c, who, call_id))
-        if _google(row):
-            calls.after_end(call_id)
-            return result
-        if row["state"] == "live":
-            calls.stop_listening(call_id)
-            if calls.wind_down(call_id, who.actor):
-                with store.read() as c:
-                    return calls.view(c, call_id, who)
-        return result
 
-    @app.put(
-        "/api/v2/calls/{call_id}/stage",
-        **api_v2(
-            "Calls",
-            "setCallStage",
-            "Show your screen or a Tico file you may read on a Tico Meet call's stage; the newest replaces what showed",
-            "Call",
-        ),
-    )
-    def set_call_stage(request: Request, call_id: str, body: CallStage):
-        who = request.state.identity
-        return write(request, body, lambda c: calls.set_stage(c, who, call_id, body.kind, body.file_id))
-
-    @app.delete(
-        "/api/v2/calls/{call_id}/stage",
-        **api_v2(
-            "Calls", "clearCallStage", "Stop showing on a call's stage: its presenter's, or the connector's", "Call"
-        ),
-    )
-    def clear_call_stage(request: Request, call_id: str, body: Empty):
-        who = request.state.identity
-        return write(request, body, lambda c: calls.clear_stage(c, who, call_id))
-
-    def cancel_call(request, who, call_id, body):
-        """End a call still scheduled: its event is deleted on its calendar first (everyone invited is told), then the
-        call is cancelled. Google not answering leaves both as they were."""
-        gone = None
+@router.post(
+    "/api/v2/calls/{call_id}/join",
+    **api_v2(
+        "Calls",
+        "joinCall",
+        "Join a call. Tico Meet: its media URL and a token good for 5 minutes. Google Meet: the Meet link as you open it, no token",
+        "CallJoin",
+    ),
+)
+def join_call(request: Request, call_id: str, body: Empty, deps: Injected):
+    """Join a call. The first join of a scheduled call reads its event live first (call_prep.Prep.at_join): one
+    cancelled on its calendar is refused, one moved starts with its new times."""
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    prep = request.app.state.call_prep
+    who = request.state.identity
+    # The person's lock first (it waits out a LiveKit removal still out for them), then the call's, so a slow
+    # removal holds up only this person's rejoin, never the call's other joins or its end.
+    with calls.call_lock(call_id, who.actor), calls.call_lock(call_id):
         if not calls.replayed(request, who):
             with store.read() as c:
-                gone = calendar_api.delete_call_event(c, call_id)
-        return write(request, body, lambda c: calls.end(c, who, call_id, gone=gone))
+                row = calls.check_join(c, who, call_id)
+            if row["state"] == "scheduled":
+                prep.at_join(call_id)
+        result = write(
+            request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
+        )
+    if calls.take_went_live(call_id):
+        # This join started a scheduled call: its media and its ringing start here, as a start's do.
+        calls.begin_media(call_id)
+        calls.ring_started(call_id)
+    with store.read() as c:
+        row = calls.check_join(c, who, call_id)  # a token is minted only for a person who may still join
+    if _google(row):
+        return {"call": result, "url": result.get("join_url")}  # Google runs the media: no token
+    return {"call": result, **calls.token_payload(row, who.actor)}
 
-    @app.patch(
-        "/api/v2/calls/{call_id}",
-        **api_v2(
-            "Calls",
-            "changeCall",
-            "Change a scheduled call's time: its calendar event is changed first (everyone invited is told), and the call only once the calendar took it. For whoever booked it or manages its thread",
-            "Call",
-        ),
-    )
-    def change_call(request: Request, call_id: str, body: ChangeCall):
-        """Move a scheduled call. Google is written outside any transaction, before the call's write; a calendar that
-        refuses leaves the call as it was. A Tico calendar's event changes in the call's write."""
-        who = request.state.identity
-        with calls.call_lock(call_id):
-            plan = occ = None
-            if not calls.replayed(request, who):
-                when = booking(body.starts_at, body.ends_at)
-                with store.read() as c:
-                    plan = calls.change_plan(c, who, call_id, when)
-                    occ = calendar_api.change_call_event(c, who, plan["event"])
-            return write(request, body, lambda c: calls.reschedule(c, who, call_id, plan, occ))
 
-    @app.post(
-        "/api/v2/calls/{call_id}/action-items/retry",
-        **api_v2(
-            "Calls",
-            "retryCallActionItems",
-            "Ask again for a call's action items the Gateway could not make; the sweep makes them",
-            "Call",
-        ),
-    )
-    def retry_call_action_items(request: Request, call_id: str, body: Empty):
-        who = request.state.identity
-        return write(request, body, lambda c: calls.retry_action_items(c, who, call_id))
+@router.post(
+    "/api/v2/calls/{call_id}/token",
+    **api_v2(
+        "Calls",
+        "refreshCallToken",
+        "A fresh token for a Tico Meet call you have joined; 409 not_tico_meet for a Google Meet",
+        "CallToken",
+        idempotency="Not needed: a refresh writes nothing; the header is ignored.",
+    ),
+)
+def refresh_token(request: Request, call_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    calls = request.app.state.calls
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+    with store.read() as c:
+        row = _call(c, call_id)
+        participant = _participant(c, call_id, who.actor)
+        if participant and participant["removed_at"]:
+            raise Problem("call_access_removed", "You were removed from this call; join again to get a token", 403)
+        if not readable(c, who.actor, row["thread_id"]):
+            raise Problem("not_found", "Call not found", 404)
+        if _google(row):
+            raise Problem("not_tico_meet", "This call is a Google Meet: open its link, no token is needed", 409)
+        if not participant or participant["left_at"]:
+            raise Problem("not_joined", "Join the call to get a token", 409)
+        _require_open(row)
+        return calls.token_payload(row, who.actor)
 
-    @app.post(
-        "/api/v2/calls/{call_id}/bots",
-        **api_v2("Calls", "attachCallBots", "Let bots listen to a call and reply in its thread", "Call"),
-    )
-    def attach_call_bots(request: Request, call_id: str, body: CallBots):
-        who = request.state.identity
-        return write(request, body, lambda c: calls.attach_bots(c, who, call_id, body.bots))
 
-    @app.delete(
-        "/api/v2/calls/{call_id}/bots/{bot}", **api_v2("Calls", "detachCallBot", "Take a bot out of a call", "Call")
-    )
-    def detach_call_bot(request: Request, call_id: str, bot: str, body: Empty):
-        who = request.state.identity
-        return write(request, body, lambda c: calls.detach_bot(c, who, call_id, bot))
+@router.post("/api/v2/calls/{call_id}/leave", **api_v2("Calls", "leaveCall", "Leave a call you joined", "Call"))
+def leave_call(request: Request, call_id: str, body: Empty, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    result = write(request, body, lambda c: calls.leave(c, who, call_id))
+    calls.drop_from_media(call_id, who.actor)  # LiveKit drops the person now; a failure is retried by the sweep
+    return result
+
+
+@router.post(
+    "/api/v2/calls/{call_id}/end",
+    **api_v2("Calls", "endCall", "End a call you started; its transcript is posted to the thread", "Call"),
+)
+def end_call(request: Request, call_id: str, body: Empty, deps: Injected):
+    """End a call. Tico Meet: the End is checked and stored first, so a refused one leaves the call as it was; then
+    listening and the bots' voice stop at once, and the call answers `ended` when the speech already heard is
+    transcribed within END_WAIT_SECONDS, else `ending`, and it ends on its own once that is in."""
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    with calls.call_lock(call_id):  # the decision and the end, serialized with join and change; the rest after
+        with store.read() as c:
+            row = calls.may_end(c, who, call_id)  # refuses before any speech is sent on the call's behalf
+        if row["state"] == "scheduled":
+            return _cancel_call(request, who, call_id, body)
+        if _google(row) and row["state"] == "live":
+            calls.end_conference(call_id)  # best effort: Google removes everyone; the call ends either way
+        result = write(request, body, lambda c: calls.end(c, who, call_id))
+    if _google(row):
+        calls.after_end(call_id)
+        return result
+    if row["state"] == "live":
+        calls.stop_listening(call_id)
+        if calls.wind_down(call_id, who.actor):
+            with store.read() as c:
+                return calls.view(c, call_id, who)
+    return result
+
+
+@router.put(
+    "/api/v2/calls/{call_id}/stage",
+    **api_v2(
+        "Calls",
+        "setCallStage",
+        "Show your screen or a Tico file you may read on a Tico Meet call's stage; the newest replaces what showed",
+        "Call",
+    ),
+)
+def set_call_stage(request: Request, call_id: str, body: CallStage, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    return write(request, body, lambda c: calls.set_stage(c, who, call_id, body.kind, body.file_id))
+
+
+@router.delete(
+    "/api/v2/calls/{call_id}/stage",
+    **api_v2("Calls", "clearCallStage", "Stop showing on a call's stage: its presenter's, or the connector's", "Call"),
+)
+def clear_call_stage(request: Request, call_id: str, body: Empty, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    return write(request, body, lambda c: calls.clear_stage(c, who, call_id))
+
+
+def _cancel_call(request, who, call_id, body):
+    """End a call still scheduled: its event is deleted on its calendar first (everyone invited is told), then the
+    call is cancelled. Google not answering leaves both as they were."""
+    deps = deps_of(request)
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    gone = None
+    if not calls.replayed(request, who):
+        with store.read() as c:
+            gone = calendar_api.delete_call_event(c, call_id)
+    return write(request, body, lambda c: calls.end(c, who, call_id, gone=gone))
+
+
+@router.patch(
+    "/api/v2/calls/{call_id}",
+    **api_v2(
+        "Calls",
+        "changeCall",
+        "Change a scheduled call's time: its calendar event is changed first (everyone invited is told), and the call only once the calendar took it. For whoever booked it or manages its thread",
+        "Call",
+    ),
+)
+def change_call(request: Request, call_id: str, body: ChangeCall, deps: Injected):
+    """Move a scheduled call. Google is written outside any transaction, before the call's write; a calendar that
+    refuses leaves the call as it was. A Tico calendar's event changes in the call's write."""
+    store = deps.store
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    with calls.call_lock(call_id):
+        plan = occ = None
+        if not calls.replayed(request, who):
+            when = booking(body.starts_at, body.ends_at)
+            with store.read() as c:
+                plan = calls.change_plan(c, who, call_id, when)
+                occ = calendar_api.change_call_event(c, who, plan["event"])
+        return write(request, body, lambda c: calls.reschedule(c, who, call_id, plan, occ))
+
+
+@router.post(
+    "/api/v2/calls/{call_id}/action-items/retry",
+    **api_v2(
+        "Calls",
+        "retryCallActionItems",
+        "Ask again for a call's action items the Gateway could not make; the sweep makes them",
+        "Call",
+    ),
+)
+def retry_call_action_items(request: Request, call_id: str, body: Empty, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    return write(request, body, lambda c: calls.retry_action_items(c, who, call_id))
+
+
+@router.post(
+    "/api/v2/calls/{call_id}/bots",
+    **api_v2("Calls", "attachCallBots", "Let bots listen to a call and reply in its thread", "Call"),
+)
+def attach_call_bots(request: Request, call_id: str, body: CallBots, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    return write(request, body, lambda c: calls.attach_bots(c, who, call_id, body.bots))
+
+
+@router.delete(
+    "/api/v2/calls/{call_id}/bots/{bot}", **api_v2("Calls", "detachCallBot", "Take a bot out of a call", "Call")
+)
+def detach_call_bot(request: Request, call_id: str, bot: str, body: Empty, deps: Injected):
+    write = deps.mutate
+    calls = request.app.state.calls
+    who = request.state.identity
+    return write(request, body, lambda c: calls.detach_bot(c, who, call_id, bot))
