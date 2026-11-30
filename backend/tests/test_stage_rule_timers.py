@@ -729,15 +729,15 @@ def test_a_tell_that_no_longer_holds_by_the_wake_is_dropped_not_told(c, time_mac
     told = _told(c)
     assert len(told) == 1 and _title(c, first) in told[0][1]
     assert not any("was told" in note for note in _history(c, stale))
-    assert (
-        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()[0]
-        == "dropped"
-    )
+    left = c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()
+    # A retired rule or a visit left ends the match; a snooze or a change lets it go, to be judged afresh.
+    assert (left[0] if left else None) == ("dropped" if since in ("retired", "moved") else None)
 
 
-def test_a_comment_before_the_wake_leaves_an_in_stage_tell_standing(c, time_machine):
-    """FV-14 bug 5, review. A person's comment to the owner bot moves the visit's `last_change_at`, but the in-stage
-    clock starts again only at a person's answer: the pending tell still holds, and the manager is told of it."""
+def test_an_in_stage_match_let_go_by_a_change_is_caught_again_while_its_timer_is_still_due(c, time_machine):
+    """FV-14 bug 5, review. A person's comment moves the visit's `last_change_at` after an in-stage match: the pending
+    tell is not told at the wake, as asked. Nor does it keep the visit's one catch: the in-stage clock was not
+    restarted, so the next pass catches the task again and the manager is told."""
     _rule(c, id="in-build", name="Long in Build", timer={"kind": "in_stage", "hours": 6}, then="tell_manager")
     _task(c, "eng", "Build", "bot:builder", "Told first")  # its tell wakes the manager; the next waits an hour
     time_machine.shift(timedelta(minutes=30))
@@ -746,16 +746,18 @@ def test_a_comment_before_the_wake_leaves_an_in_stage_tell_standing(c, time_mach
     T.sweep(c)
     time_machine.shift(timedelta(minutes=30))
     T.sweep(c)  # slow matched and waits for the next wake
-    assert (
-        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()[0]
-        == "pending"
-    )
+
+    def outcome():
+        row = c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()
+        return row[0] if row else None
+
+    assert outcome() == "pending"
     time_machine.shift(timedelta(minutes=5))
     E.person_spoke(c, slow, ANA)
     time_machine.shift(timedelta(minutes=26))
     T.flush(c)
+    assert not any(_title(c, slow) in body for _, body in _told(c))
+    assert outcome() is None
+    T.sweep(c)  # caught again, the in-stage clock still running, and told: the manager's hour has passed
     assert any(_title(c, slow) in body for _, body in _told(c))
-    assert (
-        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()[0]
-        == "told"
-    )
+    assert outcome() == "told"
