@@ -2228,7 +2228,7 @@ def change_access(request: Request, rid: str, body: LiveMeetingAccess, deps: Inj
 @router.post("/api/v2/live-meetings/{rid}/chunks")
 def chunks(request: Request, rid: str, body: ChunkBatch, deps: Injected):
     auth = deps.auth
-    routing = request.app.state.live_meeting_routing
+    routing: Routing = request.app.state.live_meeting_routing
     who = request.state.identity
 
     def work(c):
@@ -2441,7 +2441,7 @@ def control(request: Request, rid: str, body: Control, deps: Injected):
     store = deps.store
     auth = deps.auth
     app = request.app
-    routing = request.app.state.live_meeting_routing
+    routing: Routing = request.app.state.live_meeting_routing
     who = request.state.identity
 
     def work(c):
@@ -2477,7 +2477,7 @@ def control(request: Request, rid: str, body: Control, deps: Injected):
 @router.post("/api/v2/live-meetings/{rid}/chat")
 def chat(request: Request, rid: str, body: Chat, deps: Injected):
     auth = deps.auth
-    routing = request.app.state.live_meeting_routing
+    routing: Routing = request.app.state.live_meeting_routing
     who = request.state.identity
 
     def work(c):
