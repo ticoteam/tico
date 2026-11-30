@@ -300,9 +300,15 @@ def core(
                 found[ident] = None
         return typed, found
 
-    task_list_routes.register(
-        app, auth, mutate, rule_check, rule_target, store, task_filters, task_idents, visible_tasks
+    task_list_routes.wire(
+        app,
+        rule_check=rule_check,
+        rule_target=rule_target,
+        task_filters=task_filters,
+        task_idents=task_idents,
+        visible_tasks=visible_tasks,
     )
+    api_routing.include(app, task_list_routes.router)
 
     def check_choice(c, who, body, owner, parent_id):
         """The check model a bot's subtask asks for (backend/check_models.py), or Problem. Only a bot files one, as

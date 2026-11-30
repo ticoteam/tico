@@ -349,7 +349,8 @@ def _configure_app(
         if who.role == "bot" or getattr(who, "via", "") or getattr(who, "task_actor", None):
             raise Problem("forbidden", "Only a person, signed in as themselves, " + doing, 403)
 
-    task_links_routes.register(app, auth, mover, mutate, person_only, settings, store, task_view)
+    task_links_routes.wire(app, mover=mover, person_only=person_only, task_view=task_view)
+    api_routing.include(app, task_links_routes.router)
 
     bot_seats_routes.wire(
         app,
@@ -2217,9 +2218,10 @@ def _install_features(
     task_view,
     task_views,
 ):
-    from .tags import install as install_tags
+    from .tags import router as tags_router, wire as wire_tags
 
-    install_tags(app, store, auth, mutate, task_views)
+    wire_tags(app, task_views=task_views)
+    api_routing.include(app, tags_router)
     # One stream of live events for people's pages (backend/events.py).
     from .events import install as install_events, install_runner as install_runner_events
 
@@ -2485,7 +2487,7 @@ def _install_features(
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
-    task_caps.install(app, store, auth, mutate)
+    api_routing.include(app, task_caps.router)
     from . import ci_runs
 
     ci_runs.wire(app)
