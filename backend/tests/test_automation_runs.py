@@ -464,7 +464,9 @@ def test_a_run_dropped_before_its_step_writes_still_settles_under_its_own_claim(
     hub(api).drain()
     run = run_row(api, rid)
     assert dropped and run["status"] == "skipped" and run["finished_at"] and run["claimed_at"] is None
-    assert [s["id"] for s in run["state"]["steps"]] == ["one"]  # the step it was in is settled, step two never runs
+    assert [(s["id"], s["status"]) for s in run["state"]["steps"]] == [("one", "ok")]  # settled; step two never runs
+    effects = sql(api, "SELECT key FROM automation_effects WHERE run_id=?", (rid,))
+    assert len(effects) == 1, effects  # step one's effect was written, with its receipt, after the drop
     assert sql(api, "SELECT claim_token FROM automation_runs WHERE id=?", (rid,))[0]["claim_token"] is None
     assert hub(api).claim() is None
 
