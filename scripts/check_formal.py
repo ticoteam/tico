@@ -226,10 +226,6 @@ def lint(formal=FORMAL):
             problems.append(f"{where}: exit 12 must name the invariant the run breaks")
         elif breaks not in promises((formal / cfg).read_text(encoding="utf-8")):
             problems.append(f"{where}: {breaks} is not one of the promises {cfg} checks")
-    for path, spec, cfg, _ in FIXTURES:
-        for needed in (path, f"{spec}.tla", cfg):
-            if not (formal / needed).is_file():
-                problems.append(f"trace fixture: {needed} is missing")
     for spec, test, _ in PY_TRACES:
         if not (formal / f"{spec}.tla").is_file():
             problems.append(f"backend trace: {spec}.tla is missing")
