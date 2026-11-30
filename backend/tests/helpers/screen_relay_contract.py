@@ -7,7 +7,6 @@ from pathlib import Path
 import socket
 import subprocess
 import threading
-import time
 import httpx
 import pytest
 import uvicorn
@@ -17,6 +16,7 @@ from backend.app import create_app
 from backend.tests.helpers import api_app as api_helpers  # the api fixture's body and the api_settings it reads
 from backend.tests.helpers.api import headers, post, runner
 from backend.tests.helpers.screen import offer
+from backend.tests.helpers.wait import wait_for
 
 
 KEY = "fictional-relay-key-for-isolated-tests-only"
@@ -150,12 +150,7 @@ class Service:
     @staticmethod
     def eventually(predicate, what="the condition", seconds=10):
         """Polls the predicate until it holds. Raises naming `what` when the deadline passes first."""
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            if predicate():
-                return
-            time.sleep(0.02)
-        raise AssertionError(f"never became true within {seconds} s: {what}")
+        wait_for(predicate, f"{what} (within {seconds} s)", seconds=seconds, every=0.02)
 
     def close(self):
         try:

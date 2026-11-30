@@ -277,12 +277,18 @@ def inside_one_half_hour():
     """Spend windows and daily caps are real half hours, days, weeks and months, each read from the real clock where
     it is used. A test that spends and then reads its window must do both inside one: this starts it clear of the
     next edge (every longer window ends on a half hour), waiting out the few seconds before one."""
-    import time
     from datetime import datetime, timezone
 
-    left = 1800 - datetime.now(timezone.utc).timestamp() % 1800
+    from backend.tests.helpers.wait import wait_for
+
+    def left_in_this_half_hour():
+        return 1800 - datetime.now(timezone.utc).timestamp() % 1800
+
+    left = left_in_this_half_hour()
     if left < 20:
-        time.sleep(left + 0.05)
+        wait_for(
+            lambda: left_in_this_half_hour() >= 20, "the clock past the next half hour", seconds=left + 5, every=0.05
+        )
 
 
 @pytest.fixture(scope="session")

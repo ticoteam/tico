@@ -7,11 +7,11 @@ import hmac
 import json
 import sys
 import threading
-import time
 import types
 from types import SimpleNamespace
 import pytest
 from backend.modules.channels.calls import call_media as media
+from backend.tests.helpers.wait import wait_for
 
 
 CONFIG = media.MeetConfig(
@@ -43,11 +43,7 @@ SOURCE_MICROPHONE, SOURCE_CAMERA, SOURCE_SCREENSHARE_AUDIO = "microphone", "came
 
 def wait_until(check, seconds=5):
     """Poll until `check()` is true: the recorder's frames arrive on its own thread and loop."""
-    deadline = time.monotonic() + seconds
-    while not check():
-        if time.monotonic() > deadline:
-            raise AssertionError("timed out waiting for the recorder")
-        time.sleep(0.01)
+    return wait_for(check, "the recorder got there", seconds=seconds)
 
 
 class FakeLiveKit:

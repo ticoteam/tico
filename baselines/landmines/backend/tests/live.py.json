@@ -1,5 +1,0 @@
-{
-  "backend/tests/live.py": {
-    "no-fixed-sleep-py": 1
-  }
-}

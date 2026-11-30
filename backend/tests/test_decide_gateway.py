@@ -576,9 +576,10 @@ def self_signed(tmp_path):
 
 
 class Dribble(socketserver.BaseRequestHandler):
-    """A peer that never finishes its headers: a status line, then a header byte every 0.1 s, over TLS when the
-    server has a `tls` context. Each wait is far under any socket timeout. How each connection ended goes on the
-    server's `ends` queue: "cut" when the client shut it, "finished" when the peer ran out of bytes (10 s)."""
+    """A peer that never finishes its headers: a status line, then a header byte every 0.1 s while the client stays,
+    over TLS when the server has a `tls` context. Each wait is far under any socket timeout. How each connection
+    ended goes on the server's `ends` queue: "cut" when the client shut it, "finished" when the peer ran out of bytes
+    (10 s)."""
 
     def handle(self):
         conn = self.request
@@ -588,9 +589,15 @@ class Dribble(socketserver.BaseRequestHandler):
             conn.settimeout(5)  # longer than any attempt here: only the client's watchdog ends a connection
             conn.recv(65536)
             conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
-            for _ in range(100):
-                time.sleep(0.1)
-                conn.sendall(b"a")
+            conn.settimeout(0.1)  # the pace: a byte each time the client is still there 0.1 s later
+            sent = 0
+            while sent < 100:
+                try:
+                    if not conn.recv(65536):  # the rest of the request is read and dropped; nothing means it shut
+                        raise ConnectionResetError("the client shut the connection")
+                except TimeoutError:
+                    conn.sendall(b"a")
+                    sent += 1
             self.server.ends.put("finished")
         except (OSError, ssl.SSLError):
             self.server.ends.put("cut")  # the client shut the connection: what the test wants

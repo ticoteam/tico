@@ -2,10 +2,11 @@
 
 import socket
 import threading
-import time
 
 import pytest
 import uvicorn
+
+from backend.tests.helpers.wait import wait_for
 
 
 def block_outside_network(monkeypatch, reason):
@@ -32,9 +33,7 @@ def live(api):
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     try:
-        deadline = time.monotonic() + 30
-        while not server.started and thread.is_alive() and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_for(lambda: server.started or not thread.is_alive(), "the test API started or stopped", seconds=30)
         assert server.started, "test API did not become ready within 30 seconds"
         yield f"http://127.0.0.1:{port}"
     finally:

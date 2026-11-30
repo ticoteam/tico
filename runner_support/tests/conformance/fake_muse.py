@@ -13,6 +13,8 @@ import os
 import sys
 import time
 
+import waiting
+
 GRANTED = (
     "ACME_API_KEY",
     "HUB_TOKEN",
@@ -68,8 +70,7 @@ def main():
     if "HANG" in text and not os.path.exists(marker):
         open(marker, "w").close()
         send("run.output.delta", {"kind": "run_output_delta", "text": "Working on it"})
-        while os.getppid() == parent:
-            time.sleep(0.1)
+        waiting.until_the_runner_goes(parent)
         return
     if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
         os.makedirs("reports", exist_ok=True)

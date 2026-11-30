@@ -6,10 +6,10 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 import pytest
 from backend.tests.helpers.api import assign, get, post, runner, settled
+from backend.tests.helpers.wait import wait_for
 from runner_support import engine
 from backend import bot_settings as BS
 
@@ -82,14 +82,8 @@ def rust_binary(tmp_path_factory):
     return binary
 
 
-def until(check, what, timeout=30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError(f"timed out waiting for {what}")
+def until(check, what, timeout=30.0, every=0.05):
+    return wait_for(check, what, seconds=timeout, every=every)
 
 
 class Computer:

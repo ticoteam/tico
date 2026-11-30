@@ -21,6 +21,7 @@ from backend.auth import Identity
 from backend.config import Settings
 from backend.store import H, Store
 from backend.tests.helpers.statement_scope import belongs, measuring
+from backend.tests.helpers.wait import wait_for
 
 MINUTE = 1_700_000_040
 
@@ -142,13 +143,14 @@ def test_a_stall_behind_the_write_lock_reaches_the_file_and_the_summary(store, c
     waiter = threading.Thread(target=write, name="tico-writer", daemon=True)
     try:
         waiter.start()
-        deadline = time.monotonic() + 5
-        while not store.recorder.waiting and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert store.recorder.waiting, "the writer never reached the write lock"
+        wait_for(lambda: store.recorder.waiting, "the writer reached the write lock", seconds=5)
         sampler.step()
-        # The waiting writer needs some time on the lock before the window shows lock time to classify.
-        time.sleep(0.1)
+        # The window opens at that first sample, and the writer waits on the lock all through it. Both are moved 0.1 s
+        # back (as the beat is below), so the window holds that much lock time to classify without waiting it out.
+        (first,) = sampler.usage.ring
+        sampler.usage.ring[0] = (first[0] - 0.1, *first[1:])
+        for token, started in list(store.recorder.waiting.items()):
+            store.recorder.waiting[token] = started - 0.1
         store.recorder.beat = time.monotonic() - 1
         stall = sampler.step()
         assert stall["class"] == "lock" and stall["threads"]["busy"] and sampler.db_failed == 0
@@ -291,15 +293,13 @@ def test_owners_admins_and_bots_read_the_metrics(tmp_path):
         # A request's SQL time reaches its route's row through the threads it ran on (the file's per-route copy).
         health = [r for r in taken["file"][1]["routes"] if r["route"] == "GET /api/v2/health"]
         assert health and health[0]["sql_ms"] > 0 and health[0]["bytes_max"] > 0
+
         # The start event comes from the recorder's thread; on a busy machine it lands after the first requests.
-        deadline = time.time() + 10
-        while time.time() < deadline:
+        def started():
             with flight.tables(app.state.store) as c:
-                if flight.last_start(c):
-                    break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("the recorder's start event never reached the flight table")
+                return flight.last_start(c)
+
+        wait_for(started, "the recorder's start event reached the flight table", seconds=10, every=0.05)
         assert get("cara-test").status_code == 403 and get("runner-test").status_code in (401, 403)
         with flight.tables(app.state.store, write=True) as c:
             c.execute(

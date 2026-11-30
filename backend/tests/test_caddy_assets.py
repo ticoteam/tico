@@ -12,12 +12,12 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
 
 from backend import caddy_assets as assets
 from backend.config import ROOT
+from backend.tests.helpers.wait import wait_for
 
 
 APP, VISUAL, RUNNER = "acme.example", "files.acme.example", "runner.acme.example"
@@ -390,17 +390,6 @@ def test_pinned_caddy_routes_exact_signed_reads_strips_auth_and_does_not_log_tok
         finally:
             connection.close()
 
-    def wait_for(check, what):
-        until = time.monotonic() + 5
-        while time.monotonic() < until:
-            try:
-                if check():
-                    return
-            except (OSError, http.client.HTTPException):
-                pass
-            time.sleep(0.025)
-        raise AssertionError("Caddy never got to: " + what)
-
     try:
         validation = subprocess.run(
             [binary, "validate", "--config", str(path)], env=env, capture_output=True, text=True, timeout=15
@@ -413,7 +402,10 @@ def test_pinned_caddy_routes_exact_signed_reads_strips_auth_and_does_not_log_tok
             )
             wait_for(
                 lambda: request("127.0.0.1", assets.READY_PATH, endpoint=ready_port)[2] == marker.encode(),
-                "serving its ready marker",
+                "Caddy serving its ready marker",
+                seconds=5,
+                every=0.025,
+                ignoring=(OSError, http.client.HTTPException),
             )
             for suffix, method in (("?", "GET"), ("", "HEAD"), ("", "POST")):
                 assert request("127.0.0.1", assets.READY_PATH + suffix, method, endpoint=ready_port)[0] == 404

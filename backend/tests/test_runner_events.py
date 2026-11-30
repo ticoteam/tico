@@ -2,7 +2,6 @@
 changes reach only the computer they concern, as hints with no values; a resume sends only what came
 since, a client past the log is reset, and a revoked computer's stream ends."""
 
-import asyncio
 import json
 import sqlite3
 
@@ -134,8 +133,7 @@ def test_keepalives_go_out_while_other_computers_changes_keep_ringing_the_bell(a
     bell = E.runner_bell(api.app.state.store)
 
     async def rings(generation, timeout):
-        await asyncio.sleep(0.05)
-        return True
+        return True  # rung at once, every time: no wait ever times out
 
     stream = live(computer["token"], path="/api/v2/runners/me/events")
     stream.until(topic("ready"))

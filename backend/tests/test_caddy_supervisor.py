@@ -9,9 +9,10 @@ import shutil
 import signal
 import socket
 import subprocess
-import time
 
 import pytest
+
+from backend.tests.helpers.wait import wait_for
 
 pytestmark = pytest.mark.slow
 SCRIPT = Path(__file__).resolve().parents[2] / "docker/caddy-supervisor.sh"
@@ -19,13 +20,7 @@ APP, ASSET, NEXT_ASSET = "acme.example", "acme.files.example", "other.files.exam
 
 
 def until(check, timeout=12):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError("Caddy lifecycle condition did not settle")
+    return wait_for(check, "the Caddy lifecycle condition settled", seconds=timeout, every=0.05)
 
 
 def port():

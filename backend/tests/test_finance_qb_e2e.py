@@ -9,7 +9,6 @@ import json
 import socket
 import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -22,6 +21,7 @@ from backend.finance import reads as FR
 from backend.finance.core.errors import NOT_AVAILABLE
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_mirror import _connection, _drain, _mirror
+from backend.tests.helpers.wait import wait_for
 
 FAKE = Path(__file__).resolve().parents[2] / "scripts" / "fake_quickbooks.py"
 WINDOW = ("2026-10-01", "2026-10-31")
@@ -113,14 +113,12 @@ def fake_quickbooks():
         stderr=subprocess.DEVNULL,
     )
     try:
-        for _ in range(200):
-            try:
-                _fake(base, "GET", "/_fake/calls")
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            raise RuntimeError("the fake QuickBooks did not start")
+        wait_for(
+            lambda: _fake(base, "GET", "/_fake/calls") is not None,
+            "the fake QuickBooks answering",
+            every=0.05,
+            ignoring=(OSError,),
+        )
         yield base
     finally:
         proc.terminate()
