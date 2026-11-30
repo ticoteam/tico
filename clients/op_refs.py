@@ -1,4 +1,6 @@
-"""1Password references in a bot's secrets, resolved on this Mac before a turn starts.
+"""1Password references in a bot's secrets, resolved on this computer (`tico` preflight, docs answers).
+
+The runner resolves a turn's own in runner-rs/src/op.rs, the same way.
 
 A secrets-file value like `op://vault/Upfluence/password` is read from 1Password with the
 service-account token in `secrets/_shared.env` (OP_SERVICE_ACCOUNT_TOKEN). The token is

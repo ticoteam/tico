@@ -375,7 +375,7 @@ class GranolaMCP:
     @staticmethod
     def account_email(value):
         """Display-only claims received from the trusted token endpoint; never used for rights."""
-        from runner_support.importers.base import email_of
+        from clients.provider_values import email_of
 
         claims = [value, value.get("userinfo")]
         token = value.get("id_token")
@@ -848,7 +848,7 @@ class GranolaMCP:
     @staticmethod
     def meeting_date(value):
         """Provider dates without a timezone (including English month names) are treated as UTC."""
-        from runner_support.importers.base import moment
+        from clients.provider_values import moment
 
         parsed = moment(value)
         if parsed is None and isinstance(value, str):
@@ -911,7 +911,7 @@ class GranolaMCP:
     @staticmethod
     def account_details(result):
         """Keep only display email and a recognized plan from optional account information."""
-        from runner_support.importers.base import email_of
+        from clients.provider_values import email_of
 
         try:
             value = GranolaMCP.content(result)
@@ -984,7 +984,7 @@ class GranolaMCP:
         external_id = note.get("note_id") or note.get("id") or note.get("meeting_id")
         if not external_id:
             raise GranolaError("bad_response")
-        from runner_support.importers.base import people, text, https_url
+        from clients.provider_values import https_url, people, text
 
         attendees = note.get("attendees") or note.get("participants") or []
         participants = people(

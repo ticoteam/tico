@@ -53,17 +53,16 @@ def prepare(root=ROOT, env=None):
         for path in candidates:
             if current(path, wanted):
                 return path
-        from runner_support.engine import _get, asset
-        from runner_support.release_update import checkout_release
+        from clients import runner_binary
 
-        release = checkout_release(root)
-        name = asset().replace("tico-runner-", "tico-screen-relay-")
+        release = runner_binary.checkout_release(root)
+        name = runner_binary.asset().replace("tico-runner-", "tico-screen-relay-")
         if release and name:
             base = f"https://github.com/ticoteam/tico/releases/download/v{release.lstrip('v')}/"
             try:
-                sums = _get(base + "tico-screen-relay-SHA256SUMS", 65536).decode()
+                sums = runner_binary.download(base + "tico-screen-relay-SHA256SUMS", 65536).decode()
                 expected = next(line.split()[0] for line in sums.splitlines() if line.split()[1:] == [name])
-                data = _get(base + name, 64 << 20)
+                data = runner_binary.download(base + name, 64 << 20)
                 if hashlib.sha256(data).hexdigest() != expected:
                     raise ValueError("screen relay checksum mismatch")
                 downloaded.parent.mkdir(parents=True, exist_ok=True)
