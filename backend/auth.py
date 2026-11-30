@@ -1312,6 +1312,9 @@ class Auth:
         if who.role not in ("owner", "human") or who.support:
             return who
         current = self.identity_for_actor(c, who.actor)
+        if not self.owner_email:
+            # No owner is known here, so none was handed on: the role stays as signed in (validate_identity's rule).
+            return replace(who, email=current.email)
         return replace(who, role=current.role, email=current.email)
 
     def domain(self, who):
