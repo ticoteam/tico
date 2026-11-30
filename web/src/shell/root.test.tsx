@@ -124,6 +124,8 @@ vi.mock('@/features/tasks/routing', async () => {
   return {
   useFlowCountRefresh: real.useFlowCountRefresh,
   flowCountQuery: real.flowCountQuery,
+  // the menu's count, one per item as For you draws them
+  useForYouCount: real.useForYouCount,
   // the Dot beside an open task: what Needs you names
   useNeedsYou: real.useNeedsYou,
   waitsOnMe: real.waitsOnMe,

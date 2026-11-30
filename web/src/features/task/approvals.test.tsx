@@ -822,7 +822,7 @@ describe('the decision', () => {
     const listed = (): Reply => ({ body: { items: [...(open ? [need('t1', 12, 'r1')] : []), need('t9', 13, 'r9')], next: null } });
     // the count the server gives: two while task 12 waits, one after; `told` in its place when a test says so
     let told: number | null = null;
-    const counted = (): Reply => ({ body: { flow_count: told ?? (open ? 2 : 1) } });
+    const counted = (): Reply => ({ body: { count: told ?? (open ? 2 : 1), flow_count: 0 } });
     // a read of the list or the count to hold back (`late`), else what the server says now; how many of each were read
     const held: { list: Promise<Reply> | null; count: Promise<Reply> | null } = { list: null, count: null };
     const reads = { list: 0, count: 0 };

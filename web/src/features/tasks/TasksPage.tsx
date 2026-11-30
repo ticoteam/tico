@@ -18,7 +18,7 @@ import { LatePill, Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { ValueButton } from '@/kit/ValueButton';
-import { Board, BoardColumn, List, PageMore, Section, type PageTab } from '@/pagekinds';
+import { Board, BoardColumn, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfRows, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
@@ -35,6 +35,7 @@ import {
   isFiltered,
   listParams,
   loadMore,
+  loadMoreOf,
   loadStageMore,
   pipelinesQuery,
   pipelineTasksQuery,
@@ -42,6 +43,8 @@ import {
   shelfCountQuery,
   shelfTotal,
   shelfQuery,
+  stageTasksParams,
+  stageTasksQuery,
   STATUS_BACKSTOP_MS,
   stageCount,
   type Filters,
@@ -123,19 +126,21 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   };
 
   const pills = usePills(pipeline, p, search, filters, rows, countOf);
+  // For you lists what waits on you here, whatever the filters: it has no search or filter to set
+  const forYou = typeof pills.on === 'object' && 'pill' in pills.on && pills.on.pill === 'for-you';
   const page = {
     ...head,
     title: 'Tasks',
     tabs: pills.tabs,
-    search: !cards || finding || search.q ? <TaskFind search={search} /> : undefined,
-    actions: <HeadActions pipeline={pipeline} view={view} search={search} onNew={onNew} />,
+    search: !forYou && (!cards || finding || search.q) ? <TaskFind search={search} /> : undefined,
+    actions: <HeadActions pipeline={pipeline} view={view} search={search} onNew={onNew} find={!forYou} />,
     more: p && (
       <MoreMenu
         p={p}
         pipes={pipes}
         onSelect={() => setPicked({ pipeline, ids: new Set() })}
         onLog={() => setLogOpen(true)}
-        phone={cards ? { view, search, onNew, onFind: () => setFinding(true) } : undefined}
+        phone={cards ? { view, search, onNew, onFind: forYou ? undefined : () => setFinding(true) } : undefined}
       />
     ),
     state: p ? ('ready' as const) : ('empty' as const),
@@ -143,7 +148,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     filter:
       picking && p ? (
         <SelectBar p={p} ids={[...picking]} onDone={() => setPicked(null)} />
-      ) : (
+      ) : forYou ? undefined : (
         <Chips search={search} />
       ),
   };
@@ -244,6 +249,8 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     closed: useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: !!p && openShelf !== 'closed' }).data,
   };
   const open = useQuery({ ...shelfQuery(pipeline, openShelf ?? 'done', filters), enabled: !!p && !!openShelf }).data;
+  // the open stage's own read (StageRows): its count is that read's, the same selection as its rows
+  const staged = useQuery({ ...stageTasksQuery(pipeline, stage?.id ?? '', filters), enabled: !!p && !!stage }).data;
   if (!p) return { on: 'all' as const, tabs: undefined };
   const to = `/tasks/${encodeURIComponent(pipeline)}`;
   // the address's filters and view go with every pill
@@ -259,8 +266,9 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     { label: 'All', to, search: keep, on: on === 'all', count: shown(all), target: 'tasks:all' },
     { label: 'For you', to, search: { ...keep, pill: 'for-you' }, on: isOn('for-you'), count: flow ? shown(forYouCount(flow, p.id)) : undefined, target: 'tasks:for-you' },
     ...p.stages.flatMap((s, i) => {
-      const n = stageCounts[i] ?? loaded.get(s.id) ?? 0;
       const here = typeof on === 'object' && 'stage' in on && on.stage.id === s.id;
+      const own = here && staged ? (stageCount(staged, s.id, staged.tasks.length) ?? (staged.next_after ? undefined : staged.tasks.length)) : undefined;
+      const n = own ?? stageCounts[i] ?? loaded.get(s.id) ?? 0;
       return n > 0 || here ? [{ label: s.name, to, search: { ...keep, stage: s.id }, on: here, count: shown(n), target: `stage:${s.id}` }] : [];
     }),
     ...SHELF_PILLS.flatMap(({ shelf, label, always }) => {
@@ -274,7 +282,7 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
 /** The open pill's list (not All): what waits on you here, one stage's rows, or a shelf's. */
 function PillRows({ on, body, filters }: { on: Exclude<PillOn, 'all'>; body: BodyProps; filters: Filters }) {
   const flow = useQuery(flowQuery);
-  if ('stage' in on) return <StageRows {...body} stage={on.stage} />;
+  if ('stage' in on) return <StageRows {...body} stage={on.stage} filters={filters} />;
   if (on.pill !== 'for-you') return <ShelfRows p={body.p} filters={filters} shelf={on.pill} />;
   if (flow.data) return <NeedsYouList sorting={false} pipeline={body.p.id} none={<p className="flow-shelf-state">Nothing in {body.p.name} waits on you</p>} />;
   return <p className="flow-shelf-state" role="status">Loading</p>;
@@ -353,7 +361,8 @@ interface PhoneMore {
   view: 'board' | 'list';
   search: TasksSearch;
   onNew: () => void;
-  onFind: () => void;
+  /** Search and Filter, where the open list takes them (not For you). */
+  onFind?: () => void;
 }
 
 /** The page's "⋯" (list.js moreItems): Archived, Select, Log (what changed on the board), then Edit pipeline, and New pipeline (not drawn in the mock;
@@ -370,10 +379,14 @@ function MoreMenu({ p, pipes, onSelect, onLog, phone }: { p: Pipeline; pipes: re
       {phone && (
         <>
           <MenuItem icon="plus" label="New task" onSelect={phone.onNew} />
-          <MenuItem icon="search" label="Search" onSelect={phone.onFind} />
-          <MenuSub icon="filter" label="Filter">
-            <FilterItems filters={phone.search} />
-          </MenuSub>
+          {phone.onFind && (
+            <>
+              <MenuItem icon="search" label="Search" onSelect={phone.onFind} />
+              <MenuSub icon="filter" label="Filter">
+                <FilterItems filters={phone.search} />
+              </MenuSub>
+            </>
+          )}
           {phone.view === 'list' ? (
             <MenuItem icon="columns" label="Columns" onSelect={() => void setView.run({ pipeline: p.id, view: 'board' })} />
           ) : (
@@ -394,11 +407,11 @@ function MoreMenu({ p, pipes, onSelect, onLog, phone }: { p: Pipeline; pipes: re
 
 /** Filter, the view switch, New task (list.js head; the pipeline's agent is in the Agent bar). A phone has them under
     "⋯". Archived keeps the filter. */
-function HeadActions({ pipeline, view, search, onNew }: { pipeline: string; view: View; search: TasksSearch; onNew?: () => void }) {
+function HeadActions({ pipeline, view, search, onNew, find = true }: { pipeline: string; view: View; search: TasksSearch; onNew?: () => void; find?: boolean }) {
   const setView = useAction('tasks.setView');
   return (
     <>
-      <FilterMenu filters={search} phone={view === 'archived'} />
+      {find && <FilterMenu filters={search} phone={view === 'archived'} />}
       {view !== 'archived' && (
         <span data-target="tasks:view">
           <Segmented
@@ -716,10 +729,21 @@ function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyPr
   );
 }
 
-/** One stage's pill: its rows as the list draws them, what waits on you first, with no section head. */
-function StageRows({ p, rows, needs, more, cut, picking, toggle, stage }: BodyProps & { stage: Stage }) {
+/** One stage's pill: its own read of the stage (`?stage=`, paged on its own, so a stage whose tasks lie past the
+    pipeline's first page still lists them), what waits on you first, with no section head. */
+function StageRows({ p, needs, picking, toggle, stage, filters }: BodyProps & { stage: Stage; filters: Filters }) {
   const cards = useCards();
-  const list = byStage(p.stages, rows).get(stage.id) ?? [];
+  const read = useQuery(stageTasksQuery(p.id, stage.id, filters));
+  if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
+  if (read.isError)
+    return (
+      <p className="flow-shelf-state">
+        <ReadFault what={stage.name} reads={[read]} inline />
+      </p>
+    );
+  const list = read.data.tasks.filter((t) => t.stage_id === stage.id);
+  const cut = !!read.data.next_after;
+  const more = cut ? () => void loadMoreOf(stageTasksParams(p.id, stage.id, filters)) : undefined;
   if (!list.length) return <p className="flow-shelf-state">Nothing in {stage.name}</p>;
   return (
     <Capped

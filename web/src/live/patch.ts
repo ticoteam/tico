@@ -308,6 +308,12 @@ function patchTasks(batch: TaskEvent[]): void {
     if (list !== data) queryClient.setQueryData(key, list);
     if (unsure || (ranked && list !== data)) refetchSoon(key, ordered);
   }
+  // A shelf's count (its pill's, a one-row read) is the server's total: a row patched in or out would leave it as it
+  // was, so any change to a task on its pipeline (or one gone, whose pipeline the event does not say) reads it again.
+  for (const [key] of queryClient.getQueriesData({ queryKey: ['tasks', 'shelf-count'] })) {
+    const pipeline = (key[2] as { pipeline?: unknown } | undefined)?.pipeline;
+    if (batch.some((e) => !statusOnly(e) && (e.gone || !e.task || e.task.pipeline_id === pipeline))) refetchSoon(key, true);
+  }
   // Flow needs the server's claimability and page boundaries (relationship names come from their own query).
   for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
     const params = key[2] as Record<string, unknown>;

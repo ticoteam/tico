@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from '@tans
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
-import { QuestionCard, RequestCard } from '@/features/task/exports';
+import { QuestionCard, questionLine, RequestCard } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { FlowMark } from '@/kit/FlowMark';
@@ -11,7 +11,7 @@ import { TaskRow } from '@/kit/Row';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, Section } from '@/pagekinds';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
-import { forYouRows, useNeedsYouDrawn, type ForYouRow } from './needs';
+import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
 import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, unsnoozeFlowAsk, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
 import './tasks.css';
@@ -40,11 +40,14 @@ function useTicoOrder(flow: Flow, pipeline?: string) {
     inside.current = e.nativeEvent;
     holdRow(id);
   };
-  const order = useNeedsYouDrawn(flow);
-  return { rows: forYouRows(flow, order, pipeline), on, held };
+  // Needs you's task order, held the same way, for the list beside a task and the task an answer goes on to
+  useNeedsYouDrawn(flow);
+  return { rows: forYouRows(flow, useForYouDrawn(flow), pipeline), on, held };
 }
 
-function OriginDetails({ it }: { it: FlowItem }) {
+/** Why a row is here: what it asks (`reason`: a For you row's own item, else the task's line), then where the task
+    came from. */
+function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefined }) {
   const origin = useQuery(flowOriginQuery(it.id));
   const cause = origin.data?.cause;
   const madeBy = origin.data?.made_by?.name;
@@ -54,7 +57,7 @@ function OriginDetails({ it }: { it: FlowItem }) {
     : null;
   return (
     <>
-      {it.reason && <p>{it.reason}</p>}
+      {reason && <p>{reason}</p>}
       {typeof detail === 'string' && detail && <p>{detail}</p>}
       {typeof madeBy === 'string' && madeBy && <p>Filed by {madeBy}</p>}
       {origin.isPending && <p role="status">Loading</p>}
@@ -73,13 +76,13 @@ function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
   return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} />;
 }
 
-/** A task's row. In For you (`entry`), one item that waits there: named by what it asks (its `about`, else its line),
-    else the task's title; a ❓'s row keeps the task's title, as its card under it asks it. Elsewhere (All), the task. */
+/** A task's row. In For you (`entry`), one item that waits there, all of it its own: named by its line (a ❓'s
+    without its mark), else the task's title, and beside it what that item is about when the server says (a page's
+    title, a payment); never another item's. Elsewhere (All), the task. */
 function FlowRow({ it, entry, mine, contact }: { it: FlowItem; entry?: FlowEntry; mine: boolean; contact?: string }) {
-  const asked = entry && !entry.question ? entry.about || entry.line : undefined;
-  const title = asked || it.about || it.title;
-  // a ❓'s card under the row asks it, and a For you row says what it asks in its title: the row does not say it again
-  const reason = entry || it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
+  const title = entry ? questionLine(entry.line) || it.title : it.about || it.title;
+  // a ❓'s card under a task's row asks it: the row does not say it again
+  const reason = entry ? entry.about : it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
   return (
     <div className="flow-row">
       <TaskRow
@@ -93,7 +96,7 @@ function FlowRow({ it, entry, mine, contact }: { it: FlowItem; entry?: FlowEntry
         at={it.since}
       />
       <Popover trigger={<Button variant="quiet" aria-label={`Why here for ${title}`}>Why here</Button>} className="flow-why" label="Why here" align="end">
-        <OriginDetails it={it} />
+        <OriginDetails it={it} reason={entry ? entry.line : it.reason} />
       </Popover>
     </div>
   );
@@ -215,7 +218,7 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
   );
   // `bare`: inside a list of its own (Tasks' For you pill), its count in the pill
   const list = (
-    <Capped list={rows} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
+    <Capped list={rows} keyOf={(row) => row.key} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
       moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
   );
   if (!rows.length && none) return none;

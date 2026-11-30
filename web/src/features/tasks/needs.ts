@@ -1,13 +1,13 @@
 import { useQuery, type QueryKey } from '@tanstack/react-query';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
-import { hearPlaces, heldRow, holdRow, keptOrder, type ListRow } from '@/lib';
+import { hearPlaces, heldRow, holdRow, keepTop, keptOrder, type ListRow } from '@/lib';
 import { flowCountQuery, flowQuery, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
    list, the list beside an open task, Roadmap, Tags, a task's own status line, a teammate's tasks, the Company floor's
-   stage and the status dots in a chat's head. The menu's count is Needs you's own rows. */
+   stage and the status dots in a chat's head. The menu's count is For you's own rows, one per item (useForYouCount). */
 
 /** Every task Needs you names: each row's task, and each task a grouped row names (a paused agent's `task_ids`). An
     array, so a read that names the same tasks keeps the same one (the query's structural sharing) and nothing redraws. */
@@ -51,27 +51,69 @@ export type ForYouRow =
 /** A task row read before its entries were kept stands for one item: the one its line names. */
 const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
 
-/** For you's rows in `order` (ids of requests and tasks, as useNeedsYouDrawn gives them): a request is one row, a task
-    one row for each item that waits on the person there, in Tico's order. `pipeline` keeps the tasks on that one. Every
-    For you count is this list's length, so a count never disagrees with the rows it stands for. */
-export function forYouRows(flow: Pick<Flow, 'items' | 'requests'>, order: readonly string[], pipeline?: string): ForYouRow[] {
-  const requests = new Map((flow.requests ?? []).map((r) => [r.id, r] as const));
-  const tasks = new Map(flow.items.map((t) => [t.id, t] as const));
-  return order.flatMap((id): ForYouRow[] => {
-    const request = requests.get(id);
-    if (request) return pipeline === undefined ? [{ key: id, id, request }] : [];
-    const task = tasks.get(id);
-    if (!task || (pipeline !== undefined && task.pipeline_id !== pipeline)) return [];
-    return entriesOf(task).map((entry) => ({ key: entry.id, id, task, entry }));
-  });
-}
-
 /** Needs you's rows in Tico's order (the server's `order`; requests first, then tasks, from a read that has none). */
 const latestOf = (flow: Pick<Flow, 'items' | 'requests' | 'order'>): string[] =>
   flow.order ?? [...(flow.requests ?? []), ...flow.items].map((it) => it.id);
 
-/** How many rows For you draws (forYouRows over Tico's order), on one pipeline when `pipeline` is named. */
-export const forYouCount = (flow: Pick<Flow, 'items' | 'requests' | 'order'>, pipeline?: string): number => forYouRows(flow, latestOf(flow), pipeline).length;
+type ForYouRead = Pick<Flow, 'items' | 'requests' | 'order' | 'itemOrder'>;
+
+/** Every For you row by its key: each request, and each item on each task. */
+function rowsByKey(flow: ForYouRead): Map<string, ForYouRow> {
+  const rows = new Map<string, ForYouRow>();
+  for (const request of flow.requests ?? []) rows.set(request.id, { key: request.id, id: request.id, request });
+  for (const task of flow.items) for (const entry of entriesOf(task)) rows.set(entry.id, { key: entry.id, id: task.id, task, entry });
+  return rows;
+}
+
+/** For you's keys in the server's order, item by item (`itemOrder`: a task's second ask in its own place, after
+    whatever came between); a row the read does not place (a read kept without it) after them, in Tico's task order. */
+export function forYouKeys(flow: ForYouRead): string[] {
+  const rows = rowsByKey(flow);
+  const listed = (flow.itemOrder ?? []).filter((key) => rows.has(key));
+  const seen = new Set(listed);
+  const byPlace = new Map<string, string[]>();
+  for (const row of rows.values()) if (!seen.has(row.key)) byPlace.set(row.id, [...(byPlace.get(row.id) ?? []), row.key]);
+  return [...listed, ...latestOf(flow).flatMap((id) => byPlace.get(id) ?? [])];
+}
+
+/** For you's rows in `keys` (forYouKeys, or the order drawn, useForYouDrawn): a request is one row, a task one row for
+    each item that waits on the person there. `pipeline` keeps the tasks on that one. Every For you count is this
+    list's length, so a count never disagrees with the rows it stands for. */
+export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKeys(flow), pipeline?: string): ForYouRow[] {
+  const rows = rowsByKey(flow);
+  return keys.flatMap((key): ForYouRow[] => {
+    const row = rows.get(key);
+    if (!row || (pipeline !== undefined && row.task?.pipeline_id !== pipeline)) return [];
+    return [row];
+  });
+}
+
+/** How many rows For you draws, on one pipeline when `pipeline` is named. */
+export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
+
+/** What waits on the person, counted as For you draws it (one row per item): from the list when it is read (where it
+    is drawn, so the two never differ), else the server's count of its items (`count=true`, read again at a snooze's
+    end). The menu's Tasks row, the company mark's Dot and the desktop's badge read it. */
+export function useForYouCount(enabled = true): number | undefined {
+  const server = useQuery({ ...flowCountQuery, enabled }).data;
+  const listed = useQuery({ ...flowQuery, enabled: false, select: (flow) => forYouCount(flow) }).data;
+  return listed ?? server;
+}
+
+/** For you's keys in the order drawn: the server's, item by item (forYouKeys), with the rows down to the one the
+    person is on kept where they were, as Needs you's task order keeps them (useNeedsYouDrawn). The person is on a
+    place, a request or a task, and so on its last row drawn. */
+export function useForYouDrawn(flow: ForYouRead): string[] {
+  const held = useSyncExternalStore(hearPlaces, heldRow);
+  const [drawn, setDrawn] = useState<{ from: ForYouRead | null; held: string | null; order: string[]; latest: string[] }>({ from: null, held: null, order: [], latest: [] });
+  if (drawn.from === flow && drawn.held === held) return drawn.order;
+  const rows = rowsByKey(flow);
+  const heldKey = held ? (drawn.order.findLast((key) => rows.get(key)?.id === held) ?? null) : null;
+  const latest = drawn.from === flow ? drawn.latest : forYouKeys(flow);
+  const order = heldKey ? keepTop(drawn.order, latest, heldKey) : latest;
+  setDrawn({ from: flow, held, order, latest });
+  return order;
+}
 
 /** Needs you's rows (requests and tasks, by id) in the order drawn: Tico's, with the rows down to the one the person is
     on kept where they were (a sort that lands meanwhile moves only the rows below it). The same order wherever it is
@@ -163,9 +205,12 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
   return (cur) => {
     if (!isNeedsYouRead(cur)) return cur;
     if ('wakeAt' in (cur as object)) {
+      // the menu's count is one per item (useForYouCount): the list's own once it is read, so a count a live read
+      // already brought down never falls twice; else one less, for the item answered
       const c = cur as { count?: unknown };
-      if (!leaves || !row || typeof c.count !== 'number') return cur;
-      return { ...c, count: read ? apply(read).count : Math.max(0, c.count - 1) };
+      if (typeof c.count !== 'number') return cur;
+      if (read) return { ...c, count: forYouCount(apply(read)) };
+      return row ? { ...c, count: Math.max(0, c.count - 1) } : cur;
     }
     return apply(cur as Flow);
   };

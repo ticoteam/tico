@@ -11,4 +11,5 @@ export { ChatQuestions } from './ChatQuestions';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard } from './Requests';
 export { QuestionCard } from './QuestionCard';
+export { questionLine } from './waits';
 export { CardFix, lineFor, StatusLine } from './StatusLine';

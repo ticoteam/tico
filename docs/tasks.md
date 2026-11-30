@@ -282,7 +282,8 @@ are the person's task with Agent Ops' question on it; the Strategy Owner's asks 
 Agent Ops asks for it while it cannot run. The question goes when the task moves on.
 
 `GET /api/v2/needs-you` returns the list. With `?count=true`, `count` is the number of Needs you items and `flow_count`
-counts each task row once, plus each request. The menu's **Tasks** row shows `flow_count`.
+counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
+you's own rows once the list is read, else `count`.
 The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 

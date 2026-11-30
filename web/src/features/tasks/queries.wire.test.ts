@@ -77,9 +77,9 @@ describe('task reads by operation', () => {
     expect(sent.every((s) => s.key === null)).toBe(true);
   });
 
-  it('reads the Flow count, and refuses an answer that is not the counts', async () => {
+  it('reads the count of every item (not flow_count, one per task), and refuses an answer that is not the counts', async () => {
     answer = () => ({ actor: 'human:ana', count: 3, flow_count: 2, snooze_refresh_in_ms: null });
-    await expect(queryClient.fetchQuery(flowCountQuery)).resolves.toEqual({ count: 2, wakeAt: null });
+    await expect(queryClient.fetchQuery(flowCountQuery)).resolves.toEqual({ count: 3, wakeAt: null });
     expect(urls()).toEqual(['GET /api/v2/needs-you?count=true']);
     queryClient.clear();
     answer = () => ({ actor: 'human:ana', items: [] });

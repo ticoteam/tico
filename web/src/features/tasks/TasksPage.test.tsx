@@ -22,13 +22,14 @@ import { TasksPage } from './TasksPage';
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 type VirtualLists = typeof VirtualListModule;
 // The real long list, with what each draw was asked to do kept (a long Needs you measures its rows).
-const virtual = vi.hoisted(() => ({ measure: [] as (boolean | undefined)[] }));
+const virtual = vi.hoisted(() => ({ measure: [] as (boolean | undefined)[], keys: [] as string[][] }));
 vi.mock('@/kit/VirtualList', async (orig) => {
   const real = await orig<VirtualLists>();
   return {
     ...real,
     VirtualList: (p: Parameters<typeof real.VirtualList>[0]) => {
       virtual.measure.push(p.measure);
+      virtual.keys.push(p.items.map((it) => p.getKey(it)));
       return real.VirtualList(p);
     },
   };
@@ -174,7 +175,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [] });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [], itemOrder: [] });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -970,15 +971,15 @@ describe('Needs you @s5 @s112', () => {
       return { status: 200, body: { items: [] } };
     });
     show(<NeedsYouPage />, '/needs-you');
-    const row = await screen.findByTitle('Fix the HeyGen check');
-    expect(row.closest('a')?.getAttribute('href')).toBe('/task/7'); // the title still opens the task
-    expect(within(row).queryByText(/Switch the HeyGen check/)).toBeNull(); // the card asks it, not the row
+    // the row says what it asks, without its mark; it opens the task
+    const row = await screen.findByTitle('Switch the HeyGen check to the new address?');
+    expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
     const card = screen.getByRole('region', { name: 'Question' });
     expect(within(card).getByText('Switch the HeyGen check to the new address?')).toBeTruthy();
     expect(within(card).getByText('1. Keep the old one as a fallback?')).toBeTruthy(); // the whole question, not its first line
     expect(within(card).getByRole('textbox', { name: 'Reply' })).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: 'Yes' }));
-    await waitFor(() => expect(screen.queryByTitle('Fix the HeyGen check')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.flow-item')).toBeNull());
     expect(queryClient.getQueryData<{ count: number }>(flowQuery.queryKey)?.count).toBe(0);
     expect(posts).toContainEqual({ url: '/api/v2/tasks/t1/comments', body: { text: 'Yes', ask: 'qmark:q1' } });
   });
@@ -1024,18 +1025,43 @@ describe('Needs you @s5 @s112', () => {
     expect(virtual.measure.every((m) => m === true)).toBe(true); // a computer as a phone: no fixed 34 px rows
   });
 
-  it('a task with an email OK and a ❓ is two rows: the OK named by its line, the ❓ under its own row', async () => {
-    const task = { id: 't1', number: 7, title: 'Reply to Dana', pipeline_id: 'eng', stage_id: 's2', owner_id: 'bot:so' };
-    const email = { kind: 'ask', id: 'ask:t1', task_id: 't1', requirement_id: 'r-mail', line: 'Send this email?', since: ago(9),
-      ask: { requirement_id: 'r-mail', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:so', answer: null }, task };
-    const question = { kind: 'question', id: 'qmark:q1', task_id: 't1', from_id: 'bot:so', line: 'Cc the landlord too?', choices: ['Yes', 'No'], since: ago(5), task };
-    serve((url) => (url.includes('/needs-you?limit=') ? { status: 200, body: { items: [email, question], next: null } } : { status: 200, body: { items: [] } }));
+  it("two asks on one task are two rows in the server's order, each saying its own line, never another ask's about", async () => {
+    const dana = { id: 't1', number: 7, title: 'Reply to Dana', pipeline_id: 'eng', stage_id: 's2', owner_id: 'bot:so' };
+    const lease = { id: 't2', number: 8, title: 'Renew the lease', pipeline_id: 'eng', stage_id: 's2', owner_id: 'bot:so' };
+    // A1, B1, A2: the email OK on Dana's task, an ask on the lease, then a ❓ on Dana's task
+    const email = { kind: 'ask', id: 'ask:t1', task_id: 't1', requirement_id: 'r-mail', line: 'Send this email?', about: 'Email to Dana Price', since: ago(9),
+      ask: { requirement_id: 'r-mail', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:so', answer: null }, task: dana };
+    const renew = { kind: 'ask', id: 'ask:t2', task_id: 't2', requirement_id: 'r-lease', line: 'Renew for a year?', since: ago(7), task: lease };
+    const question = { kind: 'question', id: 'qmark:q1', task_id: 't1', from_id: 'bot:so', line: '❓ Cc the landlord too?', choices: ['Yes', 'No'], since: ago(5), task: dana };
+    serve((url) => (url.includes('/needs-you?limit=') ? { status: 200, body: { items: [email, renew, question], next: null } } : { status: 200, body: { items: [] } }));
     show(<NeedsYouPage />, '/needs-you');
-    const ok = await screen.findByTitle('Send this email?');
-    const asked = screen.getByTitle('Reply to Dana'); // the ❓'s row keeps the task's title: its card asks it
+    await screen.findByTitle('Renew for a year?');
     const rows = [...document.querySelectorAll('.flow-item')];
-    expect(rows.map((r) => r.contains(ok) ? 'ok' : r.contains(asked) ? 'question' : 'other')).toEqual(['ok', 'question']);
-    expect(within(rows[1] as HTMLElement).getByRole('region', { name: 'Question' }).textContent).toContain('Cc the landlord too?');
+    expect(rows.map((r) => r.querySelector('.task')?.getAttribute('title'))).toEqual(['Send this email?', 'Renew for a year?', 'Cc the landlord too?']);
+    expect(rows.map((r) => r.querySelector('.task')?.getAttribute('href'))).toEqual(['/task/7', '/task/8', '/task/7']);
+    // the email's about is its own row's, beside its line; the ❓ on the same task never takes it
+    expect(within(rows[0] as HTMLElement).getByText('Email to Dana Price')).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).queryByText('Email to Dana Price')).toBeNull();
+    expect(within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' }).textContent).toContain('Cc the landlord too?');
+  });
+
+  it('two asks on one task past the long-list cap are drawn under keys of their own', async () => {
+    virtual.keys.length = 0;
+    const needs = Array.from({ length: 60 }, (_, n) => {
+      const t = { id: `t${n}`, number: n + 1, title: `Task ${n + 1}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null };
+      return [
+        { kind: 'ask', id: `a:${n}:1`, task_id: t.id, requirement_id: `r${n}a`, line: `First ask ${n + 1}`, since: ago(9), task: t },
+        { kind: 'ask', id: `a:${n}:2`, task_id: t.id, requirement_id: `r${n}b`, line: `Second ask ${n + 1}`, since: ago(8), task: t },
+      ];
+    }).flat();
+    serve((url) => (url.includes('/needs-you?limit=') ? { status: 200, body: { items: needs, next: null } } : { status: 200, body: { items: [] } }));
+    show(<NeedsYouPage />, '/needs-you');
+    fireEvent.click(await screen.findByRole('button', { name: '110 more' }));
+    await waitFor(() => expect(virtual.keys.length).toBeGreaterThan(0));
+    const keys = virtual.keys.at(-1)!;
+    expect(keys).toHaveLength(120);
+    expect(new Set(keys).size).toBe(120);
+    expect(keys.slice(0, 2)).toEqual(['a:0:1', 'a:0:2']);
   });
 
   it('All (its link picks it) lists claimable work and explains a row on demand; no tabs, no archive of its own', async () => {
@@ -1073,7 +1099,7 @@ describe('Needs you @s5 @s112', () => {
     let needsReads = 0;
     serve((url) => {
       const search = new URL(url, 'http://localhost').searchParams;
-      if (search.has('count')) return { status: 200, body: { count: 3, flow_count: 2 } };
+      if (search.has('count')) return { status: 200, body: { count: 2, flow_count: 2 } };
       if (!search.has('claimable')) {
         needsReads += 1;
         return { status: 503, body: {} };
@@ -1230,11 +1256,11 @@ describe('Needs you @s5 @s112', () => {
         const snoozed = performance.now() < expiry;
         if (url.includes('count=true')) {
           countdowns++;
-          return { status: 200, body: { flow_count: +!snoozed, snooze_refresh_in_ms: snoozed ? (countdowns === 1 ? 60_000 : expiry - performance.now()) : null } };
+          return { status: 200, body: { count: +!snoozed, flow_count: +!snoozed, snooze_refresh_in_ms: snoozed ? (countdowns === 1 ? 60_000 : expiry - performance.now()) : null } };
         }
         if (url.endsWith('/needs-you/snoozed')) return { status: 200, body: { items: snoozed ? [ask] : [], next: snoozed ? until : null } };
         if (url.includes('/needs-you?limit=')) return { status: 200, body: { items: snoozed ? [] : [ask], snoozed_until: snoozed ? until : null } };
-        return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { flow_count: +!snoozed } };
+        return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { count: +!snoozed, flow_count: +!snoozed } };
       });
       show(<MineAndSnoozed />, '/needs-you');
       const mine = () => document.querySelector('.flow-item [title="Approve the transfer"]');
@@ -1262,7 +1288,7 @@ describe('Needs you @s5 @s112', () => {
       queryClient.removeQueries({ queryKey: flowCountQuery.queryKey });
       let count = 0;
       serve((url) => url.includes('count=true')
-        ? { status: 200, body: { flow_count: ++count, snooze_refresh_in_ms: count === 1 ? 60_000 : null } }
+        ? { status: 200, body: { count: ++count, flow_count: 0, snooze_refresh_in_ms: count === 1 ? 60_000 : null } }
         : { status: 200, body: { tasks: [] } });
       show(<NeedsYouPage />, '/needs-you?view=all');
       await vi.waitFor(() => expect(queryClient.getQueryData<{ count: number }>(flowCountQuery.queryKey)?.count).toBe(1));
@@ -1756,7 +1782,13 @@ describe("a pipeline's pills", () => {
       asked.push(url);
       const q = new URL(url, 'http://x').searchParams;
       const shelf = q.get('snoozed') === 'only' ? 'snoozed' : q.get('status') === 'done' ? 'done' : q.get('status') === 'closed' ? 'closed' : null;
-      if (!shelf) return { status: 200, body: {} };
+      // a stage's own read: Doing's three tasks, none of them on the pipeline's first page
+      if (!shelf && q.get('stage') === 's2') {
+        const doing = [3, 4, 5].map((n) => task(`t${n}`, n, `Task ${n}`, 's2'));
+        return { status: 200, body: { tasks: doing, cursor: 'c', next_after: null, counts: { stage: { s2: 3 }, total: 3 } } };
+      }
+      // the pipeline's own read again (a live change in its queue order reads it again)
+      if (!shelf) return { status: 200, body: url.includes('/api/v2/tasks') ? { tasks: [task('t1', 1, 'Task 1', 's1'), task('t2', 2, 'Task 2', 's1')], cursor: 'c2' } : {} };
       const rows = Array.from({ length: q.get('limit') === '1' ? Math.min(1, totals[shelf]) : totals[shelf] }, (_, i) =>
         task(`${shelf}${i}`, 100 + i, `${shelf} ${i}`, 's1', { status: shelf === 'snoozed' ? 'open' : shelf }));
       return { status: 200, body: { tasks: rows, cursor: 'c', next_after: null, counts: { stage: {}, total: totals[shelf] } } };
@@ -1776,6 +1808,15 @@ describe("a pipeline's pills", () => {
     expect(asked.some((u) => u.includes('/needs-you/snoozed'))).toBe(false);
   });
 
+  it('a task reopened live out of Closed reads the Closed count again: its last one takes the pill away', async () => {
+    totals = { snoozed: 0, done: 3, closed: 1 };
+    open({ view: 'list' });
+    await waitFor(() => expect(pills().find(([name]) => name === 'Closed')).toEqual(['Closed', '1']));
+    totals = { snoozed: 0, done: 3, closed: 0 };
+    act(() => dispatch('tasks', [{ seq: 9, id: 'c1', kind: 'update', task: task('c1', 50, 'Reopened', 's1', { version: 3 }) }]));
+    await waitFor(() => expect(pills().some(([name]) => name === 'Closed')).toBe(false));
+  });
+
   it("For you lists this pipeline's asks, one row each, saying what each asks: as many rows as its pill counts", async () => {
     open({ view: 'board', pill: 'for-you' });
     const rows = () => [...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('title'));
@@ -1785,13 +1826,32 @@ describe("a pipeline's pills", () => {
     expect(screen.queryByRole('region', { name: 'Stages' })).toBeNull();
   });
 
-  it('a stage pill is that stage\'s rows with no section head; a shelf pill its tasks', async () => {
-    open({ view: 'list', stage: 's1' });
-    expect(await screen.findByTitle('Task 2')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Inbox' })).toBeNull();
-    cleanup();
+  it("a stage pill reads that stage on its own: its tasks past the pipeline's first page are listed, and counted the same", async () => {
+    // the pipeline's first page holds only Inbox's two; the server counts three in Doing past it
+    queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
+    queryClient.setQueryData(listKey, { tasks: [task('t1', 1, 'Task 1', 's1'), task('t2', 2, 'Task 2', 's1')], cursor: 'c1', next_after: 'p2', counts: { stage: { s1: 2, s2: 3 }, total: 5 }, counted: { s1: 2 } });
+    queryClient.setQueryData(['flow'], FLOW);
+    show(<TasksPage pipeline="eng" search={{ view: 'list', stage: 's2' }} />, '/tasks/eng');
+    expect(await screen.findByTitle('Task 5')).toBeTruthy();
+    const rows = [...document.querySelectorAll('.task[title^="Task "]')].map((r) => r.getAttribute('title'));
+    expect(rows).toEqual(['Task 3', 'Task 4', 'Task 5']);
+    expect(screen.queryByText('Nothing in Doing')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Doing' })).toBeNull(); // no section head
+    expect(pills().find(([name]) => name === 'Doing')).toEqual(['Doing', String(rows.length)]);
+    expect(asked.some((u) => new URL(u, 'http://x').searchParams.get('stage') === 's2')).toBe(true);
+  });
+
+  it("a shelf pill lists its tasks; For you has no search or filter, since it lists what waits on you whatever they are", async () => {
     open({ view: 'list', pill: 'done' });
     expect(await screen.findByTitle('done 2')).toBeTruthy();
     await waitFor(() => expect(pills().find(([name]) => name === 'Done')).toEqual(['Done', '3']));
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    cleanup();
+    queryClient.setQueryData(keys.tasks.list(listParams('eng', { owner: 'bot:qa' })), { tasks: [], cursor: 'c1' });
+    open({ view: 'list', pill: 'for-you', owner: 'bot:qa' });
+    await waitFor(() => expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(2));
+    expect(screen.queryByRole('button', { name: 'Filter' })).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByLabelText('Search tasks')).toBeNull();
   });
 });

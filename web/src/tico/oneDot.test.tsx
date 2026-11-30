@@ -1,4 +1,4 @@
-import { QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { ActionsRoot } from '@/actions';
 import { StatusDots } from '@/conversation';
 import { queryClient } from '@/data';
 import { TasksPage } from '@/features/tasks/exports';
-import { flowCountQuery, pipelineTasksQuery, type TaskItem } from '@/features/tasks/routing';
+import { pipelineTasksQuery, useForYouCount, type TaskItem } from '@/features/tasks/routing';
 import { Menu } from '@/shell';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -51,7 +51,8 @@ const NEEDS = [
   { id: 'q1', kind: 'question', task_id: 'a3', from_id: 'bot:qa', line: 'Which bundle?', since: '2026-11-20T09:02:00Z', task: brief(TASKS[2]!) },
   { id: 'access:x1', kind: 'access', from_id: 'bot:qa', line: 'Read TIDYAPP/web', since: '2026-11-20T09:03:00Z' },
 ];
-// GET /needs-you?count=true: backend/views.py flow_count over that list, one per distinct task plus each request
+// GET /needs-you?count=true: `count` is every item, as For you draws one row each; `flow_count` (one per task) is not
+// what the menu shows
 const FLOW_COUNT = 3;
 const ENG = {
   id: 'eng',
@@ -67,7 +68,7 @@ const ENG = {
 };
 
 function Sidebar() {
-  const flow = useQuery(flowCountQuery).data;
+  const flow = useForYouCount();
   const maya = { id: ME, name: 'Maya', short: 'MA', hue: 0, kind: 'person' as const, to: '/team/maya' };
   return <Menu company={{ mark: 'F', name: 'Fernhill' }} me={maya} org={[]} counts={{ flow }} folded={false} />;
 }
@@ -120,9 +121,10 @@ it('the menu’s count, the board’s Dots and Tico’s status dots agree on wha
   const columns = [...document.querySelectorAll('.col-flow b')].map((b) => Number(b.textContent));
   expect(columns.reduce((a, b) => a + b, 0)).toBe(2);
 
-  // the menu: the same tasks, plus the request, which is no task
+  // the menu: For you's rows, one per item (a3's OK and its ❓ are two), plus the request, which is no task; the Dots
+  // stay one per task
   const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
-  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(dotted().length + 1)));
+  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length)));
 
   // Tico's dots: of the tasks she asked for that someone else holds, the same two are amber
   expect(await screen.findByRole('button', { name: '3 open tasks, 2 need you' })).toBeTruthy();

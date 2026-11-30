@@ -223,6 +223,21 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   });
 }
 
+/** One stage's open tasks under the filters (`GET /api/v2/tasks?stage=<id>`), its pill's list: paged on its own
+    (`loadMore` of its params), its count the server's for that same read (`counts`, stageCount). */
+export const stageTasksParams = (pipeline: string, stage: string, f: Filters): TaskListParams => ({ ...listParams(pipeline, f), stage });
+
+export const stageTasksQuery = (pipeline: string, stage: string, f: Filters) => {
+  const params = stageTasksParams(pipeline, stage, f);
+  return queryOptions({
+    queryKey: keys.tasks.list(params),
+    queryFn: async ({ signal }) => {
+      const page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
+      return page.counts ? { ...page, counted: perStage(page.tasks) } : page;
+    },
+  });
+};
+
 export const pipelineTasksQuery = (pipeline: string, f: Filters) => {
   const params = listParams(pipeline, f);
   return queryOptions({
@@ -537,11 +552,13 @@ export function shelfParams(pipeline: string, shelf: Shelf, f: Filters): TaskLis
 export const shelfTotal = (page: TaskPage | undefined): number | undefined =>
   page && (page.next_after ? page.counts?.total : page.tasks.length);
 
-/** How many tasks a shelf holds, for its pill while the pill is not open: one row read, with the server's total. */
+/** How many tasks a shelf holds, for its pill while the pill is not open: one row read, with the server's total. Its
+    own key, never a list's: a row patched out of it would leave the total as it was, so a change on its pipeline reads
+    it again instead (live/patch.ts). */
 export const shelfCountQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
   const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
   return queryOptions({
-    queryKey: keys.tasks.list(params),
+    queryKey: keys.tasks.shelfCount(params),
     queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
     select: (page) => page.counts?.total ?? page.tasks.length,
   });
@@ -879,8 +896,9 @@ const flowCountStatusQuery = queryOptions({
     const read = await operation('GET /api/v2/needs-you', { query: { count: true } }, { signal });
     // count=true answers the counts alone, one of the two shapes NeedsYou declares
     if (!('flow_count' in read)) throw new Error('Needs you answered without its counts');
+    // every item, as For you draws one row each (useForYouCount), never a task's items as one
     return {
-      count: read.flow_count,
+      count: read.count,
       wakeAt: read.snooze_refresh_in_ms == null ? null : performance.now() + read.snooze_refresh_in_ms,
     };
   },
@@ -960,6 +978,9 @@ export interface Flow {
   sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
   itemIds?: string[];
+  /** For you's rows in the server's order, item by item (a task's second ask in its own place, not beside its first):
+      each request's id and each item on a task (FlowItem `entries`). */
+  itemOrder?: string[];
 }
 
 /** The Needs you page's own ask for Tico to sort the list when it is due (`POST /api/v2/needs-you/sort` with the ids it
@@ -1097,6 +1118,7 @@ export const flowQuery = queryOptions({
     const requests: FlowRequest[] = [];
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
+    const itemOrder: string[] = [];
     const { items: needs, sorting, sortingUntil } = await needsYouRead();
     for (const it of needs) {
       // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
@@ -1112,6 +1134,7 @@ export const flowQuery = queryOptions({
       if (isRequest(it)) {
         requests.push(it);
         order.push(it.id);
+        itemOrder.push(it.id);
         continue;
       }
       // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
@@ -1122,6 +1145,7 @@ export const flowQuery = queryOptions({
       }
       const t = it.task;
       if (!t) continue;
+      itemOrder.push(it.id);
       // One approval per requirement: two OKs on one task, emails or not, are two approvals. An entry names its own.
       const rid = it.ask?.requirement_id;
       if ((it.ask?.kind === 'ok' || it.ask?.kind === 'page') && rid && !approvals.has(`${t.id}:${rid}`)) {
@@ -1144,7 +1168,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder };
   },
 });
 
