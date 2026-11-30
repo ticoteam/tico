@@ -21,7 +21,7 @@ logged in one place.
 - **Bots never call the Gmail or Calendar API directly.** AGENTS.md for every bot with mail
   access says so; the audit log is how we notice if one does.
 - **Auth: one Google service account with domain-wide delegation, or each person's own Connect Google grant.** Both
-  are sealed on the Tico server (Tools > Settings > Email); no computer and no bot's environment ever holds them.
+  are sealed on the Tico server (Library > Tools > Email); no computer and no bot's environment ever holds them.
   Google-side scopes are granted once for the whole domain in Google Admin; Google has no scope that allows drafts but
   forbids sending, so the send gate is Tico's send queue, not Google's.
 - **Who may act as which mailbox is Tico's answer.** Each command runs as its caller (a bot's turn token, a person's
@@ -231,7 +231,7 @@ send after an unconfirmed delivery. See
 
 ## What Ana does (about 20 minutes)
 
-1. Tools > Settings > Email > Whole Workspace: run the setup command in Cloud Shell, which makes the service account
+1. Library > Tools > Email > Whole Workspace: run the setup command in Cloud Shell, which makes the service account
    and sends its key to Tico ([Set up Google in Settings](mail.md#set-up-google-in-settings)).
 2. Google Workspace admin: authorize the client ID and the scopes Tico shows, then click **Check** in Tico.
 3. Make sure `legal@acme.example` is a real user mailbox, not a group or alias (delegation can only

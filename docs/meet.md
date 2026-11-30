@@ -51,7 +51,7 @@ the status source or `seen_at` writes one `call.updated` change (no audit row).
 call, use a meeting tool such as Granola; see [Meetings](meetings.md#meeting-importers). Tico Meet calls are transcribed
 by Tico Meet's own server-side recorder, below.
 
-**Setup.** Google Meet needs the Workspace key (Tools > Settings > Email) authorized for
+**Setup.** Google Meet needs the Workspace key (Library > Tools > Email) authorized for
 `https://www.googleapis.com/auth/meetings.space.created` and the Meet API turned on in the key's project. The setup
 script turns the API on, and the delegation link asks for the scope with Gmail's and Calendar's. A key made before
 that: an admin adds the scope to the client in Google Admin (Security > API controls > Domain-wide delegation), then
