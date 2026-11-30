@@ -715,8 +715,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
             loops.start(app.state.hook_relay.periodic())
             # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
-            workers.task("postal_mail", app.state.postal_mail.loop(stop))
-            workers.task("letters", app.state.letters.loop(stop))
+            loops.start(app.state.postal_mail.periodic())
+            loops.start(app.state.letters.periodic())
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
             loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
@@ -750,7 +750,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         reads_stop = threading.Event()
         workers.on_stop("read_deps", reads_stop.set)
         if timers:
-            workers.thread("read_deps", read_deps.loop, store, reads_stop)
+            loops.start(read_deps.periodic(store, reads_stop))
         # Library › Files: search text for files published before it existed, and bytes a hard delete still has to
         # remove from storage (backend/file_library.py).
         from . import file_library
@@ -758,7 +758,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         library_stop = threading.Event()
         workers.on_stop("file_library", library_stop.set)
         if timers:
-            workers.thread("file_library", file_library.loop, store, app.state.blobs, library_stop)
+            loops.start(file_library.periodic(store, app.state.blobs, library_stop))
         if settings.demo:
             from .modules.demo import demo
 

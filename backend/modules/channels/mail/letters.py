@@ -8,7 +8,6 @@ submission claim saves its quote before the network call; every retry uses that 
 key, including after a restart.
 """
 
-import asyncio
 import base64
 import datetime as dt
 import hashlib
@@ -1251,18 +1250,24 @@ class Letters:
         finally:
             self.lock.release()
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            from backend import system_routines as SR  # each pass is one run of Letters sync (Settings > Routines)
+    def periodic(self):
+        """Letters sync (backend/loops.py): a pass at once, then every 30 s. A pass that fails at the supplier or on the
+        network (Problem, OSError, ValueError) is logged and the next one tries again; any other failure ends the loop,
+        and the lifespan reports its worker dead."""
+        from backend.loops import Periodic
 
-            try:
-                await asyncio.to_thread(SR.pass_of, self.store, "letters", self.drain)
-            except (Problem, OSError, ValueError) as exc:
-                LOG.warning("Letters sync failed: %s", type(exc).__name__)
-            try:
-                await asyncio.wait_for(stop.wait(), 30)
-            except TimeoutError:
-                pass
+        return Periodic(
+            "letters", self.one_pass, every=30, on_error=_sync_failed, catches=(Problem, OSError, ValueError)
+        )
+
+    def one_pass(self):
+        from backend import system_routines as SR  # each pass is one run of Letters sync (Settings > Routines)
+
+        SR.pass_of(self.store, "letters", self.drain)
+
+
+def _sync_failed(exc):
+    LOG.warning("Letters sync failed: %s", type(exc).__name__)
 
 
 def wire(app):

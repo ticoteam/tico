@@ -25,7 +25,6 @@ Legal mail reaches the owner at any confidence, even when a chosen bot handles i
 """
 
 from typing import Any
-import asyncio
 import base64
 import json
 import logging
@@ -66,6 +65,7 @@ KINDS = ("legal", "government_tax", "bill", "check", "financial", "junk", "other
 STATUSES = ("new", "filed", "archived", "failed")
 QUESTION_SET = "physical-mail"
 EVERY = 60  # seconds between drains when nothing new came
+LOOK = 5  # seconds between looks for a kick while the loop rests
 MAX_ATTEMPTS = 5  # then the letter stays failed until a person retries it
 BACKOFF = (60, 300, 1800, 7200)  # seconds before attempt 2, 3, 4, 5
 SCHEDULE = O.Waits(BACKOFF, repeat_last=True)
@@ -486,6 +486,21 @@ def parent_now(c, task_id):
 
 
 # ----------------------------------------------------------------------------- the service
+async def rest_until_kicked(kicked, stop, seconds, look):
+    """Rest up to `seconds`, a look at a time (`look(stop, LOOK)`: whether the stop came), and end at the first look
+    that finds `kicked` set. Whether the stop came."""
+    waited = 0
+    while not await look(stop, LOOK):
+        waited += LOOK
+        if kicked.is_set() or waited >= seconds:
+            return False
+    return True
+
+
+def _drain_failed(error):
+    LOG.warning("Physical mail drain failed: %s", type(error).__name__)
+
+
 class PostalMail:
     def __init__(self, store, settings, app, auth=None):
         self.store, self.settings, self.app, self.auth = store, settings, app, auth
@@ -541,30 +556,30 @@ class PostalMail:
         finally:
             self.lock.release()
 
-    async def loop(self, stop):
-        waited = EVERY
-        while not stop.is_set():
-            if self.kicked.is_set() or waited >= EVERY:
-                self.kicked.clear()
-                waited = 0
-                from backend import (
-                    system_routines as SR,
-                )  # each drain is one run of Physical mail (Settings > Routines)
+    def periodic(self, look=None):
+        """The drains (backend/loops.py): one at once, then one every EVERY seconds, or at the first look (every LOOK
+        seconds) after a kick. A failed drain is logged; each letter keeps its own error and the next drain tries again.
+        `look(stop, seconds)` is one look's wait, whether the stop came (a test scripts it)."""
+        from backend import loops
 
-                try:
-                    await asyncio.to_thread(
-                        SR.pass_of,
-                        self.store,
-                        "physical_mail",
-                        self.drain,
-                        words=lambda n: SR.count_words(n, "letter read", "letters read") if n else None,
-                    )
-                except Exception as error:  # noqa: BLE001 - each letter keeps its own error; the next drain tries again
-                    LOG.warning("Physical mail drain failed: %s", type(error).__name__)
-            try:
-                await asyncio.wait_for(stop.wait(), 5)
-            except TimeoutError:
-                waited += 5
+        wait = look or loops.rest
+
+        async def rest(stop, seconds):
+            return await rest_until_kicked(self.kicked, stop, seconds, wait)
+
+        return loops.Periodic("postal_mail", self.one_pass, every=lambda: EVERY, on_error=_drain_failed, rest=rest)
+
+    def one_pass(self):
+        # each drain is one run of Physical mail (Settings > Routines)
+        from backend import system_routines as SR
+
+        self.kicked.clear()  # a kick from here on is a letter this drain may miss: the next look sees it
+        SR.pass_of(
+            self.store,
+            "physical_mail",
+            self.drain,
+            words=lambda n: SR.count_words(n, "letter read", "letters read") if n else None,
+        )
 
     def process(self, ident):
         self.process_many([ident])

@@ -888,27 +888,38 @@ def backfill_live(store, blobs, after="", limit=20):
     return rows[-1]["id"] if len(rows) == limit else ""
 
 
-def loop(store, blobs, stop, interval=60):
-    """Index and purge in bounded passes beside the server, until `stop` is set."""
-    if stop.wait(5):
-        return
-    live_after = ""
-    while True:
-        try:
-            for _ in range(20):  # at most 2,000 files a minute
-                if stop.is_set() or not backfill(store, blobs):
-                    break
-            for _ in range(5):
-                if stop.is_set():
-                    break
-                live_after = backfill_live(store, blobs, live_after)
-                if not live_after:
-                    break
-            drain(store, blobs)
-        except Exception:
-            LOG.warning("Library files pass failed; trying again", exc_info=True)
-        if stop.wait(interval):
-            return
+def periodic(store, blobs, stop, interval=60):
+    """Index and purge in bounded passes beside the server (backend/loops.py): the first 5 s after the start, then every
+    `interval`; a failed pass is logged and the next one tries again. `stop` (set on the lifespan's way out) ends the
+    indexing part way."""
+    from .loops import Periodic
+
+    return Periodic("file_library", Passes(store, blobs, stop).one_pass, every=interval, first_wait=5, on_error=_failed)
+
+
+class Passes:
+    """One pass of Library files, and the page-live cursor it leaves the next."""
+
+    def __init__(self, store, blobs, stop):
+        self.store, self.blobs, self.stop = store, blobs, stop
+        self.live_after = ""
+
+    def one_pass(self):
+        store, blobs, stop = self.store, self.blobs, self.stop
+        for _ in range(20):  # at most 2,000 files a minute
+            if stop.is_set() or not backfill(store, blobs):
+                break
+        for _ in range(5):
+            if stop.is_set():
+                break
+            self.live_after = backfill_live(store, blobs, self.live_after)
+            if not self.live_after:
+                break
+        drain(store, blobs)
+
+
+def _failed(exc):
+    LOG.warning("Library files pass failed; trying again", exc_info=exc)
 
 
 def install_library(app, store, auth, files):

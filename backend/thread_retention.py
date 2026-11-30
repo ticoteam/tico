@@ -5,7 +5,7 @@ A message past its time is deleted the way its author would delete it (threads._
 what was copied from it go in the same transaction (mentions, reactions, search, runs not started, carriers and notes,
 Slack posts not sent, stored retry answers, a sub-thread's title). The row stays as a tombstone, so a sub-thread under
 it and the thread's sequence numbers still hold; its refs keep only its origin. Its files go too, by the file delete path
-(file_library.release_message_files): the rows here, and the bytes from storage within a minute or so (file_library.loop).
+(file_library.release_message_files): the rows here, and the bytes from storage within a minute or so (file_library.periodic).
 A file another message, a task, a meeting or the Library still holds stays, for that holder.
 
 The purge is local. An outside destination already holds its own copy, so no tombstone goes out, and a copy not sent yet
