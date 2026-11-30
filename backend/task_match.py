@@ -21,17 +21,18 @@ ids; a task the reader may not read is never a candidate, so it is in no page an
 
 `rank=search` is the search palette's read (`ranked`): one page, best match first, snoozed tasks included. A full
 reader's task also matches when its request (the task's first message, which holds what a description used to) has
-every word as a prefix, through the messages' search index (thread_search.requests_matching) and each message's own read
-check. A public-only reader matches the public title and summary alone. The board's search and its keyset order are
-unchanged.
+every word as a prefix, through the messages' search index (thread_search.Requests) and each message's own read check.
+Every reader auth.task_sql admits (the owner, a person or a bot) reads a task's title, so there is no public-text-only
+match. The board's search and its keyset order are unchanged.
 """
 
+import heapq
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from .store import Problem
 
@@ -60,8 +61,9 @@ def text_hit(found: Sequence[str], title: str | None, number: int | None, labels
     return all(w in hay for w in found)
 
 
-# The palette's tiers, best first, within Open tasks and then within Done and Closed ones (`ranked`).
-EXACT_NUMBER, EXACT_TITLE, TITLE_PREFIX, WORDS, REQUEST = range(5)
+# The palette's tiers, best first, within Open tasks and then within Done and Closed ones (`ranked`); a match in the
+# request alone comes last in its group.
+EXACT_NUMBER, EXACT_TITLE, TITLE_PREFIX, WORDS = range(4)
 
 
 def _phrase(text: str | None) -> str:
@@ -69,7 +71,7 @@ def _phrase(text: str | None) -> str:
 
 
 def tier(found: Sequence[str], phrase: str, title: str | None, number: int | None, labels: Sequence[str]) -> int | None:
-    """A full reader's tier for this search from the title, number and labels; None when they miss a word. Each better
+    """A task's tier for this search from the title, number and labels; None when they miss a word. Each better
     tier is a word match too, so the cheap test goes first."""
     if not found or not text_hit(found, title, number, labels):
         return None
@@ -83,15 +85,8 @@ def tier(found: Sequence[str], phrase: str, title: str | None, number: int | Non
     return WORDS
 
 
-def public_tier(found: Sequence[str], phrase: str, public_title: str | None, public_summary: str | None) -> int | None:
-    """A public-only reader's tier: the public title and summary are all it matches."""
-    name = _phrase(public_title)
-    if phrase and name == phrase:
-        return EXACT_TITLE
-    if phrase and name.startswith(phrase):
-        return TITLE_PREFIX
-    hay = f"{public_title or ''} {public_summary or ''}".lower()
-    return WORDS if found and all(w in hay for w in found) else None
+class Requests(Protocol):
+    def hits(self, task_ids: list[str]) -> Iterator[tuple[str, list[str]]]: ...
 
 
 def ranked(
@@ -101,51 +96,43 @@ def ranked(
     candidates: Sequence[Sequence[Any]],
     limit: int,
     *,
-    public_only: bool,
-    requests: Callable[[], Mapping[str, Any]],
-    readable: Callable[[Any], bool],
+    requests: Requests,
+    readable: Callable[[str], bool],
 ) -> list[str]:
     """The palette's page of `candidates` ([(id, title, number, status)] in the list's order, the rows the reader's
     visibility and the other filters leave): up to `limit` ids, Open tasks (snoozed ones too) before Done and Closed,
     within each by tier (exact #number, exact title, title prefix, word match, request only), then the list's order.
     Ranked before the page is cut, so the best match is never on a page not read.
 
-    `requests()` (thread_search.requests_matching) narrows to the tasks whose request matches, read only when the open
-    tasks' title, number and label hits leave room on the page; a request-only task counts only once
-    `readable(message)` admits its message, decided as the page fills. A public-only reader's match never
-    reads the private title, labels or request, so a hit or a miss says nothing about them."""
+    A group's request-only tasks are asked of `requests` (thread_search.Requests) only while the page has room after its
+    title, number and label hits, in the list's order, and taken as the page fills: a task counts once
+    `readable(message_id)` admits one of its matching requests, oldest first, so a later unreadable request never
+    hides a readable one."""
     found, phrase = m.words, _phrase(search)
-    ids = [str(row[0]) for row in candidates]
-    status = {str(row[0]): row[3] for row in candidates}
-    tiers: dict[str, int | None] = {}
-    found_requests: Mapping[str, Any] = {}
-    if public_only:
-        for part in _chunks(ids):
-            for tid, public_title, public_summary in c.execute(
-                "SELECT id, public_title, public_summary FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
-                (json.dumps(part),),
-            ):
-                tiers[str(tid)] = public_tier(found, phrase, public_title, public_summary)
-    else:
-        labels = _labels_with(c, found)
-        for row in candidates:
-            tiers[str(row[0])] = tier(found, phrase, row[1], row[2], labels.get(str(row[0]), []))
-        if sum(1 for tid, t in tiers.items() if t is not None and status[tid] == "open") < limit:
-            found_requests = requests()
-            for tid in ids:
-                if tiers[tid] is None and tid in found_requests:
-                    tiers[tid] = REQUEST
-    place = {tid: i for i, tid in enumerate(ids)}
-    best: list[tuple[bool, int, int, str]] = sorted(
-        (status[tid] != "open", t, place[tid], tid) for tid in ids if (t := tiers.get(tid)) is not None
-    )
+    labels = _labels_with(c, found)
     out: list[str] = []
-    for _, t, _, tid in best:
+    for done in (False, True):
+        # Done and Closed tasks are not read at all once the open ones fill the page.
+        hits: list[tuple[int, int, str]] = []
+        rest: list[str] = []
+        for place, row in enumerate(candidates):
+            if (row[3] != "open") != done:
+                continue
+            tid = str(row[0])
+            t = tier(found, phrase, row[1], row[2], labels.get(tid, []))
+            if t is None:
+                rest.append(tid)
+            else:
+                hits.append((t, place, tid))
+        out += [tid for _, _, tid in heapq.nsmallest(limit - len(out), hits)]
+        if len(out) < limit and rest:
+            for tid, message_ids in requests.hits(rest):
+                if any(readable(mid) for mid in message_ids):
+                    out.append(tid)
+                    if len(out) == limit:
+                        break
         if len(out) == limit:
             break
-        if t == REQUEST and not readable(found_requests[tid]):
-            continue
-        out.append(tid)
     return out
 
 

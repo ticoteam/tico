@@ -403,6 +403,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "link": "github:pr:acme/app%231",
         "entity": "acme.example",
         "claimable": "true",
+        "rank": "search&search=agenda",
         "on_behalf_of": "default",
     }
     assert set(values) == task_list_routes.LIST_FILTERS | {"on_behalf_of"}

@@ -450,19 +450,20 @@ def tasks(
             if match.turn is not None:
                 waited = set(task_match.kept(c, replace(match, words=[]), rows, visible_sql))
                 rows = [row for row in rows if str(row[0]) in waited]
-            # Only a person, a bot or the owner reads a task's own words (auth.task_sql admits no one else); any other
-            # reader matches public text alone.
-            public_only = who.role not in ("owner", "human", "bot")
             viewer = threads.viewer(auth, who)
+
+            def readable(message_id):
+                # The one message's row, read right before its check; words past what the index was asked are checked
+                # on its text.
+                row = c.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+                return (
+                    row is not None
+                    and thread_search.has_words(row["body"], search)
+                    and threads.message_readable(c, viewer, dict(row))
+                )
+
             ranked = task_match.ranked(
-                c,
-                match,
-                search,
-                rows,
-                limit,
-                public_only=public_only,
-                requests=lambda: thread_search.requests_matching(c, search),
-                readable=lambda message: threads.message_readable(c, viewer, message),
+                c, match, search, rows, limit, requests=thread_search.Requests(c, search), readable=readable
             )
             if not ranked:
                 return []
