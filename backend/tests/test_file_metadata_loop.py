@@ -3,7 +3,8 @@ each a real pass against the test's own store. After a batch with files the next
 the first ring of `wake` (a loops.Bell) or 5 s on, then 0.1 s; after a failed one, 5 s then 0.1 s. The first pass of a
 run clears old staging folders. The lifespan's stop, the service's own stop and a ring each end a rest at once.
 
-The waits a pass asks for are recorded by stand-ins for `loops.rest` and the bell's wait, or, where the point is what
+The waits a pass asks for are recorded by stand-ins for the service stop's bell (the failed batch's rest and the pace)
+and the wake bell's wait, or, where the point is what
 ends a wait, run for real with an hour's length, so only the stop or the ring can end them before the test's deadline."""
 
 import asyncio
@@ -69,7 +70,7 @@ class Waits:
 
     def __init__(self, metadata, monkeypatch, stop_at, before=None):
         self.log, self.stop_at, self.before = [], stop_at, before or {}
-        monkeypatch.setattr(loops, "rest", self.wait("rest"))
+        monkeypatch.setattr(metadata.stop.bell, "wait", self.wait("rest"))
         monkeypatch.setattr(metadata.wake, "wait", self.wait("bell"))
 
     def wait(self, kind):
@@ -174,7 +175,7 @@ def test_a_stopped_service_describes_nothing_and_its_loop_ends_by_itself(app, mo
         return stop.is_set()
 
     assert asyncio.run(go()) is False, "the service's own stop ended the loop, not the lifespan's"
-    assert waits.log == [("rest", 0.1)] and periodic.passes == 1
+    assert waits.log == [] and periodic.passes == 1, "a stopped service rests no more, as on main"
     assert batches == [], "not even read: a stopped service's pass only clears staging folders, as on main"
     assert media_of(app, blob_id)["media_state"] == "pending"
 
@@ -185,7 +186,7 @@ def resting(monkeypatch, metadata, quick_pace=False):
     0.1 s rest after each batch returns at once instead, so a test can see the next batch."""
     entered = asyncio.Queue()
     monkeypatch.setattr(file_metadata, "IDLE_SECONDS", 3600)
-    real_rest, real_bell = loops.rest, metadata.wake.wait
+    real_rest, real_bell = metadata.stop.bell.wait, metadata.wake.wait
 
     async def rest(stop, seconds):
         entered.put_nowait(("rest", seconds))
@@ -197,7 +198,7 @@ def resting(monkeypatch, metadata, quick_pace=False):
         entered.put_nowait(("bell", seconds))
         return await real_bell(stop, seconds)
 
-    monkeypatch.setattr(loops, "rest", rest)
+    monkeypatch.setattr(metadata.stop.bell, "wait", rest)
     monkeypatch.setattr(metadata.wake, "wait", bell)
     return entered
 
@@ -286,7 +287,7 @@ def test_a_ring_while_no_rest_waits_is_kept_for_the_next_rest(app, monkeypatch):
 
 def test_the_services_own_stop_and_a_ring_end_the_loop_without_the_lifespans_stop(app, monkeypatch):
     """How a test quiets the previews (test_chat_previews.py `worker`): stop the service, then ring. The bell's wait is
-    real and an hour long; the pace's rest is recorded and returns at once."""
+    real and an hour long; once the service is stopped no pace rest follows, as on main."""
     metadata = app.state.file_metadata
     monkeypatch.setattr(file_metadata, "IDLE_SECONDS", 3600)
     real_bell = metadata.wake.wait
@@ -302,7 +303,7 @@ def test_the_services_own_stop_and_a_ring_end_the_loop_without_the_lifespans_sto
         return stop.is_set()
 
     monkeypatch.setattr(metadata.wake, "wait", bell)
-    monkeypatch.setattr(loops, "rest", rest)
+    monkeypatch.setattr(metadata.stop.bell, "wait", rest)
     periodic = metadata.periodic()
 
     def quiet():
@@ -319,4 +320,26 @@ def test_the_services_own_stop_and_a_ring_end_the_loop_without_the_lifespans_sto
         return stop.is_set()
 
     assert asyncio.run(go()) is False, "the loop ended by itself; the lifespan's stop was never set"
-    assert log == [("bell", 3600), ("rest", 0.1)] and periodic.passes == 1
+    assert log == [("bell", 3600)] and periodic.passes == 1, "the stop ended it; no pace rest after"
+
+
+def test_the_services_own_stop_ends_the_rest_after_a_failed_batch_at_once_and_a_queued_file_does_not(app, monkeypatch):
+    # Main's failed batch waited on the service's own stop (`self.stop.wait(5)`), so stopping the previews ended it.
+    metadata = app.state.file_metadata
+    with app.state.store.transaction() as c:
+        c.execute("ALTER TABLE blob_media RENAME TO gone_blob_media")
+    entered = resting(monkeypatch, metadata)
+    periodic = metadata.periodic()
+
+    async def steps(stop, task):
+        assert await entered.get() == ("rest", 3600)
+        metadata.wake.set()  # a file queued during the back-off: it does not cut the 5 s short
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not task.done() and entered.empty(), "still in the failed batch's rest"
+        stopper = threading.Thread(target=metadata.stop.set)  # as a test quiets the previews, from another thread
+        stopper.start()
+        await asyncio.to_thread(stopper.join)
+
+    serve(periodic, steps)
+    assert (periodic.passes, periodic.failures) == (1, 1), "the service's stop ended the loop in its back-off"

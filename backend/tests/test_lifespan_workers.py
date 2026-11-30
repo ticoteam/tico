@@ -180,11 +180,13 @@ def test_a_worker_that_ignores_its_stop_is_cancelled_at_the_deadline_and_the_sto
     monkeypatch.setattr(lifespan_workers, "THREAD_GRACE_SECONDS", 0.2)
     release = threading.Event()
     thread_ended = threading.Event()
+    thread_started = threading.Event()
 
     async def never_stops(stop):
         await asyncio.Event().wait()
 
     def thread_never_stops():
+        thread_started.set()
         try:
             release.wait(10)
         finally:
@@ -204,7 +206,9 @@ def test_a_worker_that_ignores_its_stop_is_cancelled_at_the_deadline_and_the_sto
     try:
         with caplog.at_level(logging.ERROR, logger="tico.lifespan_workers"):
             with served(app):
-                pass
+                # Its pass must be on its thread before the way out: one still waiting for a thread at the stop never
+                # starts (backend/loops.py), and the test would have no thread to leave behind.
+                assert thread_started.wait(WAY_OUT_SECONDS), "the media pass reached its thread"
         assert len(closed) == 1, "store.close() ran though two workers never stopped"
         # The thread is held until the store closes: had the way out waited for it, it would never have ended.
         assert thread_at_close == ["running"], "the cancelled await left its thread running when the store closed"

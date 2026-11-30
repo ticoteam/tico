@@ -100,6 +100,7 @@ class GranolaMCP:
         self.next_oauth_call = 0
         self.starts = {}
         self.revocations = set()
+        self.closing = None  # the one cleanup `close` runs, shared by every caller while it lasts
 
     async def pace(self, meeting_meta=None):
         async with self.pace_lock:
@@ -1529,6 +1530,14 @@ class GranolaMCP:
         return loops.Periodic("granola", self.tick, every=30, on_loop=True, finish=self.close)
 
     async def close(self):
+        """Cancel the syncs and revocations still running, and wait for them. Called twice on the way out (the loop's
+        finish, then the lifespan's exit), the second call waits for the first cleanup instead of cancelling again: a
+        second cancel would cut a sync's wait for a write still on its thread, and release the person's lock under it."""
+        if self.closing is None or self.closing.done():
+            self.closing = asyncio.ensure_future(self._cancel_running())
+        await asyncio.shield(self.closing)
+
+    async def _cancel_running(self):
         for task in list(self.jobs.values()) + list(self.revocations):
             task.cancel()
         await asyncio.gather(*list(self.jobs.values()), *list(self.revocations), return_exceptions=True)

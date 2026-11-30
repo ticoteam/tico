@@ -210,6 +210,21 @@ def run(args, scratch):
 IDLE_SECONDS = 5  # the longest rest after a batch with no files, and the rest after a failed batch
 
 
+class _Stop(threading.Event):
+    """The previews' own stop: a threading.Event a batch checks and waits on, whose `set` also ends the loop's rest
+    at once (`bell`)."""
+
+    def __init__(self):
+        from .loops import Bell
+
+        super().__init__()
+        self.bell = Bell()
+
+    def set(self):
+        super().set()
+        self.bell.set()
+
+
 class _Pace:
     """What one pass of the previews' loop leaves its rest: whether it was the first, found no files, or failed."""
 
@@ -222,8 +237,9 @@ class Metadata:
         self.store, self.blobs = store, blobs
         from .loops import Bell
 
-        # `wake` is rung by whatever queues a file to describe; `stop` also ends a batch part way, and the loop.
-        self.stop, self.wake = threading.Event(), Bell()
+        # `wake` is rung by whatever queues a file to describe; `stop` also ends a batch part way, the loop's rests and
+        # the loop.
+        self.stop, self.wake = _Stop(), Bell()
 
     def process(self, blob):
         result = dict(
@@ -472,13 +488,15 @@ class Metadata:
             pace.failed = True
 
         async def rest(stop, seconds):
+            # The failed batch's 5 s and the 0.1 s pace end at this service's stop as at the lifespan's, as main's
+            # `self.stop.wait` did; a file queued meanwhile (`wake`) does not cut the 5 s short.
             stopped = False
             if pace.failed:
-                stopped = await loops.rest(stop, IDLE_SECONDS)
+                stopped = await self.stop.bell.wait(stop, IDLE_SECONDS)
             elif pace.idle:
                 stopped = await self.wake.wait(stop, IDLE_SECONDS)
-            if not stopped:
-                stopped = await loops.rest(stop, seconds)
+            if not (stopped or self.stop.is_set()):  # main's `self.stop.wait(0.1)` returned at once here
+                stopped = await self.stop.bell.wait(stop, seconds)
             return stopped or self.stop.is_set()
 
         return loops.Periodic("media", one_pass, every=0.1, on_error=failed, rest=rest)
