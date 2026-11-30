@@ -65,14 +65,15 @@ describe('a ❓’s suggested answer', () => {
 });
 
 describe('the ❓ a plain comment answers', () => {
-  it('is the newest ❓ waiting on the person, never another person’s or an approval', () => {
-    const wait = (requirement_id: string, who: string, since: string) => ({ state: 'person', who, requirement_id, since });
+  it('is the newest free-text ❓ waiting on the person, never another person’s, an approval or one with choices', () => {
+    const wait = (requirement_id: string, who: string, since: string, choices?: string[]) => ({ state: 'person', who, requirement_id, since, choices });
     const t = {
       waits: [
         wait('qmark:old', 'human:me', '2030-01-07T09:00:00Z'),
         wait('qmark:new', 'human:me', '2030-01-07T10:00:00Z'),
         wait('qmark:hers', 'human:ana', '2030-01-07T11:00:00Z'),
         wait('r1', 'human:me', '2030-01-07T12:00:00Z'),
+        wait('qmark:draft', 'human:me', '2030-01-07T13:00:00Z', ['Send', 'Edit', 'Later']),
       ],
     } as unknown as TaskData;
     expect(newestQuestionFor(t, 'human:me')).toBe('qmark:new');

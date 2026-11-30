@@ -166,6 +166,11 @@ def answering(mid: str) -> Generator[None]:
         _ANSWERING.reset(token)
 
 
+# What `answering` is set to around a write that answers no ❓ by name, a Reply sent with `no_answer`: no mark has this
+# id, so `replied` clears nothing, and a thread post pins none from its Reply (`pinned_by_reply`).
+NO_ANSWER = "-"
+
+
 def answering_now() -> str:
     """The ❓ the write now answers by its card (`answering`), or "": set by the server, never by what the client sent."""
     return _ANSWERING.get()
@@ -895,10 +900,9 @@ def cleared_askers(conn: sqlite3.Connection, message_id: str) -> list[str]:
 
 
 def on_task_thread(conn: sqlite3.Connection, conv: Mapping[str, Any], refs: object) -> bool:
-    """Whether a message is written on a task's thread: tagged with a task (a comment, wherever the task lives, a
-    shared chat included), or in a task's own room or a thread under it."""
-    meta: Any = H._json(refs, {}) if refs else {}
-    if isinstance(meta, dict) and cast(Row, meta).get("task"):
+    """Whether a message is written on a task's thread: tagged with a task (`refs.task` or `refs.task_id`: a comment,
+    wherever the task lives, a shared chat included), or in a task's own room or a thread under it."""
+    if H.refs_task_id(H._json(refs, {}) if refs else {}):
         return True
     if conv.get("task_id"):
         return True
@@ -907,10 +911,33 @@ def on_task_thread(conn: sqlite3.Connection, conv: Mapping[str, Any], refs: obje
     return bool(found and found.get("task_id"))
 
 
-def plain_answers(via: object, session: object = None) -> bool:
+def plain_answers(via: object) -> bool:
     """Whether a person's plain reply on a task's thread (no `ask`) answers each ❓ to them there, as `replied` clears:
-    only one in an agent's session (that agent's), from Slack or from their Assistant (`PLAIN_ANSWERS_VIA`)."""
-    return bool(session) or via in PLAIN_ANSWERS_VIA
+    only from Slack or from their Assistant (`PLAIN_ANSWERS_VIA`), by the server's word (`trusted_via`). A message in an
+    agent's session there is a delivery, not an answer: it answers a ❓ only by name too."""
+    return via in PLAIN_ANSWERS_VIA
+
+
+def trusted_via() -> str:
+    """How the write now came in, by the server's own word: the request's (H.VIA, the Assistant's or Agent Ops's) or
+    the thread post's (`via`, Slack's mirror). Never the client's refs, which a thread post carries as it was sent."""
+    from . import threads
+
+    posting: Any = cast(Any, threads).POSTING.get() or {}
+    return str(H.VIA.get() or posting.get("via") or "")
+
+
+def pinned_by_reply(conn: sqlite3.Connection, person: str, message_id: object, task_id: object = None) -> str:
+    """The open ❓ a person's Reply to its own message answers, or "": one to them (on `task_id` when given), and only
+    in their own hand (`by_hand`). The caller writes the Reply as an answer to it by name (`answering`)."""
+    if not message_id or not H.is_human(person) or not by_hand():
+        return ""
+    found = conn.execute(
+        "SELECT id FROM question_marks WHERE message_id=? AND person_id=? AND cleared_at IS NULL"
+        + (" AND task_id=?" if task_id else ""),
+        (message_id, person, *((task_id,) if task_id else ())),
+    ).fetchone()
+    return str(found[0]) if found else ""
 
 
 def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[str, Any], refs: object) -> list[str]:
@@ -918,8 +945,9 @@ def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[
     their Assistant on their word (`REPLY_VIA`); Agent Ops or an automation writing as them do not. A message in one
     agent's session (`session_agent_id`) clears only that agent's, and the pinned answer to one ❓ (`ANSWERS` in its
     refs, POST .../comments with `ask`) only that one. On a task's thread (`on_task_thread`) a plain reply in their own
-    hand or token clears none: several ❓s can wait there, so only an answer aimed at one (`answering`) clears it;
-    from Slack or their Assistant it still clears each (`plain_answers`). Whatever it clears reaches each asking agent
+    hand or token clears none, nor does a message in an agent's session there: several ❓s can wait there, so only an
+    answer aimed at one (`answering`, an `ask` or a Reply to its message) clears it; from Slack or their Assistant
+    (`trusted_via`, never the client's refs) it still clears each (`plain_answers`). Whatever it clears reaches each asking agent
     (threads.deliver); a ❓ whose agent may not read the message stays open.
     A reply counts as progress on the task (task_engine.progress_mark). Returns the tasks of the marks it cleared, each
     once ('' for a direct chat's): a shared chat can hold marks for several tasks, and the reply itself need not name
@@ -940,7 +968,7 @@ def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[
             "SELECT id, bot_id, task_id FROM question_marks WHERE id=? AND person_id=? AND cleared_at IS NULL",
             (only, sender),
         ).fetchall()
-    elif not plain_answers(via, message.get("session_agent_id")) and on_task_thread(conn, conv, refs):
+    elif not plain_answers(trusted_via()) and on_task_thread(conn, conv, refs):
         return []
     else:
         mine, args = "", []

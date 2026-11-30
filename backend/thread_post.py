@@ -563,9 +563,19 @@ def _post(
         if gate and gate.get("warn"):
             text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     assert thread is not None  # found above, or its sub-thread
+    # A person's Reply to a ❓'s own message on a task's thread answers that ❓ by name, files or not: a plain post there
+    # answers none (question_marks.replied). A task comment has pinned its own already, or none (`no_answer`).
+    pinned = (
+        question_marks.pinned_by_reply(c, actor, in_reply_to)
+        if not named
+        and not question_marks.answering_now()
+        and in_reply_to
+        and question_marks.on_task_thread(c, thread, refs)
+        else ""
+    )
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:
-        with question_marks.answering(named) if named else nullcontext():
+        with question_marks.answering(named or pinned) if named or pinned else nullcontext():
             if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
                 message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
             else:

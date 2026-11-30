@@ -115,6 +115,45 @@ def test_a_held_reply_to_a_question_keeps_the_question_it_answers_for_send_anywa
     assert _cleared(api, ops, finance) == ("replied", None)
 
 
+def test_a_post_on_a_tasks_thread_cannot_claim_to_come_from_slack(ruled):
+    """`refs.via` is the client's word: only the server's (a Slack mirror, the Assistant) makes a plain post answer."""
+    api, _ = ruled
+    task, ops, finance = _two_asks(api)
+    r = api.post(
+        f"/api/v2/threads/{ops['conversation_id']}/messages",
+        json={"text": "Friday, no venue.", "refs": {"via": "slack"}},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    assert _cleared(api, ops, finance) == (None, None)
+
+
+def test_a_reply_with_a_file_to_a_questions_message_answers_that_question_alone(ruled):
+    api, _ = ruled
+    task, ops, finance = _two_asks(api)
+    r = api.post(
+        f"/api/v2/uploads/threads/{ops['conversation_id']}/messages",
+        data={"text": "Friday, as planned.", "in_reply_to": ops["message_id"]},
+        files={"files": ("plan.txt", b"Friday", "text/plain")},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    assert _cleared(api, ops, finance) == ("replied", None)
+
+
+def test_a_retried_reply_is_answered_from_its_receipt_after_the_message_it_quoted_is_gone(ruled):
+    api, _ = ruled
+    task, ops, finance = _two_asks(api)
+    sent, key = {"text": "Friday.", "in_reply_to": ops["message_id"]}, headers("ana-test")
+    first = api.post(f"/api/v2/tasks/{task['id']}/comments", json=sent, headers=key)
+    assert first.status_code == 200, first.text
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET deleted_at=? WHERE id=?", (H.now(), ops["message_id"]))
+    again = api.post(f"/api/v2/tasks/{task['id']}/comments", json=sent, headers=key)
+    # Answered by its receipt, whose own check finds the quoted message gone: never refused as a new Reply (422).
+    assert (again.status_code, again.json()["error"]["code"]) == (403, "privacy"), again.text
+
+
 # ---- where a plain reply still answers: a 1:1 chat, Slack, the Assistant; never a task comment in a shared chat -----
 
 
@@ -132,8 +171,9 @@ def _open(c, *marks):
 
 
 def test_a_task_comment_in_a_shared_chat_answers_none_there_and_a_plain_reply_there_still_does(c):
-    """A task filed in Ana's chat with Builder and Reviewer (before task rooms): her comment on it is a task's, so it
-    answers neither ❓ in that chat, its own task's or another's; her plain message in the chat answers both."""
+    """A task filed in Ana's chat with Builder and Reviewer (before task rooms): her comment on it, or a message there
+    naming it (`refs.task_id`), is a task's, so it answers neither ❓ in that chat, its own task's or another's; her plain
+    message in the chat answers both."""
     room = threads.dm(c, ANA, [BUILDER, REVIEWER], title="Launch")["id"]
     H.say(c, ANA, BUILDER, "Please help with the launch.", conversation_id=room)
     filed = [
@@ -148,6 +188,7 @@ def test_a_task_comment_in_a_shared_chat_answers_none_there_and_a_plain_reply_th
         )
     ]
     H.task_comment(c, ANA, filed[0], "Working on the note now.")
+    H.say(c, ANA, BUILDER, "About the note.", conversation_id=room, refs={"task_id": filed[0]})
     assert _open(c, *asks) == (True, True)
     H.say(c, ANA, BUILDER, "Friday, and indoors.", conversation_id=room)
     assert _open(c, *asks) == (False, False)

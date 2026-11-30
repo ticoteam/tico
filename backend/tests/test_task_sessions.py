@@ -369,11 +369,12 @@ def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
     assert reached == [{"recipient": "bot:ops", "mode": way}]
 
 
-def test_a_message_in_one_agents_session_clears_only_that_agents_ask(api):
+def test_a_message_in_one_agents_session_reaches_that_agent_and_answers_no_ask(api):
+    """A session message is how it reaches the agent, not an answer: its ❓ waits for one by name (its card)."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed.", to="finance")["comment"]
-    assert open_asks(api, row["id"]) == {"bot:ops"}
+    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "finance") == [sent["id"]] and jobs(api, "ops") == []
 
 
