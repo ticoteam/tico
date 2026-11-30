@@ -20,6 +20,7 @@ from . import sources as SRC
 if TYPE_CHECKING:
     from .heartbeat import Context, Outside
     from .drains import Drains
+    from .thread_retention import Retention
 
 LOG = logging.getLogger("tico.scheduler")
 # A module's own hourly sweep, fn(store, at), run with the hour's deadlines (Support's triage: a held ticket goes to a
@@ -152,16 +153,6 @@ def run_skill_usage_rollup(store, auth, at, failures=None):
         run.did(said or "Nothing new", quiet=not said)
 
 
-def run_thread_retention(store, auth, at, failures=None):
-    # Threads that keep their messages for a set time lose what is past it (backend/thread_retention.py), in short
-    # batches. Plain code; nothing past its time is a quiet run.
-    from . import thread_retention
-
-    with SR.recording(store, "thread_retention", failures, "helper") as run:
-        purged = thread_retention.sweep(store)
-        run.did(SR.words_of(purged, "message", "Nothing past its time"), quiet=not purged)
-
-
 # The two thread digests are Heartbeat steps (backend/heartbeat.py STEPS), timed from their last start.
 QUICK = {
     "kpi_asks": run_kpi_asks,
@@ -174,7 +165,6 @@ QUICK = {
 FIXED = {
     "bookkeeper_watch": (run_bookkeeper_watch, timedelta(days=1)),
     "bookkeeper_rules_digest": (run_bookkeeper_rules_digest, timedelta(days=7)),
-    "thread_retention": (run_thread_retention, timedelta(minutes=15)),
     "skill_usage_rollup": (run_skill_usage_rollup, timedelta(hours=1)),
 }
 
@@ -457,6 +447,9 @@ class Scheduler:
         # The outside polls' worker (backend/heartbeat.py `Outside`) while the server runs it: the steps that call
         # GitHub run on it, beside the beat; without it the beat runs them in its own order.
         self.outside: "Outside | None" = None
+        # The app's thread retention worker (backend/thread_retention.py `Retention`, a loop of its own) while the
+        # server runs it: its failures go on this pass's health row.
+        self.retention: "Retention | None" = None
 
     def finance_due(self, key, at, every):
         last = self.finance_checked.get(key)
@@ -636,6 +629,9 @@ class Scheduler:
         if self.outside is not None:
             # Likewise the outside polls' failures (backend/heartbeat.py `Outside`).
             failures.extend(self.outside.take_failures())
+        if self.retention is not None:
+            # Likewise thread retention's, which ran in this pass as a fixed-cadence job before.
+            failures.extend(self.retention.take_failures())
         with SR.recording(self.store, "screening", failures) as run:
             from . import screening
 

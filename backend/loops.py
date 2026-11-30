@@ -4,25 +4,34 @@ registry per run of the lifespan, each pass run under `request_guard`.
 
 - A `Periodic` is a loop's whole schedule in one place: its worker's name, its pass (`work`, a blocking call run on a
   thread), the seconds between passes (`every`: a number, or a callable read after each pass, so a loop that sets its
-  own pace keeps doing so), whether it rests before its first pass (`wait_first`) and what a failed pass does
-  (`on_error`: by default nothing, and the next pass tries again). It counts its passes and failures and says whether
-  a pass is in flight in its task (`running`) and whether its work still runs on a thread (`in_thread`): a pass whose
-  await the way out cancelled is no longer running, but its thread runs on until its work returns, and only then is
-  the pass counted. A test reads where a loop is instead of guessing from the clock.
+  own pace keeps doing so), whether it rests before its first pass (`wait_first`: one interval, or `first_wait` seconds
+  when the first rest is its own), its rests (`rest`: by default a wait the stop ends; a loop a kick can wake early
+  brings its own), what runs on the event loop as each pass is handed on (`before_pass`: physical mail takes its kick
+  there, so a kick that comes while the pass waits for a thread is kept for the next) and what a failed pass does
+  (`on_error`: by default nothing, and the next pass tries again). The failures it hands to `on_error` are the ones in
+  `catches` (every Exception by default): any other one ends the loop, and the lifespan reports its worker dead
+  (Health, Agent Ops), as a loop that caught only some did before. It counts
+  its passes and failures and says whether a pass is in flight in its task (`running`) and whether its work still runs
+  on a thread (`in_thread`): a pass whose await the way out cancelled is no longer running, but its thread runs on
+  until its work returns, and only then is the pass counted. A test reads where a loop is instead of guessing from the
+  clock.
 - `Loops` is one lifespan run's registry. It starts each Periodic as a worker of that run (backend/lifespan_workers.py
   `Workers`: its way out waits for the worker, cancels it at the deadline and fences a pass's thread), refuses a second
   loop of one name, and every loop in it ends on the run's one stop event. A rest ends the moment that event is set; a
-  pass in flight finishes first. Another run of the lifespan (a test serving one app twice) has a registry of its own:
-  nothing is kept per process, unlike backend/background.py's thread workers.
+  pass in flight finishes first, and a pass handed on but still waiting for a free thread never starts. Another run of
+  the lifespan (a test serving one app twice) has a registry of its own: nothing is kept per process, unlike
+  backend/background.py's thread workers.
 - `request_guard` is to one pass what backend/app.py's `request_guard` middleware is to a request. The pass runs with
   every value that middleware sets for a request (REQUEST_SCOPED: who acts through which assistant, by token, in which
   run, for whose delegation, and the wake cause) at its default, so what a pass writes is the server's own and never
   carries an identity from whatever started the loop; the values are put back after. An Exception the pass raises is
-  handed to the loop's `on_error` and ends the pass, never the loop. A cancel (the way out's deadline) and every other
-  BaseException pass through.
+  handed to the loop's `on_error` and ends the pass, never the loop, unless the loop does not catch it (`catches`). A
+  cancel (the way out's deadline) and every other BaseException pass through.
 
-A loop woken by a bell, running async work, or keeping its own state between passes (read_deps, file_library, postal
-mail's kick, granola) is not a Periodic yet."""
+A loop that keeps state between passes keeps it on the object whose method is its pass (read_deps, file_library,
+thread_retention). A pass that may run long still checks its own stop part way (a threading.Event the lifespan sets
+beside this one), and the way out waits for it as for any pass in flight. A loop woken by a bell, running async work, or tearing down after
+its last pass (inbound, screen_relay, granola, the scheduler, the demo) is not a Periodic yet."""
 
 import asyncio
 import contextvars
@@ -51,7 +60,9 @@ class Runner(Protocol):
 
     def task(self, name: str, work: Coroutine[Any, Any, Any]) -> "asyncio.Task[Any]": ...
 
-    def offload(self, name: str, work: Callable[..., Any], *args: object) -> Awaitable[Any]: ...
+    def offload(
+        self, name: str, work: Callable[..., Any], *args: object, unless: Callable[[], bool] | None = None
+    ) -> Awaitable[Any]: ...
 
 
 async def rest(stop: asyncio.Event, seconds: float) -> bool:
@@ -77,22 +88,34 @@ class Periodic:
     wait_first: bool = False
     on_error: Callable[[Exception], object] = _ignore
     rest: Callable[[asyncio.Event, float], Awaitable[bool]] = rest
+    first_wait: float | None = None  # the first rest's seconds, when it is not one interval: a rest first, always
+    catches: tuple[type[Exception], ...] = (Exception,)  # the failures `on_error` takes; any other ends the loop
+    before_pass: Callable[[], object] | None = None  # run on the event loop just before each pass is handed to a thread
     passes: int = field(default=0, init=False)  # passes whose work ended on its thread, failed ones too
     failures: int = field(default=0, init=False)
     last_error: str = field(default="", init=False)  # the type name of the last failure, never its message
     running: bool = field(default=False, init=False)  # a pass is in flight in the loop's task
     in_thread: bool = field(default=False, init=False)  # a pass's work runs on its thread, cancelled or not
 
+    def __post_init__(self) -> None:
+        if self.first_wait is not None:
+            self.wait_first = True
+
     def interval(self) -> float:
         return self.every() if callable(self.every) else self.every
 
     async def run(self, stop: asyncio.Event, offload: Callable[..., Awaitable[Any]]) -> None:
         """The loop: rest first when it waits first, then a pass and a rest, until `stop` is set."""
-        if self.wait_first and await self.rest(stop, self.interval()):
-            return
+        if self.wait_first:
+            first = self.interval() if self.first_wait is None else self.first_wait
+            if await self.rest(stop, first):
+                return
         while not stop.is_set():
             with request_guard(self):
-                await offload(self.name, self._pass)
+                if self.before_pass is not None:
+                    self.before_pass()
+                # A pass still waiting for a free thread when the stop comes never starts (`unless`).
+                await offload(self.name, self._pass, unless=stop.is_set)
             if await self.rest(stop, self.interval()):
                 return
 
@@ -120,14 +143,17 @@ class Periodic:
 def request_guard(loop: Periodic) -> Generator[None]:
     """One pass of `loop`, guarded as a request is (see the module). A loop has one pass at a time: a guard entered while
     another is open for the same loop raises before it changes anything. A failing `on_error` is logged, and the loop
-    goes on; a cancel from it still passes through."""
+    goes on; a cancel from it still passes through. A failure the loop does not catch passes through, uncounted: it
+    ends the loop, and its worker's death is the report."""
     if loop.running:
         raise RuntimeError(f"loop {loop.name!r} already has a pass in flight")
     tokens = [(var, var.set(default)) for var, default in REQUEST_SCOPED]
     loop.running = True
     try:
         yield
-    except Exception as exc:  # noqa: BLE001 - a pass's failure goes to its loop's on_error, never ends the loop
+    except Exception as exc:  # a failure the loop catches goes to its on_error and ends only the pass
+        if not isinstance(exc, loop.catches):
+            raise
         loop.failures += 1
         loop.last_error = type(exc).__name__
         try:

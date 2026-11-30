@@ -623,7 +623,7 @@ transaction (revisions, mentions, reactions, search, runs not started, carriers,
 retry answers, a sub-thread's title, file links). The row stays as a tombstone so seqs hold. The purge is local: an
 outside destination keeps what it already received and gets no tombstone. A run's transcript keeps what it read, under
 transcript retention. A message's file goes by the file delete path (`file_library.release_message_files`): its blob row
-and any `chat-file:` copy in that write, the bytes queued in `blob_purges` and removed by `file_library.loop` (every
+and any `chat-file:` copy in that write, the bytes queued in `blob_purges` and removed by `file_library.periodic` (every
 60 s, retried). A blob another message, a task, the trash, a meeting, a letter, market evidence or another file holds
 stays. Each batch writes one `thread.purged` event and one audit row.
 

@@ -442,6 +442,14 @@ def _configure_app(
     return screen_sessions
 
 
+def default_pool():
+    """The event loop's default pool for one run of the lifespan (64 threads, see the lifespan). The seam a test uses to
+    hold one call on it, as a busy pool would."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+
+
 def _forget_loops(app, loops):
     """The way out of the run that made `loops`: app.state stops naming them, unless a later run's are there."""
     if getattr(app.state, "loops", None) is loops:
@@ -626,6 +634,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 stopping=stop.is_set,
             ).start()
             scheduler.outside = outside
+            scheduler.retention = retention
             try:
                 await run_passes(scheduler)
             finally:
@@ -715,12 +724,18 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
             loops.start(app.state.hook_relay.periodic())
             # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
-            workers.task("postal_mail", app.state.postal_mail.loop(stop))
-            workers.task("letters", app.state.letters.loop(stop))
+            loops.start(app.state.postal_mail.periodic())
+            loops.start(app.state.letters.periodic())
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
             loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
             loops.start(app.state.cloud_machines.periodic())
+            # Thread retention (backend/thread_retention.py): this run's own worker and cursor; its failures go on the
+            # scheduler's health row, as when the scheduler ran it.
+            from . import thread_retention
+
+            retention = thread_retention.Retention(store)
+            loops.start(retention.periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             workers.task("granola", app.state.granola.loop(stop))
@@ -750,7 +765,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         reads_stop = threading.Event()
         workers.on_stop("read_deps", reads_stop.set)
         if timers:
-            workers.thread("read_deps", read_deps.loop, store, reads_stop)
+            loops.start(read_deps.periodic(store, reads_stop))
         # Library › Files: search text for files published before it existed, and bytes a hard delete still has to
         # remove from storage (backend/file_library.py).
         from . import file_library
@@ -758,7 +773,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         library_stop = threading.Event()
         workers.on_stop("file_library", library_stop.set)
         if timers:
-            workers.thread("file_library", file_library.loop, store, app.state.blobs, library_stop)
+            loops.start(file_library.periodic(store, app.state.blobs, library_stop))
         if settings.demo:
             from .modules.demo import demo
 
@@ -786,8 +801,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
     async def lifespan(app):
         # The way out (backend/lifespan_workers.py): every stop first, then every worker under one deadline, then the
         # cleanups. It runs over whatever had started, also when the start fails part way or a worker raised.
-        from concurrent.futures import ThreadPoolExecutor
-
         from . import lifespan_workers
         from .maintenance_steps import check_health
 
@@ -795,7 +808,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         # open chat stream's polls, uploads) filled it, and
         # every request's sign-in queued behind them for seconds. Give the loop a
         # roomier pool, and sign-in its own (app.state.auth_pool, made in the start and shut down on the way out).
-        pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+        pool = default_pool()
         asyncio.get_running_loop().set_default_executor(pool)
         # A worker's death files its own Agent Ops alert at once: the Maintenance run that files the others runs on the
         # scheduler, which may be the worker that died.
