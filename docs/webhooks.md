@@ -431,8 +431,13 @@ is refused (`tico webhook example` too); turn the endpoint back on first.
 
 ### Rights
 
-- People make and manage their own endpoints. The owner and admins manage all of them. Agent Ops asked by a person has that person's
-  rights.
+- People make and manage their own endpoints. The owner and admins manage all of them: they rename, pause, turn on,
+  rotate the secret and delete any endpoint. An endpoint sends what its maker may read, so only its maker changes its
+  address, events, filter or headers, or sends its log again (retry, recover, replay). Agent Ops asked by a person has
+  that person's rights.
+- When a person leaves or their sign-in is turned off, their endpoints are turned off and their waiting sends are
+  canceled; turning sign-in on again leaves the endpoints off until someone turns them on. Each send is checked again
+  as it goes out: one whose maker may no longer read its subject is canceled, never sent.
 - A bot cannot make an endpoint itself. Its request asks a person for an OK of those exact details, on a task
   ([Asks and OKs](tasks.md#asks-and-oks)). Once the person OKs it from its preview, the bot repeats the call and the
   endpoint is made, owned by that person.
@@ -467,7 +472,7 @@ The same choice is on the command line. Changing the address needs the revision 
 tico webhook update acme --url https://hooks.example.org/tico --expected-revision 4 --credentials clear
 ```
 
-Whoever may edit the endpoint decides: its creator, an admin or the owner. If Agent Ops makes the change for someone, it asks
+Only the endpoint's maker changes its address. If Agent Ops makes the change for someone, it asks
 in a Confirm card in that person's Agent Ops chat, and only that person can tap it.
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and

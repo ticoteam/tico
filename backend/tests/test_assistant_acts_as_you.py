@@ -190,8 +190,9 @@ def test_two_peoples_private_work_stays_apart_and_a_private_handoff_is_filed_as_
             if person.get("id") == "ben":
                 person["sign_in"] = False
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(doc),))
-    get(api, "tasks/" + company["id"], bens["token"], expected=404)
-    assert get(api, "tasks", bens["token"])["tasks"] == []
+    # Refused outright (403), never answered as the shared Assistant's own wider view.
+    get(api, "tasks/" + company["id"], bens["token"], expected=403)
+    get(api, "tasks", bens["token"], expected=403)
 
 
 def test_a_task_read_in_the_persons_own_chat_shows_what_they_read_under_it(api):
@@ -327,7 +328,10 @@ def test_a_page_read_in_the_persons_own_chat_is_checked_against_its_audience_as_
         run = auth.run_viewer(c, Identity("bot:assistant", "bot", attempt_id=attempt["id"]))
         assert run.actor == "" and run.role == "none"
         assert not files.page_audience_visible(c, auth, run, dict(open_page), {})  # not even a page open to all
-    assert refusal() == "audience"
+    # The turn's token itself is refused (403 identity), never read as the Assistant's own.
+    with pytest.raises(Problem) as refused:
+        refusal()
+    assert (refused.value.code, refused.value.status) == ("identity", 403)
 
 
 def test_a_private_task_is_never_the_shared_assistants_as_owner_or_reader(api):
