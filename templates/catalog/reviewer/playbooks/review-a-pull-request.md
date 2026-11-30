@@ -68,8 +68,10 @@ Start from the diff, the Spec page and the failing checks. Read other files only
 9. **State changes:** when the diff changes a lock, queue, retry, reconnect, lease or multi-step lifecycle, walk the
    lead ledger (`.claude/skills/review-code/SKILL.md`, step 9): **Suspension**, **Sibling**, **Exit**, **State parity**.
    When it edits a subsystem modeled in `formal/` (`docs/formal-verification.md` lists them),
-   `python3 scripts/check_formal.py` must pass at the head, and the model and its `everystate conform` trace change
-   with the code. A failing run blocks; a model the code no longer matches is a `question:` on the page.
+   `python3 scripts/check_formal.py` must pass at the head (green CI does not show it ran: read its output in the
+   PR, or run it). Where the change alters what the model describes, the model and any `everystate conform` trace
+   change with the code, or the PR says why not. A failing run blocks; a model the code no longer matches is a
+   `question:` on the page.
 
 ## 2. Check against the team's standard
 

@@ -78,7 +78,7 @@ the goal needs.
      (`docs/formal-verification.md`) on your own diff before the reviewer does: **Suspension** (state re-read after
      each `await`, dropped lock or timer), **Sibling** (every other writer of the same field), **Exit** (each error,
      cancel or timeout gives back what was taken) and **State parity** (fields that move together stay together on
-     every path). If it edits a modeled subsystem, run `python3 scripts/check_formal.py`.
+     every path). If it edits a modeled subsystem, run `python3 scripts/check_formal.py` where the repository has it.
 5. **Start the reviewer.** Default: GPT-6.2 Sol, high effort, read-only, in a fresh session that did not write the
    code. Even when you run on the same model, start a separate session. If `knowledge/engineering.md` names other
    review models under "Review", use those.

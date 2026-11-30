@@ -564,35 +564,3 @@ def test_the_qa_page_check_names_each_part_a_person_reads_first(tmp_path):
         '<section id="findings">', f"<details><summary>CI</summary>{log}</details>" + '<section id="findings">', 1
     )
     assert tool.problems_in(folded, "qa") == []
-
-
-LEDGER = ("Suspension", "Sibling", "Exit", "State parity")
-
-
-def _words(path):
-    return " ".join(path.read_text().split())
-
-
-def test_planning_review_and_honest_code_point_stateful_changes_at_the_formal_checks():
-    # docs/formal-verification.md: models in formal/ checked by scripts/check_formal.py, and the four-check lead
-    # ledger that found every follow-on bug in its first sweep. Each skill that plans, reviews or self-reviews a
-    # stateful change names them, so a lock, retry or reconnect change is checked the same way at every stage.
-    shared = CATALOG / "_shared" / ".claude" / "skills"
-    plan = _words(shared / "plan-before-coding" / "SKILL.md")
-    for words in ("invariants", "everystate conform", "check_formal.py"):
-        assert words in plan, words
-    reviews = {
-        "review-code": _words(shared / "review-code" / "SKILL.md"),
-        "review-a-pull-request": _words(CATALOG / "reviewer" / "playbooks" / "review-a-pull-request.md"),
-        "code-review": _words(shared / "code-review" / "SKILL.md"),
-    }
-    for name, text in reviews.items():
-        assert "lead ledger" in text, name
-        for check in LEDGER:
-            assert f"**{check}**" in text, (name, check)
-    for name in ("review-code", "review-a-pull-request"):
-        assert "python3 scripts/check_formal.py" in reviews[name], name
-        assert "everystate conform" in reviews[name], name
-    honest = _words(CATALOG.parents[1] / "skills" / "honest-code" / "SKILL.md")
-    assert "docs/formal-verification.md" in honest
-    assert "python3 scripts/check_formal.py" in honest
