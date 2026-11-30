@@ -1,7 +1,9 @@
-"""threads.py's split (M-3a): reactions, membership, read state, edits and views live in sibling modules, and nothing a
-caller or a test sees has changed. Each moved name is the same object on `threads`; the new modules read every threads
-name through `T.<name>` at call time, so a patch of `threads.<name>` still reaches the moved code (one behaviour test
-per module); and none of them imports threads at load, so threads can import them."""
+"""threads.py's split: reactions, membership, read state, edits and views (M-3a), then the write path and thread
+creation (M-3b), live in sibling modules, and nothing a caller or a test sees has changed. Each moved name is the same
+object on `threads`; the new modules read every threads name through `T.<name>` at call time, so a patch of
+`threads.<name>` still reaches the moved code (one behaviour test per module); and none of them imports threads at load,
+so threads can import them. M-3b's modules type `T` as the threads module itself (no `-> Any` accessor), so basedpyright
+checks every call they make into threads."""
 
 import ast
 import re
@@ -11,11 +13,22 @@ from pathlib import Path
 
 import pytest
 
-from backend import thread_edits, thread_mutations, thread_reads, thread_views, threads
+from backend import (
+    thread_create,
+    thread_edits,
+    thread_mutations,
+    thread_narrow,
+    thread_post,
+    thread_reads,
+    thread_record,
+    thread_views,
+    threads,
+)
 from backend.tests.helpers.api import headers  # noqa: F401
 from backend.tests.helpers.thread_api import get_thread, new_thread, say
 
-MODULES = (thread_mutations, thread_reads, thread_edits, thread_views)
+TYPED = (thread_record, thread_post, thread_create)  # M-3b: `T` is typed as the threads module
+MODULES = (thread_mutations, thread_reads, thread_edits, thread_views, *TYPED)
 
 
 def source(module):
@@ -62,9 +75,28 @@ def test_moved_code_reaches_threads_names_only_through_T(module):
     """A bare call to a threads name (its own moved ones included) would miss a test's patch of `threads.<name>`."""
     text = source(module)
     tree = ast.parse(text)
-    allowed = _bindings(tree) | set(dir(builtins)) | {"_T"}
+    # a module's own helper that threads does not have (M-3b's `_got`) is no patch point of threads
+    own = {name for name in vars(module) if not hasattr(threads, name)}
+    allowed = _bindings(tree) | set(dir(builtins)) | {"_T"} | own
     bare = _function_globals(symtable.symtable(text, module.__file__, "exec")) - allowed
     assert not bare, f"{module.__name__} reads {sorted(bare)} bare; read them as T.<name>"
+
+
+@pytest.mark.parametrize("module", TYPED, ids=lambda m: m.__name__)
+def test_a_typed_module_reads_threads_and_hubdb_as_their_own_types(module):
+    """`_T()` carries no return annotation (basedpyright infers the threads module), nothing rebinds a module as Any
+    (wave 1's `H: Any = _hubdb`), and nothing casts to Any: a diagnostic threads.py had is fixed, not hidden."""
+    tree = ast.parse(source(module))
+    accessor = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_T")
+    assert accessor.returns is None
+    rebound = [ast.unparse(n) for n in tree.body if isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Name)]
+    assert rebound == []
+    casts = [
+        ast.unparse(n)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "cast" and n.args and ast.unparse(n.args[0]) == "Any"
+    ]
+    assert casts == []
 
 
 def _load_time_threads_imports(text):
@@ -157,3 +189,53 @@ def test_a_patched_name_count_reaches_the_thread_view(api, monkeypatch):
     assert get_thread(api, thread["id"], "ana-test").json()["name"] == "Ben, Cara"
     monkeypatch.setattr(threads, "NAME_SHOWN", 1)
     assert get_thread(api, thread["id"], "ana-test").json()["name"] == "Ben +1"
+
+
+def test_a_patched_delivery_writer_reaches_record(api, monkeypatch):
+    thread = new_thread(api, members=("human:ben",))
+    real, calls = threads._insert_delivery, []
+
+    def spy(c, message, recipient, thread, root, mode, reason, **kw):
+        calls.append((recipient, reason))
+        return real(c, message, recipient, thread, root, mode, reason, **kw)
+
+    monkeypatch.setattr(threads, "_insert_delivery", spy)
+    say(api, thread["id"], "@ben the agenda")
+    assert ("human:ben", "mention") in calls
+
+
+def test_a_patched_write_reaches_the_write_door(api, monkeypatch):
+    thread = new_thread(api, members=("human:ben",))
+    real, calls = threads._post, []
+
+    def spy(c, principal, thread_id, body, **kw):
+        calls.append((thread_id, body))
+        return real(c, principal, thread_id, body, **kw)
+
+    monkeypatch.setattr(threads, "_post", spy)
+    say(api, thread["id"], "Agenda")
+    assert calls == [(thread["id"], "Agenda")]
+
+
+def test_a_patched_title_length_reaches_sub_thread_titles(monkeypatch):
+    first_line = "Shall we move the budget review to Thursday afternoon"
+    assert threads.sub_thread_title(first_line) == first_line
+    monkeypatch.setattr(threads, "SUB_THREAD_TITLE", 12)
+    assert threads.sub_thread_title(first_line) == "Shall we…"
+
+
+def test_the_none_narrowings_raise_what_the_bare_read_raised():
+    row = {"id": "t1"}
+    assert thread_narrow.got(row) is row and thread_narrow.has(row, "get") is row
+    missing = None
+    with pytest.raises(TypeError) as bare:
+        missing["id"]  # type: ignore[index]
+    with pytest.raises(TypeError) as narrowed:
+        thread_narrow.got(missing)
+    assert str(narrowed.value) == str(bare.value)
+    with pytest.raises(AttributeError) as bare_attr:
+        missing.startswith("bot:")  # type: ignore[union-attr]
+    with pytest.raises(AttributeError) as narrowed_attr:
+        thread_narrow.has(missing, "startswith")
+    assert str(narrowed_attr.value) == str(bare_attr.value)
+    assert (narrowed_attr.value.name, narrowed_attr.value.obj) == (bare_attr.value.name, bare_attr.value.obj)

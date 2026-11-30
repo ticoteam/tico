@@ -6,13 +6,14 @@ hubdb.say or the same insert, with its duplicate check, a task thread's primary 
 Split out of threads.py, which re-exports every name here, so `threads.post` and `from .threads import ...` callers are
 unchanged. This module imports nothing from threads at load, so threads can import it; it reaches threads' names (its
 own moved ones too) through `_T()` when it runs, typed as the threads module itself, so a test that patches
-`threads.LOOP_GUARD_PER_HOUR` patches every caller. The contract is docs/dev/threads-contract.md.
+`threads._post` patches every caller. The contract is docs/dev/threads-contract.md.
 """
 
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, cast
 
 from . import secret_drop, task_text_keys
+from .thread_narrow import got, has
 from .store import H, Problem
 
 # What threads re-exports: the private ones too, which threads itself and its callers use.
@@ -54,7 +55,7 @@ def _T():  # typed by inference as the threads module itself, so moved code is c
 # ----------------------------------------------------------------------------- the loop guard
 def _guard_window():
     T = _T()
-    return H.shift(T._now(), hours=-1)
+    return H.shift(T._now(), hours=-1)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
 
 
 def _guard_used(c: Any, root_id: Any):
@@ -62,34 +63,34 @@ def _guard_used(c: Any, root_id: Any):
     return c.execute(
         "SELECT COUNT(*) FROM message_deliveries WHERE root_id=? AND created_at>=? AND cause='bot' "
         "AND recipient LIKE 'bot:%' AND mode IN ('steer','queue') AND state<>'capped'",
-        (root_id, T._guard_window()),
+        (root_id, T._guard_window()),  # pyright: ignore[reportPrivateUsage]
     ).fetchone()[0]
 
 
 def _over_guard(c: Any, root_id: Any):
     T = _T()
-    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR
+    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR  # pyright: ignore[reportPrivateUsage]
 
 
 def _guard_primary(c: Any, root: Any, message: Any, bot: Any):
     """A bot's message to a bot through `post`, past the guard: the run it would start waits (`capped`), never lost."""
     T = _T()
-    if T._cause(message.get("sender_id")) != "bot" or (message.get("refs") or {}).get("quiet"):
+    if T._cause(message.get("sender_id")) != "bot" or cast("dict[str, Any]", message.get("refs") or {}).get("quiet"):  # pyright: ignore[reportPrivateUsage]
         return
     n = c.execute(
         "SELECT COUNT(*) FROM message_deliveries WHERE root_id=? AND created_at>=? AND cause='bot' "
         "AND recipient LIKE 'bot:%' AND mode IN ('steer','queue') AND state<>'capped' AND message_id<>?",
-        (root["id"], T._guard_window(), message["id"]),
+        (root["id"], T._guard_window(), message["id"]),  # pyright: ignore[reportPrivateUsage]
     ).fetchone()[0]
     if n < T.LOOP_GUARD_PER_HOUR:
         return
     c.execute(
         "UPDATE message_deliveries SET state='capped', updated_at=? WHERE message_id=? AND recipient=?",
-        (T._now(), message["id"], bot),
+        (T._now(), message["id"], bot),  # pyright: ignore[reportPrivateUsage]
     )
     if c.execute("SELECT 1 FROM jobs WHERE id=? AND state='queued'", (message["id"],)).fetchone():
         c.execute("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'", (message["id"],))
-    T._capped_notice(c, root)
+    T._capped_notice(c, root)  # pyright: ignore[reportPrivateUsage]
 
 
 def _capped_notice(c: Any, root: Any):
@@ -97,10 +98,10 @@ def _capped_notice(c: Any, root: Any):
     T = _T()
     if c.execute(
         "SELECT 1 FROM events WHERE action='thread.capped' AND target=? AND created_at>=? LIMIT 1",
-        (root["id"], T._guard_window()),
+        (root["id"], T._guard_window()),  # pyright: ignore[reportPrivateUsage]
     ).fetchone():
         return
-    T._event(c, H.TICO_ACTOR, "thread.capped", root["id"], {"limit": T.LOOP_GUARD_PER_HOUR})
+    T._event(c, H.TICO_ACTOR, "thread.capped", root["id"], {"limit": T.LOOP_GUARD_PER_HOUR})  # pyright: ignore[reportPrivateUsage]
 
 
 def capped(c: Any, v: Any):
@@ -111,7 +112,7 @@ def capped(c: Any, v: Any):
         "SELECT root_id, COUNT(*) AS n, MIN(created_at) AS oldest FROM message_deliveries "
         "WHERE state='capped' GROUP BY root_id ORDER BY oldest LIMIT 200"
     ).fetchall()
-    out = []
+    out: list[dict[str, Any]] = []
     for r in rows:
         if r["root_id"] and T.thread_readable(c, v, r["root_id"]):
             t = T.thread_row(c, r["root_id"]) or {}
@@ -126,7 +127,7 @@ def _involved(c: Any, v: Any, root: Any):
     T = _T()
     if root.get("owner_id") == v.actor or v.actor in (root.get("participants") or []):
         return True
-    if T._is_member(c, v, root["id"]):
+    if T._is_member(c, v, root["id"]):  # pyright: ignore[reportPrivateUsage]
         return True
     return (
         c.execute(
@@ -151,19 +152,19 @@ def resume_capped(c: Any, root_id: Any, *, limit: Any = None):
         message = H.message(c, d["message_id"])
         thread = T.thread_row(c, d["cid"])
         if not message or not thread:
-            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), d["id"]))
+            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), d["id"]))  # pyright: ignore[reportPrivateUsage]
             continue
-        carrier = T._carrier(c, thread, message, d["recipient"], d["reason"], None)
+        carrier = T._carrier(c, thread, message, d["recipient"], d["reason"], None)  # pyright: ignore[reportPrivateUsage]
         if carrier is None:
-            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), d["id"]))
+            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), d["id"]))  # pyright: ignore[reportPrivateUsage]
             continue
-        now = T._now()
+        now = T._now()  # pyright: ignore[reportPrivateUsage]
         c.execute(
             "UPDATE message_deliveries SET state='pending', carrier_id=?, updated_at=?, created_at=? WHERE id=?",
             (carrier, now, now if limit is not None else d["created_at"], d["id"]),
         )
     if rows:
-        T._event(c, H.TICO_ACTOR, "thread.resumed", root_id, {"deliveries": len(rows)})
+        T._event(c, H.TICO_ACTOR, "thread.resumed", root_id, {"deliveries": len(rows)})  # pyright: ignore[reportPrivateUsage]
     return len(rows)
 
 
@@ -171,13 +172,13 @@ def _reopened(c: Any):
     """[(root_id, room)]: the roots with capped wakes whose rolling hour has room, those waiting longest first, at most
     REOPEN_ROOTS. A root with no room has had a full hour's wakes, so it soon gives way to the older ones."""
     T = _T()
-    out = []
+    out: list[tuple[str, int]] = []
     for r in c.execute(
         "SELECT root_id FROM message_deliveries WHERE state='capped' AND root_id IS NOT NULL "
         "GROUP BY root_id ORDER BY MIN(created_at) LIMIT ?",
         (T.REOPEN_ROOTS,),
     ).fetchall():
-        room = T.LOOP_GUARD_PER_HOUR - T._guard_used(c, r[0])
+        room = T.LOOP_GUARD_PER_HOUR - T._guard_used(c, r[0])  # pyright: ignore[reportPrivateUsage]
         if room > 0:
             out.append((r[0], room))
     return out
@@ -186,7 +187,7 @@ def _reopened(c: Any):
 def reopen_windows(c: Any):
     """Let go, in each root with capped wakes, as many as its rolling hour has room for. Returns how many."""
     T = _T()
-    return sum(T.resume_capped(c, root_id, limit=room) for root_id, room in T._reopened(c))
+    return sum(T.resume_capped(c, root_id, limit=room) for root_id, room in T._reopened(c))  # pyright: ignore[reportPrivateUsage]
 
 
 def reopen_due(store: Any):
@@ -194,7 +195,7 @@ def reopen_due(store: Any):
     write lock only when a window has room."""
     T = _T()
     with store.read() as c:
-        if not T._reopened(c):
+        if not T._reopened(c):  # pyright: ignore[reportPrivateUsage]
             return 0
     with store.transaction() as c:
         return T.reopen_windows(c)
@@ -203,45 +204,48 @@ def reopen_due(store: Any):
 # ----------------------------------------------------------------------------- the write door
 def _actor_of(principal: Any):
     T = _T()
-    v = T._as_viewer(principal)
+    v = T._as_viewer(principal)  # pyright: ignore[reportPrivateUsage]
     return (v.actor if v else str(principal or "")), v
 
 
-def _held_answer(c: Any, v: Any, gate: Any):
+def _held_answer(c: Any, v: Any, gate: Any) -> dict[str, Any]:
     """A held post's answer as its sender reads it: the authorized hold view (text, can_withdraw, the nonce for a
     reviewer). A caller with no viewer gets the check's own view."""
     from . import org_rule_check
 
-    return org_rule_check.held_answer(c, v.who, gate, auth=v.auth) if v else org_rule_check.answer(gate)
+    return cast(
+        "dict[str, Any]",
+        org_rule_check.held_answer(c, v.who, gate, auth=v.auth) if v else org_rule_check.answer(gate),  # pyright: ignore[reportUnknownMemberType]
+    )
 
 
 def _post_making(
     c: Any, principal: Any, thread_id: Any, body: Any, start: Any, parent_message_id: Any, checked: Any, args: Any
-):
+) -> dict[str, Any]:
     """The part of a post that makes its thread: everything is checked, then the org-rule verdict is applied, and only
     a message that goes makes the thread (or the sub-thread). Returns {"held": answer} or the thread to post in."""
     T = _T()
-    actor, v = T._actor_of(principal)
+    actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     if not str(body or "").strip() and not args.get("attachments"):
         raise Problem("empty", "Write the message", 422)
-    plan = None
+    plan: dict[str, Any] | None = None
     if start is not None:
         if thread_id:
             raise Problem("start", "A post that starts a thread names no thread", 422)
         start = dict(start)
         if "dm" in start:
-            members = T._dm_members_for(c, actor, start.get("dm"))
-            existing = T._open_dm(c, actor, members, legacy=not start.get("private"))
+            members = T._dm_members_for(c, actor, start.get("dm"))  # pyright: ignore[reportPrivateUsage]
+            existing = T._open_dm(c, actor, members, legacy=not start.get("private"))  # pyright: ignore[reportPrivateUsage]
             plan = (
                 None
                 if existing
-                else T._create_plan(c, principal, audience="personal", members=members, title=start.get("title") or "")
+                else T._create_plan(c, principal, audience="personal", members=members, title=start.get("title") or "")  # pyright: ignore[reportPrivateUsage]
             )
             if existing:
                 thread_id = existing
         else:
             allowed = ("title", "audience", "audience_group_id", "members", "task_id", "kind", "pin_for_members")
-            plan = T._create_plan(c, principal, **{k: start[k] for k in allowed if k in start})
+            plan = T._create_plan(c, principal, **{k: start[k] for k in allowed if k in start})  # pyright: ignore[reportPrivateUsage]
     else:
         parent = H.message(c, parent_message_id)
         thread = T.thread_row(c, thread_id)
@@ -249,8 +253,8 @@ def _post_making(
             raise Problem("not_found", "Message not found", 404)
         if v is not None and (not T.message_readable(c, v, parent) or not T.can_post(c, v, thread)):
             raise Problem("not_found", "Message not found", 404)
-    text = str(body or "")
-    gate = None
+    text: str = str(body or "")
+    gate: dict[str, Any] | None = None
     if checked is not None:
         from . import org_rule_check
 
@@ -271,20 +275,23 @@ def _post_making(
             "ask": args.get("ask"),
             "start": start,
         }
-        gate = org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay))
+        gate = cast(
+            "dict[str, Any] | None",
+            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+        )
         if gate and gate.get("moved"):
             raise Problem(
                 "moved", "The thread changed while the message was checked; send it again", 409, retryable=True
             )
         if gate and gate.get("held"):
-            T._emit_message_held(c, T.thread_row(c, thread_id) if thread_id else None, actor, gate)
-            return {"held": T._held_answer(c, v, gate)}
+            T._emit_message_held(c, T.thread_row(c, thread_id) if thread_id else None, actor, gate)  # pyright: ignore[reportPrivateUsage]
+            return {"held": T._held_answer(c, v, gate)}  # pyright: ignore[reportPrivateUsage]
         if gate and gate.get("warn"):
-            text = org_rule_check.warned_text(gate, text)
+            text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     if plan is not None:
-        thread_id = T._create_from(c, principal, plan)["id"]
+        thread_id = got(T._create_from(c, principal, plan))["id"]  # pyright: ignore[reportPrivateUsage]
     elif start is None:
-        thread_id = T.sub_thread(c, principal, parent_message_id)["id"]
+        thread_id = got(T.sub_thread(c, principal, parent_message_id))["id"]
     return {"thread_id": thread_id, "body": text, "gate": gate}
 
 
@@ -328,10 +335,10 @@ def post(
     thread = T.thread_row(c, thread_id) if thread_id else start
     on_task = H.message_task_id({"refs": refs}, thread)
     with H.refusal_task(on_task):
-        return T._atomic(
+        return T._atomic(  # pyright: ignore[reportPrivateUsage]
             c,
             "threads_post",
-            lambda: T._post(
+            lambda: T._post(  # pyright: ignore[reportPrivateUsage]
                 c,
                 principal,
                 thread_id,
@@ -394,7 +401,7 @@ def _post(
     ask: Any = None,
 ):
     T = _T()
-    actor, v = T._actor_of(principal)
+    actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     made_gate = None
     if origin and origin.get("origin_id") and start is not None:
         raise Problem("start", "A replicated message posts into a linked thread", 422)
@@ -404,7 +411,7 @@ def _post(
         # A person's old chat with a bot is now part of the bot's Home (backend/bot_home_merge.py).
         from . import bot_home_merge
 
-        thread_id = bot_home_merge.home_for(c, thread_id) or thread_id
+        thread_id = bot_home_merge.home_for(c, thread_id) or thread_id  # pyright: ignore[reportUnknownMemberType]
     if start is not None or (
         parent_message_id
         and not c.execute("SELECT 1 FROM conversations WHERE parent_message_id=?", (parent_message_id,)).fetchone()
@@ -412,9 +419,9 @@ def _post(
         if to_actor and not ask and not str(to_actor).startswith("ext:"):
             # Before a hold can be made for it, the same checks as any post `to` someone: See (an unknown or unseen
             # recipient is the same 404), then Write on an agent.
-            target = T._named_recipient(c, v, T.thread_row(c, thread_id) if thread_id else None, actor, to_actor)
-            T._require_agent_write(c, v, actor, target, in_reply_to)
-        made = T._post_making(
+            target = T._named_recipient(c, v, T.thread_row(c, thread_id) if thread_id else None, actor, to_actor)  # pyright: ignore[reportPrivateUsage]
+            T._require_agent_write(c, v, actor, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
+        made = T._post_making(  # pyright: ignore[reportPrivateUsage]
             c,
             principal,
             thread_id,
@@ -452,9 +459,9 @@ def _post(
             raise Problem("not_found", "Thread not found", 404)
         if not T.can_post(c, v, thread):
             raise Problem("forbidden", "You can read this thread but not post in it", 403)
-    H._message_writer(c, actor, {"refs": refs}, thread)
+    H._message_writer(c, actor, {"refs": refs}, thread)  # pyright: ignore[reportPrivateUsage]
     if origin and origin.get("origin_id"):
-        duplicate = T._duplicate(c, origin, thread)
+        duplicate = T._duplicate(c, origin, thread)  # pyright: ignore[reportPrivateUsage]
         if duplicate is not None:
             return duplicate
     if kind in H.OLD_MESSAGE_KINDS:
@@ -465,7 +472,7 @@ def _post(
 
     # A ❓ answered by name is checked before the rule check's verdict: a second tap is refused, never held.
     named, asker = question_marks.answer_check(c, actor, ask, thread or {"id": ""}) if ask else ("", "")
-    text = str(body or "")
+    text: str = str(body or "")
     if not text.strip() and not attachments:
         raise Problem("empty", "Write the message", 422)
     # A key in a person's message to the Tools owner is refused before it is stored, delivered or mirrored.
@@ -489,27 +496,29 @@ def _post(
     if to_actor:
         if str(to_actor).startswith("ext:"):
             raise Problem("recipient", "An outside author cannot receive a thread post", 422)
-        target = T._named_recipient(c, v, thread, actor, to_actor)
+        target = T._named_recipient(c, v, thread, actor, to_actor)  # pyright: ignore[reportPrivateUsage]
         if not str(target).startswith(T.OUTSIDE_PREFIXES) and not T.audience_has(c, thread, target):
             raise Problem("forbidden", "That teammate cannot read this thread. Add them first.", 403)
-        T._require_agent_write(c, v, actor, target, in_reply_to, asker)
-    elif T.audience_of(T.root_of(c, thread)) in ("personal", "participants") and not thread.get("parent_id"):
-        others = [a for a in T._dm_members(c, T.root_of(c, thread)) if a != actor]
+        T._require_agent_write(c, v, actor, target, in_reply_to, asker)  # pyright: ignore[reportPrivateUsage]
+    elif T.audience_of(T.root_of(c, thread)) in ("personal", "participants") and not has(thread, "get").get(
+        "parent_id"
+    ):
+        others = [a for a in T._dm_members(c, T.root_of(c, thread)) if a != actor]  # pyright: ignore[reportPrivateUsage]
         target = others[0] if len(others) == 1 else None
     if named:
         # A card answers only in the person's 1:1 chat with the bot that asked, the reply to that bot alone: a shared
         # chat's ❓ (a team's Home, a group DM) is answered with a plain reply there, as any message is.
         root = T.root_of(c, thread)
         one_to_one = T.audience_of(root) in ("personal", "participants") and not (thread or {}).get("parent_id")
-        peers = [a for a in T._dm_members(c, root) if a != actor] if one_to_one else []
+        peers = [a for a in T._dm_members(c, root) if a != actor] if one_to_one else []  # pyright: ignore[reportPrivateUsage]
         if peers != [asker] or target != asker:
             raise Problem("validation", T.ANSWER_ELSEWHERE, 422)
     if reach and v is not None:
         from . import reach as R
 
-        R.check_post(
+        R.check_post(  # pyright: ignore[reportUnknownMemberType]
             c,
-            v.who,
+            v.who,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
             thread,
             [a for a, _ in found],
             target if target and not str(target).startswith(T.OUTSIDE_PREFIXES) else None,
@@ -518,8 +527,8 @@ def _post(
     if target is None and kind in ("say", "steer"):
         # A post on a task's own thread is written to the first bot it gives a turn (its job, ride-along and
         # delegation key off it); the rest of whom it reaches get theirs from `deliver`.
-        target = T._task_primary(c, thread, actor, found, in_reply_to, refs)
-    gate = None
+        target = T._task_primary(c, thread, actor, found, in_reply_to, refs)  # pyright: ignore[reportPrivateUsage]
+    gate: dict[str, Any] | None = None
     if checked is not None:
         # The org-rule verdict its preflight returned, applied inside the write: a hold writes nothing (no message, no
         # delivery) and answers with the hold; a warning goes on the recipients' copy. The payload is the body the
@@ -540,16 +549,19 @@ def _post(
             "in_reply_to": in_reply_to,
             **({"ask": ask} if ask else {}),  # a hold from before, or of any other post, is as it was
         }
-        gate = org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay))
+        gate = cast(
+            "dict[str, Any] | None",
+            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+        )
         if gate and gate.get("moved"):
             raise Problem(
                 "moved", "The thread changed while the message was checked; send it again", 409, retryable=True
             )
         if gate and gate.get("held"):
-            T._emit_message_held(c, thread, actor, gate)
-            return T._held_answer(c, v, gate)
+            T._emit_message_held(c, thread, actor, gate)  # pyright: ignore[reportPrivateUsage]
+            return T._held_answer(c, v, gate)  # pyright: ignore[reportPrivateUsage]
         if gate and gate.get("warn"):
-            text = org_rule_check.warned_text(gate, text)
+            text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     assert thread is not None  # found above, or its sub-thread
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:
@@ -557,19 +569,24 @@ def _post(
             if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
                 message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
             else:
-                message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)
+                message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     finally:
         T.POSTING.reset(token)
-    if named and not question_marks.cleared_by(c, named, (message or {}).get("id")):
+    if named and not question_marks.cleared_by(c, named, cast("dict[str, Any]", message or {}).get("id")):
         raise Problem("answered", question_marks.ANSWERED, 409)  # it did not answer that ❓: write nothing
     if message and (gate or made_gate):
         from . import rule_breaks
 
-        rule_breaks.link(c, gate or made_gate, message=message["id"], task=H._task_ref((refs or {}).get("task")) or "")
+        rule_breaks.link(
+            c,
+            gate or made_gate,
+            message=message["id"],
+            task=H._task_ref(cast("dict[str, Any]", refs or {}).get("task")) or "",  # pyright: ignore[reportPrivateUsage]
+        )
     # Here and not in the upload route, so a held message released later (the replay of this post) keeps its files.
     # A picture, video or PDF the preview worker can read gets its row here too (never in blobs.register, which every
     # stored byte goes through), so its /thumb is made for the chat to draw.
-    from .file_metadata import MAX_BYTES, derives
+    from .file_metadata import MAX_BYTES, derives  # pyright: ignore[reportUnknownVariableType]
 
     for item in attachments or ():
         if item.get("file_id"):
@@ -577,11 +594,11 @@ def _post(
         c.execute("INSERT OR IGNORE INTO message_assets VALUES(?,?)", (message["id"], item["id"]))
         if derives(item.get("content_type"), item.get("name")) and (item.get("size") or 0) <= MAX_BYTES:
             c.execute("INSERT OR IGNORE INTO blob_media(blob_id) VALUES(?)", (item["id"],))
-    T._audit(c, actor, "message:" + message["id"], None, {"thread_id": thread["id"], "kind": kind}, via)
+    T._audit(c, actor, "message:" + message["id"], None, {"thread_id": thread["id"], "kind": kind}, via)  # pyright: ignore[reportPrivateUsage]
     return message
 
 
-def _task_primary(c: Any, thread: Any, author: Any, found: Any, in_reply_to: Any, refs: Any):
+def _task_primary(c: Any, thread: Any, author: Any, found: Any, in_reply_to: Any, refs: Any) -> str | None:
     """The bot a post on a task's own thread (not a sub-thread) goes to: the first bot `plan` gives a turn (an
     @mention, or the author a person's Reply answers). None when it gives none, or the thread is not a task's. A way that defers but reaches its
     bot queued (Defer never and an @mention) loses its quiet in `refs`, so the bot's job is queued."""
@@ -602,9 +619,9 @@ def _task_primary(c: Any, thread: Any, author: Any, found: Any, in_reply_to: Any
         system=system,
         root=root,
     ):
-        if r["reason"] == "reply" and T._cause(author) == "bot":
+        if r["reason"] == "reply" and T._cause(author) == "bot":  # pyright: ignore[reportPrivateUsage]
             continue  # a bot's reply to a bot waits under bot_to_bot in `deliver`, never promoted to a turn here
-        if r["actor"].startswith("bot:") and r["mode"] in ("steer", "queue", "defer") and T._reachable(c, r["actor"]):
+        if r["actor"].startswith("bot:") and r["mode"] in ("steer", "queue", "defer") and T._reachable(c, r["actor"]):  # pyright: ignore[reportPrivateUsage]
             if r["mode"] == "queue" and way == "defer":
                 refs.pop("quiet", None)
                 refs["delivery"] = "queue"
@@ -623,7 +640,9 @@ def _duplicate(c: Any, origin: Any, thread: Any):
     if not found:
         return None
     existing = H.message(c, found[0], include_deleted=True)
-    stored = ((existing or {}).get("refs") or {}).get("origin") or {}
+    stored: dict[str, Any] = (
+        cast("dict[str, Any]", cast("dict[str, Any]", existing or {}).get("refs") or {}).get("origin") or {}
+    )
     signer = str(stored.get("install") or str(origin["origin_id"]).rpartition("@")[2])
     if (
         existing is None
@@ -644,34 +663,36 @@ def _emit_thread_created(c: Any, thread: Any, actor: Any = None):
 
     starter = actor or thread.get("owner_id") or (thread.get("participants") or [None])[0]
     facts = {**thread, "audience": T.audience_of(T.root_of(c, thread)), "owner_id": T.home_owner(thread)}
-    thread_webhooks.thread_created(c, facts, starter)
+    thread_webhooks.thread_created(c, facts, starter)  # pyright: ignore[reportUnknownMemberType]
 
 
 def _emit_message_created(c: Any, thread: Any, message: Any):
     from . import thread_webhooks
 
-    thread_webhooks.message_created(c, message, thread, message.get("sender_id"))
+    thread_webhooks.message_created(c, message, thread, message.get("sender_id"))  # pyright: ignore[reportUnknownMemberType]
 
 
 def _emit_message_held(c: Any, thread: Any, actor: Any, verdict: Any):
     """A held post writes no message, so the event names the hold. A held first message (no thread yet) has no
     readers to tell, so it sends nothing; the hold reaches its reviewer through Needs you."""
-    if thread is None or not (verdict or {}).get("hold_id"):
+    if thread is None or not cast("dict[str, Any]", verdict or {}).get("hold_id"):
         return
     from . import thread_webhooks
 
     hold_id = verdict["hold_id"]
     held = {"id": hold_id, "conversation_id": thread["id"], "sender_id": actor, "kind": "say"}
-    thread_webhooks.message_held(c, held, thread, hold_id, (verdict.get("rule") or {}).get("id"), actor)
+    thread_webhooks.message_held(  # pyright: ignore[reportUnknownMemberType]
+        c, held, thread, hold_id, cast("dict[str, Any]", verdict.get("rule") or {}).get("id"), actor
+    )
 
 
 def _write_open(c: Any, actor: Any, text: Any, thread: Any, kind: Any, refs: Any, target: Any, in_reply_to: Any = None):
     """A message addressed to nobody (or to an outside destination): the guards hubdb.say runs that do not need a
     recipient, then the same insert."""
     on_task = H.message_task_id({"refs": refs}, thread)
-    H._writer(c, actor, task_id=on_task)
+    H._writer(c, actor, task_id=on_task)  # pyright: ignore[reportPrivateUsage]
     H.path_mentioned(c, actor, "task note" if on_task else "message", text, on_task)
-    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None)
+    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None)  # pyright: ignore[reportPrivateUsage]
 
 
 def _message_view(c: Any, message: Any, warnings: Any = None):

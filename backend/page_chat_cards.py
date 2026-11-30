@@ -73,7 +73,7 @@ def members(c: Any, room: Row | None) -> set[str]:
     from . import threads
 
     row = cast("Row | None", threads.thread_row(c, room["id"]) if room else None)  # pyright: ignore[reportUnknownMemberType]
-    found = cast("list[Any]", threads._dm_members(c, row) if row else [])  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+    found: list[Any] = threads._dm_members(c, row) if row else []  # pyright: ignore[reportPrivateUsage]
     return {str(m) for m in found}
 
 

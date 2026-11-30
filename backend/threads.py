@@ -49,17 +49,13 @@ Every message gets an `origin_id` ('<uuid v7>@<install id>') and a `revision`; `
 import contextvars
 import json
 import os
-import re
 import secrets
 import time
 import uuid
-from contextlib import nullcontext
 from typing import Any
 
 from . import people as P
 from . import read_cache
-from . import secret_drop
-from . import task_text_keys
 from .store import H, Problem
 
 AUDIENCES = ("company", "team", "members", "task", "home", "personal", "participants", "meeting", "entity")
@@ -130,7 +126,7 @@ BRANCH_CHECKS = 200  # restricted rows a branch count checks one by one per leve
 
 # Set while `post` writes, so `record` knows the message came through the new door: only then do mentions of other
 # teammates wake them and the loop guard count it. A legacy writer (hubdb.say from an older route) keeps its own rules.
-POSTING = contextvars.ContextVar("threads_posting", default=None)
+POSTING: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("threads_posting", default=None)
 
 _MEETING_PREFIX = "live-meeting:"  # live_privacy.ROOM_PREFIX (test_threads_privacy checks they agree)
 

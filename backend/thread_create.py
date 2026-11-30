@@ -6,12 +6,13 @@ reply goes (`reply_destination`).
 Split out of threads.py, which re-exports every name here, so `threads.create` and `from .threads import ...` callers
 are unchanged. This module imports nothing from threads at load, so threads can import it; it reaches threads' names
 (its own moved ones too) through `_T()` when it runs, typed as the threads module itself, so a test that patches
-`threads.MAX_TITLE` patches every caller. The contract is docs/dev/threads-contract.md.
+`threads.SUB_THREAD_TITLE` patches every caller. The contract is docs/dev/threads-contract.md.
 """
 
 import re
-from typing import Any
+from typing import Any, cast
 
+from .thread_narrow import got, has
 from .store import H, Problem
 
 # What threads re-exports: the private ones too, which threads itself and its callers use.
@@ -69,10 +70,10 @@ def _insert_thread(
     connection_id: Any = "",
 ):
     T = _T()
-    tid = thread_id or T._new_id()
-    now = T._now()
+    tid = thread_id or T._new_id()  # pyright: ignore[reportPrivateUsage]
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
     if parent is not None:
-        root = T.root_of(c, parent)
+        root = has(T.root_of(c, parent), "get")
         audience, audience_group_id, task_id = root.get("audience"), root.get("audience_group_id"), root.get("task_id")
         path = (parent.get("path") or f"/{parent['id']}/") + tid + "/"
         root_id = root["id"]
@@ -90,7 +91,7 @@ def _insert_thread(
             kind,
             str(title or "")[: T.MAX_TITLE],
             task_id,
-            H._dump(people),
+            H._dump(people),  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
             now,
             "task" if task_id else "direct",
             owner_id,
@@ -127,10 +128,10 @@ def create(
     T = _T()
     if parent_message_id:
         return T.view(c, principal, T.sub_thread(c, principal, parent_message_id))
-    row = T._create_from(
+    row = T._create_from(  # pyright: ignore[reportPrivateUsage]
         c,
         principal,
-        T._create_plan(
+        T._create_plan(  # pyright: ignore[reportPrivateUsage]
             c,
             principal,
             title=title,
@@ -142,7 +143,7 @@ def create(
             pin_for_members=pin_for_members,
         ),
     )
-    return T.view(c, principal, T.thread_row(c, row["id"]))
+    return T.view(c, principal, T.thread_row(c, got(row)["id"]))
 
 
 NAME_REQUIRED = "Group chats need a name."
@@ -183,25 +184,25 @@ def _create_plan(
 ):
     """Every check a new root thread needs, writing nothing: what `_create_from` then makes."""
     T = _T()
-    actor, v = T._actor_of(principal)
+    actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     if audience not in ("company", "team", "members", "task", "personal"):
         raise Problem("audience", "A new thread is company, team, members, task or personal", 422)
     if audience == "team":
-        if not audience_group_id or audience_group_id not in T._group_ids(c):
+        if not audience_group_id or audience_group_id not in T._group_ids(c):  # pyright: ignore[reportPrivateUsage]
             raise Problem("audience", "A team thread names its group", 422)
     if audience == "task":
-        if not task_id or (v is not None and not T._task_readable(c, v, task_id)):
+        if not task_id or (v is not None and not T._task_readable(c, v, task_id)):  # pyright: ignore[reportPrivateUsage]
             raise Problem("not_found", "Task not found", 404)
-    H._writer(c, actor, task_id=task_id)
+    H._writer(c, actor, task_id=task_id)  # pyright: ignore[reportPrivateUsage]
     if audience in ("company", "team") and v is not None and not v.is_person:
         raise Problem("forbidden", "A bot starts members threads; a person makes them public", 403)
-    resolved = []
+    resolved: list[str] = []
     for m in members or ():
         target = H.resolve_actor(c, m) if not str(m).startswith("group:") else m
         if not target:
             raise Problem("not_found", "Unknown teammate", 404)
         if target != actor:
-            T._require_write(c, v, target)
+            T._require_write(c, v, target)  # pyright: ignore[reportPrivateUsage]
             resolved.append(target)
     T.require_name(actor, audience, title, len(set(resolved)))
     return {
@@ -217,12 +218,12 @@ def _create_plan(
 
 def _create_from(c: Any, principal: Any, plan: Any):
     T = _T()
-    actor, _v = T._actor_of(principal)
+    actor, _v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     audience, resolved = plan["audience"], plan["members"]
     owner = actor if audience != "task" else None
     # On a public thread a bot's participation is its grant (`_bot_standing`); a person already reads it.
-    bots = [m for m in resolved if T._public_member(c, m)] if audience in T.PUBLIC_AUDIENCES else ()
-    row = T._insert_thread(
+    bots = [m for m in resolved if T._public_member(c, m)] if audience in T.PUBLIC_AUDIENCES else ()  # pyright: ignore[reportPrivateUsage]
+    row = T._insert_thread(  # pyright: ignore[reportPrivateUsage]
         c,
         actor,
         title=plan["title"],
@@ -233,26 +234,28 @@ def _create_from(c: Any, principal: Any, plan: Any):
         kind=plan["kind"],
         participants=bots,
     )
-    now = T._now()
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
+    # a missing row raised this TypeError at the first `row["id"]` below, before anything was written
+    row = got(row)
     if audience in ("members", "personal"):
         for who, role in [(actor, "owner")] + [(m, "member") for m in resolved]:
             c.execute(
                 "INSERT OR IGNORE INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (T._new_id(), row["id"], who, role, actor, now, now),
+                (T._new_id(), row["id"], who, role, actor, now, now),  # pyright: ignore[reportPrivateUsage]
             )
     for who in [actor] + resolved:
-        T._follow(c, row["id"], who, "starter" if who == actor else "joined", 0)
+        T._follow(c, row["id"], who, "starter" if who == actor else "joined", 0)  # pyright: ignore[reportPrivateUsage]
     if plan.get("pin_for_members"):
         for who in dict.fromkeys([actor] + [m for m in resolved if m.startswith("human:")]):
             c.execute(
                 "INSERT INTO thread_pins(id,thread_id,actor,pinned,created_at,updated_at) VALUES(?,?,?,1,?,?) "
                 "ON CONFLICT(thread_id,actor) DO UPDATE SET pinned=1, updated_at=excluded.updated_at",
-                (T._new_id(), row["id"], who, now, now),
+                (T._new_id(), row["id"], who, now, now),  # pyright: ignore[reportPrivateUsage]
             )
-    T._event(c, actor, "thread.created", row["id"], {"audience": audience, "members": resolved})
-    T._emit_thread_created(c, row)
-    T._audit(
+    T._event(c, actor, "thread.created", row["id"], {"audience": audience, "members": resolved})  # pyright: ignore[reportPrivateUsage]
+    T._emit_thread_created(c, row)  # pyright: ignore[reportPrivateUsage]
+    T._audit(  # pyright: ignore[reportPrivateUsage]
         c,
         actor,
         "thread:" + row["id"],
@@ -277,12 +280,12 @@ def _require_write(c: Any, v: Any, target: Any):
     if str(target).startswith(T.DELIVERY_PREFIXES):
         return  # an outside destination: not a teammate here
     try:
-        levels = teammate_access.levels_for(c, v.who, target, auth=v.auth)
+        levels = cast(dict[str, bool], teammate_access.levels_for(c, v.who, target, auth=v.auth))  # pyright: ignore[reportUnknownMemberType]
     except (ValueError, KeyError):
         raise Problem("not_found", "Unknown teammate", 404) from None
     if not levels["see"]:
         raise Problem("not_found", "Unknown teammate", 404)
-    if not levels["write"] and not teammate_access.may_reply(c, v.who, target):
+    if not levels["write"] and not teammate_access.may_reply(c, v.who, target):  # pyright: ignore[reportUnknownMemberType]
         raise Problem("forbidden", f"You can see {target} but not add them. Ask whoever manages them for Write.", 403)
 
 
@@ -291,21 +294,21 @@ def dm(c: Any, principal: Any, members: Any, *, title: Any = "", make: Any = Tru
     `post(..., start={"dm": members})`: a held first message makes no DM. `make=False` only looks: with no DM yet it
     answers as starting one would, then a 404, so opening a teammate's DM tab leaves nothing behind."""
     T = _T()
-    actor, v = T._actor_of(principal)
-    resolved = T._dm_members_for(c, actor, members)
+    actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
+    resolved = T._dm_members_for(c, actor, members)  # pyright: ignore[reportPrivateUsage]
     # Write gates starting a DM (`_create_plan`). Opening one you are already in needs nothing more.
-    existing = T._open_dm(c, actor, resolved, legacy=not private)
+    existing = T._open_dm(c, actor, resolved, legacy=not private)  # pyright: ignore[reportPrivateUsage]
     if existing and (v is None or T.denial(c, v, T.thread_row(c, existing)) is None):
         return T.view(c, principal, T.thread_row(c, existing))
     if not make:
         for target in resolved:
-            T._require_write(c, v, target)
+            T._require_write(c, v, target)  # pyright: ignore[reportPrivateUsage]
         raise Problem("no_dm", "No DM yet", 404)
     return T.create(c, principal, title=title, audience="personal", members=resolved)
 
 
 def _dm_members_for(c: Any, actor: Any, members: Any):
-    resolved = []
+    resolved: list[str] = []
     for m in members or ():
         target = H.resolve_actor(c, m)
         if not target:
@@ -339,11 +342,11 @@ def _open_dm(c: Any, actor: Any, resolved: Any, legacy: Any = True):
         "WHERE c.audience IS NULL AND c.kind='chat' AND c.task_id IS NULL AND c.parent_id IS NULL "
         "AND c.closed_at IS NULL AND c.archived_at IS NULL "
         "AND COALESCE(c.scope,'direct') IN ('direct','personal') "
-        f"AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='c')} WHERE value=?) "
+        f"AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='c')} WHERE value=?) "  # pyright: ignore[reportPrivateUsage]
         "ORDER BY COALESCE(c.last_message_at,c.created_at) DESC LIMIT 200",
         (actor,),
     ):
-        if set(H._json(r[1], []) or []) == want and (r[2] != "personal" or r[3] == actor):
+        if set(H._json(r[1], []) or []) == want and (r[2] != "personal" or r[3] == actor):  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
             return r[0]
     return None
 
@@ -352,7 +355,7 @@ def personal_dm(c: Any, thread_id: Any, actor: Any, people: Any):
     """Make a row a legacy writer just opened a DM as `threads.dm` makes one: `personal`, read by its members only, so
     no owner inspection applies to it. The scope stays as `_insert_thread` writes it."""
     T = _T()
-    now = T._now()
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
     c.execute(
         "UPDATE conversations SET audience='personal', owner_id=?, updated_at=? WHERE id=?", (actor, now, thread_id)
     )
@@ -360,9 +363,9 @@ def personal_dm(c: Any, thread_id: Any, actor: Any, people: Any):
         c.execute(
             "INSERT OR IGNORE INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?)",
-            (T._new_id(), thread_id, who, "owner" if who == actor else "member", actor, now, now),
+            (T._new_id(), thread_id, who, "owner" if who == actor else "member", actor, now, now),  # pyright: ignore[reportPrivateUsage]
         )
-        T._follow(c, thread_id, who, "starter" if who == actor else "joined", 0)
+        T._follow(c, thread_id, who, "starter" if who == actor else "joined", 0)  # pyright: ignore[reportPrivateUsage]
 
 
 def in_membership(c: Any, thread: Any, actor: Any):
@@ -375,7 +378,7 @@ def in_membership(c: Any, thread: Any, actor: Any):
     if actor in (root.get("participants") or []):
         return True
     v = T.actor_viewer(c, actor)
-    names = v.member_names(c) if v is not None else [actor]
+    names = v.member_names(c) if v is not None else [actor]  # pyright: ignore[reportUnknownMemberType]
     return (
         c.execute(
             "SELECT 1 FROM thread_members WHERE thread_id=? AND actor IN (%s) LIMIT 1" % ",".join("?" * len(names)),
@@ -397,7 +400,7 @@ def _may_see(c: Any, v: Any, target: Any):
     if str(target).startswith(T.OUTSIDE_PREFIXES):
         return True  # not a teammate here: the outside destination's own rules apply
     try:
-        return teammate_access.levels_for(c, v.who, target, auth=v.auth)["see"]
+        return cast(dict[str, bool], teammate_access.levels_for(c, v.who, target, auth=v.auth))["see"]  # pyright: ignore[reportUnknownMemberType]
     except (ValueError, KeyError):
         return False
 
@@ -411,14 +414,17 @@ def search(c: Any, v: Any, query: Any, *, limit: Any = 20, before: Any = None):
     v = T.viewer(None, v)
     # A person finds what a timeline shows: Tico's notices to a bot have no seq (H.run_notice).
     shown = "" if v.is_bot else " AND m.seq IS NOT NULL"
-    found = thread_search.search(
-        c,
-        query,
-        thread_sql=T.readable_sql(c, v, "cv"),
-        message_sql=f"({T.message_sql(c, v, 'm')}){shown}",
-        readable=lambda m: T.message_readable(c, v, m),
-        limit=limit,
-        before=before,
+    found = cast(
+        dict[str, Any],
+        thread_search.search(  # pyright: ignore[reportUnknownMemberType]
+            c,
+            query,
+            thread_sql=T.readable_sql(c, v, "cv"),
+            message_sql=f"({T.message_sql(c, v, 'm')}){shown}",
+            readable=lambda m: T.message_readable(c, v, m),  # pyright: ignore[reportUnknownLambdaType]
+            limit=limit,
+            before=before,
+        ),
     )
     known = v.known(c)
     refs_of = (
@@ -433,13 +439,13 @@ def search(c: Any, v: Any, query: Any, *, limit: Any = 20, before: Any = None):
         else {}
     )
     named = T.shown_names(c, v, [h["thread_id"] for h in found["hits"] if not h["title"]])
-    hits = []
+    hits: list[dict[str, Any]] = []
     for hit in found["hits"]:  # the sender's `source` needs the message's refs (a Tico line's kind)
         shown = known.message(
             {
                 "sender_id": hit["sender_id"],
                 "conversation_id": hit["thread_id"],
-                "refs": H._json(refs_of.get(hit["message_id"]), {}) or {},
+                "refs": H._json(refs_of.get(hit["message_id"]), {}) or {},  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
             }
         )
         hits.append({**hit, "sender_id": shown["sender_id"], "source": shown["source"]})
@@ -465,7 +471,7 @@ def home(c: Any, owner_id: Any, *, create: Any = True):
         # A bot's shared room is its Home (the migration keeps one open per bot).
         row = c.execute(
             f"SELECT id FROM conversations c WHERE c.scope='shared' AND c.closed_at IS NULL AND "
-            f"c.archived_at IS NULL AND COALESCE(c.room_key,'')<>'' AND {T._ROOM_BOT.format(r='c')}=? "
+            f"c.archived_at IS NULL AND COALESCE(c.room_key,'')<>'' AND {T._ROOM_BOT.format(r='c')}=? "  # pyright: ignore[reportPrivateUsage]
             "ORDER BY COALESCE(c.last_message_at,c.created_at) DESC LIMIT 1",
             (owner[4:],),
         ).fetchone()
@@ -478,15 +484,16 @@ def home(c: Any, owner_id: Any, *, create: Any = True):
         raise Problem("not_found", "Unknown teammate", 404)
     if kind == "human" and not H.human(c, ident):
         raise Problem("not_found", "Unknown teammate", 404)
-    if kind == "group" and ident not in T._group_ids(c):
+    if kind == "group" and ident not in T._group_ids(c):  # pyright: ignore[reportPrivateUsage]
         raise Problem("not_found", "Unknown teammate", 404)
     name = ident
     if kind == "bot":
-        b = H.bot(c, ident) or {}
+        b: dict[str, Any] = H.bot(c, ident) or {}
         name = b.get("display_name") or b.get("name") or ident
     elif kind == "human":
-        name = (H.human(c, ident) or {}).get("name") or ident
-    row = T._insert_thread(
+        human: dict[str, Any] = H.human(c, ident) or {}
+        name = human.get("name") or ident
+    row = T._insert_thread(  # pyright: ignore[reportPrivateUsage]
         c,
         H.TICO_ACTOR,
         title=name,
@@ -495,8 +502,8 @@ def home(c: Any, owner_id: Any, *, create: Any = True):
         kind="chat",
         participants=[owner] if kind != "group" else (),
     )
-    T._event(c, H.TICO_ACTOR, "thread.created", row["id"], {"audience": "home", "home": owner})
-    T._emit_thread_created(c, row)
+    T._event(c, H.TICO_ACTOR, "thread.created", got(row)["id"], {"audience": "home", "home": owner})  # pyright: ignore[reportPrivateUsage]
+    T._emit_thread_created(c, row)  # pyright: ignore[reportPrivateUsage]
     return row
 
 
@@ -511,8 +518,8 @@ def sub_thread_title(body: Any):
     for a viewer who reads the parent, so the parent's current first line shows, and no copy outlives a narrowed parent."""
     T = _T()
     line = next((part for part in str(body or "").splitlines() if part.strip()), "")
-    line = T._MARKDOWN.sub(lambda m: m.group(2) if m.group(1) else "", line)
-    line = " ".join(T._MENTION.sub("", line).split())
+    line = T._MARKDOWN.sub(lambda m: m.group(2) if m.group(1) else "", line)  # pyright: ignore[reportPrivateUsage]
+    line = " ".join(T._MENTION.sub("", line).split())  # pyright: ignore[reportPrivateUsage]
     if len(line) <= T.SUB_THREAD_TITLE:
         return line
     head = line[: T.SUB_THREAD_TITLE + 1]
@@ -545,9 +552,9 @@ def _shown_title(c: Any, v: Any, row: Any):
     if not parent_id and row.get("kind") == "task" and row.get("task_id"):
         # A task's own room is named by its task as it is now: one made with no title, or before a rename, would
         # otherwise read as its people or "Thread" (the chat's box said "Message Thread").
-        task = H.task_untagged(c, row["task_id"])
+        task: dict[str, Any] | None = H.task_untagged(c, row["task_id"])
         return str((task or {}).get("title") or "") or title
-    if not parent_id or (title and not T._derived_title(c, parent_id, title)):
+    if not parent_id or (title and not T._derived_title(c, parent_id, title)):  # pyright: ignore[reportPrivateUsage]
         return title
     parent = H.message(c, parent_id, include_deleted=True)
     if v is None or not parent or not T.message_readable(c, v, parent):
@@ -559,9 +566,9 @@ def sub_thread(c: Any, principal: Any, parent_message_id: Any):
     """The message's sub-thread, made if it has none. Two starts at once make one: the loser reads the winner's row
     (the parent_message_id index is unique)."""
     T = _T()
-    actor, v = T._actor_of(principal)
+    actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     parent_message = H.message(c, parent_message_id)
-    if not parent_message or T._carrier_message(parent_message):
+    if not parent_message or T._carrier_message(parent_message):  # pyright: ignore[reportPrivateUsage]
         raise Problem("not_found", "Message not found", 404)
     parent = T.thread_row(c, parent_message["conversation_id"])
     if v is not None and (not T.message_readable(c, v, parent_message) or not T.can_post(c, v, parent)):
@@ -569,33 +576,35 @@ def sub_thread(c: Any, principal: Any, parent_message_id: Any):
     found = c.execute("SELECT id FROM conversations WHERE parent_message_id=?", (parent_message_id,)).fetchone()
     if found:
         return T.thread_row(c, found[0])
-    H._message_writer(c, actor, parent_message, parent)
+    H._message_writer(c, actor, parent_message, parent)  # pyright: ignore[reportPrivateUsage]
     import sqlite3
 
     try:
         c.execute("SAVEPOINT threads_sub_thread")
         # The title is stored empty: the parent's first line is derived on read (`_shown_title`), for a viewer who reads
         # that parent only, so no stored copy reaches SQL, search, events, webhooks or digests.
-        row = T._insert_thread(
+        row = T._insert_thread(  # pyright: ignore[reportPrivateUsage]
             c,
             actor,
             title="",
             audience=None,
             parent=parent,
             parent_message_id=parent_message_id,
-            kind=parent.get("kind") or "chat",
+            kind=has(parent, "get").get("kind") or "chat",
             owner_id=None,
         )
-        for outside in T._outside(c, T.root_of(c, parent)["id"]):  # an outside destination follows its root's replies
-            T.add_outside_delivery(c, row["id"], outside, added_by=actor)
+        for outside in T._outside(c, got(T.root_of(c, parent))["id"]):  # pyright: ignore[reportPrivateUsage]  # an outside destination follows its root's replies
+            T.add_outside_delivery(c, got(row)["id"], outside, added_by=actor)
         c.execute("RELEASE threads_sub_thread")
     except sqlite3.IntegrityError:
         c.execute("ROLLBACK TO threads_sub_thread")
         c.execute("RELEASE threads_sub_thread")
         found = c.execute("SELECT id FROM conversations WHERE parent_message_id=?", (parent_message_id,)).fetchone()
         return T.thread_row(c, found[0])
-    T._event(c, actor, "thread.sub_thread", row["id"], {"parent": parent["id"], "message": parent_message_id})
-    T._emit_thread_created(c, row)
+    T._event(  # pyright: ignore[reportPrivateUsage]
+        c, actor, "thread.sub_thread", got(row)["id"], {"parent": got(parent)["id"], "message": parent_message_id}
+    )
+    T._emit_thread_created(c, row)  # pyright: ignore[reportPrivateUsage]
     return row
 
 
@@ -613,6 +622,10 @@ def reply_destination(c: Any, principal: Any, thread: Any, parent_message_id: An
     home = T.thread_row(c, parent["conversation_id"]) if parent else None
     if home is None or (home.get("root_id") or home["id"]) != (thread.get("root_id") or thread["id"]):
         return thread["id"]
-    return T.sub_thread(c, principal if isinstance(principal, str) else T._actor_of(principal)[0], parent_message_id)[
-        "id"
-    ]
+    return got(
+        T.sub_thread(
+            c,
+            principal if isinstance(principal, str) else T._actor_of(principal)[0],  # pyright: ignore[reportPrivateUsage]
+            parent_message_id,
+        )
+    )["id"]

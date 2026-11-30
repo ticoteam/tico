@@ -7,14 +7,16 @@ the widening an @mention on a private task causes (`widen`).
 Split out of threads.py, which re-exports every name here, so `threads.record` and `from .threads import ...` callers
 are unchanged. This module imports nothing from threads at load, so threads can import it; it reaches threads' names
 (its own moved ones too) through `_T()` when it runs, typed as the threads module itself, so a test that patches
-`threads.LOOP_GUARD_PER_HOUR` patches every caller. The contract is docs/dev/threads-contract.md.
+`threads._insert_delivery` patches every caller. The contract is docs/dev/threads-contract.md.
 """
 
 import json
 import re
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, cast
 
 from . import read_cache
+from .thread_narrow import got, has
 from .store import H, Problem
 
 # What threads re-exports: the private ones too, which threads itself and its callers use.
@@ -109,7 +111,7 @@ NESTED_REF_KEYS = ("origin", "mentions", "warnings")
 _REFERENCE = re.compile(r"^task:|#/task/|/tasks/")
 
 
-def _ref_strings(refs: Any):
+def _ref_strings(refs: Any) -> list[str] | None:
     """Every string under `refs`, or None when its shape is not one threads knows to be harmless: a key outside
     SAFE_REF_KEYS, or structure anywhere but one level under NESTED_REF_KEYS (warnings: a list of flat objects)."""
     T = _T()
@@ -117,9 +119,9 @@ def _ref_strings(refs: Any):
         return []
     if not isinstance(refs, dict):
         return None
-    out = []
+    out: list[str] = []
 
-    def flat(value, depth):
+    def flat(value: Any, depth: int) -> bool:
         if isinstance(value, str):
             out.append(value)
             return True
@@ -127,10 +129,13 @@ def _ref_strings(refs: Any):
             return True
         if depth <= 0:
             return False
-        items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else None
+        items = cast(
+            Iterable[Any] | None,
+            value.values() if isinstance(value, dict) else value if isinstance(value, list) else None,
+        )
         return items is not None and all(flat(v, depth - 1) for v in items)
 
-    for key, value in refs.items():
+    for key, value in cast(dict[str, Any], refs).items():
         if key == "from_page":
             # the page it was written on (backend/page_owners.py check_from): a page key, its name and at most a pointer
             # {kind, id} with no words, which the runner reads under its own rights: nothing here to hide per message
@@ -143,27 +148,27 @@ def _ref_strings(refs: Any):
     return out
 
 
-def restricted_for(conv: Any, refs: Any, in_reply_to: Any, attachments: Any = False, c: Any = None):
+def restricted_for(conv: Any, refs: Any, in_reply_to: Any, attachments: Any = False, c: Any = None) -> int:
     """1 when the message needs the per-message check: a reply to anything but a plain message (`_plain_parent`), files,
     a task or meeting thread, or refs that are not plainly harmless (an unknown key or shape, a string that names a
     task, or with `c`, any task's id), the same nested walk the per-message check makes (task_privacy.message_tasks)."""
     T = _T()
-    if attachments or (in_reply_to and not T._plain_parent(c, in_reply_to)):
+    if attachments or (in_reply_to and not T._plain_parent(c, in_reply_to)):  # pyright: ignore[reportPrivateUsage]
         return 1
     if conv and (T.audience_of(conv) in ("task", "meeting") or conv.get("task_id")):
         return 1
-    strings = T._ref_strings(refs)
-    if strings is None or any(T._REFERENCE.search(x) for x in strings):
+    strings = T._ref_strings(refs)  # pyright: ignore[reportPrivateUsage]
+    if strings is None or any(T._REFERENCE.search(x) for x in strings):  # pyright: ignore[reportPrivateUsage]
         return 1
     if c is not None and strings:
         from . import task_privacy
 
-        if task_privacy.references(c, list(strings)):
+        if task_privacy.references(c, list(strings)):  # pyright: ignore[reportUnknownMemberType]
             return 1
     return 0
 
 
-def _plain_parent(c: Any, message_id: Any):
+def _plain_parent(c: Any, message_id: Any) -> bool:
     """Whether a reply's parent is a plain message (restricted 0, no shared-room history): the reply's provenance walk
     (task_privacy.message_tasks) finds nothing there, so a reply in its thread is read as any message is."""
     if c is None:
@@ -176,31 +181,32 @@ def stamp(c: Any, row: Any, conv: Any, refs: Any):
     """Before hubdb._write_message inserts `row`: origin, revision 0 and the restricted flag. The seq and the
     thread's counters come from the insert trigger."""
     T = _T()
-    origin = (T.POSTING.get() or {}).get("origin") or {}
+    origin: dict[str, Any] = (T.POSTING.get() or {}).get("origin") or {}
     row["origin_id"] = str(origin.get("origin_id") or "") or T.mint_origin(c)
     row["revision"] = int(origin.get("revision") or 0)
     row["restricted"] = T.restricted_for(
         conv, refs, row.get("in_reply_to"), (T.POSTING.get() or {}).get("attachments"), c
     )
     if row["restricted"] and row.get("in_reply_to"):
-        from .live_privacy import sources
+        from .live_privacy import sources  # pyright: ignore[reportUnknownVariableType]
 
         # A reply can outlive the source's refs after the thread's retention sweep.
         meetings = sources(c)
+        inherited: set[Any]
         try:
-            inherited = meetings.message(H.message(c, row["in_reply_to"], include_deleted=True))
+            inherited = cast(set[Any], meetings.message(H.message(c, row["in_reply_to"], include_deleted=True)))  # pyright: ignore[reportUnknownMemberType]
         except Problem:
             # The read gate refuses ancestry that exceeds its depth limit or cannot be resolved.
             inherited = set()
         if inherited:
-            stored = T._refs_of(row)
-            stored["live_meetings"] = sorted(inherited | meetings.references(stored))
-            row["refs"] = H._dump(stored)
+            stored = T._refs_of(row)  # pyright: ignore[reportPrivateUsage]
+            stored["live_meetings"] = sorted(inherited | cast(set[Any], meetings.references(stored)))  # pyright: ignore[reportUnknownMemberType]
+            row["refs"] = H._dump(stored)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     row["legacy_audience"] = None
     return row
 
 
-def _refs_of(message: Any):
+def _refs_of(message: dict[str, Any] | None) -> dict[str, Any]:
     """A message's refs as a dict. A row read straight from the table (apply_revision) carries them as JSON text."""
     raw = (message or {}).get("refs")
     if isinstance(raw, str):
@@ -208,19 +214,19 @@ def _refs_of(message: Any):
             raw = json.loads(raw or "{}")
         except (TypeError, ValueError):
             raw = {}
-    return raw if isinstance(raw, dict) else {}
+    return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
 
 
 def record(c: Any, message: Any, conv: Any):
     """After the insert: revision history, mentions, the deliveries beyond the primary one, wakes, follows and the loop
     guard. A carrier records nothing (it is how a delivery starts a run)."""
     T = _T()
-    return T._atomic(c, "threads_record", lambda: T._record(c, message, conv))
+    return T._atomic(c, "threads_record", lambda: T._record(c, message, conv))  # pyright: ignore[reportPrivateUsage]
 
 
-def _record(c: Any, message: Any, conv: Any):
+def _record(c: Any, message: Any, conv: Any) -> dict[str, Any]:
     T = _T()
-    refs = T._refs_of(message)
+    refs = T._refs_of(message)  # pyright: ignore[reportPrivateUsage]
     if refs.get("carries"):
         return {}
     posting = T.POSTING.get()
@@ -228,13 +234,13 @@ def _record(c: Any, message: Any, conv: Any):
         "INSERT OR IGNORE INTO message_revisions(id,message_id,origin_id,revision,body,deleted,actor,created_at) "
         "VALUES(?,?,?,?,?,0,?,?)",
         (
-            T._new_id(),
+            T._new_id(),  # pyright: ignore[reportPrivateUsage]
             message["id"],
             message.get("origin_id") or message["id"],
             int(message.get("revision") or 0),
             message.get("body") or "",
             message.get("sender_id") or "",
-            message.get("created_at") or T._now(),
+            message.get("created_at") or T._now(),  # pyright: ignore[reportPrivateUsage]
         ),
     )
     if message.get("direction") in ("inbound", "outbound"):
@@ -245,24 +251,26 @@ def _record(c: Any, message: Any, conv: Any):
     author = message.get("sender_id") or ""
     # A generated notice (refs.no_mentions, a task roundup) names people in its text as data: it makes no mention.
     named = "@" in str(message.get("body") or "") and not refs.get("no_mentions")
+    warnings: list[dict[str, Any]]
+    in_audience: list[tuple[str, str]]
     warnings, in_audience = [], []
     found = T.mentions(c, thread, message.get("body") or "", author=author, refused=warnings) if named else []
     if not refs.get("no_mentions"):
         found = T.with_reply_mention(c, thread, author, message.get("in_reply_to"), found)
-    now = T._now()
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
     root = T.root_of(c, thread) if found else None
     for actor, kind in found:
-        inside = T.audience_has(c, thread, actor) or (not T._is_backfill(refs) and T.widen(c, root, author, actor))
+        inside = T.audience_has(c, thread, actor) or (not T._is_backfill(refs) and T.widen(c, root, author, actor))  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]
         c.execute(
             "INSERT OR IGNORE INTO message_mentions(id,message_id,actor,kind,in_audience,created_at) "
             "VALUES(?,?,?,?,?,?)",
-            (T._new_id(), message["id"], actor, kind, int(inside), now),
+            (T._new_id(), message["id"], actor, kind, int(inside), now),  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType]
         )
         if inside:
             in_audience.append((actor, kind))
         else:
             warnings.append({"rule": "mention_outside", "actor": actor})
-    if in_audience and not message.get("recipient_id") and not T._is_backfill(refs):
+    if in_audience and not message.get("recipient_id") and not T._is_backfill(refs):  # pyright: ignore[reportPrivateUsage]
         c.execute(
             "UPDATE conversations SET last_unread_seq=MAX(last_unread_seq,?) WHERE id=?",
             (message.get("seq") or 0, thread["id"]),
@@ -274,23 +282,23 @@ def _record(c: Any, message: Any, conv: Any):
     # @mention: only one left unreached is told.
     reached = {message.get("recipient_id")} | {d.get("recipient") for d in woken or [] if d.get("state") != "moot"}
     warnings[:] = [w for w in warnings if not (w["rule"] == "mention_no_write" and w["actor"] in reached)]
-    if woken and not message.get("recipient_id") and not T._is_backfill(refs):
+    if woken and not message.get("recipient_id") and not T._is_backfill(refs):  # pyright: ignore[reportPrivateUsage]
         # Addressed to someone (a group DM's members): the counter says so.
         c.execute(
             "UPDATE conversations SET last_unread_seq=MAX(last_unread_seq,?) WHERE id=?",
             (message.get("seq") or 0, thread["id"]),
         )
-    T._emit_message_created(c, thread, message)
+    T._emit_message_created(c, thread, message)  # pyright: ignore[reportPrivateUsage]
     return {"warnings": warnings, "deliveries": woken}
 
 
-def widen(c: Any, root: Any, author: Any, actor: Any):
+def widen(c: Any, root: Any, author: Any, actor: Any) -> bool:
     """D6, D6a: `author`'s @mention of `actor` on a private task's thread adds `actor` to the task's Who can see, as a
     task event anyone on the task can undo (hubdb.set_task_readers). A bot widens it only to a teammate in its reach
     (backend/reach.py), and never to a group; Tico and outside writers never do. True when `actor` reads the
     task now."""
     T = _T()
-    row = T._widens(c, root, author, actor)
+    row = T._widens(c, root, author, actor)  # pyright: ignore[reportPrivateUsage]
     if row:
         H.task_reach(c, author, row, actor)
     return bool(row)
@@ -315,7 +323,7 @@ def _widens(c: Any, root: Any, author: Any, actor: Any):
         from . import reach, teammate_access
 
         try:
-            reach.check(c, teammate_access._viewer_for(c, author), actor, "task", task_id=row["id"])
+            reach.check(c, teammate_access._viewer_for(c, author), actor, "task", task_id=row["id"])  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
         except reach.Refused:
             return None
     return row
@@ -331,7 +339,7 @@ def reply_mention(c: Any, thread: Any, author: Any, in_reply_to: Any):
     root = T.root_of(c, thread)
     if root is None or T.audience_of(root) != "task":
         return None
-    replied = T._replied_author(c, root, in_reply_to)
+    replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     return replied if replied and replied != author else None
 
 
@@ -353,18 +361,19 @@ def reaches(
     T = _T()
     thread = T.require(c, v, thread_id)
     root = T.root_of(c, thread)
-    refused = []
+    refused: list[dict[str, Any]] = []
+    adds: list[str]
     found, outside, adds = (
         T.mentions(c, thread, text, author=v.actor, refused=refused),
         [r["actor"] for r in refused],
         [],
     )
     found = T.with_reply_mention(c, thread, v.actor, in_reply_to, found)
-    inside = []
+    inside: list[tuple[str, str]] = []
     for actor, kind in found:
         if T.audience_has(c, thread, actor):
             inside.append((actor, kind))
-        elif T._widens(c, root, v.actor, actor):
+        elif T._widens(c, root, v.actor, actor):  # pyright: ignore[reportPrivateUsage]
             inside.append((actor, kind))
             adds.append(actor)
         else:
@@ -374,7 +383,7 @@ def reaches(
     rows = [
         {**r, "adds_reader": r["actor"] in adds}
         for r in rows
-        if not r["actor"].startswith("bot:") or T._reachable(c, r["actor"])
+        if not r["actor"].startswith("bot:") or T._reachable(c, r["actor"])  # pyright: ignore[reportPrivateUsage]
     ]
     known = v.known(c)
     if not known.member(thread["id"]):
@@ -391,7 +400,7 @@ def reaches(
 FOLLOWS = {"mention": "mentioned", "reply": "replied"}
 
 
-def _follow(c: Any, thread_id: Any, actor: Any, reason: Any, seq: Any = None, root: Any = None):
+def _follow(c: Any, thread_id: Any, actor: Any, reason: Any, seq: Any = None, root: Any = None) -> None:
     """The actor's follower row. An @mention or a reply follows (`FOLLOWS`): it sets following whatever a read, a join
     or an earlier unfollow left, and keeps the read mark and a follower's level. Starting or joining a chat only makes
     the row, so it never undoes an unfollow; on a task's thread neither does anything (backend/task_followers.py).
@@ -404,7 +413,7 @@ def _follow(c: Any, thread_id: Any, actor: Any, reason: Any, seq: Any = None, ro
     if on_task and reason in ("starter", "joined"):
         return
     notify = "mentions" if str(actor).startswith("bot:") and not on_task else "live"
-    now = T._now()
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
     on_conflict = (
         "ON CONFLICT(thread_id,actor) DO UPDATE SET following=1, reason=excluded.reason, "
         "updated_at=excluded.updated_at WHERE following=0 OR reason IN ('joined','read')"
@@ -414,11 +423,11 @@ def _follow(c: Any, thread_id: Any, actor: Any, reason: Any, seq: Any = None, ro
     c.execute(
         "INSERT INTO thread_followers(id,thread_id,actor,following,notify,reason,last_read_seq,"
         f"created_at,updated_at) VALUES(?,?,?,1,?,?,?,?,?) {on_conflict}",
-        (T._new_id(), thread_id, actor, notify, reason, max(int(seq or 0), 0), now, now),
+        (T._new_id(), thread_id, actor, notify, reason, max(int(seq or 0), 0), now, now),  # pyright: ignore[reportPrivateUsage]
     )
 
 
-def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any = None):
+def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any = None) -> list[tuple[str, str]]:
     """[(actor, kind)] the text @mentions, in order, never the author: bots by slug or name, people by id, the part of
     their email before the @, their full name, or a first name no one else shares. A person's @mention of an agent
     counts only with Write on it (`_writable`): one left out is added to `refused` as a warning when given."""
@@ -426,29 +435,31 @@ def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any
     text = str(body or "")
     if "@" not in text:
         return []
-    found = []
+    found: list[tuple[int, str]] = []
     for actor, names in T.mention_names(c):
-        spots = [s for s in (T._spot(text, n) for n in names) if s is not None]
+        spots = [s for s in (T._spot(text, n) for n in names) if s is not None]  # pyright: ignore[reportPrivateUsage]
         if spots:
             found.append((min(spots), actor))
-    out = []
+    out: list[tuple[str, str]] = []
     for _, actor in sorted(found):
         if actor != author and actor not in [a for a, _ in out]:
             out.append((actor, "mention"))
-    return T._writable(c, author, out, refused) if str(author or "").startswith("human:") else out
+    return T._writable(c, author, out, refused) if str(author or "").startswith("human:") else out  # pyright: ignore[reportPrivateUsage]
 
 
-def mention_names(c: Any, bots: Any = None, people: Any = None):
+def mention_names(c: Any, bots: Any = None, people: Any = None) -> list[tuple[str, list[str]]]:
     """[(actor, [name, ...])]: every name `mentions` reads as each one, agents first. An agent that is not archived by
     slug, name or display name; a person by id, the part of their email before the @, their full name, or a first name
     no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already."""
-    out = []
+    out: list[tuple[str, list[str]]] = []
+    b: dict[str, Any]
     for b in H.bots(c) if bots is None else bots:
         if b.get("state") != "archived":
             names = [b.get("slug"), b.get("name"), b.get("display_name")]
             out.append(("bot:" + b["id"], list(dict.fromkeys(n for n in names if n))))
     people = H.humans(c) if people is None else people
-    firsts = {}
+    p: dict[str, Any]
+    firsts: dict[str, int] = {}
     for p in people:
         first = str(p.get("name") or "").split(" ")[0].lower()
         if first:
@@ -462,7 +473,7 @@ def mention_names(c: Any, bots: Any = None, people: Any = None):
     return out
 
 
-def _writable(c: Any, author: Any, found: Any, refused: Any = None):
+def _writable(c: Any, author: Any, found: Any, refused: Any = None) -> list[tuple[str, str]]:
     """A person's @mentions that may reach the agents they name: an agent only with Write on it, as any message to it
     needs (recipients.require_recipient, task_comments_routes.session_target), so an @mention never wakes an agent its
     writer may not send requests to. One they may see is named in `refused` (rule `mention_no_write`, the 403's words);
@@ -472,13 +483,13 @@ def _writable(c: Any, author: Any, found: Any, refused: Any = None):
     if not bots:
         return found
     from . import teammate_access
-    from .auth import no_write
+    from .auth import no_write  # pyright: ignore[reportUnknownVariableType]
 
-    viewer = teammate_access._viewer_for(c, author)
+    viewer = teammate_access._viewer_for(c, author)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     if viewer is None:  # no person to check: no agent is woken by their name (fails closed)
         return [(a, k) for a, k in found if not a.startswith("bot:")]
-    levels = teammate_access.levels_many(c, viewer, bots)
-    kept = []
+    levels = cast(dict[str, Any], teammate_access.levels_many(c, viewer, bots))  # pyright: ignore[reportUnknownMemberType]
+    kept: list[tuple[str, str]] = []
     for actor, kind in found:
         level = levels.get(actor)
         if level is not None and level["write"]:
@@ -497,13 +508,13 @@ def _named_recipient(c: Any, v: Any, thread: Any, actor: Any, to_actor: Any):
     target = H.resolve_actor(c, to_actor) or (to_actor if str(to_actor).startswith(T.DELIVERY_PREFIXES) else None)
     if not target:
         raise Problem("not_found", "Unknown recipient", 404)
-    together = thread is not None and T._in_it_together(c, thread, actor, target)
-    if v is not None and not together and not T._may_see(c, v, target):
+    together = thread is not None and T._in_it_together(c, thread, actor, target)  # pyright: ignore[reportPrivateUsage]
+    if v is not None and not together and not T._may_see(c, v, target):  # pyright: ignore[reportPrivateUsage]
         raise Problem("not_found", "Unknown recipient", 404)
     return target
 
 
-def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None, asker: Any = None):
+def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None, asker: Any = None) -> None:
     """A person's post `to` an agent is a request to it: Write on it, as any message to an agent needs
     (recipients.require_recipient), with the same 403. Solicited ones go: a Reply to that agent's own message (the
     reply-back), and the answer to its ❓ (`asker`, the card's agent). A DM's own agent, inferred rather than named, is
@@ -511,29 +522,29 @@ def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: A
     T = _T()
     if v is None or not str(actor).startswith("human:") or not str(target).startswith("bot:") or target == asker:
         return
-    if in_reply_to and (H.message(c, in_reply_to) or {}).get("sender_id") == target:
+    if in_reply_to and cast(dict[str, Any], H.message(c, in_reply_to) or {}).get("sender_id") == target:
         return
     from . import teammate_access
-    from .auth import no_write
+    from .auth import no_write  # pyright: ignore[reportUnknownVariableType]
 
-    if not teammate_access.levels_for(c, v.who, target, auth=v.auth)["write"]:
+    if not teammate_access.levels_for(c, v.who, target, auth=v.auth)["write"]:  # pyright: ignore[reportUnknownMemberType]
         raise Problem("forbidden", no_write(T.agent_handle(c, target)), 403)
 
 
 def agent_handle(c: Any, actor: Any):
     """An agent as people name it in words: its slug, else its name, else its id."""
-    found = H.bot(c, H.actor_id(actor)) or {}
-    return found.get("slug") or found.get("name") or H.actor_id(actor)
+    found: dict[str, Any] = H.bot(c, H.actor_id(actor)) or {}  # pyright: ignore[reportUnknownMemberType]
+    return found.get("slug") or found.get("name") or H.actor_id(actor)  # pyright: ignore[reportUnknownMemberType]
 
 
-def mentioned_people(c: Any, body: Any, author: Any = None):
+def mentioned_people(c: Any, body: Any, author: Any = None) -> list[str]:
     """The people `body` @mentions (`mentions`), as actors: whom a comment reaches beyond the followers, for the
     org-rule audience."""
     T = _T()
     return [a for a, _ in T.mentions(c, None, body, author=author) if a.startswith("human:")]
 
 
-def names(c: Any, actor: Any, body: Any):
+def names(c: Any, actor: Any, body: Any) -> bool:
     """Whether `body` @mentions this one bot or person (as `mentions` reads names)."""
     T = _T()
     text = str(body or "")
@@ -542,16 +553,16 @@ def names(c: Any, actor: Any, body: Any):
     return (
         any(a == actor for a, _ in T.mentions(c, None, text))
         if actor.startswith("human:")
-        else any(T._spot(text, n) is not None for n in T._bot_names(c, actor))
+        else any(T._spot(text, n) is not None for n in T._bot_names(c, actor))  # pyright: ignore[reportPrivateUsage]
     )
 
 
-def _bot_names(c: Any, actor: Any):
-    b = H.bot(c, H.actor_id(actor)) or {}
-    return [n for n in dict.fromkeys([b.get("slug") or H.actor_id(actor), b.get("name"), b.get("display_name")]) if n]
+def _bot_names(c: Any, actor: Any) -> list[str]:
+    b: dict[str, Any] = H.bot(c, H.actor_id(actor)) or {}  # pyright: ignore[reportUnknownMemberType]
+    return [n for n in dict.fromkeys([b.get("slug") or H.actor_id(actor), b.get("name"), b.get("display_name")]) if n]  # pyright: ignore[reportUnknownMemberType]
 
 
-def _spot(text: Any, name: Any):
+def _spot(text: str, name: str) -> int | None:
     import re
 
     # "@ana." ends a sentence; "@ana.lee" is someone else
@@ -559,7 +570,7 @@ def _spot(text: Any, name: Any):
     return m.start() if m else None
 
 
-def _cause(author: Any):
+def _cause(author: Any) -> str:
     T = _T()
     a = str(author or "")
     if a.startswith("bot:"):
@@ -571,12 +582,12 @@ def _cause(author: Any):
     return "keeper"
 
 
-def _is_backfill(refs: Any):
+def _is_backfill(refs: dict[str, Any] | str | None) -> bool:
     """History written as such (a Slack import): it reaches nobody and is never unread (contract §4.3, C4)."""
     return isinstance(refs, dict) and bool(refs.get("import") or refs.get("replay"))
 
 
-def never_wakes(refs: Any, bot: Any):
+def never_wakes(refs: dict[str, Any] | str | None, bot: Any) -> bool:
     """The message may not start this bot's run, whoever it is addressed to (contract §4.3): an import or a replay, or
     one whose origin names this same bot, which would be its own message coming back. An origin holds no time, so this
     is not limited to the loop window: a bot's own message never wakes it, however late it returns."""
@@ -584,25 +595,25 @@ def never_wakes(refs: Any, bot: Any):
     if not str(bot or "").startswith("bot:") or not isinstance(refs, dict):
         return False
     origin = refs.get("origin")
-    return T._is_backfill(refs) or (isinstance(origin, dict) and origin.get("actor") == bot)
+    return T._is_backfill(refs) or (isinstance(origin, dict) and cast(dict[str, Any], origin).get("actor") == bot)  # pyright: ignore[reportPrivateUsage]
 
 
-def system_line(message: Any, posting: Any = None):
+def system_line(message: Any, posting: Any = None) -> bool:
     """Whether a message is a system line (D10): Tico's (task news, notices), a roundup (refs.no_mentions), a
     follow-up nudge or card (quiet_notice), or a legacy writer's notice. It reaches whom it addresses, never the
     followers. Not a system line: another Slack app's post Tico carries in (refs.slack.app), which reads as a
     plain line from that app."""
     T = _T()
-    refs = T._refs_of(message)
+    refs = T._refs_of(message)  # pyright: ignore[reportPrivateUsage]
     carried = isinstance(refs.get("slack"), dict) and bool(refs["slack"].get("app"))
-    if (T._cause(message.get("sender_id")) == "keeper" and not carried) or refs.get("no_mentions"):
+    if (T._cause(message.get("sender_id")) == "keeper" and not carried) or refs.get("no_mentions"):  # pyright: ignore[reportPrivateUsage]
         return True
     if T.quiet_notice({"refs": refs}):
         return True
     return posting is None and message.get("kind") == "notice"
 
 
-def message_way(refs: Any):
+def message_way(refs: dict[str, Any] | None) -> tuple[str | None, Any]:
     """(way, defer_for) a message goes by: the way it named (refs.send_way: 'queue', or 'defer' with
     refs.send_defer_for), else (None, None), which is Steer (D13)."""
     T = _T()
@@ -625,7 +636,7 @@ def plan(
     root: Any = None,
     exclude: Any = None,
     people_notified: Any = False,
-):
+) -> list[dict[str, Any]]:
     """Who a message `author` writes in `thread` reaches, and how (docs/dev/threads-contract.md §4.3): a list of
     {actor, reason, mode, defer_for}, the addressed first, then the followers in the order they followed, never the
     author. The same list makes the deliveries (`deliver`) and the "Who it reaches" preview (`reaches`).
@@ -650,25 +661,25 @@ def plan(
     if way == "defer" and not defer_for:
         defer_for = "24h" if on_task else "never"
     never = way == "defer" and defer_for == "never"
-    wanted = {}  # actor -> reason, first reason wins
+    wanted: dict[str, str] = {}  # actor -> reason, first reason wins
     for actor, reason in found:
         wanted.setdefault(actor, reason)
     if audience in ("personal", "participants") and not thread.get("parent_id"):
-        for actor in T._dm_members(c, root):
+        for actor in T._dm_members(c, root):  # pyright: ignore[reportPrivateUsage]
             wanted.setdefault(actor, "dm")
     if audience == "home":
         owner = T.home_owner(root)
         if owner and owner.startswith(("bot:", "human:")):
             wanted.setdefault(owner, "home")
     if thread.get("parent_id") and not on_task:
-        for actor in T._sub_thread_posters(c, thread["id"], exclude or ""):
+        for actor in T._sub_thread_posters(c, thread["id"], exclude or ""):  # pyright: ignore[reportPrivateUsage]
             wanted.setdefault(actor, "sub_thread")
-    replied = T._replied_author(c, root, in_reply_to)
+    replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     if replied:
         wanted.setdefault(replied, "reply")
     # A task's comments are a log (decision 1): its followers are reached by nothing, only whom a comment addresses.
     if not system and not on_task:
-        for actor, notify, reason in T._follower_rows(c, thread["id"]):
+        for actor, notify, reason in T._follower_rows(c, thread["id"]):  # pyright: ignore[reportPrivateUsage]
             if not on_task and actor.startswith("human:") and reason in ("joined", "read"):
                 continue
             if notify == "live":
@@ -679,7 +690,7 @@ def plan(
     named = {a for a, _ in found}
     task_row = H.task(c, root.get("task_id") or "") if on_task and any(a not in named for a in wanted) else None
     private = bool(task_row) and H.task_private(c, task_row)
-    out = []
+    out: list[dict[str, Any]] = []
     for actor, reason in wanted.items():
         if (
             actor not in named
@@ -719,7 +730,9 @@ def _follower_rows(c: Any, thread_id: Any):
     ]
 
 
-def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, warnings: Any = None):
+def deliver(
+    c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, warnings: Any = None
+) -> list[dict[str, Any]]:
     """The deliveries for a written message beyond its primary one (`plan`): the addressed and the followers, each at
     its mode, woken bots each through a carrier under the wake rule (rules.thread_wake) and the loop guard. A bot's
     plain post reaches a following bot at its next turn (the bot_to_bot hold); an @mention or needs_action wakes it."""
@@ -727,12 +740,12 @@ def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, w
     root = T.root_of(c, thread)
     author = message.get("sender_id") or ""
     primary = message.get("recipient_id") or None
-    refs = T._refs_of(message)
+    refs = T._refs_of(message)  # pyright: ignore[reportPrivateUsage]
     # An import or replay wakes no bot; nor does a legacy writer's notice (Tico telling a bot something already
     # starts what it should, hubdb.notice).
-    replay = T._is_backfill(refs) or (posting is None and (message.get("kind") == "notice" or author == H.TICO_ACTOR))
+    replay = T._is_backfill(refs) or (posting is None and (message.get("kind") == "notice" or author == H.TICO_ACTOR))  # pyright: ignore[reportPrivateUsage]
     way, defer_for = T.message_way(refs)
-    system = T._is_backfill(refs) or T.system_line(message, posting)
+    system = T._is_backfill(refs) or T.system_line(message, posting)  # pyright: ignore[reportPrivateUsage]
     reached = T.plan(
         c,
         thread,
@@ -748,7 +761,7 @@ def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, w
         exclude=message["id"],
         people_notified=bool(refs.get("send_people")),
     )
-    if T._cause(author) == "human" and not system:
+    if T._cause(author) == "human" and not system:  # pyright: ignore[reportPrivateUsage]
         # Whatever clears an agent's ❓ reaches it (question_marks.replied), plain comment or not, on a task's thread or
         # in a shared chat: the same marks the write cleared (by this message), so no asker is left waiting on an
         # answer it never got.
@@ -770,7 +783,7 @@ def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, w
             elif reached[at[bot]]["reason"] in ("follower", "digest"):
                 reached[at[bot]] = answer
     seq = (message.get("seq") or 1) - 1
-    out = []
+    out: list[dict[str, Any]] = []
     entry = next((r for r in reached if r["actor"] == primary), None) if primary else None
     if entry is None and way == "defer" and primary and primary.startswith("bot:"):
         # Written to a bot that `plan` does not list (a task's owner bot, on a task filed into a shared chat): it still
@@ -781,16 +794,16 @@ def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, w
             "mode": "defer",
             "defer_for": defer_for or ("24h" if refs.get("task") else "never"),
         }
-    elif entry and way == "defer" and primary.startswith("bot:") and entry["mode"] == "queue":
+    elif entry and way == "defer" and has(primary, "startswith").startswith("bot:") and entry["mode"] == "queue":
         # The bot it is written to (a DM's, a Home's) takes the Defer, Defer never too: only the others it addresses
         # are queued past a Defer never.
         entry = {**entry, "mode": "defer", "defer_for": entry["defer_for"] or T.plan_defer_for(root, defer_for)}
     if entry:
         reason = entry["reason"]
-        if primary.startswith("human:") and reason in ("follower", "digest"):
+        if has(primary, "startswith").startswith("human:") and reason in ("follower", "digest"):
             # Written to a person who also follows: it addresses them (Needs you lists it), unless only following
             # lets it reach them (a bot's post in a task's thread, hubdb.delivery_counts_sql).
-            if H.counts_for_person(c, message, "addressed", thread["id"]):
+            if H.counts_for_person(c, message, "addressed", thread["id"]):  # pyright: ignore[reportUnknownMemberType]
                 reason = "addressed"
         c.execute(
             "UPDATE message_deliveries SET reason=? WHERE message_id=? AND recipient=?",
@@ -799,65 +812,67 @@ def deliver(c: Any, thread: Any, message: Any, in_audience: Any, posting: Any, w
         # The trigger wrote no row for a bot's post in a task's thread to a person (hubdb.delivery_counts_sql): one that
         # reaches them for a reason that counts gets it here.
         if (
-            primary.startswith("human:")
+            has(primary, "startswith").startswith("human:")
             and not c.execute(
                 "SELECT 1 FROM message_deliveries WHERE message_id=? AND recipient=?", (message["id"], primary)
             ).fetchone()
         ):
-            sent = T._deliver_person(c, thread, root, message, primary, reason, replay, warnings)
+            sent = T._deliver_person(c, thread, root, message, primary, reason, replay, warnings)  # pyright: ignore[reportPrivateUsage]
             if sent:
                 out.append(sent)
-        elif primary.startswith("human:") and not system:
+        elif has(primary, "startswith").startswith("human:") and not system:
             # A person written to keeps the thread (a bot's DM with them: its read mark and unread); a system line
             # makes no row.
-            T._follow(c, thread["id"], primary, T.FOLLOWS.get(reason, "joined"), seq, root)
+            T._follow(c, thread["id"], primary, T.FOLLOWS.get(reason, "joined"), seq, root)  # pyright: ignore[reportPrivateUsage]
         elif reason in T.FOLLOWS:
-            T._follow(c, thread["id"], primary, T.FOLLOWS[reason], seq, root)
+            T._follow(c, thread["id"], primary, T.FOLLOWS[reason], seq, root)  # pyright: ignore[reportPrivateUsage]
     if primary and primary.startswith("bot:"):
         if T.never_wakes(refs, primary):
             c.execute(
                 "UPDATE message_deliveries SET mode='none', updated_at=? WHERE message_id=? AND recipient=?",
-                (T._now(), message["id"], primary),
+                (T._now(), message["id"], primary),  # pyright: ignore[reportPrivateUsage]
             )
         else:
-            T._guard_primary(c, root, message, primary)
+            T._guard_primary(c, root, message, primary)  # pyright: ignore[reportPrivateUsage]
             if entry and entry["mode"] == "defer":
                 # Quiet (no job): the session's next turn takes it, or its deadline starts one (backend/delivery.py).
-                T._defer(c, root, primary, message["id"], thread["id"], entry["defer_for"])
+                T._defer(c, root, primary, message["id"], thread["id"], entry["defer_for"])  # pyright: ignore[reportPrivateUsage]
                 c.execute(
                     "UPDATE message_deliveries SET mode='defer', updated_at=? WHERE message_id=? AND recipient=?",
-                    (T._now(), message["id"], primary),
+                    (T._now(), message["id"], primary),  # pyright: ignore[reportPrivateUsage]
                 )
     for r in reached:
         actor = r["actor"]
         if actor == primary:
             continue
         if actor.startswith("human:"):
-            sent = T._deliver_person(c, thread, root, message, actor, r["reason"], replay, warnings)
+            sent = T._deliver_person(c, thread, root, message, actor, r["reason"], replay, warnings)  # pyright: ignore[reportPrivateUsage]
         elif actor.startswith("bot:"):
-            sent = T._deliver_bot(c, thread, root, message, actor, r["reason"], replay, entry=r)
+            sent = T._deliver_bot(c, thread, root, message, actor, r["reason"], replay, entry=r)  # pyright: ignore[reportPrivateUsage]
         else:
             sent = None
         if sent:
             out.append(sent)
-    for actor in T._outside(c, thread["id"]):
-        T._insert_delivery(c, message, actor, thread, root, "none", "outside")
-    if T._cause(author) == "human" and (
+    for actor in T._outside(c, thread["id"]):  # pyright: ignore[reportPrivateUsage]
+        T._insert_delivery(c, message, actor, thread, root, "none", "outside")  # pyright: ignore[reportPrivateUsage]
+    if T._cause(author) == "human" and (  # pyright: ignore[reportPrivateUsage]
         T.audience_of(root) != "task"
         or str(primary or "").startswith("bot:")
         or any(r["actor"].startswith("bot:") for r in reached)
     ):
-        T.resume_capped(c, root["id"])  # a person's post lifts the loop guard; on a task, only one that reaches a bot
+        T.resume_capped(
+            c, got(root)["id"]
+        )  # a person's post lifts the loop guard; on a task, only one that reaches a bot
     return out
 
 
-def _defer(c: Any, root: Any, bot: Any, item: Any, thread_id: Any, defer_for: Any):
+def _defer(c: Any, root: Any, bot: Any, item: Any, thread_id: Any, defer_for: Any) -> None:
     """A deferred delivery (backend/delivery.py): a comment on a task's thread, a message in a chat."""
     T = _T()
     from . import delivery
 
     on_task = T.audience_of(root) == "task"
-    delivery.defer(
+    delivery.defer(  # pyright: ignore[reportUnknownMemberType]
         c,
         bot,
         "comment" if on_task else "message",
@@ -880,7 +895,7 @@ def _replied_author(c: Any, root: Any, target: Any):
         (target,),
     ).fetchone()
     if row and row[0] == H.TICO_ACTOR:
-        carried = (H._json(row[1], {}) or {}).get("carries") if row[1] else None
+        carried = cast(dict[str, Any], H._json(row[1], {}) or {}).get("carries") if row[1] else None  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
         row = (
             c.execute(
                 "SELECT m.sender_id, m.refs, COALESCE(t.root_id, t.id) FROM messages m JOIN conversations t "
@@ -895,7 +910,7 @@ def _replied_author(c: Any, root: Any, target: Any):
     return row[0]
 
 
-def deliver_to_people(c: Any, thread_id: Any, message: Any, people: Any):
+def deliver_to_people(c: Any, thread_id: Any, message: Any, people: Any) -> None:
     """One message delivered to each of these people (a Tico line several people are told by, task_effects), each
     checked on its own as any delivery to a person is."""
     T = _T()
@@ -904,20 +919,22 @@ def deliver_to_people(c: Any, thread_id: Any, message: Any, people: Any):
         return
     root = T.root_of(c, thread)
     for person in people:
-        T._deliver_person(c, thread, root, message, person, "addressed", True, None)
+        T._deliver_person(c, thread, root, message, person, "addressed", True, None)  # pyright: ignore[reportPrivateUsage]
 
 
-def _deliver_person(c: Any, thread: Any, root: Any, message: Any, person: Any, reason: Any, replay: Any, warnings: Any):
+def _deliver_person(
+    c: Any, thread: Any, root: Any, message: Any, person: Any, reason: Any, replay: Any, warnings: Any
+) -> dict[str, Any] | None:
     """One person's delivery. Each is checked on its own: they must still be on the roster (rule 2), and a bot's say or
     notice that does not answer them counts against the unsolicited cap (contract §4.7). Past the cap the message stays
     in the thread but does not reach them, and its author is told. A mention or a reply makes them follow (D6)."""
     T = _T()
-    if T._is_backfill(message.get("refs")) or not T._reachable(c, person):
+    if T._is_backfill(message.get("refs")) or not T._reachable(c, person):  # pyright: ignore[reportPrivateUsage]
         return None
     author = message.get("sender_id") or ""
     unsolicited = False
     if (
-        T._cause(author) == "bot"
+        T._cause(author) == "bot"  # pyright: ignore[reportPrivateUsage]
         and not replay
         and message.get("kind") in ("say", "notice")
         and not T.solicited(
@@ -936,12 +953,12 @@ def _deliver_person(c: Any, thread: Any, root: Any, message: Any, person: Any, r
                 warnings.append({"rule": "unsolicited_cap", "actor": person})
             return None
         unsolicited = True
-    did = T._insert_delivery(c, message, person, thread, root, "queue", reason if reason in T.REASONS else "member")
+    did = T._insert_delivery(c, message, person, thread, root, "queue", reason if reason in T.REASONS else "member")  # pyright: ignore[reportPrivateUsage]
     if unsolicited and did:
         c.execute("UPDATE message_deliveries SET unsolicited=1 WHERE id=?", (did,))
     # A mention or a reply follows; anything else that reaches a person (their DM, a message written to them) gives
     # them the thread's row, a sidebar place and a read mark, as a join does, which follows nothing on a chat.
-    T._follow(c, thread["id"], person, T.FOLLOWS.get(reason, "joined"), (message.get("seq") or 1) - 1, root)
+    T._follow(c, thread["id"], person, T.FOLLOWS.get(reason, "joined"), (message.get("seq") or 1) - 1, root)  # pyright: ignore[reportPrivateUsage]
     if did is None:
         return None
     return {"recipient": person, "mode": "queue", "reason": reason}
@@ -955,18 +972,18 @@ WAY_KEYS = ("send_way", "send_defer_for", "send_people")
 PRIMARY_MARKS = ("quiet", "delivery", "can_wait", "held_by", *WAY_KEYS)
 
 
-def named_way(refs: Any):
+def named_way(refs: dict[str, Any] | str | None) -> str | None:
     """The way a post named for whom it reaches (refs.send_way): 'queue' or 'defer', else None, Steer: into a running
     turn, as always."""
     way = refs.get("send_way") if isinstance(refs, dict) else None
     return way if way in ("queue", "defer") else None
 
 
-def _judged(message: Any):
+def _judged(message: Any) -> dict[str, Any]:
     """The message as a recipient other than its primary one is judged: without the marks the primary's way or hold
     left (a bot_to_bot hold, a rule's hold, a named way's quiet). A message quiet by its writer stays quiet."""
     T = _T()
-    refs = message.get("refs") or {}
+    refs: dict[str, Any] = message.get("refs") or {}
     if not any(refs.get(k) for k in ("send_way", "can_wait", "held_by")):
         return message
     return {**message, "refs": {k: v for k, v in refs.items() if k not in T.PRIMARY_MARKS}}
@@ -974,24 +991,24 @@ def _judged(message: Any):
 
 def _deliver_bot(
     c: Any, thread: Any, root: Any, message: Any, bot: Any, reason: Any, replay: Any = False, entry: Any = None
-):
+) -> dict[str, Any] | None:
     """One bot's delivery and wake, under the wake rule and the loop guard. None when it gets no delivery. `entry`: its
     line of `plan` (mode `queue`: its run waits for its running turn; `defer`: it starts at the deadline)."""
     T = _T()
     entry = entry or {"mode": "steer", "defer_for": None}
     if reason in T.FOLLOWS:
-        T._follow(c, thread["id"], bot, T.FOLLOWS[reason], (message.get("seq") or 1) - 1, root)
-    if replay or not T._reachable(c, bot):
+        T._follow(c, thread["id"], bot, T.FOLLOWS[reason], (message.get("seq") or 1) - 1, root)  # pyright: ignore[reportPrivateUsage]
+    if replay or not T._reachable(c, bot):  # pyright: ignore[reportPrivateUsage]
         return None
-    judged = T._judged(message)
+    judged = T._judged(message)  # pyright: ignore[reportPrivateUsage]
     author = message.get("sender_id") or ""
-    if T._cause(author) == "bot" and (reason == "follower" or reason == "reply" and T.audience_of(root) == "task"):
+    if T._cause(author) == "bot" and (reason == "follower" or reason == "reply" and T.audience_of(root) == "task"):  # pyright: ignore[reportPrivateUsage]
         # A bot's plain post reaches a following bot at its next turn (bot_to_bot): an @mention or needs_action wakes.
         # On a task's thread a bot's reply to a bot waits the same way unless what it answers asked for an answer
         # (needs-action, wait_s), so two agents' answers never ping-pong; the loop guard stays the backstop.
         from . import rules
 
-        if rules.bot_to_bot_decision(
+        if rules.bot_to_bot_decision(  # pyright: ignore[reportUnknownMemberType]
             c,
             author,
             bot,
@@ -1001,43 +1018,43 @@ def _deliver_bot(
             thread,
             message.get("in_reply_to"),
         ):
-            T._insert_delivery(c, message, bot, thread, root, "defer", reason)
-            T._defer_note(c, message, bot)
+            T._insert_delivery(c, message, bot, thread, root, "defer", reason)  # pyright: ignore[reportPrivateUsage]
+            T._defer_note(c, message, bot)  # pyright: ignore[reportPrivateUsage]
             return {"recipient": bot, "mode": "defer", "reason": reason, "state": "pending"}
     mode, rule = T.wake_mode(c, thread, judged, bot, reason)
     if mode is None:
         return None
     way = entry["mode"] if entry["mode"] in ("queue", "defer") else None
     state = "pending"
-    if mode in ("queue", "steer") and T._cause(author) == "bot" and T._over_guard(c, root["id"]):
+    if mode in ("queue", "steer") and T._cause(author) == "bot" and T._over_guard(c, root["id"]):  # pyright: ignore[reportPrivateUsage]
         state = "capped"
-    did = T._insert_delivery(c, message, bot, thread, root, mode, reason, state=state)
+    did = T._insert_delivery(c, message, bot, thread, root, mode, reason, state=state)  # pyright: ignore[reportPrivateUsage]
     if state == "capped":
-        T._capped_notice(c, root)
+        T._capped_notice(c, root)  # pyright: ignore[reportPrivateUsage]
     elif mode in ("queue", "steer"):
-        carrier = T._carrier(c, thread, message, bot, reason, rule, way=way)
+        carrier = T._carrier(c, thread, message, bot, reason, rule, way=way)  # pyright: ignore[reportPrivateUsage]
         if carrier is None:
-            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), did))
+            c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (T._now(), did))  # pyright: ignore[reportPrivateUsage]
             return {"recipient": bot, "mode": mode, "reason": reason, "state": "moot"}
         c.execute("UPDATE message_deliveries SET carrier_id=? WHERE id=?", (carrier, did))
         if way == "defer":
             # The carrier waits, quiet: the bot's next turn here takes it, or its deadline starts its run.
-            T._defer(c, root, bot, carrier, thread["id"], entry.get("defer_for"))
-            c.execute("UPDATE message_deliveries SET mode='defer', updated_at=? WHERE id=?", (T._now(), did))
+            T._defer(c, root, bot, carrier, thread["id"], entry.get("defer_for"))  # pyright: ignore[reportPrivateUsage]
+            c.execute("UPDATE message_deliveries SET mode='defer', updated_at=? WHERE id=?", (T._now(), did))  # pyright: ignore[reportPrivateUsage]
             mode = "defer"
     elif mode == "defer":
-        T._defer_note(c, message, bot)
+        T._defer_note(c, message, bot)  # pyright: ignore[reportPrivateUsage]
     return {"recipient": bot, "mode": mode, "reason": reason, "state": state}
 
 
-def _reachable(c: Any, actor: Any):
+def _reachable(c: Any, actor: Any) -> bool:
     """Rule 2 for one further delivery (hubdb._reach, without refusing the post): a person on the roster, or a bot that
     runs or is held, whose work waits for it."""
     resolved = H.resolve_actor(c, actor)
     if not resolved:
         return False
-    if H.is_bot(resolved):
-        return (H.bot(c, H.actor_id(resolved)) or {}).get("state") in ("active",) + H.HELD_STATES
+    if H.is_bot(resolved):  # pyright: ignore[reportUnknownMemberType]
+        return cast(dict[str, Any], H.bot(c, H.actor_id(resolved)) or {}).get("state") in ("active",) + H.HELD_STATES  # pyright: ignore[reportUnknownMemberType]
     return True
 
 
@@ -1051,7 +1068,7 @@ def solicited(
     *,
     addressed: Any = True,
     before: Any = None,
-):
+) -> bool:
     """Whether `bot`'s post reaches `person` solicited (contract §4.7), for one delivery: a task or approval ref, an access
     request card the server built for them to decide (hubdb.check_message_refs refuses that ref from anyone else; a key
     grant is proposed with the bot's own note, so it stays under the cap), a reply to them, a DM they opened, or a post that answers them. `addressed`: the post is
@@ -1073,13 +1090,13 @@ def solicited(
     audience = T.audience_of(root)
     direct = audience in ("personal", "participants")
     if direct or (addressed and audience != "home"):
-        stored = c.execute("SELECT owner_id FROM conversations WHERE id=?", (root["id"],)).fetchone()
-        if (stored and stored[0] == person) or H._opener(c, root["id"]) == person:
+        stored = c.execute("SELECT owner_id FROM conversations WHERE id=?", (got(root)["id"],)).fetchone()
+        if (stored and stored[0] == person) or H._opener(c, got(root)["id"]) == person:  # pyright: ignore[reportPrivateUsage]
             return True
-    return T._answers(c, row["id"], bot, person, before, direct or T.home_owner(root) == bot)
+    return T._answers(c, row["id"], bot, person, before, direct or T.home_owner(root) == bot)  # pyright: ignore[reportPrivateUsage]
 
 
-def _answers(c: Any, thread_id: Any, bot: Any, person: Any, before: Any, own_place: Any):
+def _answers(c: Any, thread_id: Any, bot: Any, person: Any, before: Any, own_place: Any) -> bool:
     """Whether the person's latest message here spoke to the bot (addressed to it, an @mention, a reply to it, or any
     message in its own DM or Home) and the bot has not posted since. Reads back ANSWER_WINDOW messages at most."""
     T = _T()
@@ -1118,7 +1135,7 @@ def unsolicited_today(c: Any, author: Any, person: Any):
     ).fetchone()[0]
 
 
-def _dm_members(c: Any, root: Any, rows: Any = None):
+def _dm_members(c: Any, root: Any, rows: Any = None) -> list[Any]:
     T = _T()
     members = (
         rows
@@ -1135,7 +1152,7 @@ def _dm_members(c: Any, root: Any, rows: Any = None):
     return [a for a in dict.fromkeys(members) if str(a).startswith(("human:", "bot:"))]
 
 
-def legacy_participants(c: Any, conv: Any):
+def legacy_participants(c: Any, conv: dict[str, Any] | None) -> list[Any]:
     """Who a legacy caller (an old client or runner) may address in this conversation. A thread with a stored audience
     also counts its native members (as _dm_members reads them): a native DM lists only its starter in
     participants_json, and the other people are its thread members. A legacy row keeps its participant list."""
@@ -1144,10 +1161,10 @@ def legacy_participants(c: Any, conv: Any):
     root = T.root_of(c, conv) if conv else None
     if not root or not root.get("audience"):
         return people
-    return list(dict.fromkeys(people + T._dm_members(c, root)))
+    return list(dict.fromkeys(people + T._dm_members(c, root)))  # pyright: ignore[reportPrivateUsage]
 
 
-def _sub_thread_posters(c: Any, thread_id: Any, exclude: Any):
+def _sub_thread_posters(c: Any, thread_id: Any, exclude: Any) -> list[Any]:
     """The bots that posted in this sub-thread: a reply in it wakes them (rule 3)."""
     return [
         r[0]
@@ -1159,7 +1176,7 @@ def _sub_thread_posters(c: Any, thread_id: Any, exclude: Any):
     ]
 
 
-def _outside(c: Any, thread_id: Any):
+def _outside(c: Any, thread_id: Any) -> list[Any]:
     try:
         return [
             r[0]
@@ -1179,10 +1196,10 @@ def _insert_delivery(
     post in a task's thread that did not @mention them). It stays in the conversation. Every person's delivery in Python
     passes here (_deliver_person, task_opened)."""
     T = _T()
-    if recipient.startswith("human:") and not H.counts_for_person(c, message, reason, thread["id"]):
+    if recipient.startswith("human:") and not H.counts_for_person(c, message, reason, thread["id"]):  # pyright: ignore[reportUnknownMemberType]
         return None
-    did = T._new_id()
-    now = T._now()
+    did = T._new_id()  # pyright: ignore[reportPrivateUsage]
+    now = T._now()  # pyright: ignore[reportPrivateUsage]
     c.execute(
         "INSERT OR IGNORE INTO message_deliveries(id,message_id,recipient,thread_id,root_id,mode,reason,cause,"
         "state,revision,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1194,7 +1211,7 @@ def _insert_delivery(
             root["id"],
             mode,
             reason,
-            T._cause(message.get("sender_id")),
+            T._cause(message.get("sender_id")),  # pyright: ignore[reportPrivateUsage]
             state,
             int(message.get("revision") or 0),
             now if recipient.startswith(T.DELIVERY_PREFIXES) else None,
@@ -1208,7 +1225,7 @@ def _insert_delivery(
     return row[0] if row else did
 
 
-def wake_mode(c: Any, thread: Any, message: Any, bot: Any, reason: Any):
+def wake_mode(c: Any, thread: Any, message: Any, bot: Any, reason: Any) -> tuple[str | None, str | None]:
     """The thread wake rule for one bot: (mode, rule id), or (None, None) for no delivery. Whatever addresses it (a DM,
     mention, ask or assign, its Home, a sub-thread it posted in, a reply to its message) and a live follow queue a run;
     a digest follower gets a digest. The existing wake engine still judges each queued delivery and may make it wait."""
@@ -1223,42 +1240,43 @@ def wake_mode(c: Any, thread: Any, message: Any, bot: Any, reason: Any):
         return "digest", rules.THREAD_WAKE
     else:
         return None, None
-    return rules.thread_wake(c, message, bot, thread, mode)
+    return cast(tuple[str | None, str | None], rules.thread_wake(c, message, bot, thread, mode))  # pyright: ignore[reportUnknownMemberType]
 
 
 NO_WAKE_REF_KEYS = ("follow_up", "card", "earlier_messages")
 
 
-def quiet_notice(message: Any):
+def quiet_notice(message: dict[str, Any] | None) -> bool:
     """A legacy follow-up nudge (refs.follow_up), an update card or a closed-history notice (refs.card, refs.earlier_messages)
     is read,
     never a reason to start a run."""
     T = _T()
-    refs = (message or {}).get("refs") or {}
+    refs: dict[str, Any] | str | None = (message or {}).get("refs") or {}
     if not isinstance(refs, dict):
         return False
     call = refs.get("call")
     # A call's card and its record after it (transcript, action items: backend/modules/channels/calls/calls.py) are the call's place in the
     # thread, not something said to its bots.
     return any(refs.get(k) for k in T.NO_WAKE_REF_KEYS) or (
-        isinstance(call, dict) and bool(call.get("card") or call.get("record"))
+        isinstance(call, dict)
+        and bool(cast(dict[str, Any], call).get("card") or cast(dict[str, Any], call).get("record"))
     )
 
 
-def carrier_current(c: Any, carrier: Any, bot: Any):
+def carrier_current(c: Any, carrier: Any, bot: Any) -> bool:
     """Whether a carrier may still start `bot`'s run: the message it carries is still there, undeleted, in the same
     thread, the bot is still in that thread's audience, and the per-message check passes for it. Checked when the
     carrier is written and again when its job is claimed (execution.start_claimed)."""
     T = _T()
     carrier = dict(carrier or {})
-    refs = carrier.get("refs") or H._json(carrier.get("refs"), {}) or {}
+    refs: dict[str, Any] | str | None = carrier.get("refs") or H._json(carrier.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     source = H.message(c, refs.get("carries")) if isinstance(refs, dict) and refs.get("carries") else None
     if not source or source.get("conversation_id") != carrier.get("conversation_id"):
         return False
     return T.source_readable(c, T.thread_row(c, source["conversation_id"]), source, bot)
 
 
-def source_readable(c: Any, thread: Any, message: Any, bot: Any):
+def source_readable(c: Any, thread: Any, message: Any, bot: Any) -> bool:
     """Whether `bot` may receive `message` written in `thread`: it is in the thread's audience and reads the message (the
     check a carrier needs, `_carrier`; question_marks.replied clears only the ❓ of an agent that passes it)."""
     T = _T()
@@ -1266,10 +1284,10 @@ def source_readable(c: Any, thread: Any, message: Any, bot: Any):
         return False
     from . import task_privacy
 
-    return task_privacy.message_readable(c, bot, message)
+    return task_privacy.message_readable(c, bot, message)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
 
 
-def still_addressed(c: Any, message: Any, bot: Any):
+def still_addressed(c: Any, message: Any, bot: Any) -> bool:
     """Whether a queued message may still start `bot`'s run or join one, checked before the run gets any grant: a carrier
     while it passes `carrier_current`, and a message addressed to the bot while the bot is still in its thread's audience,
     so removal from a thread stops what was already queued. A conversation that predates threads and a task's own room
@@ -1277,30 +1295,32 @@ def still_addressed(c: Any, message: Any, bot: Any):
     bot works for the task and may never have been in the chat it started in."""
     T = _T()
     message = dict(message or {})
-    refs = message.get("refs") or H._json(message.get("refs"), {}) or {}
+    refs: dict[str, Any] | str | None = message.get("refs") or H._json(message.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     if isinstance(refs, dict) and refs.get("carries"):
         return T.carrier_current(c, message, bot) and (
-            refs.get("wake") != T.NOTE_WAKE or T._notes_wait_in(c, message, bot)
+            refs.get("wake") != T.NOTE_WAKE or T._notes_wait_in(c, message, bot)  # pyright: ignore[reportPrivateUsage]
         )
     thread = T.thread_row(c, message.get("conversation_id"))
     root = T.root_of(c, thread) if thread is not None else None
     if root is None or root.get("audience") not in T.AUDIENCES:
         return True
     audience = T.audience_of(root)
-    if audience == "task" or (audience != "members" and H.message_task_id(message, H.conversation(c, thread["id"]))):
+    if audience == "task" or (
+        audience != "members" and H.message_task_id(message, H.conversation(c, got(thread)["id"]))
+    ):
         return True
-    return T.audience_has(c, thread, bot)
+    return T.audience_has(c, thread, bot)  # pyright: ignore[reportUnknownVariableType]
 
 
-def note_wake(message: Any):
+def note_wake(message: Any) -> bool:
     """Whether a message is Tico's notice that starts a run for a thread's waiting private notes."""
     T = _T()
     message = message or {}
-    refs = message.get("refs") or H._json(message.get("refs"), {}) or {}
+    refs: dict[str, Any] | str | None = message.get("refs") or H._json(message.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     return bool(isinstance(refs, dict) and refs.get("wake") == T.NOTE_WAKE and message.get("sender_id") == H.TICO_ACTOR)
 
 
-def replace_note_wake(c: Any, message: Any, bot: Any):
+def replace_note_wake(c: Any, message: Any, bot: Any) -> list[Any] | None:
     """A wake refused at its claim was one run for all its thread's notes, anchored to one of them. The anchor gone or
     unreadable leaves the others with no run, so this writes another, anchored to one the bot still reads: the claim asks
     what `_carrier` just asked, so it cannot be refused the same way, and each refusal takes back the note it was for.
@@ -1325,7 +1345,7 @@ def replace_note_wake(c: Any, message: Any, bot: Any):
             return T.wake_note_threads(c, bot, kept)
 
 
-def _notes_wait_in(c: Any, message: Any, bot: Any):
+def _notes_wait_in(c: Any, message: Any, bot: Any) -> bool:
     """Whether any note still waits in a notice's thread tree: another run there may have carried them first, and a run
     with nothing to carry costs a turn for nothing."""
     T = _T()
@@ -1342,19 +1362,19 @@ def _notes_wait_in(c: Any, message: Any, bot: Any):
     )
 
 
-def moot_delivery(c: Any, message: Any, bot: Any):
+def moot_delivery(c: Any, message: dict[str, Any] | None, bot: Any) -> None:
     """The delivery of a message whose job was cancelled at its claim: nothing will come of it."""
     T = _T()
-    refs = (message or {}).get("refs") or {}
+    refs: dict[str, Any] | str | None = (message or {}).get("refs") or {}
     source = (refs.get("carries") if isinstance(refs, dict) else None) or (message or {}).get("id")
     c.execute(
         "UPDATE message_deliveries SET state='moot', updated_at=? WHERE message_id=? AND recipient=? "
         "AND state IN ('pending','capped')",
-        (T._now(), source, bot),
+        (T._now(), source, bot),  # pyright: ignore[reportPrivateUsage]
     )
 
 
-def note_readable(c: Any, note: Any, bot: Any):
+def note_readable(c: Any, note: dict[str, Any] | None, bot: Any) -> bool:
     """Whether a waiting note may still reach `bot`'s run. A deferred thread message (`message_id`) goes only while the
     bot may read its source now: a bot removed from the thread, or one whose access to the message has gone, loses it.
     A note with no source message has nothing to lose."""
@@ -1368,28 +1388,28 @@ def note_readable(c: Any, note: Any, bot: Any):
     return T.source_readable(c, T.thread_row(c, message["conversation_id"]), message, bot)
 
 
-def revalidate_notes(c: Any, bot: Any, notes: Any):
+def revalidate_notes(c: Any, bot: Any, notes: Any) -> list[Any]:
     """The notes out of `notes` that `bot` may still be told: each one whose source it can no longer read is cancelled
     and its copied words cleared, so no run carries them. Called where a run claims its notes (execution.claim)."""
     T = _T()
-    kept = []
+    kept: list[Any] = []
     for item in notes:
         if T.note_readable(c, item, bot):
             kept.append(item)
             continue
         c.execute(
             "UPDATE notes SET body='', canceled_at=COALESCE(canceled_at,?), canceled_by=? WHERE id=?",
-            (T._now(), H.TICO_ACTOR, item["id"]),
+            (T._now(), H.TICO_ACTOR, item["id"]),  # pyright: ignore[reportPrivateUsage]
         )
         H.event(c, H.TICO_ACTOR, "note.cancel", item["id"], {"reason": "source_unreadable"})
     return kept
 
 
-def _bots_only_room(root: Any):
+def _bots_only_room(root: Any) -> bool:
     """A direct room with no person in it. A bot's plain message there is told to the other bot's next run whatever
     starts it (backend/bot_to_bot.py): only those two bots and whoever reads both read it."""
     T = _T()
-    people = root.get("participants") or []
+    people: list[Any] = root.get("participants") or []
     return (
         T.audience_of(root) in ("participants", "personal")
         and bool(people)
@@ -1397,7 +1417,7 @@ def _bots_only_room(root: Any):
     )
 
 
-def _note_source(c: Any, note: Any):
+def _note_source(c: Any, note: dict[str, Any] | None):
     """(the source message's stored row, its thread, its root) of a note copied from a message, else Nones."""
     T = _T()
     mid = (note or {}).get("message_id")
@@ -1406,37 +1426,39 @@ def _note_source(c: Any, note: Any):
     return (row, thread, T.root_of(c, thread)) if thread is not None else (None, None, None)
 
 
-def _source_private(c: Any, source: Any, thread: Any, root: Any):
+def _source_private(c: Any, source: Any, thread: Any, root: Any) -> bool:
     """Whether a message must stay in its own thread's session: its thread is private, it ties to something narrower than
     its thread (a private task, a meeting, a legacy audience), or its private task's room. A message in a bots' direct
     room with nothing narrower goes as bot_to_bot says."""
     T = _T()
-    if T._narrower_than_thread(c, source):
+    if T._narrower_than_thread(c, source):  # pyright: ignore[reportPrivateUsage]
         return True
-    if T._bots_only_room(root):
+    if T._bots_only_room(root):  # pyright: ignore[reportPrivateUsage]
         return False
     return any(T.private_task_thread(c, row) or T.audience_class(row) == "private" for row in (thread, root))
 
 
-def note_fits_run(c: Any, note: Any, conv: Any, run_class: Any):
+def note_fits_run(c: Any, note: Any, conv: Any, run_class: Any) -> bool:
     """Whether a waiting note may enter this run's prompt. A run's session outlives the run and answers whoever reads its
     thread, so a note copied from a private message goes only into a private session of the same thread tree, whatever
     started the run. A note with no source, or a public source, goes with any run: what a company thread says takes
     nothing from a session that reads less or more."""
     T = _T()
-    source, thread, root = T._note_source(c, note)
-    if source is None or not T._source_private(c, source, thread, root):
+    source, thread, root = T._note_source(c, note)  # pyright: ignore[reportPrivateUsage]
+    if source is None or not T._source_private(c, source, thread, root):  # pyright: ignore[reportPrivateUsage]
         return True
-    return run_class == "private" and root["id"] == (conv.get("root_id") or conv["id"])
+    return run_class == "private" and got(root)["id"] == (conv.get("root_id") or conv["id"])
 
 
-def notes_for_run(c: Any, bot: Any, conv: Any, run_class: Any):
+def notes_for_run(c: Any, bot: Any, conv: Any, run_class: Any) -> tuple[list[Any], list[Any]]:
     """(the notes this run carries, the notes it leaves for their own threads) of `bot`, oldest first, each one checked
     against its source first (revalidate_notes). Reads past a run's own batch, so private notes that wait for their own
     thread's turn never hide the ones this run may carry."""
     T = _T()
+    fits: list[Any]
+    left: list[Any]
     fits, left = [], []
-    for item in T.revalidate_notes(c, bot, H.notes_waiting(c, H.actor_id(bot), limit=T.NOTES_READ, unheld=True)):
+    for item in T.revalidate_notes(c, bot, H.notes_waiting(c, H.actor_id(bot), limit=T.NOTES_READ, unheld=True)):  # pyright: ignore[reportUnknownMemberType]
         if not T.note_fits_run(c, item, conv, run_class):
             left.append(item)
         elif len(fits) < T.NOTES_PER_RUN:
@@ -1444,28 +1466,30 @@ def notes_for_run(c: Any, bot: Any, conv: Any, run_class: Any):
     return fits, left
 
 
-def wake_note_threads(c: Any, bot: Any, notes: Any):
+def wake_note_threads(c: Any, bot: Any, notes: Any) -> list[Any]:
     """One run in each thread whose notes a run of `bot` had to leave, in that thread's own session, where they fit. A bot's
     plain mention still waits for the bot's next run: this is called only at one, per thread and not per message, and a
     thread with such a run waiting gets no other. The run it starts carries them, so it writes no further one for them.
     Returns the notices written."""
     T = _T()
+    written: list[Any]
+    seen: set[Any]
     written, seen = [], set()
     for item in notes:
-        source, thread, root = T._note_source(c, item)
-        if source is None or root["id"] in seen:
+        source, thread, root = T._note_source(c, item)  # pyright: ignore[reportPrivateUsage]
+        if source is None or got(root)["id"] in seen:
             continue
-        seen.add(root["id"])
+        seen.add(got(root)["id"])
         if len(seen) > T.NOTE_WAKE_THREADS:
             break
         if c.execute(
             "SELECT 1 FROM jobs j JOIN message_refs m ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id "
             "WHERE j.bot_id=? AND j.state IN ('queued','leased') AND m.ref_wake=? "
             "AND coalesce(t.root_id,t.id)=? LIMIT 1",
-            (H.actor_id(bot), T.NOTE_WAKE, root["id"]),
+            (H.actor_id(bot), T.NOTE_WAKE, got(root)["id"]),  # pyright: ignore[reportUnknownMemberType]
         ).fetchone():
             continue
-        made = T._carrier(
+        made = T._carrier(  # pyright: ignore[reportPrivateUsage]
             c,
             thread,
             H.message(c, source["id"]),
@@ -1480,18 +1504,18 @@ def wake_note_threads(c: Any, bot: Any, notes: Any):
     return written
 
 
-def note_source_shown(c: Any, auth: Any, who: Any, note: Any):
+def note_source_shown(c: Any, auth: Any, who: Any, note: dict[str, Any]) -> bool:
     """Whether whoever asks may read a note's copied words: the note is the message, so the asker reads the message. A
     person and an external agent by their own rights. A bot's run by what its session holds: the note it carries, a public
     one, or one in the thread tree the run was granted. A bots' direct room stays with reading both bots, as it was."""
     T = _T()
-    source, thread, root = T._note_source(c, note)
+    source, thread, root = T._note_source(c, note)  # pyright: ignore[reportPrivateUsage]
     if not (note or {}).get("message_id"):
         return True
     if source is None:
         return False
-    private = T._source_private(c, source, thread, root)
-    if not private and T._bots_only_room(root):
+    private = T._source_private(c, source, thread, root)  # pyright: ignore[reportPrivateUsage]
+    if not private and T._bots_only_room(root):  # pyright: ignore[reportPrivateUsage]
         return True
     v = T.viewer(auth, who)
     run = v.runner_turn and who.attempt_id
@@ -1500,19 +1524,23 @@ def note_source_shown(c: Any, auth: Any, who: Any, note: Any):
     if run and not private:
         return True
     if run:
-        return T._run_session(c, who.attempt_id) == (root["id"], "private")
-    return T.message_readable(c, v, source)
+        return T._run_session(c, who.attempt_id) == (got(root)["id"], "private")  # pyright: ignore[reportPrivateUsage]
+    return T.message_readable(c, v, source)  # pyright: ignore[reportUnknownVariableType]
 
 
 def _run_session(c: Any, attempt_id: Any):
     """(the root, private or public) a run's session belongs to, as its claim keyed it."""
-    from .execution import thread_payload
+    from .execution import thread_payload  # pyright: ignore[reportUnknownVariableType]
 
     row = c.execute(
         "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (attempt_id,)
     ).fetchone()
     message = H.message(c, row["message_id"]) if row else None
-    conv = thread_payload(c, H.conversation(c, message["conversation_id"]), message) if message else None
+    conv = (
+        cast(dict[str, Any], thread_payload(c, H.conversation(c, message["conversation_id"]), message))
+        if message
+        else None
+    )
     return (conv["root_id"], conv["audience_class"]) if conv else (None, None)
 
 
@@ -1535,10 +1563,10 @@ def _carrier(
     T = _T()
     if not T.source_readable(c, thread, message, bot):
         return None
-    cid = T._new_id()
+    cid = T._new_id()  # pyright: ignore[reportPrivateUsage]
     refs = {"carries": message["id"], "wake": wake, "reason": reason, "from": message.get("sender_id")}
-    source = H._json(message.get("refs"), {}) or {}
-    if H.delegated(source):
+    source: dict[str, Any] = H._json(message.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+    if H.delegated(source):  # pyright: ignore[reportUnknownMemberType]
         refs["via"] = source["via"]  # written in the person's name, not by their hand: neither is its carrier
     if rule:
         refs["rule"] = rule
@@ -1547,16 +1575,16 @@ def _carrier(
     elif way == "defer":
         refs["quiet"] = True
     author = message.get("sender_id") or ""
-    from .files import page_references
+    from .files import page_references  # pyright: ignore[reportUnknownVariableType]
 
     sources = source.get("body_sources", [])
-    body, refs = H.sourced_text(
+    body, refs = H.sourced_text(  # pyright: ignore[reportUnknownMemberType]
         body or f"{author} in this thread: {message.get('body') or ''}",
-        [*sources, *({"file": fid} for fid in sorted(page_references(message, c)))],
+        [*sources, *({"file": fid} for fid in sorted(cast(Iterable[str], page_references(message, c))))],
         refs,
     )
     legacy = c.execute("SELECT legacy_audience FROM messages WHERE id=?", (message["id"],)).fetchone()
-    dumped, created = H._dump(refs), T._now()
+    dumped, created = H._dump(refs), T._now()  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     # In a task's own thread a carrier is a message in the session of the agent it was written for: it copies words
     # from another session (or a comment), and no other agent's replay shows it (task_privacy.page `session`).
     own = thread.get("kind") == "task" and thread.get("task_id") and not thread.get("parent_id")
@@ -1576,20 +1604,20 @@ def _carrier(
             bot if own else None,
         ),
     )
-    from .enqueue import enqueue
+    from .enqueue import enqueue  # pyright: ignore[reportUnknownVariableType]
 
     enqueue(c, {"id": cid, "sender_id": H.TICO_ACTOR, "recipient_id": bot, "refs": dumped, "created_at": created})
     return cid
 
 
-def _defer_note(c: Any, message: Any, bot: Any):
+def _defer_note(c: Any, message: Any, bot: Any) -> None:
     """A deferred delivery rides to the bot's next run as a quiet note, as bot_to_bot.hold leaves one."""
     T = _T()
     try:
-        body, refs = H.sourced_text(str(message.get("body") or "")[:2000], refs={"message_id": message["id"]})
+        body, refs = H.sourced_text(str(message.get("body") or "")[:2000], refs={"message_id": message["id"]})  # pyright: ignore[reportUnknownMemberType]
         c.execute(
             "INSERT INTO notes(id,from_actor,to_actor,body,created_at,message_id) VALUES(?,?,?,?,?,?)",
-            (T._new_id(), message.get("sender_id") or H.TICO_ACTOR, bot, body, T._now(), refs["message_id"]),
+            (T._new_id(), message.get("sender_id") or H.TICO_ACTOR, bot, body, T._now(), refs["message_id"]),  # pyright: ignore[reportPrivateUsage]
         )
     except Exception:  # noqa: BLE001, S110 - a bare hub database has no notes table
         pass
