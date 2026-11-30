@@ -398,7 +398,9 @@ lists all of them. The list is never empty for an open task. Each state's look i
 5. **Jev is checking**
    - Starts: A page is attached.
    - Asked: a check Tico ships (Spec, Review, QA, Checked in production) is asked as its named parts, each a yes/no
-     in the same one call (backend/pipeline_judges.py `CHECKS`); a company's own rubric is asked whole. Each check has
+     in the same one call (backend/pipeline_judges.py `CHECKS`); a company's own rubric is asked whole. A Review bar
+     that is Tico's text whole, then a blank line and the team's own paragraphs, keeps its parts and asks the added
+     text as one more part that counts in the verdict (`ADDS_TO`, task #4976). Each check has
      its bar in `BARS` (0.5 yes, 0.2 no; QA 0.75 yes, raised by the eval; set from 826 real verdicts and what happened next:
      evals/pipeline_judge/results/bars-2026-11-13.md). Met when every part is yes, not met when any part is no,
      unsure when none is no and one can't be told. The reason names the missing parts in one line each, at most
