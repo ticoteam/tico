@@ -74,18 +74,29 @@ def _function_globals(table):
     return out
 
 
+MOVED = {name for module in MODULES for name in module.__all__}
+
+
+def _bare_views_reads(text, filename):
+    """Globals the module's functions read that are neither imported, builtins nor `_V`. A moved name imported
+    directly (`from .views_machines import queued_label` in a sibling) still counts: the bare call would reach the
+    sibling's object and skip a patch of `views.<name>`."""
+    allowed = (_imported(ast.parse(text)) - MOVED) | set(dir(builtins)) | {"_V"}
+    return _function_globals(symtable.symtable(text, filename, "exec")) - allowed
+
+
 @pytest.mark.parametrize("module", MODULES, ids=lambda m: m.__name__)
 def test_moved_code_reaches_views_names_only_through_V(module):
     """A bare call to a views name (its own moved ones included) would miss a test's patch of `views.<name>`."""
-    text = source(module)
-    allowed = _imported(ast.parse(text)) | set(dir(builtins)) | {"_V"}
-    bare = _function_globals(symtable.symtable(text, module.__file__, "exec")) - allowed
+    bare = _bare_views_reads(source(module), module.__file__)
     assert not bare, f"{module.__name__} reads {sorted(bare)} bare; read them as V.<name>"
 
 
-def test_the_bare_name_scan_sees_a_bare_call():
+def test_the_bare_name_scan_sees_a_bare_call_and_a_moved_name_imported_from_a_sibling():
     sample = "from typing import Any\n\ndef _V():\n    return 1\n\ndef f(x: Any):\n    V = _V()\n    return needs_key(x) or V.a\n"
-    assert _function_globals(symtable.symtable(sample, "sample", "exec")) - {"_V", "Any"} == {"needs_key"}
+    assert _bare_views_reads(sample, "sample") == {"needs_key"}
+    sibling = "from .views_machines import queued_label\n\ndef f(c):\n    return queued_label(c)\n"
+    assert _bare_views_reads(sibling, "sample") == {"queued_label"}
 
 
 def _names_any(node):
