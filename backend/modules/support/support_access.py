@@ -409,7 +409,15 @@ def _work(app):
     while True:
         try:
             if not pull_once(app):
-                return
+                with _worker_lock:
+                    with app.state.store.read() as c:
+                        still_live = bool(live(c))
+                    if still_live:
+                        delay = 1
+                        continue
+                    if _runtime["worker"] is threading.current_thread():
+                        _runtime["worker"] = None
+                    return
             delay = 1
         except Exception as exc:  # HQ down or refusing: wait longer each time, up to five minutes
             log.warning("Support access link to HQ failed: %s", type(exc).__name__)
@@ -519,27 +527,49 @@ class Access:
             # HQ's session id is the id here too, so this install's log and events match HQ and admin.
             sid = session
             token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-            with self.store.transaction() as c:
-                if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
-                    raise Problem(
-                        "support_unreachable",
-                        "Could not reach Tico support. Try again in a moment.",
-                        502,
-                        retryable=True,
+            duplicate_sid = False
+            try:
+                with self.store.transaction() as c:
+                    require_on(self.settings, c)
+                    current_ticket = c.execute(
+                        "SELECT * FROM support_tickets WHERE id=? AND actor=?", (body.ticket_id, who.actor)
+                    ).fetchone()
+                    if not current_ticket:
+                        raise Problem("not_found", "Ticket not found", 404)
+                    if current_ticket["status"] not in ("open", "answered"):
+                        raise Problem("support_closed", "This request is closed. Start a new one first.", 409)
+                    if live(c):
+                        raise Problem("support_access_live", "Tico support already has access. Stop it first.", 409)
+                    if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
+                        duplicate_sid = True
+                        raise Problem(
+                            "support_unreachable",
+                            "Could not reach Tico support. Try again in a moment.",
+                            502,
+                            retryable=True,
+                        )
+                    c.execute(
+                        "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at,token_hash,"
+                        "hq_session) VALUES(?,?,?,?,?,?,?,?)",
+                        (sid, current_ticket["id"], body.tier, who.actor, now, expires, digest(token), session),
                     )
-                c.execute(
-                    "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at,token_hash,"
-                    "hq_session) VALUES(?,?,?,?,?,?,?,?)",
-                    (sid, ticket["id"], body.tier, who.actor, now, expires, digest(token), session),
-                )
-                H.event(
-                    c,
-                    who.actor,
-                    "support_access.started",
-                    sid,
-                    {"ticket_id": ticket["id"], "hq_ticket": ticket["hq_id"], "tier": body.tier, "hours": body.hours},
-                )
-                made = view(c, c.execute("SELECT * FROM support_access WHERE id=?", (sid,)).fetchone())
+                    H.event(
+                        c,
+                        who.actor,
+                        "support_access.started",
+                        sid,
+                        {
+                            "ticket_id": current_ticket["id"],
+                            "hq_ticket": current_ticket["hq_id"],
+                            "tier": body.tier,
+                            "hours": body.hours,
+                        },
+                    )
+                    made = view(c, c.execute("SELECT * FROM support_access WHERE id=?", (sid,)).fetchone())
+            except Exception:
+                if not duplicate_sid and not support.off_reason(self.settings):
+                    _tell_hq_ended(self.app, {"ticket_id": ticket["id"], "hq_session": session})
+                raise
             _tokens[sid] = token
         wake(self.app)
         return made

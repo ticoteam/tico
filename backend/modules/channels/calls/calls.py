@@ -35,6 +35,7 @@ import time
 import urllib.parse
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Timer
 from typing import Literal
@@ -498,6 +499,7 @@ class Calls:
         self.clip_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tico-meet-clip")
         self.voice = call_voice.Voice(app, store, self)
         self.starting = {}  # (actor, idempotency key) -> the lock a Google Meet start holds while it makes its space
+        self.call_locks = {}  # call_id -> [Lock, refcount] serializing scheduled cancel/change/join transitions
         self.pollers = ThreadPoolExecutor(max_workers=POLL_WORKERS, thread_name_prefix="tico-meet-poll")
         self.polling = {}  # call_id -> a status read a past pass left still out
         self.backoff = {}  # call_id -> [failures in a row, passes still to skip]
@@ -1204,6 +1206,21 @@ class Calls:
             if entry[1] <= 0:
                 self.starting.pop((actor, key), None)
 
+    @contextmanager
+    def call_lock(self, call_id):
+        """One lock per call_id serializing scheduled cancel, change, and join transitions."""
+        with self.lock:
+            entry = self.call_locks.setdefault(call_id, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self.lock:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self.call_locks.pop(call_id, None)
+
     def check_join(self, c, who, call_id):
         """Whether `who` may join this call now: the thread still lets them read it, and the call is live and not ending,
         or scheduled (the join starts it). It runs before a cached retry is answered, and again before a token is
@@ -1474,6 +1491,8 @@ class Calls:
             row = _call(c, call_id)
         if _google(row):
             return  # Google runs a Meet's media; nothing of LiveKit's starts
+        if row["state"] != "live" or row["ending_at"]:
+            return
         if row["speak_replies"]:
             self.voice.warm()  # the Gateway's voices are read while the call rings, not when a bot first speaks
         try:
@@ -1484,7 +1503,19 @@ class Calls:
                 c.execute("UPDATE calls SET finalized_at=? WHERE id=?", (H.now(), call_id))  # nothing was said
             raise Problem("meet_unavailable", "Tico Meet's media server could not start this call", 503) from None
         with self.store.transaction() as c:
-            c.execute("UPDATE calls SET media_seen_at=? WHERE id=? AND media_seen_at IS NULL", (H.now(), call_id))
+            current = _call(c, call_id)
+            ended_or_ending = current["state"] != "live" or bool(current["ending_at"])
+            if not ended_or_ending:
+                c.execute("UPDATE calls SET media_seen_at=? WHERE id=? AND media_seen_at IS NULL", (H.now(), call_id))
+        if ended_or_ending:
+            try:
+                self.media.stop_recorder(call_id)
+            except (call_media.MediaUnavailable, call_media.MediaRefused):
+                log.warning("A call ended while its media started, and its recorder could not be stopped")
+            try:
+                self.media.end_room(row["room_name"])
+            except (call_media.MediaUnavailable, call_media.MediaRefused):
+                log.warning("A call ended while its media started, and its room could not be closed")
 
     def _audio_for(self, call_id):
         def on_audio(identity, pcm, start_ms):
@@ -2267,7 +2298,7 @@ class Calls:
         call_id = row["id"]
         for actor in revoked:
             cursor = c.execute(
-                "UPDATE call_participants SET removed_at=?,in_call=0 WHERE call_id=? AND actor=? "
+                "UPDATE call_participants SET removed_at=?,media_removed_at=NULL,in_call=0 WHERE call_id=? AND actor=? "
                 "AND left_at IS NULL AND removed_at IS NULL",
                 (H.now(), call_id, actor),
             )
@@ -2629,14 +2660,29 @@ class Calls:
     def _remove_from_room(self, call_id, room, actor):
         if self.media is None:
             return False
+        with self.store.read() as c:
+            still_out = c.execute(
+                "SELECT 1 FROM call_participants WHERE call_id=? AND actor=? "
+                "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
+                (call_id, actor),
+            ).fetchone()
+        if not still_out:
+            return True
         try:
             self.media.remove(room, actor)
-        except call_media.MediaUnavailable:
+        except (call_media.MediaUnavailable, call_media.MediaRefused):
             return False
         with self.store.transaction() as c:
-            c.execute(
-                "UPDATE call_participants SET media_removed_at=? WHERE call_id=? AND actor=?", (H.now(), call_id, actor)
-            )
+            if c.execute(
+                "SELECT 1 FROM call_participants WHERE call_id=? AND actor=? "
+                "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
+                (call_id, actor),
+            ).fetchone():
+                c.execute(
+                    "UPDATE call_participants SET media_removed_at=? WHERE call_id=? AND actor=? "
+                    "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
+                    (H.now(), call_id, actor),
+                )
         return True
 
 
@@ -2763,7 +2809,7 @@ def install_calls(app, store, auth, write):
                 )
         finally:
             calls.start_unlock(who.actor, key, entry)
-        if result.get("provider", "tico") == "tico":
+        if not replayed and result.get("provider", "tico") == "tico":
             calls.begin_media(result["id"])
         if not replayed:
             calls.ring_started(result["id"])
@@ -2864,14 +2910,15 @@ def install_calls(app, store, auth, write):
         """Join a call. The first join of a scheduled call reads its event live first (call_prep.Prep.at_join): one
         cancelled on its calendar is refused, one moved starts with its new times."""
         who = request.state.identity
-        if not calls.replayed(request, who):
-            with store.read() as c:
-                row = calls.check_join(c, who, call_id)
-            if row["state"] == "scheduled":
-                prep.at_join(call_id)
-        result = write(
-            request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
-        )
+        with calls.call_lock(call_id):
+            if not calls.replayed(request, who):
+                with store.read() as c:
+                    row = calls.check_join(c, who, call_id)
+                if row["state"] == "scheduled":
+                    prep.at_join(call_id)
+            result = write(
+                request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
+            )
         if calls.take_went_live(call_id):
             # This join started a scheduled call: its media and its ringing start here, as a start's do.
             calls.begin_media(call_id)
@@ -2926,10 +2973,11 @@ def install_calls(app, store, auth, write):
         listening and the bots' voice stop at once, and the call answers `ended` when the speech already heard is
         transcribed within END_WAIT_SECONDS, else `ending`, and it ends on its own once that is in."""
         who = request.state.identity
-        with store.read() as c:
-            row = calls.may_end(c, who, call_id)  # refuses before any speech is sent on the call's behalf
-        if row["state"] == "scheduled":
-            return cancel_call(request, who, call_id, body)
+        with calls.call_lock(call_id):
+            with store.read() as c:
+                row = calls.may_end(c, who, call_id)  # refuses before any speech is sent on the call's behalf
+            if row["state"] == "scheduled":
+                return cancel_call(request, who, call_id, body)
         if _google(row):
             if row["state"] == "live":
                 calls.end_conference(call_id)  # best effort: Google removes everyone; the call ends either way
@@ -2989,19 +3037,14 @@ def install_calls(app, store, auth, write):
         """Move a scheduled call. Google is written outside any transaction, before the call's write; a calendar that
         refuses leaves the call as it was. A Tico calendar's event changes in the call's write."""
         who = request.state.identity
-        key = request.headers.get("idempotency-key") or ""
-        entry = calls.start_lock(who.actor, "change\n" + call_id + "\n" + key)
-        try:
-            with entry[0]:
-                plan = occ = None
-                if not calls.replayed(request, who):
-                    when = booking(body.starts_at, body.ends_at)
-                    with store.read() as c:
-                        plan = calls.change_plan(c, who, call_id, when)
-                        occ = calendar_api.change_call_event(c, who, plan["event"])
-                return write(request, body, lambda c: calls.reschedule(c, who, call_id, plan, occ))
-        finally:
-            calls.start_unlock(who.actor, "change\n" + call_id + "\n" + key, entry)
+        with calls.call_lock(call_id):
+            plan = occ = None
+            if not calls.replayed(request, who):
+                when = booking(body.starts_at, body.ends_at)
+                with store.read() as c:
+                    plan = calls.change_plan(c, who, call_id, when)
+                    occ = calendar_api.change_call_event(c, who, plan["event"])
+            return write(request, body, lambda c: calls.reschedule(c, who, call_id, plan, occ))
 
     @app.post(
         "/api/v2/calls/{call_id}/action-items/retry",

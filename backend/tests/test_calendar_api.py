@@ -91,10 +91,10 @@ class FakeGoogle:
     def freebusy(self, c, as_mailbox, ids, start, end):
         return {i: [] for i in ids if i not in self.failing}
 
-    def insert(self, c, as_mailbox, cal, body, *, send_updates="all"):
+    def insert(self, c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
         self.writes.append(("insert", as_mailbox, cal, body))
         n = len(self.writes)
-        occ = g_occ(cal, f"new{n}", body["title"], body["start"], body["end"], uid=f"uid{n}@google.com")
+        occ = g_occ(cal, event_id or f"new{n}", body["title"], body["start"], body["end"], uid=f"uid{n}@google.com")
         occ["attendees"] = body.get("attendees") or []
         return occ
 
@@ -463,3 +463,81 @@ def test_one_google_occurrence_is_read_as_the_viewer_and_404_when_they_cannot_se
     assert (shown["title"], shown["can"]["join"]) == ("Standup", True)
     one(api, "google:team-cal:missing", expected=404)
     one(api, "google:team-cal:g1", "ben-test", expected=404)  # no Google of his own: nothing to read it as
+
+
+def test_google_calendar_writes_validate_key_serialize_and_adopt_on_409(api, google, monkeypatch):
+    import threading
+
+    people(api)
+    google.connected.add("ben@acme.example")
+    token, _ = bot(api)
+    ev = g_occ("ben@acme.example", "g1", "Existing", at(9), at(10))
+    ev["can"]["edit"] = True
+    google.cals["ben@acme.example"] = [ev]
+    no_key = {"Authorization": f"Bearer {token}"}
+    long_key = {**no_key, "Idempotency-Key": "k" * 201}
+
+    # Missing or invalid Idempotency-Key must fail 422 BEFORE hitting Google on create, change, and cancel.
+    for hdrs in (no_key, long_key):
+        r = api.post(
+            "/api/v2/calendar/events",
+            json={"calendar": "human:ben", "title": "1:1", "start": at(9), "end": at(10)},
+            headers=hdrs,
+        )
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+        r = api.patch("/api/v2/calendar/events/google:ben@acme.example:g1", json={"title": "Renamed"}, headers=hdrs)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+        r = api.delete("/api/v2/calendar/events/google:ben@acme.example:g1", headers=hdrs)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+    assert google.writes == [], "no Google call should run when Idempotency-Key is missing or invalid"
+
+    # Concurrent creates with the same Idempotency-Key must serialize so Google insert runs only once.
+    entered, release = threading.Event(), threading.Event()
+    real_insert = google.insert
+    seen_eids = []
+
+    def slow_insert(c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
+        seen_eids.append(event_id)
+        entered.set()
+        assert release.wait(10)
+        return real_insert(c, as_mailbox, cal, body, send_updates=send_updates, event_id=event_id)
+
+    monkeypatch.setattr(gcal_live, "insert", slow_insert)
+    same_headers = {**no_key, "Idempotency-Key": "same-cal-create-1"}
+    payload = {"calendar": "human:ben", "title": "Concurrent 1:1", "start": at(11), "end": at(12)}
+    res1, res2 = {}, {}
+    t1 = threading.Thread(
+        target=lambda: res1.update(r=api.post("/api/v2/calendar/events", json=payload, headers=same_headers))
+    )
+    t2 = threading.Thread(
+        target=lambda: res2.update(r=api.post("/api/v2/calendar/events", json=payload, headers=same_headers))
+    )
+    t1.start()
+    assert entered.wait(10)
+    t2.start()
+    release.set()
+    t1.join(10)
+    t2.join(10)
+    assert res1["r"].status_code == 200 and res2["r"].status_code == 200
+    assert res1["r"].json()["event_id"] == res2["r"].json()["event_id"]
+    assert len(seen_eids) == 1 and seen_eids[0] and seen_eids[0].startswith("tico")
+
+    # 409 conflict on deterministic event_id adopts the existing Google event via gcal.own_event.
+    adopted_eids = []
+
+    def conflict_insert(c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
+        adopted_eids.append(event_id)
+        raise Problem("conflict", "Already exists", 409)
+
+    def own_event(c, as_mailbox, cal, eid):
+        return g_occ(cal, eid, "Adopted 1:1", at(13), at(14), uid=f"{eid}@google.com")
+
+    monkeypatch.setattr(gcal_live, "insert", conflict_insert)
+    monkeypatch.setattr(gcal_live, "own_event", own_event)
+    r = api.post(
+        "/api/v2/calendar/events",
+        json={"calendar": "human:ben", "title": "Adopted 1:1", "start": at(13), "end": at(14)},
+        headers={**no_key, "Idempotency-Key": "adopt-on-409"},
+    )
+    assert r.status_code == 200, r.text
+    assert len(adopted_eids) == 1 and r.json()["event_id"] == adopted_eids[0]

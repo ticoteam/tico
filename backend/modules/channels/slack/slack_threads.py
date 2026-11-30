@@ -33,6 +33,8 @@ import json
 import logging
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -535,6 +537,10 @@ def _place(thread_id):
 def _apply_edit(c, core, row, body, *, deleted, edited, team):
     """One revision of a carried message, or its tombstone, through core. `row` is the message's link row. A repeated
     text changes nothing; the revision is one past the newest of the link's and the message's."""
+    current = _one(c, "SELECT * FROM slack_message_links WHERE id=?", (row["id"],))
+    if not current or current["state"] != "sent" or not current["origin_id"]:
+        return "unknown"
+    row = current
     msg = _one(c, "SELECT revision, body, deleted_at FROM messages WHERE id=?", (row["message_id"],))
     if not msg or msg["deleted_at"]:
         return "unknown"
@@ -573,6 +579,8 @@ class Bridge:
         self._recovered = False
         self._users = {}  # Slack user id -> (expires, users.info answer)
         self._verified = {}  # link id -> epoch seconds until its Slack side is trusted (SEND_CHECK_SECONDS)
+        self._drain_guard = threading.Lock()
+        self._drain_locks = {}  # link id -> [Lock, refcount] serializing drain across Socket Mode and tick threads
         self._caught_up = {}  # read-only link id -> ISO time its next catch-up is due (absent = now)
         self._catch_up_check = ""  # ISO time the gateway next looks for a due catch-up ("" = now)
         self._waiting = {}  # queued event key -> (users.info failures, ISO time of the next try)
@@ -931,24 +939,42 @@ class Bridge:
         for channel, user in told:
             self._note(link, channel, user, task_text_keys.told("slack"), always=True)
 
+    @contextmanager
+    def _drain_lock(self, link_id):
+        """One lock per link_id so Socket Mode receive() and tick drain_all() never process the same head concurrently."""
+        with self._drain_guard:
+            entry = self._drain_locks.setdefault(link_id, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._drain_guard:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self._drain_locks.pop(link_id, None)
+
     def drain(self, link_id):
         """Carry in one link's queued events, oldest first, while the link is active. It stops at an event that cannot
         carry yet (`STALLED`: the sender does not map, which suspends the link, or the write was moved); that event and
         the ones after it wait for the next pass."""
         outcome = "queued"
-        for _ in range(MAX_DRAIN):
-            with self.store.read() as c:
-                link = _link(c, link_id)
-                head = _one(c, "SELECT * FROM slack_inbound_events WHERE link_id=? ORDER BY seq LIMIT 1", (link_id,))
-            if not head:
-                return outcome
-            if not link or link["state"] != "active":
-                return "queued"
-            outcome = self._process(json.loads(head["event"]), link)
-            if outcome in STALLED:
-                return outcome
-            with self.store.transaction() as c:
-                c.execute("DELETE FROM slack_inbound_events WHERE seq=?", (head["seq"],))
+        with self._drain_lock(link_id):
+            for _ in range(MAX_DRAIN):
+                with self.store.read() as c:
+                    link = _link(c, link_id)
+                    head = _one(
+                        c, "SELECT * FROM slack_inbound_events WHERE link_id=? ORDER BY seq LIMIT 1", (link_id,)
+                    )
+                if not head:
+                    return outcome
+                if not link or link["state"] != "active":
+                    return "queued"
+                outcome = self._process(json.loads(head["event"]), link)
+                if outcome in STALLED:
+                    return outcome
+                with self.store.transaction() as c:
+                    c.execute("DELETE FROM slack_inbound_events WHERE seq=?", (head["seq"],))
         return outcome
 
     def drain_all(self):
@@ -1461,7 +1487,7 @@ class Bridge:
         mapped = (
             _one(
                 c,
-                "SELECT ts FROM slack_message_links WHERE link_id=? AND message_id=? AND ts<>'' AND state='sent'",
+                "SELECT ts FROM slack_message_links WHERE link_id=? AND message_id=? AND ts<>'' AND state<>'deleted'",
                 (link["id"], anchor),
             )
             if anchor

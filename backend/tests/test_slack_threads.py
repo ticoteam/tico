@@ -1545,3 +1545,91 @@ def test_a_read_only_link_tells_the_sender_of_a_masked_key(world):
     assert world.bridge.receive(chan_event(ts(1), "token " + TASK_KEY)) == "posted"
     assert world.slack.ephemeral == [(MARKETING, "U1", K.told("slack"))], "a key notice goes out even read-only"
     assert all_rows(world, "SELECT id FROM messages WHERE body LIKE ?", "%" + TASK_KEY + "%") == []
+
+
+def test_concurrent_drain_is_serialized_per_link_and_apply_edit_rechecks_row(world, monkeypatch):
+    from contextlib import contextmanager
+    import threading
+
+    link_id = activate_marketing(world)
+    with world.hub.transaction() as c:
+        world.bridge._queue(c, link_row(world, link_id), chan_event(ts(1), "Only once"))
+    real_process = world.bridge._process
+    real_drain_lock = getattr(world.bridge, "_drain_lock", None)  # absent before the fix: the race is then observed
+    entered, second_arrived, release = threading.Event(), threading.Event(), threading.Event()
+    active, peak, calls_seen = [0], [0], [0]
+    guard = threading.Lock()
+
+    @contextmanager
+    def spy_lock(lid):
+        with world.bridge._drain_guard:
+            already_held = lid in world.bridge._drain_locks
+        if already_held:
+            second_arrived.set()
+        with real_drain_lock(lid):
+            yield
+
+    def tracked_process(event, link):
+        with guard:
+            active[0] += 1
+            calls_seen[0] += 1
+            peak[0] = max(peak[0], active[0])
+            if calls_seen[0] > 1:
+                second_arrived.set()  # a second drain reached _process while the first still held the head
+        entered.set()
+        assert release.wait(10)
+        try:
+            return real_process(event, link)
+        finally:
+            with guard:
+                active[0] -= 1
+
+    if real_drain_lock is not None:
+        monkeypatch.setattr(world.bridge, "_drain_lock", spy_lock)
+    monkeypatch.setattr(world.bridge, "_process", tracked_process)
+    t1 = threading.Thread(target=lambda: world.bridge.drain(link_id))
+    t2 = threading.Thread(target=lambda: world.bridge.drain(link_id))
+    t1.start()
+    assert entered.wait(10)
+    t2.start()
+    assert second_arrived.wait(10)
+    release.set()
+    t1.join(10)
+    t2.join(10)
+    assert peak[0] == 1 and calls_seen[0] == 1, "drain(link_id) must serialize per link"
+    assert len(all_rows(world, "SELECT id FROM messages WHERE body='Only once'")) == 1
+
+    # Stale snapshot passed into _apply_edit must re-read slack_message_links inside tx and reject older edit.
+    monkeypatch.setattr(world.bridge, "_process", real_process)
+    stale_row = all_rows(world, "SELECT * FROM slack_message_links WHERE ts=?", ts(1))[0]
+    newer = dict(chan_edit(ts(1), "Newer text"), edited_ts=ts(5))
+    assert world.bridge.receive(newer) == "edited"
+    with world.hub.transaction() as c:
+        outcome = ST._apply_edit(
+            c, world.bridge.core(), stale_row, "Older text", deleted=False, edited=ts(3), team=world.gw.team_id
+        )
+    assert outcome == "stale"
+    assert origin_message(world, ts(1))["body"] == "Newer text"
+
+
+def test_place_keeps_parent_thread_anchor_while_parent_edit_is_not_sent(world):
+    link_id = activate_marketing(world)
+    parent_id = send_as_ana(world, "Launch checklist")
+    world.bridge.outbound()
+    [parent_link] = all_rows(world, "SELECT * FROM slack_message_links WHERE message_id=?", parent_id)
+    assert parent_link["ts"] and parent_link["state"] == "sent"
+    sub_id = send_as_ana(world, "First reply", parent=parent_id)
+    with world.hub.read() as c:
+        sub_msg = dict(c.execute("SELECT * FROM messages WHERE id=?", (sub_id,)).fetchone())
+        link = link_row(world, link_id)
+    for state in ("ready", "uncertain", "failed"):
+        with world.hub.transaction() as c:
+            c.execute("UPDATE slack_message_links SET state=? WHERE id=?", (state, parent_link["id"]))
+        with world.hub.read() as c:
+            placed = world.bridge.place(c, link, sub_msg)
+        assert placed == {"thread_ts": parent_link["ts"], "prefix": ""}, f"lost anchor in state={state}"
+    with world.hub.transaction() as c:
+        c.execute("UPDATE slack_message_links SET state='deleted' WHERE id=?", (parent_link["id"],))
+    with world.hub.read() as c:
+        placed = world.bridge.place(c, link, sub_msg)
+    assert placed["thread_ts"] == ""

@@ -585,3 +585,59 @@ def test_a_support_session_keeps_to_hq_s_documented_access_contract(environment,
     for request in hq.seen:
         assert (request.url.scheme, request.url.host) == ("https", "updates.tico.team")
         assert "authorization" not in request.headers and request.headers["content-type"] == "application/json"
+
+
+def test_worker_continues_when_new_session_starts_during_stop_and_start_rechecks_after_hq(environment, hq, monkeypatch):
+    import threading
+
+    api = environment()
+    # Part 1: _work checks live(c) under _worker_lock before exiting when pull_once returns False.
+    s1 = start(api).json()
+    tid = s1["ticket_id"]
+    calls = []
+    real_pull = support_access.pull_once
+
+    def fake_pull(app, wait=support_access.PULL_WAIT):
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            # S1 stops and a brand-new S2 starts before _work decides to exit.
+            r = api.post(f"/api/v2/support/access/{s1['id']}/stop", headers=signed_in())
+            assert r.status_code == 200, r.text
+            s2 = start(api, ticket_id=tid)
+            assert s2.status_code == 200, s2.text
+            return False
+        # On the second loop iteration, end S2 so _work exits cleanly and clears _runtime["worker"].
+        with app.state.store.read() as c:
+            row = support_access.live(c)
+        assert row is not None and row["id"] != s1["id"]
+        support_access.end(app.state.store, row, "human:ana", "stopped")
+        return False
+
+    monkeypatch.setattr(support_access, "pull_once", fake_pull)
+    worker = threading.Thread(target=support_access._work, args=(api.app,))
+    support_access._runtime["worker"] = worker
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert calls == [1, 2], "worker must not orphan a newly started session"
+    assert support_access._runtime["worker"] is None
+
+    # Part 2: Access.start re-verifies require_on / ticket status / live(c) inside its write tx after HQ answers,
+    # rolling back and calling _tell_hq_ended if refused.
+    monkeypatch.setattr(support_access, "pull_once", real_pull)
+    hq.ended.clear()
+    real_ask = support._ask_hq
+
+    def close_ticket_mid_hq(method, path, **kw):
+        resp = real_ask(method, path, **kw)
+        if method == "POST" and path.endswith("/access"):
+            with api.app.state.store.transaction() as c:
+                c.execute("UPDATE support_tickets SET status='closed' WHERE id=?", (tid,))
+        return resp
+
+    monkeypatch.setattr(support, "_ask_hq", close_ticket_mid_hq)
+    refused = start(api, ticket_id=tid)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "support_closed"
+    with api.app.state.store.read() as c:
+        assert support_access.live(c) is None
+    assert len(hq.ended) == 1, "orphaned HQ session must be ended when post-HQ write tx refuses"

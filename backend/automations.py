@@ -869,6 +869,10 @@ def replay_audience(c, bot, replay):
     return _rule_audience(c, auto, replay["do"], replay["args"], replay["values"])
 
 
+class ClaimLapsed(BaseException):
+    """This worker's claim on the run lapsed (reclaimed, dropped, or superseded); stop without writing effects."""
+
+
 class HubServices:
     """The executor's services in the hub. Each call with an effect takes its own short transaction, acting as the
     automation's owner with `via: automation:<id>` on what it logs and its chain on what it writes."""
@@ -901,6 +905,11 @@ class HubServices:
         self.dirty = True
 
         def work(c):
+            if not c.execute(
+                "SELECT 1 FROM automation_runs WHERE id=? AND status='running' AND claim_token=?",
+                (self.run_id, self.token),
+            ).fetchone():
+                raise ClaimLapsed(self.run_id)
             done = c.execute("SELECT result FROM automation_effects WHERE key=?", (key,)).fetchone()
             if done:
                 return json.loads(done[0])
@@ -1433,6 +1442,9 @@ class Hub:
                 services = HubServices(self, dict(row), flow, rid, tuple(json.loads(run["chain"] or "[]")), token)
                 with SRC.writing_as(SRC.automation_key(row["id"])):  # Tico lines its steps write name it
                     state = E.advance(flow, state, services)
+        except ClaimLapsed:
+            log.warning("automation run %s: its claim lapsed before an effect", rid)
+            return False
         except Exception as exc:  # noqa: BLE001 - a bug in a run fails that run, not the drain
             state = {**state, "status": "failed", "error": (str(exc) or type(exc).__name__)[:300]}
         with self.store.transaction() as c:

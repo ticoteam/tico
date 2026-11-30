@@ -3,6 +3,7 @@ follows that event (the sweep, the watcher, the first join), a change or cancel 
 calendar first, and each bot gets one prep task. Google is a fake here (gcal_live's calls are replaced) and LiveKit is
 FakeMedia; every name is synthetic (Acme, acme.example)."""
 
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -706,3 +707,80 @@ def test_the_declared_answers_match_a_scheduled_call(meet, google):
     conforming("getCall", get(meet, f"calls/{call['id']}"))
     conforming("listCalls", get(meet, f"threads/{cid}/calls"))
     conforming("changeCall", change(meet, call["id"], 180))
+
+
+def test_scheduled_call_join_and_cancel_are_serialized(meet, google, monkeypatch):
+    google.connected.add(ANA)
+    cid = thread(meet)
+
+    # Case 1: join wins the per-call lock and takes the call live; concurrent end sees live and does NOT delete the
+    # Google Calendar event.
+    call = schedule(meet, cid)
+    call_id = call["id"]
+    google.writes.clear()
+    entered, release = threading.Event(), threading.Event()
+    real_at_join = meet.app.state.call_prep.at_join
+
+    def slow_at_join(cid_arg):
+        entered.set()
+        assert release.wait(10)
+        return real_at_join(cid_arg)
+
+    monkeypatch.setattr(meet.app.state.call_prep, "at_join", slow_at_join)
+    join_res, end_res = {}, {}
+    t_join = threading.Thread(
+        target=lambda: join_res.update(
+            r=meet.post(f"/api/v2/calls/{call_id}/join", json={}, headers=headers("ana-test"))
+        )
+    )
+    t_join.start()
+    assert entered.wait(10)
+    t_end = threading.Thread(
+        target=lambda: end_res.update(r=meet.post(f"/api/v2/calls/{call_id}/end", json={}, headers=headers("ana-test")))
+    )
+    t_end.start()
+    release.set()
+    t_join.join(10)
+    t_end.join(10)
+    assert join_res["r"].status_code in (200, 409), join_res["r"].text
+    if join_res["r"].status_code == 409:
+        assert join_res["r"].json()["error"]["code"] == "call_ended"
+    assert end_res["r"].status_code == 200, end_res["r"].text
+    assert "delete" not in [w[0] for w in google.writes], "live call end must not delete its Google Calendar event"
+    assert meet.app.state.calls.settle()
+    assert get(meet, f"calls/{call_id}")["end_reason"] == "ended_by_connector"
+
+    # Case 2: cancel wins the per-call lock and deletes the Google Calendar event; concurrent join is refused 409.
+    monkeypatch.setattr(meet.app.state.call_prep, "at_join", real_at_join)
+    call2 = schedule(meet, cid)
+    call2_id = call2["id"]
+    google.writes.clear()
+    c_entered, c_release = threading.Event(), threading.Event()
+    real_delete_call = calendar_api.delete_call_event
+
+    def slow_delete(c, cid_arg):
+        c_entered.set()
+        assert c_release.wait(10)
+        return real_delete_call(c, cid_arg)
+
+    monkeypatch.setattr(calendar_api, "delete_call_event", slow_delete)
+    cancel_res, join2_res = {}, {}
+    t_cancel = threading.Thread(
+        target=lambda: cancel_res.update(
+            r=meet.post(f"/api/v2/calls/{call2_id}/end", json={}, headers=headers("ana-test"))
+        )
+    )
+    t_cancel.start()
+    assert c_entered.wait(10)
+    t_join2 = threading.Thread(
+        target=lambda: join2_res.update(
+            r=meet.post(f"/api/v2/calls/{call2_id}/join", json={}, headers=headers("ana-test"))
+        )
+    )
+    t_join2.start()
+    c_release.set()
+    t_cancel.join(10)
+    t_join2.join(10)
+    assert cancel_res["r"].status_code == 200, cancel_res["r"].text
+    assert join2_res["r"].status_code == 409 and join2_res["r"].json()["error"]["code"] == "call_ended"
+    assert [w[0] for w in google.writes] == ["delete"]
