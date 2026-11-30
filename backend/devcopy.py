@@ -272,6 +272,8 @@ EMPTY = (
     "automation_inboxes",
     "automation_effects",
     "automation_holds",
+    # The break keys a create_task with `reuse` filed its tasks under: without them a copy's next call files a task.
+    "automation_task_keys",
     # A listening's sources are part of its automation (kept with it); the posts they saved never.
     "listening_sources",
     "listening_items",

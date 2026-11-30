@@ -11,8 +11,8 @@
 # fails its job: a hand-off that cannot be sent is a warning.
 #
 # `event` is this run attempt's link. A validation-red also names its break, so Tico keeps one open task per break and
-# comments there for each later failure (the automation's create_task `reuse`, backend/automation_actions.py):
-# `alarm` is the open main-red issue (scripts/main_red.py keeps one per break; none yet on a break's first failure,
+# comments there for each later failure (the automation's create_task `reuse`):
+# `alarm` is the open main-red issue (the main-red alarm keeps one per break; none yet on a break's first failure,
 # since main-red.yml opens it after this run), and `release` is the repository, ref and version being validated, read
 # from DETAIL ("Validate <sha> as <version> from <previous>"). A lookup that fails leaves `alarm` empty; the release
 # then decides.
