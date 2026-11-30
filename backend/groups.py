@@ -177,9 +177,9 @@ def _set_bot(c, slug, gid):
     BS.write(c, slug, declared)
     _follow(c, "bot:" + slug, was, gid)
     if was != gid:
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # a bot's team is part of the org chart Finance's grants follow (spec 7.5)
+        org_hooks.changed(c)  # a bot's team is part of the org chart Finance's grants follow (spec 7.5)
 
 
 def _follow(c, owner, was, gid):

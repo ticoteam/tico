@@ -8,7 +8,9 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   routine is filed (an automation's run step), a payee's bank-details digest (the vault rotation), and the bills
   address's emailed bills and their drain (inbound mail, backend/bills_address.py); the CI budget and its holds
   (backend/ci_runs.py), the turn's Finance lines, the budget cutoffs, who edits Finance's triggers, what a reader sees
-  of the book's contacts and what the books keep from an erase (the Directory), and the Finance Owner's state and slug.
+  of the book's contacts and what the books keep from an erase (the Directory), and the Finance Owner's state and slug;
+  a run's hold and its settle (execution), the org chart's changes (backend/org_hooks.py) and a Finance action's OK
+  (task_asks.ON_OK "finance").
 - Market: who may post the week's briefing, the post, the page monitors' daily read, the company file's market part
   (backend/modules/market/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
   write them (the Librarian's research requests); the market notes, the Librarian's market history, a claim readable
@@ -23,7 +25,9 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend import area_hooks, bills_address, bookkeeper, lenses, market, market_briefing, market_watch
+from backend import org_hooks, task_asks
 from backend.modules.market import market_company_file
+from backend.finance import actions as finance_actions
 from backend.finance import brief as finance_brief
 from backend.finance import ci as finance_ci
 from backend.finance import context as finance_context
@@ -46,6 +50,7 @@ _finance_context: Any = finance_context
 _finance_visible: Any = finance_visible
 _finance_directory: Any = finance_directory
 _lenses: Any = lenses
+_finance_actions: Any = finance_actions
 
 
 class FinanceReader:
@@ -151,6 +156,31 @@ class Finance:
     def owner_slug(self) -> str:
         return str(_bookkeeper.SLUG)
 
+    def revalidate_org(self, c: Any) -> None:
+        _finance_actions.revalidate_org(c)
+
+    def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
+        try:
+            return bool(_finance_actions.run_hold(c, bot, job_id).refused)
+        except _finance_actions.FinanceError as exc:
+            raise area_hooks.Refused(str(exc)) from exc
+
+    def run_ended(self, c: Any, job_id: str, turn_id: str, at: str) -> None:
+        try:
+            _finance_actions.run_ended(c, job_id, turn_id, at)
+        except _finance_actions.FinanceError as exc:
+            raise area_hooks.Refused(str(exc)) from exc
+
+
+def finance_ok(conn: Any, grant: dict[str, Any], ctx: Any) -> object:
+    """A Finance action's OK, given from its preview (task_asks.ON_OK "finance"): Finance acts in that transaction."""
+    return _finance_actions.ok_given(conn, grant, ctx)
+
+
+def org_changed(c: Any) -> None:
+    """The org chart changed (backend/org_hooks.py): the Finance of `c`'s store follows it."""
+    area_hooks.finance().revalidate_org(c)
+
 
 class Market:
     def writers(self) -> tuple[str, ...]:
@@ -252,5 +282,7 @@ LENSES = Lenses()
 
 def register() -> None:
     area_hooks.register_finance(FINANCE)
+    task_asks.register_on_ok("finance", finance_ok)
+    org_hooks.subscribe(org_changed)
     area_hooks.register_market(MARKET)
     area_hooks.register_lenses(LENSES)

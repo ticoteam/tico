@@ -311,9 +311,9 @@ def _save_roster(c, roster):
         "INSERT INTO registry_metadata VALUES('people',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (json.dumps(roster, sort_keys=True),),
     )
-    from .finance import actions as FA
+    from . import org_hooks
 
-    FA.revalidate_org(c)  # Finance's view grants follow the org chart at once (spec 7.5)
+    org_hooks.changed(c)  # Finance's view grants follow the org chart at once (spec 7.5)
     from . import people_mirror
 
     people_mirror.changed()  # the Tico account gets the sign-in list again (backend/people_mirror.py)

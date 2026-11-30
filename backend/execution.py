@@ -655,14 +655,13 @@ FINANCE_FAULTS = (ValueError, LookupError, TypeError, ArithmeticError, Attribute
 
 def finance_run_hold(c, bot, job_id):
     """Hold the run's likely Gateway cost on the Finance budget that covers the bot, in the claim's transaction
-    (backend/finance/runs.py). True when a budget at its cutoff refuses the run. A fault in Finance holds nothing and
-    refuses nothing; a storage error fails the claim as any other does."""
-    from .finance import actions as finance
-
+    (backend/finance/runs.py, through the Finance of the claim's store: backend/area_hooks.py). True when a budget at its
+    cutoff refuses the run. A fault in Finance holds nothing and refuses nothing; a storage error fails the claim as any
+    other does."""
     c.execute("SAVEPOINT finance_hold")
     try:
-        refused = finance.run_hold(c, bot, job_id).refused
-    except (*FINANCE_FAULTS, finance.FinanceError) as exc:
+        refused = area_hooks.finance().run_hold(c, bot, job_id)
+    except (*FINANCE_FAULTS, area_hooks.Refused) as exc:
         c.execute("ROLLBACK TO finance_hold")
         c.execute("RELEASE finance_hold")
         report("finance_hold", job_id, exc)
@@ -675,16 +674,14 @@ def finance_run_ended(c, job_id, turn_id):
     """Settle the job's run hold at the run's priced Gateway cost, or release it when nothing was Gateway-billed. Stamped
     with the hub's clock, as the claim's hold is (its own `at`), not the wall clock. The hold is the job's, and a retried
     claim keeps it (finance/runs.py hold): while another attempt runs the job, an older attempt's late end leaves it."""
-    from .finance import actions as finance
-
     if c.execute(
         "SELECT 1 FROM attempts WHERE job_id=? AND id<>? AND state IN ('leased','running') LIMIT 1", (job_id, turn_id)
     ).fetchone():
         return
     c.execute("SAVEPOINT finance_settle")
     try:
-        finance.run_ended(c, job_id, turn_id, H.now())
-    except (*FINANCE_FAULTS, finance.FinanceError) as exc:
+        area_hooks.finance().run_ended(c, job_id, turn_id, H.now())
+    except (*FINANCE_FAULTS, area_hooks.Refused) as exc:
         c.execute("ROLLBACK TO finance_settle")
         c.execute("RELEASE finance_settle")
         report("finance_settle", turn_id, exc)

@@ -200,9 +200,9 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
 
             roster_saved(c, roster)  # a new manager's report goes last there
             c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
-            from .finance import actions as FA
+            from . import org_hooks
 
-            FA.revalidate_org(c)  # Finance's view grants follow the org chart at once (spec 7.5)
+            org_hooks.changed(c)  # Finance's view grants follow the org chart at once (spec 7.5)
             from . import people_mirror
 
             people_mirror.changed()  # `left` and sign-in changes reach the Tico account

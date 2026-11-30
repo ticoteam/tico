@@ -227,9 +227,9 @@ def add_copy(c, who, source, runner_id, settings_admin, execution, github_owner)
 
         seed_owner_pool(c, bot_id, person, who.actor, now)
         arrive(c, "bot:" + bot_id, config["reports_to"])  # a new bot goes last among its manager's reports
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
+        org_hooks.changed(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
         c.execute("UPDATE bot_config SET bot_owners=? WHERE bot=?", (encode([person]), bot_id))
         H.event(c, who.actor, "bot.shared_copy_added", bot_id, {"source": source, "runner": runner_id})
     assignment = c.execute("SELECT * FROM assignments WHERE bot=?", (bot_id,)).fetchone()
