@@ -745,8 +745,10 @@ def test_history_checks_external_source_and_subthread_root_before_pagination(wat
     assert [row["id"] for row in get(api, f"{path}&after={first['next']}", token="ben-test")["rows"]] == ["visible"]
 
 
-def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched):
+def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched, monkeypatch):
     api, gmail, aid = watched
+    monotonic = 0.0
+    monkeypatch.setattr(gmail_watch, "_monotonic", lambda: monotonic)
     check(api, T0)
     before = box_row(api)
     gmail.add(BOX, "during", epoch=epoch(T0 + timedelta(minutes=1)))
@@ -758,7 +760,13 @@ def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched):
     listed = {m["address"]: m for m in get(api, "mailboxes")["mailboxes"]}
     assert (listed[BOX]["sync"], listed[BOX]["sync_error"]) == ("failed", after["check_error"])
     gmail.down.clear()
-    assert check(api, T0 + timedelta(minutes=6)) == 1
+    with time_machine.travel(T0 + timedelta(minutes=6), tick=False):
+        monotonic = gmail_watch.RETRY - 1
+        calls = len(gmail.calls)
+        assert gmail_watch.drain(api.app.state.store) == 0
+        assert len(gmail.calls) == calls
+        monotonic += 1
+        assert gmail_watch.drain(api.app.state.store) == 1
     assert heard(api, aid) == ["during"] and box_row(api)["check_error"] is None
 
 

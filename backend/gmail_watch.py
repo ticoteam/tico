@@ -60,6 +60,10 @@ def _now() -> str:
     return str(H.now())
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 def _authority(c: Conn, mailbox: str) -> str:
     return cast("Callable[[Conn, str], str]", google_workspace.authority)(c, mailbox)
 
@@ -83,11 +87,14 @@ def due(c: Conn, now: str | None = None) -> list[Json]:
         "AND (checked_at IS NULL OR checked_at<=? OR catch_up IS NOT NULL) ORDER BY coalesce(checked_at,''), address",
         (stamp,),
     ).fetchall()
-    later = time.monotonic() - RETRY
+    later = _monotonic() - RETRY
     out: list[Json] = []
     for row in rows:
         box = cast("Json", dict(row))
-        if _TRIED.get(box["address"], 0.0) <= later and watched(c, box["address"]):
+        failed_at = _TRIED.get(box["address"])
+        if failed_at is not None and failed_at > later:
+            continue
+        if watched(c, box["address"]):
             out.append(box)
     return out
 
@@ -357,7 +364,7 @@ def _failed(store: Any, box: Json, failed: Problem) -> None:
     """Why the check failed, on the mailbox; a refused sign-in also to reconnects. Where it got to stays."""
     from . import reconnects
 
-    _TRIED[str(box["address"])] = time.monotonic()
+    _TRIED[str(box["address"])] = _monotonic()
     code, detail = str(cast("Any", failed).code), str(cast("Any", failed).detail)
     LOG.info("gmail watch of a mailbox failed: %s", code)
     refused = code in REFUSED and not cast("Any", failed).retryable
