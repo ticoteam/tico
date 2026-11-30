@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from . import hubdb_core
+from .store_hooks import OFF, Off, StoreHooks
 
 if TYPE_CHECKING:
     import sqlite3
@@ -67,13 +68,6 @@ def _email_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> 
     from . import channel_hooks
 
     return channel_hooks.mail().email_ok_given(conn, grant, ctx)
-
-
-def _finance_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
-    from .finance import actions
-
-    module: Any = actions  # its functions are typed loosely
-    return module.ok_given(conn, grant, ctx)
 
 
 def _letter_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
@@ -183,7 +177,6 @@ def _file_may_see(conn: "sqlite3.Connection", auth: object, who: object, grant: 
 # not here has nothing to do until whoever asked uses the OK.
 ON_OK: dict[str, Callable[..., object]] = {
     "email_send": _email_ok,
-    "finance": _finance_ok,
     "letter": _letter_ok,
     "outbound": _outbound_ok,
     "proposal": _proposal_ok,
@@ -191,10 +184,27 @@ ON_OK: dict[str, Callable[..., object]] = {
 }
 
 
-def register_on_ok(kind: str, step: Callable[..., object]) -> None:
+_ON_OK_STORES: StoreHooks[Callable[..., object]] = StoreHooks()
+
+
+def register_on_ok(kind: str, step: Callable[..., object] | None, *, store: object = None) -> None:
     """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Growth
-    proposal: backend/modules/growth/registration.py)."""
-    ON_OK[kind] = step
+    proposal: backend/modules/growth/registration.py, a Finance action: backend/modules/areas/registration.py). With
+    `store`, that store's own step (backend/store_hooks.py), never another store's; None there is its module off in that
+    store, where an OK of its kind is refused rather than handed to the process's step."""
+    if store is not None:
+        _ON_OK_STORES.bind(store, kind, OFF if step is None else step)
+    elif step is None:
+        raise ValueError("Only a store turns a kind's step off")
+    else:
+        ON_OK[kind] = step
+
+
+def on_ok(conn: "sqlite3.Connection", kind: str) -> Callable[..., object] | Off | None:
+    """The step an OK of `kind` runs in `conn`'s store: its own, else the process's (ON_OK); OFF when its module is off
+    in that store, None when the kind has none."""
+    own = _ON_OK_STORES.find(conn, kind)
+    return own if own is not None else ON_OK.get(kind)
 
 
 # Kinds whose OK is its module's registered step (register_on_ok) under its module's own rule (register_may_ok): a
@@ -986,9 +996,10 @@ def give_ok(
         _refuse(conn, person, "not-found", "No such OK")
     if not own_click or not is_human(person):
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
-    step = ON_OK.get(kind_of(row["subject"]))
-    if step is None and kind_of(row["subject"]) in NEEDS_STEP:
+    found = on_ok(conn, kind_of(row["subject"]))
+    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in NEEDS_STEP:
         _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
+    step = found
     if step and ctx is None:
         # Its own step acts as the person who OK'd it (a page rebuilt, a letter sent): without them, nothing is given.
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
