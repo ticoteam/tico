@@ -201,8 +201,8 @@ def fetch(rows, cache):
     return missing
 
 
-def state_of(row, cache, context):
-    """The requirement and state the server builds for this page (page_verdicts.job_of, pipeline_judges._state)."""
+def job_of(row, cache, context):
+    """The check, and the requirement and attachment the server builds for this page (page_verdicts.job_of)."""
     check = CHECK_OF[row["check"]]
     page = json.loads((cache / "pages" / f"{row['file_id']}@{row['page_version']}.json").read_text())
     task = json.loads((cache / "tasks" / f"{row['task_id']}.json").read_text())
@@ -233,7 +233,20 @@ def state_of(row, cache, context):
         # The task's PR, as the server passes it when the task links exactly one.
         {"repo": prs[0]["repo"], "number": prs[0]["number"], "detail": None} if len(prs) == 1 else None,
     )
+    return check, requirement, attachment
+
+
+def state_of(row, cache, context):
+    """The check and the state the server shows Jev for this page (pipeline_judges._state)."""
+    check, requirement, attachment = job_of(row, cache, context)
     return check, P._state(requirement, attachment)
+
+
+def verdict_now(requirement, attachment, state, parts):
+    """The verdict, p and reason the server gives from these parts: pipeline_judges._finish, so a page Jev was not shown
+    whole (cut or unreadable) is unsure and a met on a cut spec is unsure, as in production (Review 1 on #5624)."""
+    said = P._finish(P._base(requirement, attachment, "jev"), requirement, attachment, state, {"parts": parts})
+    return said["verdict"], said["p"], said["reason"]
 
 
 def _questions_of(check, state):
@@ -241,18 +254,22 @@ def _questions_of(check, state):
     return P._asked(RUBRICS[check], state["attachment"].get("text"))
 
 
-def _key(row, context, questions=None):
-    """The answer's cache key: the verdict, what it was judged against and the questions asked."""
+def _key(row, context, questions=None, rubric=""):
+    """The answer's cache key: the verdict, what it was judged against, the bar's text and the questions asked. The
+    text is in the key on its own, so an edit the questions do not show is still asked anew (CodeRabbit on #5624)."""
     return hashlib.sha256(
-        json.dumps([KEY_VERSION, row["verdict_id"], context or {}, questions or {}], sort_keys=True).encode()
+        json.dumps([KEY_VERSION, row["verdict_id"], context or {}, questions or {}, rubric], sort_keys=True).encode()
     ).hexdigest()[:16]
 
 
 def _answer_of(row, cache, context):
-    """The cached answer to this verdict's page as the bar now asks it, or one with no parts."""
-    check, state = state_of(row, cache, context)
-    out = cache / "answers" / f"{_key(row, context, _questions_of(check, state))}.json"
-    return check, (json.loads(out.read_text()) if out.exists() else {"parts": {}})
+    """The cached answer to this verdict's page as the bar now asks it (one with no parts when there is none), with the
+    requirement, attachment and state it was asked about."""
+    check, requirement, attachment = job_of(row, cache, context)
+    state = P._state(requirement, attachment)
+    out = cache / "answers" / f"{_key(row, context, _questions_of(check, state), RUBRICS[check])}.json"
+    said = json.loads(out.read_text()) if out.exists() else {"parts": {}}
+    return check, said, (requirement, attachment, state)
 
 
 def readable(rows, cache):
@@ -270,7 +287,7 @@ def ask(rows, cache, contexts):
         context = contexts.get(row["verdict_id"])
         check, state = state_of(row, cache, context)
         questions = _questions_of(check, state)
-        out = answers_dir / f"{_key(row, context, questions)}.json"
+        out = answers_dir / f"{_key(row, context, questions, RUBRICS[check])}.json"
         if out.exists():
             return None
         with tempfile.TemporaryDirectory() as tmp:
@@ -307,7 +324,7 @@ def bars(rows, cache, contexts):
     by_check, cost, unanswered = {}, 0.0, 0
     kept = readable(rows, cache)
     for row in kept:
-        _check, said = _answer_of(row, cache, contexts.get(row["verdict_id"]))
+        _check, said, _job = _answer_of(row, cache, contexts.get(row["verdict_id"]))
         cost += said.get("cost_usd") or 0.0
         unanswered += not said["parts"]
         by_check.setdefault(CHECK_OF[row["check"]], []).append(
@@ -332,11 +349,11 @@ def bars(rows, cache, contexts):
 
 def compare(rows, cache, contexts):
     """Each check's verdicts as Jev gave them then (the label's `verdict`) and as the server gives them now from the
-    cached answers (pipeline_judges._part_lines at BARS, with the bar's added paragraph), the rows whose page could not
+    cached answers (pipeline_judges._finish at BARS, with the bar's added paragraph), the rows whose page could not
     be read or whose call gave no answer, and each verdict that changed with the reason the server gives now."""
     out = {"verdicts": len(rows), "unreadable": len(rows) - len(readable(rows, cache)), "checks": {}, "changed": []}
     for row in readable(rows, cache):
-        check, said = _answer_of(row, cache, contexts.get(row["verdict_id"]))
+        check, said, job = _answer_of(row, cache, contexts.get(row["verdict_id"]))
         one = out["checks"].setdefault(
             check, {"n": 0, "unanswered": 0, "cost_usd": 0.0, "then": Counter(), "now": Counter(), "moves": Counter()}
         )
@@ -344,7 +361,7 @@ def compare(rows, cache, contexts):
         one["cost_usd"] = round(one["cost_usd"] + (said.get("cost_usd") or 0.0), 6)
         then = row["verdict"].replace(" ", "_")
         if said["parts"]:
-            now, _p, reason = P._part_lines(check, said["parts"], P.added_of(RUBRICS[check]))
+            now, _p, reason = verdict_now(*job, said["parts"])
         else:
             one["unanswered"] += 1
             now, reason = "unanswered", ""
@@ -432,7 +449,12 @@ def main(argv=None):
     RUBRICS.update(RUBRIC_OF)
     for one in args.rubric:
         check, _, path = one.partition("=")
-        RUBRICS[check] = Path(path).read_text()
+        text = Path(path).read_text()
+        if check not in RUBRIC_OF or P.check_of(text) != check:
+            # The replay scores a check's parts (bars, compare): a text the server would ask whole is not that check,
+            # and its answers would be scored against parts it was never asked (CodeRabbit on #5624).
+            parser.error(f"--rubric {check}: {path} is not read as the {check} check (pipeline_judges.check_of)")
+        RUBRICS[check] = text
     rows = load_labels(args.labels)
     if args.only:
         rows = [r for r in rows if CHECK_OF[r["check"]] in args.only.split(",")]

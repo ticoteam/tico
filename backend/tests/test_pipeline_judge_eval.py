@@ -700,3 +700,62 @@ def _labels(tmp_path, row):
         writer.writeheader()
         writer.writerow(row)
     return path
+
+
+def test_the_replay_gives_the_servers_verdict_for_a_page_jev_did_not_see_whole(tmp_path):
+    """Review 1 on #5624: `compare` read the verdict from the parts alone, so a page cut at TEXT_CHARS, or a met on a
+    task whose request was cut at SPEC_CHARS, counted as met where the server says unsure (pipeline_judges._finish)."""
+    import json
+
+    from backend import pipeline_judges as P
+    from evals.pipeline_judge import rebuild as R
+
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "answers").mkdir()
+    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews. " * (P.TEXT_CHARS // 10)}))
+    (tmp_path / "pages" / "file-b@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
+    short = {"title": "T", "body": "", "version": 1, "links": []}
+    (tmp_path / "tasks" / "t.json").write_text(json.dumps(short))
+    (tmp_path / "tasks" / "u.json").write_text(json.dumps(short | {"request": {"text": "x" * (P.SPEC_CHARS + 1)}}))
+    good = dict.fromkeys(["two", "maker", "commit", "checked", "findings"], 0.95)
+    rows = []
+    for verdict_id, file_id, task_id in (
+        ("cut-page", "file-a", "t"),
+        ("cut-spec", "file-b", "u"),
+        ("whole", "file-b", "t"),
+    ):
+        row = {
+            "verdict_id": verdict_id,
+            "check": "Two reviews",
+            "file_id": file_id,
+            "page_version": "1",
+            "task_id": task_id,
+            "verdict": "met",
+        }
+        check, state = R.state_of(row, tmp_path, None)
+        key = R._key(row, None, R._questions_of(check, state), R.RUBRICS[check])
+        (tmp_path / "answers" / f"{key}.json").write_text(json.dumps({"parts": good}))
+        rows.append(row)
+    result = R.compare(rows, tmp_path, {})
+    assert result["checks"]["two_reviews"]["now"] == {"met": 1, "unsure": 2}
+    reasons = {c["verdict_id"]: c["reason"] for c in result["changed"]}
+    assert set(reasons) == {"cut-page", "cut-spec"}
+    assert reasons["cut-spec"] == P.SPEC_CUT
+
+
+def test_the_replay_refuses_a_bar_the_server_would_not_read_as_that_check(tmp_path):
+    """CodeRabbit on #5624: a `--rubric` text the server asks whole was scored against the check's parts. It is refused."""
+    import pytest
+
+    from evals.pipeline_judge import rebuild as R
+
+    (tmp_path / "bar.txt").write_text("Two people reviewed it.")
+    try:
+        with pytest.raises(SystemExit):
+            R.main(
+                ["compare", "--labels", str(tmp_path / "none.csv"), "--rubric", f"two_reviews={tmp_path / 'bar.txt'}"]
+            )
+    finally:
+        R.RUBRICS.clear()
+        R.RUBRICS.update(R.RUBRIC_OF)
