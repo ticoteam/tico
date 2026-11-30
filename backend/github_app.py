@@ -3399,8 +3399,15 @@ def install_github_app(app, settings, store):
             "Create the confirmed product repository",
             "ProductRepositoryResult",
             responses={
-                "403": error("forbidden: only the Owner or a bot's own run may create product repositories"),
-                "409": error("github_not_connected: connect the GitHub App first"),
+                "403": error(
+                    "forbidden: only the Owner or a bot's own run may create product repositories; "
+                    "github_create_forbidden: GitHub refused the App the create"
+                ),
+                "409": error(
+                    "github_not_connected: connect the GitHub App first; github_create_outcome_unknown: GitHub may "
+                    "have created it, so check GitHub before another create; github_repo_exists; github_create_failed; "
+                    "idempotency_conflict: the key was used for different content"
+                ),
             },
         ),
     )

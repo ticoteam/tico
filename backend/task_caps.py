@@ -422,6 +422,9 @@ def install(app, store, auth, mutate):
             "Cap the tasks one teammate sends another a day (0 blocks, null removes). The receiver must be a manager above the sender. A bot's own change comes back as a pending approval a person decides",
             TaskCapWrite,
             responses={
+                "403": error(
+                    "forbidden: only the owner, an admin or the sender's group lead sets a task cap; a bot its own"
+                ),
                 "404": error("not_found: an unknown teammate"),
             },
         ),
@@ -445,6 +448,9 @@ def install(app, store, auth, mutate):
             "Remove the cap between two teammates (?sender=&receiver=); a bot's removal is an approval too",
             TaskCapWrite,
             responses={
+                "403": error(
+                    "forbidden: only the owner, an admin or the sender's group lead sets a task cap; a bot its own"
+                ),
                 "404": error("not_found: an unknown teammate"),
             },
         ),

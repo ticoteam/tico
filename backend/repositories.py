@@ -1595,6 +1595,7 @@ def install(app, store, service):
             "RepositoryList",
             responses={
                 "403": error("forbidden: only the owner and admins refresh repositories"),
+                "502": error("github_repositories: GitHub could not list repositories; retry Refresh"),
             },
         ),
     )

@@ -653,7 +653,8 @@ def install(app, settings, store, auth):
             "SleepWhenIdle",
             responses={
                 "403": error("forbidden: only an owner or an admin changes Sleep when idle"),
-                "409": error("gateway: turning it on needs a server Tico hosts"),
+                "409": error("gateway: no Tico key to ask with; not_hosted: turning it on needs a server Tico hosts"),
+                "502": error("gateway: Tico did not answer or refused the hosted check"),
             },
         ),
     )
