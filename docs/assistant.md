@@ -128,8 +128,8 @@ One Assistant serves everyone, so nothing a turn in your DM writes in the Assist
 a throwaway copy it cannot push from (on Pi, its session goes with the copy, so each turn starts anew), and the server
 records none of its memory/ or knowledge/ in the Assistant's learnings. A private task it hands off for you is filed as you. No private task is ever the Assistant's: not as owner, requester,
 assignee or reader, and a group it is in or a bot that reports to it lends it no read of one; an OK it asks you for is
-filed on a task you hold. In your own chat it reads what you read, by your own rights. A turn of your inbox's message
-routine is the one private task it holds: it is yours (you are its requester), that turn's run reads it and no other
+filed on a task you hold. In your own chat it reads what you read, by your own rights. A turn of your own routine, or
+of your inbox's message routine, is the one private task it holds: it is yours (you are its requester), that turn's run reads it and no other
 private task, and no run for someone else, nor its manager, reads it.
 
 You may let bots you choose view it, read only. On **What it has learned** (your Assistant's settings), the line
@@ -167,7 +167,7 @@ Org rules are checked before a message is written, as for any chat: a held messa
 During your DM run the assistant's `tico` commands and the Tico MCP tools are **your own**: the server maps the run's
 credential to you (`Auth.assistant_principal`), so every check is the one that applies to you. Only a run that your own
 message started, in your own Assistant DM, acts for you; its other work (Slack routing, meeting deliveries, routines)
-stays the assistant's own. Every write it makes is recorded as yours **via assistant**: the audit `events` carry `"via":
+stays the assistant's own, with one narrow exception below. Every write it makes is recorded as yours **via assistant**: the audit `events` carry `"via":
 "assistant"`, task history rows and comments carry `via`, and the UI shows "<name> (via Assistant)".
 
 **What you ask for in your DM, it does, as you.** The run cites the message that started it, so the writes need no flag.
@@ -225,6 +225,19 @@ your own typed line to it, in a chat of the two of you that is no task's and did
 gave your Assistant, a comment on a task, or a request another bot handed on lend Agent Ops no OK. The history says
 "via Agent Ops", and the receipt is Agent Ops' line in that chat. For either of them, only an OK quotes your words: a
 send back they make for you is recorded as yours, via them, with its reason and none of your chat.
+
+**A turn of your own routine works on your own mailbox, and nothing else.** A routine you own that runs a turn on
+your Assistant files that turn as a private task of yours, which Tico ties to the routine (`backend/routine_principal.py`).
+While its lease is live, the routine is still yours and you may sign in, that turn's mail calls act as you with `via`
+`assistant_routine` (`Auth.routine_person`): it reads and searches your own personal mailbox, organizes it (labels,
+archive, read, star, unsubscribe, never trash or spam) and writes drafts there. It never reaches a shared inbox or a
+mailbox someone shared with you, never sends (a routine's **Reply** step sends, through the send gate), never attaches
+your Tico files, and never changes who uses a mailbox; any other `/api/v2/mail/`, `/api/v2/email/` or
+`/api/v2/mailboxes` call is `403` (`POST /api/v2/mail/lint`, which checks a draft's words and writes nothing, is allowed).
+Outside mail it reads, as you, only your own learned lines (`GET /api/v2/assistant/learned`: your personal layer, never
+the company's, and never a change) and the one routine that started it (`GET /api/v2/automations/{id}`). Everything
+else the turn does stays the Assistant's own. A routine a bot owns, even
+one that starts on your inbox, is never you.
 
 ## Routines from chat
 

@@ -22,6 +22,7 @@ from . import outcome_stats
 from . import pipeline_judges
 from . import assistant_changes, why_here
 from . import tools_delegation
+from . import routine_principal
 from . import setup_failures
 from . import sources as SRC
 from . import ask_ingest, owner_link, setup_handoff
@@ -1383,6 +1384,12 @@ def _install_request_guard(
                     getattr(request.state, "identity", None)
                     and request.state.identity.via
                     and not request.state.identity.confirmed
+                    # A routine turn's write is one of its few mail routes (backend/routine_principal.py), already
+                    # checked against its person's own mailbox; it cites no chat message, having none.
+                    and not (
+                        request.state.identity.via == routine_principal.VIA
+                        and routine_principal.allowed(request.method, request.url.path)
+                    )
                     and not await asyncio.to_thread(
                         lambda: assistant_writes(
                             request.method,

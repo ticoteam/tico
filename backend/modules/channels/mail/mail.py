@@ -35,6 +35,10 @@ ATTACHMENTS_MAX = 20
 DRAFT_ID = re.compile(r"r-?\d+")  # Gmail's draft ids; a message id is hex
 DURATION = {"d": 86400, "h": 3600, "m": 60}
 # action: (labels added, labels removed, its undo). Trash and spam are Gmail's own moves (`gmail_live.trash`, `spam`).
+# What a routine turn (backend/routine_principal.py) may not do on its own, unattended, to mail it read: a person's Assistant
+# chat may, with the person there to see it.
+ROUTINE_REFUSED_ACTIONS = ("trash", "spam")
+
 ORGANIZE_ACTIONS = {
     "archive": ((), ("INBOX",), "unarchive"),
     "unarchive": (("INBOX",), (), "archive"),
@@ -710,6 +714,9 @@ def attachment_files(store, app, auth, who, refs):
     together over the email's limit are refused before any is read."""
     if not refs:
         return [], []
+    if who.via == mailbox_access.ROUTINE_VIA:
+        # A routine turn acts on its person's mail alone: their Tico files are not its to read.
+        raise Problem("forbidden", "A routine turn may attach only the mailbox's own emails' files", 403)
     with store.read() as c:
         found = [attachment_file(c, app, auth, who, ref) for ref in refs]
     total = sum(int(f["size"] or 0) for f in found)
@@ -801,6 +808,8 @@ def organize(request: Request, body: dict, deps: Injected):
     with store.read() as c:
         access(c)
         action, ids, query, threads, limit, label = organize_selection(body)
+        if who.via == mailbox_access.ROUTINE_VIA and action in ROUTINE_REFUSED_ACTIONS:
+            raise Problem("forbidden", f"A routine turn may not {action} mail; archive or label it instead", 403)
         completed = store.saved(c, who, request.url.path, key)
         if ids is None and not completed and not store.saved(c, who, selection_operation, key):
             if threads is not None:

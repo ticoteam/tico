@@ -13,7 +13,9 @@ an address outside the company's domains.
 Implicit levels, with no row:
 - a person on their own personal mailbox (their own email, or the row linked to them): read_write;
 - an admin (the owner included) on a shared inbox: read_write;
-- a person's Assistant: exactly that person's access (backend/auth.py `assistant_principal` makes its turns that person).
+- a person's Assistant: exactly that person's access (backend/auth.py `assistant_principal` makes its turns that person);
+- a turn of a person's own message routine (`via` "assistant_routine", backend/routine_principal.py): their own
+  personal mailbox only, never a shared inbox or a grant, and never a send.
 Everyone else needs an explicit `mailbox_accesses` row. Managers and admins get nothing automatic on a personal mailbox,
 and the owner holds no bypass. Nobody reshares: only a personal mailbox's person, or an admin for a shared inbox, may
 grant or revoke on it. A computer is nobody here: the server reads and acts on mail itself.
@@ -25,6 +27,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from backend import channel_hooks
+from backend.routine_principal import VIA as ROUTINE_VIA
 from backend.store import H, Problem
 
 LEVELS = ("none", "read", "read_write")
@@ -36,14 +39,18 @@ STATUSES = ("active", "stopped")
 GRANTEES = ("person", "bot")
 PROVIDER = channel_hooks.MAILBOX_PROVIDER
 MIGRATION = "migration"
+# The person's Assistant, in their chat or on their routine's turn: it never changes who uses a mailbox.
+ASSISTANT_VIAS = ("assistant", ROUTINE_VIA)
 
 
 @dataclass(frozen=True)
 class Principal:
-    """Who is asking: a person (`id` their person id), a bot (`id` its bot id) or nobody."""
+    """Who is asking: a person (`id` their person id), a bot (`id` its bot id) or nobody. `own_only`: a person's
+    routine turn, which holds their own personal mailbox and nothing else (backend/routine_principal.py)."""
 
     kind: str
     id: str = ""
+    own_only: bool = False
 
     @property
     def ref(self):
@@ -77,7 +84,7 @@ def principal(c, who):
     role = getattr(who, "role", "")
     actor = str(getattr(who, "actor", "") or "")
     if role in ("owner", "human") and actor.startswith("human:"):
-        return Principal("person", H.actor_id(actor))
+        return Principal("person", H.actor_id(actor), own_only=getattr(who, "via", "") == ROUTINE_VIA)
     if role == "bot" and actor.startswith("bot:"):
         row = H.resolve_bot(c, H.actor_id(actor))
         return Principal("bot", row["id"]) if row else NOBODY
@@ -254,6 +261,8 @@ def _level(facts, p, address, row):
         level = "none"
         if _owns(row, address, p.id, email):
             level = "read_write"
+        elif p.own_only:
+            return "none"  # a routine turn: no shared inbox and no grant counts
         elif row and row["kind"] == "shared" and email in facts.admins:
             level = "read_write"
         level = _best(level, _granted(c, row, "person", p.id))
@@ -277,13 +286,14 @@ def level(c, who, mailbox_address):
     return _level(_Facts(c), p, mailbox_address, _row(c, mailbox_address))
 
 
-def _may(lvl, perms):
+def _may(lvl, perms, own_only=False):
     rw = lvl == "read_write"
     return {
         "read": lvl != "none",
         "organize": rw and perms["organize_mail"],
-        "send": rw and perms["send_mail"],
-        "change_calendar": rw and perms["change_calendar"],
+        # A routine turn never sends: the routine's own Reply step does, through the send gate.
+        "send": rw and perms["send_mail"] and not own_only,
+        "change_calendar": rw and perms["change_calendar"] and not own_only,
         # A draft is written with the mail write scope, which Organize or Send turns on.
         "draft": rw and bool(perms["organize_mail"] or perms["send_mail"]),
     }
@@ -294,7 +304,7 @@ def may(c, who, mailbox_address):
     p = principal(c, who)
     facts = _Facts(c)
     lvl = "none" if p.kind == "none" else _level(facts, p, mailbox_address, _row(c, mailbox_address))
-    return _may(lvl, facts.perms)
+    return _may(lvl, facts.perms, p.own_only)
 
 
 def mailboxes_for(c, who, min_level="read"):
@@ -346,7 +356,7 @@ def mailboxes_for(c, who, min_level="read"):
                 "kind": (row or {}).get("kind") or "personal",
                 "person_id": (row or {}).get("person_id") if row else (p.id if address == own else None),
                 "level": lvl,
-                "may": _may(lvl, facts.perms),
+                "may": _may(lvl, facts.perms, p.own_only),
             }
         )
     out.sort(key=lambda box: (box["address"] != own, box["address"]))
@@ -464,8 +474,8 @@ def _actor_ref(actor):
 
 def _manager(c, actor, row, what):
     """Refuse unless `actor` may change who uses this mailbox: its person for a personal one, an admin for a shared
-    one. A person's Assistant may not (it proposes; the person decides), and neither may a bot."""
-    if getattr(actor, "via", "") == "assistant":
+    one. A person's Assistant may not (it proposes; the person decides), nor their routine's turn, nor a bot."""
+    if getattr(actor, "via", "") in ASSISTANT_VIAS:
         raise Problem("forbidden", f"The Assistant may not {what}; the mailbox's person does that", 403)
     p = principal(c, actor)
     if p.kind != "person":
@@ -588,7 +598,7 @@ def link_person(c, person_id, email):
 def make_shared(c, actor, mailbox_id):
     """An admin makes a mailbox no person holds a shared inbox. A mailbox linked to a person stays theirs."""
     row = _require_row(c, mailbox_id)
-    if getattr(actor, "via", "") == "assistant":
+    if getattr(actor, "via", "") in ASSISTANT_VIAS:
         raise Problem("forbidden", "The Assistant may not make a shared inbox", 403)
     p = principal(c, actor)
     facts = _Facts(c)
@@ -610,7 +620,7 @@ def make_shared(c, actor, mailbox_id):
 def stop(c, actor, mailbox_id):
     """Stop using a mailbox in Tico: nobody may use it (its grants are kept for a restart). Its person, or an admin."""
     row = _require_row(c, mailbox_id)
-    if getattr(actor, "via", "") == "assistant":
+    if getattr(actor, "via", "") in ASSISTANT_VIAS:
         raise Problem("forbidden", "The Assistant may not stop a mailbox", 403)
     p = principal(c, actor)
     facts = _Facts(c)
