@@ -691,13 +691,13 @@ def person_mailboxes(c, roster=None):
     """The mailboxes that stand for people: [{"address", "person_id", "bot", "declared"}]. Each person's message bot's
     mailbox comes first (backend/routines.py `message_bot_mailboxes`, read while a person may still have one), then each
     active personal mailbox linked to someone on the team, their own email before any other (`bot` empty). People who
-    left are skipped, and each address is listed once."""
+    left (hidden, or gone from the directory) are skipped, and each address is listed once."""
     from backend import routines
 
     roster = roster if roster is not None else routines._roster(c)
     out = list(routines.message_bot_mailboxes(c, roster))
     seen = {box["address"] for box in out}
-    people = {p["id"]: p for p in roster.get("people") or [] if not p.get("hidden")}
+    people = {p["id"]: p for p in roster.get("people") or [] if not p.get("hidden") and not p.get("directory_left")}
     try:
         rows = c.execute(
             "SELECT address, person_id FROM mailboxes WHERE status='active' AND kind='personal' "

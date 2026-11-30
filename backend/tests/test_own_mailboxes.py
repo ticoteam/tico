@@ -146,3 +146,8 @@ def test_a_message_bot_s_declared_mailbox_still_stands_for_its_person_before_the
         assert [(b["address"], b["bot"]) for b in boxes] == [("sales@acme.example", "ops"), (CARA, "")]
         assert routines.mailbox_of(cara, boxes) == "sales@acme.example"
         assert routines.person_for_mailbox(CARA, boxes, roster)["id"] == "cara"
+        # Someone gone from the directory no longer stands for their mailbox, though its row stays.
+        MA.ensure_mailbox(c, "ben@acme.example", person_id="ben")
+        assert ("ben@acme.example", "") in [(b["address"], b["bot"]) for b in MA.person_mailboxes(c, roster)]
+        left = {**roster, "people": [{**p, "directory_left": p["id"] == "ben"} for p in roster["people"]]}
+        assert "ben@acme.example" not in [b["address"] for b in MA.person_mailboxes(c, left)]
