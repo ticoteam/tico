@@ -2227,8 +2227,6 @@ def _install_features(
     # And one for each computer, in place of its polls (runner-rs/src/events.rs).
     install_runner_events(app, store, execution)
 
-    from .views import install_views
-
     roadmaps.wire(app, mover=mover)
     api_routing.include(app, roadmaps.internal_router)
     api_routing.include(app, roadmaps.router)
@@ -2240,7 +2238,8 @@ def _install_features(
 
     api_routing.include(app, skill_devices.router)
     api_routing.include(app, skill_marketplace.router)
-    install_views(app, store, auth, mutate, task_view)
+    views.wire(app, task_view=task_view)
+    api_routing.include(app, views.router)
 
     @app.get("/api/v2/attempts/{aid}/goal")
     def attempt_goal(request: Request, aid: str):
