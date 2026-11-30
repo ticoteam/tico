@@ -94,7 +94,7 @@ from . import (
     web_routes,
 )
 from .api_contract import api_v2
-from backend.task_actions_routes import register_core as register_task_routes
+from backend import task_actions_routes
 from backend import task_latest_routes
 
 
@@ -193,10 +193,12 @@ def _configure_app(
     # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
     app.router.route_class = api_routing.TicoRoute
 
-    flight.register_timing(app)
+    api_routing.include(app, flight.timing_router)
 
     mutate = _mutation(auth, store)
-    app.state.deps = deps.Deps(store=store, auth=auth, mutate=mutate)  # route modules' services (backend/deps.py)
+    app.state.deps = deps.Deps(
+        store=store, auth=auth, mutate=mutate, settings=settings
+    )  # route modules' services (backend/deps.py)
 
     mover, task_view, task_views, visible_tasks = task_list_routes.readers(auth)
 
@@ -255,9 +257,10 @@ def _configure_app(
         app, admin_only, auth, mutate, onboarding, owner_only, recruiter, settings, settings_admin, store
     )
 
-    people_routes.register_profile(
-        app, auth, lambda *args, **kwargs: delegated_identity(*args, **kwargs), mutate, settings, store, visual_view
+    people_routes.wire(
+        app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
     )
+    api_routing.include(app, people_routes.router)
 
     (
         chat_place,
@@ -278,7 +281,7 @@ def _configure_app(
         task_place,
     ) = _rule_checks(app, assistant_mod, auth, lambda *args, **kwargs: routed_message(*args, **kwargs), settings, store)
 
-    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.register_messages(
+    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.messages(
         app,
         auth,
         chat_place,
@@ -300,7 +303,7 @@ def _configure_app(
     )
 
     api_routing.include(app, task_latest_routes.router)  # before /api/v2/tasks/{tid} would take "latest" for an id
-    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = register_task_routes(
+    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = task_actions_routes.core(
         app,
         assistant_direct,
         assistant_instruction,
@@ -378,7 +381,7 @@ def _configure_app(
 
     computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
 
-    computer_rows, place_now = fleet_runner_routes.register_placement(
+    computer_rows, place_now = fleet_runner_routes.placement(
         admin_only,
         app,
         auth,
@@ -396,18 +399,15 @@ def _configure_app(
         telemetry,
     )
 
-    rule_audiences = fleet_runner_routes.register_completion(
-        app,
+    rule_audiences = fleet_runner_routes.completion(
         auth,
-        execution,
-        mutate,
         rule_message_audience,
         rule_public,
         rule_target,
         rule_task_audience,
         rule_update_audience,
-        store,
     )
+    api_routing.include(app, fleet_runner_routes.completion_router)
 
     MAX_REPORT_BYTES, automations, screen_sessions = _install_features(
         app,
@@ -2253,9 +2253,9 @@ def _install_features(
     from . import run_view
 
     run_view.install(app, store, auth)
-    from .documents import install_documents
+    from . import documents
 
-    install_documents(app, store, auth, mutate)
+    api_routing.include(app, documents.router)
     from .docs import install_docs
 
     install_docs(app, store, auth, mutate)
@@ -2264,7 +2264,7 @@ def _install_features(
     install_context_search(app, store, auth)
     from . import task_context
 
-    task_context.install(app, store, auth)
+    api_routing.include(app, task_context.router)
     from .market import install as install_market
 
     install_market(app, store, auth, mutate)
@@ -2311,9 +2311,9 @@ def _install_features(
     from .downloads import install_downloads
 
     install_downloads(app, store)
-    from .team_icon import install_team_icon
+    from . import team_icon
 
-    install_team_icon(app, store)
+    api_routing.include(app, team_icon.router)
     from .modules.channels.calls.meeting_items import install_meeting_items
 
     install_meeting_items(app, store, mutate, task_create, auth)
@@ -2323,7 +2323,7 @@ def _install_features(
     stage_rules.install(store)
     from . import presence
 
-    presence.install(app, store, mutate, auth)
+    api_routing.include(app, presence.router)
     from . import screen_actions
 
     screen_actions.install(app, store)
@@ -2408,13 +2408,13 @@ def _install_features(
     flow_opinions.install(app, store, auth)
     from . import flow_ping
 
-    flow_ping.install(app, store, auth, mutate)  # Flow's "Ping your bots": bots ask the person their questions
+    api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
     from . import setup_gaps
 
-    setup_gaps.install(app, store, auth)  # what of the setup still waits on a person, and which bot asks for it
+    api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
     from . import ask_snoozes, needs_order, stage_order
 
-    ask_snoozes.install(app, store, auth, mutate)  # a person's snooze of one ask in their own Needs you
+    api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
     needs_order.install(app, store, auth)  # the Needs you page's ask for Tico to sort it
     stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
@@ -2433,7 +2433,7 @@ def _install_features(
     automations.install(app, store, auth, mutate)
     from . import audit_log
 
-    audit_log.install(app, store, auth)
+    api_routing.include(app, audit_log.router)
     task_caps.install(app, store, auth, mutate)
     from . import ci_runs
 
@@ -2448,9 +2448,8 @@ def _install_features(
     org_rule_check.AUDIENCE["automation"] = replay_audience
     org_rule_check.install(app, store, auth, mutate)
     api_routing.include(app, rule_breaks.router)
-    thread_api.install(
-        app, store, auth, mutate, rule_check
-    )  # thread routes (§3.4); /threads/search before /threads/{id}
+    thread_api.wire(app, rule_check=rule_check)
+    api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
     from . import thread_tasks
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
@@ -2464,12 +2463,12 @@ def _install_features(
     stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
     from . import pipeline_notes_api
 
-    pipeline_notes_api.install(app, store, auth, mutate)  # pipeline and stage notes, served to a bot's first turn
+    api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
     why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
     assistant_changes.install(app, store, auth, mutate, settings_admin)  # the Assistant's changes, and undoing one
     from . import page_history
 
-    page_history.install(app, store, mutate)  # the pages a person opened, kept for Tico (backend/page_history.py)
+    api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
@@ -2493,7 +2492,7 @@ def _install_features(
     from . import bills_address
 
     bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
-    outcome_stats.install(app, store, auth)
+    api_routing.include(app, outcome_stats.router)
     from .modules.channels.calls.live_meetings import install_live_meetings
 
     install_live_meetings(app, store, auth, mutate)
@@ -2519,7 +2518,7 @@ def _install_features(
     install_memory_history(app, store, auth, mutate)
     from . import template_refresh
 
-    template_refresh.install(app, store, auth, mutate)  # a bot follows its template (docs/updates.md)
+    api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
     from . import dream
 
     dream.install(app, store, auth, mutate, task_create, cap_before_preflight)  # a bot's Dream (docs/learnings.md)
@@ -2585,7 +2584,8 @@ def _install_features(
     from .health import install as install_health
 
     install_health(app, store, auth, settings)
-    flight.install(app, store, auth)
+    flight.wire(app)
+    api_routing.include(app, flight.router)
     from .assistant import install as install_assistant
 
     install_assistant(app, store, auth, mutate, onboarding)
@@ -2604,9 +2604,10 @@ def _install_features(
     from . import history_log
 
     history_log.install(app, store, auth)
-    from .bot_hours import install as install_bot_hours
+    from . import bot_hours
 
-    install_bot_hours(app, store, auth)
+    bot_hours.wire(app)
+    api_routing.include(app, bot_hours.router)
     from .usage import install as install_usage
 
     install_usage(app, store, auth, mutate, settings)
@@ -2718,19 +2719,20 @@ def _install_features(
 
     install_performance(app, store, auth, mutate, execution)
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
-    app_view.install(app, store, auth)
+    api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
     from .browser_exit import install as install_browser_exit
 
     install_browser_exit(app, store, auth, mutate, execution, screen_sessions, app.state.vault)
 
-    web_routes.register(app, settings)  # /next before anything else could answer it (backend/web_routes.py)
-    brand_icons.register(app)
+    api_routing.include(app, web_routes.router)  # /next before anything else could answer it (backend/web_routes.py)
+    api_routing.include(app, brand_icons.router)
+    app.mount("/assets", brand_icons.files(), name="assets")
     if settings.demo:
         from .modules.demo import demo
 
         demo.install(app, auth, settings)
-    web_routes.register_page(app, settings)  # last: every address nothing above answered is the web app's page
+    api_routing.include(app, web_routes.page_router)  # last: every address nothing above answered is the web app's page
     from . import cors
 
     cors.install(app, settings)  # last, so it is outermost: a preflight is answered before sign-in

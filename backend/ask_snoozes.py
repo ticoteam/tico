@@ -21,6 +21,12 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
+from .deps import Injected
+from .models import Contract
 from .store import H, Problem
 from .api_contract import api_v2
 
@@ -135,70 +141,74 @@ def next_end(c: Any, who: Any) -> str | None:
     return min(ends) if ends else None
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
-    from fastapi import Request
-    from pydantic import Field
+class AskSnooze(Contract):
+    id: str = Field(min_length=3, max_length=200)
+    # An ISO-8601 date-time (or a date: the start of that day in the team's zone), to come, at most a year on.
+    until: str = Field(min_length=10, max_length=40)
 
-    from .models import Contract
 
-    class AskSnooze(Contract):
-        id: str = Field(min_length=3, max_length=200)
-        # An ISO-8601 date-time (or a date: the start of that day in the team's zone), to come, at most a year on.
-        until: str = Field(min_length=10, max_length=40)
+class AskUnsnooze(Contract):
+    id: str = Field(min_length=3, max_length=200)
 
-    class AskUnsnooze(Contract):
-        id: str = Field(min_length=3, max_length=200)
 
-    @app.post(
-        "/api/v2/needs-you/snooze",
-        **api_v2(
-            "Needs you",
-            "snoozeNeedsYouAsk",
-            "Snooze one ask for yourself (`id`: its Needs-you id, `until`: a date-time to come, at most a year on): it leaves your Needs you, its count and Flow until then, or until it is asked again, and stays in everyone else's. The task and its bot are not changed or told. Only a person the ask waits on, or their own Assistant",
-            "AskSnoozed",
-        ),
-    )
-    def needs_snooze(request: Request, body: AskSnooze) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Snooze one ask for yourself: it leaves your Needs you until `until`, and stays in everyone else's."""
-        who = request.state.identity
-        person(who)
-        until = until_of(body.until)  # a bad date is refused before anything is read
+router = api_routing.router()
 
-        def run(c: Any) -> dict[str, Any]:
-            return snooze(c, auth, who, body.id, until)
 
-        return mutate(request, body, run)
+@router.post(
+    "/api/v2/needs-you/snooze",
+    **api_v2(
+        "Needs you",
+        "snoozeNeedsYouAsk",
+        "Snooze one ask for yourself (`id`: its Needs-you id, `until`: a date-time to come, at most a year on): it leaves your Needs you, its count and Flow until then, or until it is asked again, and stays in everyone else's. The task and its bot are not changed or told. Only a person the ask waits on, or their own Assistant",
+        "AskSnoozed",
+    ),
+)
+def needs_snooze(request: Request, body: AskSnooze, deps: Injected) -> dict[str, Any]:
+    """Snooze one ask for yourself: it leaves your Needs you until `until`, and stays in everyone else's."""
+    auth: Any = deps.auth
+    who = request.state.identity
+    person(who)
+    until = until_of(body.until)  # a bad date is refused before anything is read
 
-    @app.post(
-        "/api/v2/needs-you/unsnooze",
-        **api_v2("Needs you", "unsnoozeNeedsYouAsk", "Bring an ask you snoozed (`id`) back into your Needs you now"),
-    )
-    def needs_unsnooze(request: Request, body: AskUnsnooze) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Bring an ask you snoozed back into your Needs you now."""
-        who = request.state.identity
-        person(who)
+    def run(c: Any) -> dict[str, Any]:
+        return snooze(c, auth, who, body.id, until)
 
-        def run(c: Any) -> dict[str, Any]:
-            return unsnooze(c, who, body.id)
+    return deps.mutate(request, body, run)
 
-        return mutate(request, body, run)
 
-    @app.get(
-        "/api/v2/needs-you/snoozed",
-        **api_v2(
-            "Needs you",
-            "getNeedsYouSnoozed",
-            "The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`, and `next`, when the first comes back",
-            "NeedsYouSnoozed",
-        ),
-    )
-    def needs_snoozed(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`,
-        and when the first one comes back (`next`)."""
-        who = request.state.identity
-        person(who)
-        with store.read_transaction() as c:
-            items = _needs(c, auth, who, snoozed="only")
-            # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
-            # nothing it held comes back.
-            return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}
+@router.post(
+    "/api/v2/needs-you/unsnooze",
+    **api_v2("Needs you", "unsnoozeNeedsYouAsk", "Bring an ask you snoozed (`id`) back into your Needs you now"),
+)
+def needs_unsnooze(request: Request, body: AskUnsnooze, deps: Injected) -> dict[str, Any]:
+    """Bring an ask you snoozed back into your Needs you now."""
+    who = request.state.identity
+    person(who)
+
+    def run(c: Any) -> dict[str, Any]:
+        return unsnooze(c, who, body.id)
+
+    return deps.mutate(request, body, run)
+
+
+@router.get(
+    "/api/v2/needs-you/snoozed",
+    **api_v2(
+        "Needs you",
+        "getNeedsYouSnoozed",
+        "The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`, and `next`, when the first comes back",
+        "NeedsYouSnoozed",
+    ),
+)
+def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
+    """The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`,
+    and when the first one comes back (`next`)."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    person(who)
+    with store.read_transaction() as c:
+        items = _needs(c, auth, who, snoozed="only")
+        # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
+        # nothing it held comes back.
+        return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}
