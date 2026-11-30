@@ -1,5 +1,0 @@
-{
-  "backend/modules/feedback/feedback.py": {
-    "no-install-closure": 1
-  }
-}

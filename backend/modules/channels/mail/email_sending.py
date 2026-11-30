@@ -19,6 +19,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import Request, Response
 from urllib.parse import quote
@@ -26,6 +27,8 @@ from pydantic import Field
 
 from . import mailbox_access as access
 from backend import outbound_email as OE
+from backend import api_routing
+from backend.deps import Injected
 from backend import rule_links
 from backend import task_asks
 from backend.models import Contract, Empty
@@ -1872,499 +1875,548 @@ def import_registry(store):
         H.event(c, "system", "email.policy", "company", {"fields": sorted(changes), "source": "registry"})
 
 
-def install(app, store, auth, mutate):
-    import_registry(store)
+def wire(app):
+    """The registry's sending policy (mail-policy.yaml), imported once where the routes are added."""
+    import_registry(app.state.deps.store)
 
-    def inbox(c, address, who, *, manage=False):
-        address = address.strip().lower()
-        row = access._row(c, address)
-        if not row:
-            raise Problem("not_found", "Inbox not found", 404)
-        if manage:
-            from .mail_settings import require_person
 
-            require_person(who)
-            access._manager(c, who, row, "change sending policy")
-        elif not access.may(c, who, address)["read"]:
-            raise Problem("forbidden", "This inbox is private", 403)
-        return address
+def _inbox(c, address, who, *, manage=False):
+    address = address.strip().lower()
+    row = access._row(c, address)
+    if not row:
+        raise Problem("not_found", "Inbox not found", 404)
+    if manage:
+        from .mail_settings import require_person
 
-    def company(who, *, write=False):
-        if write:
-            from .mail_settings import require_person
+        require_person(who)
+        access._manager(c, who, row, "change sending policy")
+    elif not access.may(c, who, address)["read"]:
+        raise Problem("forbidden", "This inbox is private", 403)
+    return address
 
-            require_person(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an admin manages company sending policy", 403)
 
-    def bot_ref(c, who, bot, *, write=False):
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        if not H.bot(c, bot):
-            raise Problem("not_found", "Bot not found", 404)
-        if write:
-            from .mail_settings import require_person
+def _company(auth, who, *, write=False):
+    if write:
+        from .mail_settings import require_person
 
-            require_person(who, bot)
-            if not auth.bot_manager(c, who, bot):
-                raise Problem("forbidden", "Only a bot manager changes its sending policy", 403)
-        elif who.actor != "bot:" + bot:
-            auth.require_read(c, who, bot)
-        return bot
+        require_person(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an admin manages company sending policy", 403)
 
-    def can_cancel(c, who, row):
-        if who.actor == row["actor"] or (
-            row["bot"] and who.role in ("owner", "human") and auth.bot_manager(c, who, row["bot"])
-        ):
-            return True
-        try:
-            access._manager(c, who, access._require_row(c, access._row(c, row["mailbox"])["id"]), "cancel sends")
-            return True
-        except (Problem, TypeError):
-            return False
 
-    @app.get(
-        "/api/v2/email/sending-policy",
-        **api_v2("Email sending", "getEmailSendingPolicy", "Company sending policy", "EmailSendingPolicy"),
+def _bot_ref(auth, c, who, bot, *, write=False):
+    bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    if not H.bot(c, bot):
+        raise Problem("not_found", "Bot not found", 404)
+    if write:
+        from .mail_settings import require_person
+
+        require_person(who, bot)
+        if not auth.bot_manager(c, who, bot):
+            raise Problem("forbidden", "Only a bot manager changes its sending policy", 403)
+    elif who.actor != "bot:" + bot:
+        auth.require_read(c, who, bot)
+    return bot
+
+
+def _can_cancel(auth, c, who, row):
+    if who.actor == row["actor"] or (
+        row["bot"] and who.role in ("owner", "human") and auth.bot_manager(c, who, row["bot"])
+    ):
+        return True
+    try:
+        access._manager(c, who, access._require_row(c, access._row(c, row["mailbox"])["id"]), "cancel sends")
+        return True
+    except (Problem, TypeError):
+        return False
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/email/sending-policy",
+    **api_v2("Email sending", "getEmailSendingPolicy", "Company sending policy", "EmailSendingPolicy"),
+)
+def read_company(request: Request, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    _company(auth, request.state.identity)
+    with store.read() as c:
+        return policy_view(c)
+
+
+@router.put(
+    "/api/v2/email/sending-policy",
+    **api_v2(
+        "Email sending",
+        "setEmailSendingPolicy",
+        "Set company sending policy (an admin, acting as themselves)",
+        "EmailSendingPolicy",
+    ),
+)
+def write_company(request: Request, body: PolicyUpdate, deps: Injected):
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    _company(auth, request.state.identity, write=True)
+    return mutate(
+        request,
+        body,
+        lambda c: (update_policy(c, request.state.identity, "company", body), policy_view(c))[1],
+        durable=True,
     )
-    def read_company(request: Request):
-        company(request.state.identity)
-        with store.read() as c:
-            return policy_view(c)
 
-    @app.put(
-        "/api/v2/email/sending-policy",
-        **api_v2(
-            "Email sending",
-            "setEmailSendingPolicy",
-            "Set company sending policy (an admin, acting as themselves)",
-            "EmailSendingPolicy",
-        ),
-    )
-    def write_company(request: Request, body: PolicyUpdate):
-        company(request.state.identity, write=True)
-        return mutate(
-            request,
-            body,
-            lambda c: (update_policy(c, request.state.identity, "company", body), policy_view(c))[1],
-            durable=True,
+
+@router.get(
+    "/api/v2/email/inboxes/{mailbox}/sending-policy",
+    **api_v2(
+        "Email sending",
+        "getInboxSendingPolicy",
+        "Inbox policy with effective rule and inheritance",
+        "EmailSendingPolicy",
+    ),
+)
+def read_inbox(request: Request, mailbox: str, deps: Injected):
+    store: Any = deps.store
+    with store.read() as c:
+        return policy_view(
+            c,
+            _inbox(c, mailbox, request.state.identity),
+            H.actor_id(request.state.identity.actor) if request.state.identity.actor.startswith("bot:") else "",
         )
 
-    @app.get(
-        "/api/v2/email/inboxes/{mailbox}/sending-policy",
-        **api_v2(
-            "Email sending",
-            "getInboxSendingPolicy",
-            "Inbox policy with effective rule and inheritance",
-            "EmailSendingPolicy",
-        ),
-    )
-    def read_inbox(request: Request, mailbox: str):
-        with store.read() as c:
-            return policy_view(
-                c,
-                inbox(c, mailbox, request.state.identity),
-                H.actor_id(request.state.identity.actor) if request.state.identity.actor.startswith("bot:") else "",
-            )
 
-    @app.put(
-        "/api/v2/email/inboxes/{mailbox}/sending-policy",
-        **api_v2(
-            "Email sending",
-            "setInboxSendingPolicy",
-            "Set inbox policy (its person or a shared inbox admin)",
-            "EmailSendingPolicy",
-        ),
-    )
-    def write_inbox(request: Request, mailbox: str, body: PolicyUpdate):
-        def work(c):
-            address = inbox(c, mailbox, request.state.identity, manage=True)
-            update_policy(c, request.state.identity, "inbox:" + address, body)
-            return policy_view(c, address)
+@router.put(
+    "/api/v2/email/inboxes/{mailbox}/sending-policy",
+    **api_v2(
+        "Email sending",
+        "setInboxSendingPolicy",
+        "Set inbox policy (its person or a shared inbox admin)",
+        "EmailSendingPolicy",
+    ),
+)
+def write_inbox(request: Request, mailbox: str, body: PolicyUpdate, deps: Injected):
+    mutate = deps.mutate
 
-        return mutate(request, body, work, durable=True)
+    def work(c):
+        address = _inbox(c, mailbox, request.state.identity, manage=True)
+        update_policy(c, request.state.identity, "inbox:" + address, body)
+        return policy_view(c, address)
 
-    @app.get(
-        "/api/v2/bots/{bot}/email-sending-policy",
-        **api_v2(
-            "Email sending",
-            "getBotEmailSendingPolicy",
-            "Bot policy, optionally resolved for an inbox",
-            "EmailSendingPolicy",
-        ),
-    )
-    def read_bot(request: Request, bot: str, mailbox: str = ""):
-        with store.read() as c:
-            ref = bot_ref(c, request.state.identity, bot)
-            if mailbox and not access.may(c, "bot:" + ref, mailbox)["read"]:
-                raise Problem("forbidden", "The bot cannot use this inbox", 403)
-            return policy_view(c, mailbox.strip().lower(), ref)
+    return mutate(request, body, work, durable=True)
 
-    @app.put(
-        "/api/v2/bots/{bot}/email-sending-policy",
-        **api_v2(
-            "Email sending",
-            "setBotEmailSendingPolicy",
-            "Set bot override (a person who manages it)",
-            "EmailSendingPolicy",
-        ),
-    )
-    def write_bot(request: Request, bot: str, body: PolicyUpdate):
-        def work(c):
-            ref = bot_ref(c, request.state.identity, bot, write=True)
-            update_policy(c, request.state.identity, "bot:" + ref, body)
-            return policy_view(c, bot=ref)
 
-        return mutate(request, body, work, durable=True)
+@router.get(
+    "/api/v2/bots/{bot}/email-sending-policy",
+    **api_v2(
+        "Email sending",
+        "getBotEmailSendingPolicy",
+        "Bot policy, optionally resolved for an inbox",
+        "EmailSendingPolicy",
+    ),
+)
+def read_bot(request: Request, bot: str, deps: Injected, mailbox: str = ""):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        ref = _bot_ref(auth, c, request.state.identity, bot)
+        if mailbox and not access.may(c, "bot:" + ref, mailbox)["read"]:
+            raise Problem("forbidden", "The bot cannot use this inbox", 403)
+        return policy_view(c, mailbox.strip().lower(), ref)
 
-    def frozen_draft(who, body):
-        """The request with the draft's MIME and thread as Gmail holds them now: what is sent is what was frozen here,
-        whatever the draft says later. The caller must be able to read the mailbox to read its draft. The draft is named
-        by its draft id or by its message's id; one Gmail no longer has is said so, with where to find the drafts."""
-        from backend import gmail_live
 
-        mailbox = body.mailbox.strip().lower()
-        with store.read() as c:
-            if not access.may(c, who, mailbox)["read"]:
-                raise Problem("forbidden", "The sender cannot use this inbox", 403)
-            named = gmail_live.draft_resolve(c, mailbox, body.draft_id)
-            if not named:
-                raise Problem(
-                    "not_found",
-                    f"Draft {body.draft_id} no longer exists in {mailbox}: it was sent, discarded or replaced. "
-                    f"`tico email drafts {mailbox}` lists its drafts",
-                    404,
-                )
-            found = gmail_live.draft_raw(c, mailbox, named["id"])
-        # The version the caller saw: named by its message id, or `draft_message`. A draft changed since is refused,
-        # never frozen with words or recipients the caller did not read.
-        expected = body.draft_message or (body.draft_id if body.draft_id == named["message"] else "")
-        if expected and found["message"] and expected != found["message"]:
+@router.put(
+    "/api/v2/bots/{bot}/email-sending-policy",
+    **api_v2(
+        "Email sending",
+        "setBotEmailSendingPolicy",
+        "Set bot override (a person who manages it)",
+        "EmailSendingPolicy",
+    ),
+)
+def write_bot(request: Request, bot: str, body: PolicyUpdate, deps: Injected):
+    auth: Any = deps.auth
+    mutate = deps.mutate
+
+    def work(c):
+        ref = _bot_ref(auth, c, request.state.identity, bot, write=True)
+        update_policy(c, request.state.identity, "bot:" + ref, body)
+        return policy_view(c, bot=ref)
+
+    return mutate(request, body, work, durable=True)
+
+
+def _frozen_draft(store, who, body):
+    """The request with the draft's MIME and thread as Gmail holds them now: what is sent is what was frozen here,
+    whatever the draft says later. The caller must be able to read the mailbox to read its draft. The draft is named
+    by its draft id or by its message's id; one Gmail no longer has is said so, with where to find the drafts."""
+    from backend import gmail_live
+
+    mailbox = body.mailbox.strip().lower()
+    with store.read() as c:
+        if not access.may(c, who, mailbox)["read"]:
+            raise Problem("forbidden", "The sender cannot use this inbox", 403)
+        named = gmail_live.draft_resolve(c, mailbox, body.draft_id)
+        if not named:
             raise Problem(
-                "draft_changed",
-                f"Draft {named['id']} in {mailbox} changed since you read it (its message is now {found['message']}). "
-                f"Read it again with `tico email draft-show {mailbox} {named['id']}` before sending it",
-                409,
-                extra={"draft": named["id"], "message": found["message"]},
+                "not_found",
+                f"Draft {body.draft_id} no longer exists in {mailbox}: it was sent, discarded or replaced. "
+                f"`tico email drafts {mailbox}` lists its drafts",
+                404,
             )
-        body = body.model_copy(update={"draft_id": named["id"]})
-        if len(found["raw"]) > MAX_RAW * 4 // 3 + 8:
-            raise Problem("raw", "This draft is too large to send through Tico; send it from Gmail", 413)
-        # Gmail files every draft in a thread, a new email in a thread of its own: only a draft that answers a message
-        # (In-Reply-To or References) is sent in its thread.
-        snap = snapshot(found["raw"], mailbox)
-        answers = snap["in_reply_to"] or snap["references"]
-        return body.model_copy(
-            update={"raw": found["raw"], "thread_id": body.thread_id or (found["thread"] if answers else "")}
+        found = gmail_live.draft_raw(c, mailbox, named["id"])
+    # The version the caller saw: named by its message id, or `draft_message`. A draft changed since is refused,
+    # never frozen with words or recipients the caller did not read.
+    expected = body.draft_message or (body.draft_id if body.draft_id == named["message"] else "")
+    if expected and found["message"] and expected != found["message"]:
+        raise Problem(
+            "draft_changed",
+            f"Draft {named['id']} in {mailbox} changed since you read it (its message is now {found['message']}). "
+            f"Read it again with `tico email draft-show {mailbox} {named['id']}` before sending it",
+            409,
+            extra={"draft": named["id"], "message": found["message"]},
         )
-
-    @app.post(
-        "/api/v2/email/sends",
-        **api_v2(
-            "Email sending",
-            "queueEmail",
-            "Freeze email content for approval and the undo window; identical content and recipients deduplicate",
-            "EmailSendResult",
-        ),
+    body = body.model_copy(update={"draft_id": named["id"]})
+    if len(found["raw"]) > MAX_RAW * 4 // 3 + 8:
+        raise Problem("raw", "This draft is too large to send through Tico; send it from Gmail", 413)
+    # Gmail files every draft in a thread, a new email in a thread of its own: only a draft that answers a message
+    # (In-Reply-To or References) is sent in its thread.
+    snap = snapshot(found["raw"], mailbox)
+    answers = snap["in_reply_to"] or snap["references"]
+    return body.model_copy(
+        update={"raw": found["raw"], "thread_id": body.thread_id or (found["thread"] if answers else "")}
     )
-    def queue(request: Request, body: Enqueue):
-        who = request.state.identity
-        # The receipt is bound to the request as the caller sent it, not to the draft's MIME read from Gmail: a retry
-        # after a lost answer replays the send it queued (after the access checks), before anything reads Gmail, so
-        # it holds even when the draft was edited or discarded since, or Gmail is down.
-        asked = body
-        with store.read() as c:
-            if store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
-                if not access.may(c, who.actor, body.mailbox.strip().lower())["send"]:
-                    raise Problem("forbidden", "The sender cannot send from this inbox", 403)
 
-                def unchecked(c):
-                    # Only a replay skips the checks; a receipt gone since it was seen is never queued unchecked.
-                    raise Problem("receipt_expired", "This send's receipt expired; retry with a new operation id", 409)
 
-                return mutate(request, asked, unchecked, durable=True)
-        operation = body.operation_id or request.headers.get("Idempotency-Key", "")
-        mailbox = body.mailbox.strip().lower()
-        if operation:
-            # A retry of an operation finds its send before anything reads Gmail (its draft may have changed or gone
-            # since), through the normal write with today's checks: the inbox, and the task it names.
-            with store.read() as c:
-                done = receipt(c, who.actor, operation, mailbox, request_hash(asked))
-            if done:
-
-                def replay(c):
-                    if not access.may(c, who.actor, mailbox)["send"]:
-                        raise Problem("forbidden", "The sender cannot send from this inbox", 403)
-                    found = receipt(c, who.actor, operation, mailbox, request_hash(asked)) or done
-                    if found["task_id"]:
-                        auth.task(c, who, found["task_id"], tags=False)  # the task of the send it returns
-                    return {"send": public(found)}
-
-                return mutate(request, asked, replay, durable=True)
-        if not body.raw:
-            if not body.draft_id:
-                raise Problem("raw", "Send the frozen MIME (raw) or name a Gmail draft (draft_id)", 422)
-            body = frozen_draft(who, body)
-        with store.read() as c:
-            if body.calendar_action_id or body.automation_action_id:
-                # Tico books calendars and runs automations on the server; it enqueues those emails itself.
-                raise Problem("forbidden", "Only the server sends a calendar or automation email", 403)
-            actor = who.actor
-            if not access.may(c, actor, body.mailbox.strip().lower())["send"]:
+@router.post(
+    "/api/v2/email/sends",
+    **api_v2(
+        "Email sending",
+        "queueEmail",
+        "Freeze email content for approval and the undo window; identical content and recipients deduplicate",
+        "EmailSendResult",
+    ),
+)
+def queue(request: Request, body: Enqueue, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    # The receipt is bound to the request as the caller sent it, not to the draft's MIME read from Gmail: a retry
+    # after a lost answer replays the send it queued (after the access checks), before anything reads Gmail, so
+    # it holds even when the draft was edited or discarded since, or Gmail is down.
+    asked = body
+    with store.read() as c:
+        if store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
+            if not access.may(c, who.actor, body.mailbox.strip().lower())["send"]:
                 raise Problem("forbidden", "The sender cannot send from this inbox", 403)
-            if body.task_id:
-                task_id = auth.resolve_task(c, who, body.task_id)
-                auth.task(c, who, task_id, tags=False)
-            else:
-                task_id = turn_task(c, who)
-            body = body.model_copy(update={"task_id": task_id or ""})
-            mailbox = body.mailbox.strip().lower()
-            snap = snapshot(body.raw, mailbox)
-            # What deciding it inside the write will ask Gmail, asked here, under no write lock.
-            reply_id, _thread = resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)
-            warm(
-                c,
-                {
-                    "mailbox": mailbox,
-                    "bot": H.actor_id(actor) if actor.startswith("bot:") else "",
-                    "reply_to_id": reply_id,
-                    "recipients": dump(snap["recipients"]),
-                },
-            )
-            # A bot's own email (not one Tico composed for an automation or the calendar) is linted and reviewed.
-            writing = actor.startswith("bot:") and not body.automation_action_id and not body.calendar_action_id
-            review = review_context(c, auth, actor, body, mailbox, snap) if writing else None
-            lint = (
-                lint_errors(
-                    c, actor, mailbox, snap, resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)[0]
-                )
-                if writing
-                else []
-            )
-        classification = {**classify(app, store, snap, review), "lint": lint}
-        # Every bot's writing, the Assistant's for its person included, meets the org rules (`rule_gate` answers None
-        # for a person's own mail); Tico's own automation and calendar email does not.
-        composed = body.automation_action_id or body.calendar_action_id
-        operation_key = body.operation_id or request.headers.get("Idempotency-Key", "")
-        idem = request.headers.get("Idempotency-Key") or ""
+
+            def unchecked(c):
+                # Only a replay skips the checks; a receipt gone since it was seen is never queued unchecked.
+                raise Problem("receipt_expired", "This send's receipt expired; retry with a new operation id", 409)
+
+            return mutate(request, asked, unchecked, durable=True)
+    operation = body.operation_id or request.headers.get("Idempotency-Key", "")
+    mailbox = body.mailbox.strip().lower()
+    if operation:
+        # A retry of an operation finds its send before anything reads Gmail (its draft may have changed or gone
+        # since), through the normal write with today's checks: the inbox, and the task it names.
         with store.read() as c:
-            # No rule check is spent on an email the write will not queue: no usable Idempotency-Key (the write refuses
-            # it), or one `enqueue` answers with a send it has or refuses (`duplicate`). The write decides again, and an
-            # email it would queue after all is refused for a retry (`_raced`).
-            again = rule_links.is_agent(store, who) and (
-                not idem
-                or len(idem) > 200
-                or duplicate(c, auth, actor, body, operation_key, asked, draft_verified=not asked.raw, snap=snap)
-            )
-        rules = None if composed else _raced if again else rule_gate(app, store, who, snap)
-        via = who.via or ("agent:" + who.agent if who.agent else "")
-        return mutate(
-            request,
-            asked,
-            lambda c: {
-                "send": enqueue(
-                    c,
-                    auth,
-                    actor,
-                    body,
-                    classification,
-                    via=via,
-                    rules=rules,
-                    operation_key=operation_key,
-                    request=asked,
-                    # Gmail read the draft named only when no `raw` came with it (`frozen_draft`).
-                    draft_verified=not asked.raw,
-                )
+            done = receipt(c, who.actor, operation, mailbox, request_hash(asked))
+        if done:
+
+            def replay(c):
+                if not access.may(c, who.actor, mailbox)["send"]:
+                    raise Problem("forbidden", "The sender cannot send from this inbox", 403)
+                found = receipt(c, who.actor, operation, mailbox, request_hash(asked)) or done
+                if found["task_id"]:
+                    auth.task(c, who, found["task_id"], tags=False)  # the task of the send it returns
+                return {"send": public(found)}
+
+            return mutate(request, asked, replay, durable=True)
+    if not body.raw:
+        if not body.draft_id:
+            raise Problem("raw", "Send the frozen MIME (raw) or name a Gmail draft (draft_id)", 422)
+        body = _frozen_draft(store, who, body)
+    with store.read() as c:
+        if body.calendar_action_id or body.automation_action_id:
+            # Tico books calendars and runs automations on the server; it enqueues those emails itself.
+            raise Problem("forbidden", "Only the server sends a calendar or automation email", 403)
+        actor = who.actor
+        if not access.may(c, actor, body.mailbox.strip().lower())["send"]:
+            raise Problem("forbidden", "The sender cannot send from this inbox", 403)
+        if body.task_id:
+            task_id = auth.resolve_task(c, who, body.task_id)
+            auth.task(c, who, task_id, tags=False)
+        else:
+            task_id = turn_task(c, who)
+        body = body.model_copy(update={"task_id": task_id or ""})
+        mailbox = body.mailbox.strip().lower()
+        snap = snapshot(body.raw, mailbox)
+        # What deciding it inside the write will ask Gmail, asked here, under no write lock.
+        reply_id, _thread = resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)
+        warm(
+            c,
+            {
+                "mailbox": mailbox,
+                "bot": H.actor_id(actor) if actor.startswith("bot:") else "",
+                "reply_to_id": reply_id,
+                "recipients": dump(snap["recipients"]),
             },
-            durable=True,
+        )
+        # A bot's own email (not one Tico composed for an automation or the calendar) is linted and reviewed.
+        writing = actor.startswith("bot:") and not body.automation_action_id and not body.calendar_action_id
+        review = review_context(c, auth, actor, body, mailbox, snap) if writing else None
+        lint = (
+            lint_errors(c, actor, mailbox, snap, resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)[0])
+            if writing
+            else []
+        )
+    classification = {**classify(request.app, store, snap, review), "lint": lint}
+    # Every bot's writing, the Assistant's for its person included, meets the org rules (`rule_gate` answers None
+    # for a person's own mail); Tico's own automation and calendar email does not.
+    composed = body.automation_action_id or body.calendar_action_id
+    operation_key = body.operation_id or request.headers.get("Idempotency-Key", "")
+    idem = request.headers.get("Idempotency-Key") or ""
+    with store.read() as c:
+        # No rule check is spent on an email the write will not queue: no usable Idempotency-Key (the write refuses
+        # it), or one `enqueue` answers with a send it has or refuses (`duplicate`). The write decides again, and an
+        # email it would queue after all is refused for a retry (`_raced`).
+        again = rule_links.is_agent(store, who) and (
+            not idem
+            or len(idem) > 200
+            or duplicate(c, auth, actor, body, operation_key, asked, draft_verified=not asked.raw, snap=snap)
+        )
+    rules = None if composed else _raced if again else rule_gate(request.app, store, who, snap)
+    via = who.via or ("agent:" + who.agent if who.agent else "")
+    return mutate(
+        request,
+        asked,
+        lambda c: {
+            "send": enqueue(
+                c,
+                auth,
+                actor,
+                body,
+                classification,
+                via=via,
+                rules=rules,
+                operation_key=operation_key,
+                request=asked,
+                # Gmail read the draft named only when no `raw` came with it (`frozen_draft`).
+                draft_verified=not asked.raw,
+            )
+        },
+        durable=True,
+    )
+
+
+@router.get(
+    "/api/v2/email/sends",
+    **api_v2(
+        "Email sending",
+        "listEmailSends",
+        "Pending sends or the inbox send audit, paged and byte capped",
+        "EmailSendList",
+    ),
+)
+def sends(request: Request, mailbox: str, deps: Injected, pending: bool = False, cursor: str = "", limit: int = 50):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        address = _inbox(c, mailbox, request.state.identity)
+        sql, args = "SELECT * FROM outbound_email WHERE mailbox=?", [address]
+        if pending:
+            sql += " AND queue_state IN ('queued','waiting_approval')"
+        if cursor:
+            sql += " AND (created_at,id)<(SELECT created_at,id FROM outbound_email WHERE id=?)"
+            args.append(cursor)
+        cap = min(100, max(1, limit))
+        rows = c.execute(sql + " ORDER BY created_at DESC,id DESC LIMIT ?", (*args, cap + 1)).fetchall()
+        out, spent = [], 0
+        for row in rows[:cap]:
+            item = public(row)
+            item["can_cancel"] = row["state"] in ("pending", "waiting_approval") and _can_cancel(
+                auth, c, request.state.identity, row
+            )
+            size = len(dump(item).encode())
+            if out and spent + size > LIST_BYTES:
+                break
+            out.append(item)
+            spent += size
+        more = len(out) < len(rows)
+        return {"sends": out, "next_cursor": out[-1]["id"] if more and out else None}
+
+
+def _reads(auth, c, who, task_id):
+    """Whether `who` reads this task (auth.task): its matter's dates are said only to its readers."""
+    try:
+        return bool(task_id) and bool(auth.task(c, who, task_id, tags=False))
+    except Problem:
+        return False
+
+
+def _preview_row(auth, c, request, sid):
+    row = OE.get(c, sid)
+    if not row:
+        raise Problem("not_found", "Send not found", 404)
+    if request.state.identity.actor != row["actor"] and not can_ok(
+        c, auth, request.state.identity.actor, row["mailbox"], row["bot"], effective(c, row["mailbox"], row["bot"])
+    ):
+        _inbox(c, row["mailbox"], request.state.identity)
+    return row
+
+
+@router.get(
+    "/api/v2/email/sends/{sid}",
+    **api_v2(
+        "Email sending",
+        "getEmailSend",
+        "Frozen preview and audit (inbox readers, the sender or an authorized approver)",
+        "EmailSendDetail",
+    ),
+)
+def send_detail(request: Request, sid: str, response: Response, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    response.headers["Cache-Control"] = "no-store"
+    who = request.state.identity
+    with store.transaction(durable=True) as c:
+        row = _preview_row(auth, c, request, sid)
+        snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
+        shown = shown_to(c, who, row) if snap else None
+        # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
+        # empty once the frozen copy is gone, as `body` is.
+        groups = (snap or {}).get("recipient_headers") or {}
+        held = (
+            not_before(c, row["task_id"])
+            if row["state"] in OPEN_STATES and _reads(auth, c, who, row["task_id"])
+            else ""
+        )
+        # Its undo deadline: set once it may go, else what an OK now would set.
+        undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
+        due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
+        return {
+            "send": with_archived(c, auth, who, row, public(row)),
+            # The later day a send still to go is held for (its matter's not before past its undo deadline), or
+            # null.
+            "not_before": in_company_zone(held) if held > max(due, H.now()) else None,
+            "body": (snap or {}).get("body", ""),
+            "bodies": (snap or {}).get("visible_bodies", []),
+            "preview_complete": bool(snap),
+            "to": groups.get("to", []),
+            "cc": groups.get("cc", []),
+            "bcc": groups.get("bcc", []),
+            # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
+            "shown_hash": shown,
+        }
+
+
+@router.get(
+    "/api/v2/email/sends/{sid}/attachments/{part}",
+    **api_v2(
+        "Email sending",
+        "getFrozenEmailAttachment",
+        "Download the exact frozen attachment (the send's readers or approvers)",
+    ),
+)
+def send_attachment(request: Request, sid: str, part: int, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        row = _preview_row(auth, c, request, sid)
+        file = next((file for file in json.loads(row["attachments"]) if file["part"] == part), None)
+        if not row["raw"] or not file:
+            raise Problem("not_found", "The frozen file is no longer available", 404)
+        data = attachment(row["raw"], part)
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(file["name"], safe=""),
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "no-store",
+            },
         )
 
-    @app.get(
-        "/api/v2/email/sends",
-        **api_v2(
-            "Email sending",
-            "listEmailSends",
-            "Pending sends or the inbox send audit, paged and byte capped",
-            "EmailSendList",
-        ),
-    )
-    def sends(request: Request, mailbox: str, pending: bool = False, cursor: str = "", limit: int = 50):
-        with store.read() as c:
-            address = inbox(c, mailbox, request.state.identity)
-            sql, args = "SELECT * FROM outbound_email WHERE mailbox=?", [address]
-            if pending:
-                sql += " AND queue_state IN ('queued','waiting_approval')"
-            if cursor:
-                sql += " AND (created_at,id)<(SELECT created_at,id FROM outbound_email WHERE id=?)"
-                args.append(cursor)
-            cap = min(100, max(1, limit))
-            rows = c.execute(sql + " ORDER BY created_at DESC,id DESC LIMIT ?", (*args, cap + 1)).fetchall()
-            out, spent = [], 0
-            for row in rows[:cap]:
-                item = public(row)
-                item["can_cancel"] = row["state"] in ("pending", "waiting_approval") and can_cancel(
-                    c, request.state.identity, row
-                )
-                size = len(dump(item).encode())
-                if out and spent + size > LIST_BYTES:
-                    break
-                out.append(item)
-                spent += size
-            more = len(out) < len(rows)
-            return {"sends": out, "next_cursor": out[-1]["id"] if more and out else None}
 
-    def reads(c, who, task_id):
-        """Whether `who` reads this task (auth.task): its matter's dates are said only to its readers."""
-        try:
-            return bool(task_id) and bool(auth.task(c, who, task_id, tags=False))
-        except Problem:
-            return False
+@router.get(
+    "/api/v2/email/inboxes/{mailbox}/suppressed-recipients",
+    **api_v2("Email sending", "listEmailSuppressions", "Inbox admin's bounce suppression list", "EmailSuppressionList"),
+)
+def suppressed(request: Request, mailbox: str, deps: Injected, cursor: str = "", limit: int = 50):
+    store: Any = deps.store
+    with store.read() as c:
+        address = _inbox(c, mailbox, request.state.identity, manage=True)
+        rows = c.execute(
+            "SELECT address,reason,created_at FROM email_suppressed_recipients WHERE mailbox=? "
+            "AND address>? ORDER BY address LIMIT ?",
+            (address, cursor, min(100, max(1, limit)) + 1),
+        ).fetchall()
+        cap = min(100, max(1, limit))
+        return {
+            "recipients": [dict(row) for row in rows[:cap]],
+            "next_cursor": rows[cap - 1]["address"] if len(rows) > cap else None,
+        }
 
-    def preview_row(c, request, sid):
+
+@router.delete(
+    "/api/v2/email/inboxes/{mailbox}/suppressed-recipients/{address}",
+    **api_v2("Email sending", "removeEmailSuppression", "Restore sending to a bounced address (inbox admin)"),
+)
+def unsuppress(request: Request, mailbox: str, address: str, deps: Injected):
+    mutate = deps.mutate
+
+    def work(c):
+        box = _inbox(c, mailbox, request.state.identity, manage=True)
+        c.execute("DELETE FROM email_suppressed_recipients WHERE mailbox=? AND address=?", (box, address.lower()))
+        H.event(c, request.state.identity.actor, "email.unsuppressed", box, {"address": address.lower()})
+        return {"ok": True}
+
+    return mutate(request, Empty(), work, durable=True)
+
+
+@router.post(
+    "/api/v2/email/sends/{sid}/cancel",
+    **api_v2(
+        "Email sending",
+        "cancelEmailSend",
+        "Cancel before dispatch; delivered mail cannot be recalled",
+        "EmailSendResult",
+    ),
+)
+def cancel(request: Request, sid: str, deps: Injected):
+    auth: Any = deps.auth
+    mutate = deps.mutate
+
+    def kept(row):
+        # Canceling never touches Gmail: the draft a send was frozen from stays in Drafts, to edit, send or discard.
+        if not row["draft_id"]:
+            return {}
+        return {
+            "draft": {
+                "id": row["draft_id"],
+                "kept": True,
+                "detail": f"The Gmail draft {row['draft_id']} is kept in {row['mailbox']}'s Drafts; "
+                f"`tico email discard {row['mailbox']} {row['draft_id']}` discards it",
+            }
+        }
+
+    def work(c):
         row = OE.get(c, sid)
-        if not row:
-            raise Problem("not_found", "Send not found", 404)
-        if request.state.identity.actor != row["actor"] and not can_ok(
-            c, auth, request.state.identity.actor, row["mailbox"], row["bot"], effective(c, row["mailbox"], row["bot"])
-        ):
-            inbox(c, row["mailbox"], request.state.identity)
-        return row
+        if not row or not _can_cancel(auth, c, request.state.identity, row):
+            raise Problem("forbidden", "Only the sender, its manager or an inbox admin cancels a send", 403)
+        if row["state"] == "canceled":
+            return {"send": public(row), **kept(row)}
+        if row["state"] not in ("pending", "waiting_approval"):
+            raise Problem("state", "This email can no longer be canceled; delivered email cannot be recalled", 409)
+        OE.finish(c, row, "canceled", detail=row["detail"])
+        moved(c, sid)
+        settle_automation(c, row, "canceled")
+        if row["approval_id"]:
+            task_asks.withdraw(c, row["approval_id"], "The email was canceled.")
+        H.event(c, request.state.identity.actor, "email.canceled", sid, {})
+        return {"send": public(OE.get(c, sid)), **kept(row)}
 
-    @app.get(
-        "/api/v2/email/sends/{sid}",
-        **api_v2(
-            "Email sending",
-            "getEmailSend",
-            "Frozen preview and audit (inbox readers, the sender or an authorized approver)",
-            "EmailSendDetail",
-        ),
-    )
-    def send_detail(request: Request, sid: str, response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        who = request.state.identity
-        with store.transaction(durable=True) as c:
-            row = preview_row(c, request, sid)
-            snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
-            shown = shown_to(c, who, row) if snap else None
-            # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
-            # empty once the frozen copy is gone, as `body` is.
-            groups = (snap or {}).get("recipient_headers") or {}
-            held = (
-                not_before(c, row["task_id"]) if row["state"] in OPEN_STATES and reads(c, who, row["task_id"]) else ""
-            )
-            # Its undo deadline: set once it may go, else what an OK now would set.
-            undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
-            due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
-            return {
-                "send": with_archived(c, auth, who, row, public(row)),
-                # The later day a send still to go is held for (its matter's not before past its undo deadline), or
-                # null.
-                "not_before": in_company_zone(held) if held > max(due, H.now()) else None,
-                "body": (snap or {}).get("body", ""),
-                "bodies": (snap or {}).get("visible_bodies", []),
-                "preview_complete": bool(snap),
-                "to": groups.get("to", []),
-                "cc": groups.get("cc", []),
-                "bcc": groups.get("bcc", []),
-                # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
-                "shown_hash": shown,
-            }
-
-    @app.get(
-        "/api/v2/email/sends/{sid}/attachments/{part}",
-        **api_v2(
-            "Email sending",
-            "getFrozenEmailAttachment",
-            "Download the exact frozen attachment (the send's readers or approvers)",
-        ),
-    )
-    def send_attachment(request: Request, sid: str, part: int):
-        with store.read() as c:
-            row = preview_row(c, request, sid)
-            file = next((file for file in json.loads(row["attachments"]) if file["part"] == part), None)
-            if not row["raw"] or not file:
-                raise Problem("not_found", "The frozen file is no longer available", 404)
-            data = attachment(row["raw"], part)
-            return Response(
-                data,
-                media_type="application/octet-stream",
-                headers={
-                    "Content-Disposition": "attachment; filename*=UTF-8''" + quote(file["name"], safe=""),
-                    "X-Content-Type-Options": "nosniff",
-                    "Content-Security-Policy": "sandbox",
-                    "Cache-Control": "no-store",
-                },
-            )
-
-    @app.get(
-        "/api/v2/email/inboxes/{mailbox}/suppressed-recipients",
-        **api_v2(
-            "Email sending", "listEmailSuppressions", "Inbox admin's bounce suppression list", "EmailSuppressionList"
-        ),
-    )
-    def suppressed(request: Request, mailbox: str, cursor: str = "", limit: int = 50):
-        with store.read() as c:
-            address = inbox(c, mailbox, request.state.identity, manage=True)
-            rows = c.execute(
-                "SELECT address,reason,created_at FROM email_suppressed_recipients WHERE mailbox=? "
-                "AND address>? ORDER BY address LIMIT ?",
-                (address, cursor, min(100, max(1, limit)) + 1),
-            ).fetchall()
-            cap = min(100, max(1, limit))
-            return {
-                "recipients": [dict(row) for row in rows[:cap]],
-                "next_cursor": rows[cap - 1]["address"] if len(rows) > cap else None,
-            }
-
-    @app.delete(
-        "/api/v2/email/inboxes/{mailbox}/suppressed-recipients/{address}",
-        **api_v2("Email sending", "removeEmailSuppression", "Restore sending to a bounced address (inbox admin)"),
-    )
-    def unsuppress(request: Request, mailbox: str, address: str):
-        def work(c):
-            box = inbox(c, mailbox, request.state.identity, manage=True)
-            c.execute("DELETE FROM email_suppressed_recipients WHERE mailbox=? AND address=?", (box, address.lower()))
-            H.event(c, request.state.identity.actor, "email.unsuppressed", box, {"address": address.lower()})
-            return {"ok": True}
-
-        return mutate(request, Empty(), work, durable=True)
-
-    @app.post(
-        "/api/v2/email/sends/{sid}/cancel",
-        **api_v2(
-            "Email sending",
-            "cancelEmailSend",
-            "Cancel before dispatch; delivered mail cannot be recalled",
-            "EmailSendResult",
-        ),
-    )
-    def cancel(request: Request, sid: str):
-        def kept(row):
-            # Canceling never touches Gmail: the draft a send was frozen from stays in Drafts, to edit, send or discard.
-            if not row["draft_id"]:
-                return {}
-            return {
-                "draft": {
-                    "id": row["draft_id"],
-                    "kept": True,
-                    "detail": f"The Gmail draft {row['draft_id']} is kept in {row['mailbox']}'s Drafts; "
-                    f"`tico email discard {row['mailbox']} {row['draft_id']}` discards it",
-                }
-            }
-
-        def work(c):
-            row = OE.get(c, sid)
-            if not row or not can_cancel(c, request.state.identity, row):
-                raise Problem("forbidden", "Only the sender, its manager or an inbox admin cancels a send", 403)
-            if row["state"] == "canceled":
-                return {"send": public(row), **kept(row)}
-            if row["state"] not in ("pending", "waiting_approval"):
-                raise Problem("state", "This email can no longer be canceled; delivered email cannot be recalled", 409)
-            OE.finish(c, row, "canceled", detail=row["detail"])
-            moved(c, sid)
-            settle_automation(c, row, "canceled")
-            if row["approval_id"]:
-                task_asks.withdraw(c, row["approval_id"], "The email was canceled.")
-            H.event(c, request.state.identity.actor, "email.canceled", sid, {})
-            return {"send": public(OE.get(c, sid)), **kept(row)}
-
-        return mutate(request, Empty(), work, durable=True)
+    return mutate(request, Empty(), work, durable=True)

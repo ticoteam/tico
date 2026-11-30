@@ -22,10 +22,12 @@ from typing import Any, cast
 
 from fastapi import Request
 
+from ... import api_routing
 from ... import brand as _brand_untyped
 from . import growth_setup as _setup_untyped
 from ... import hubdb as _hubdb_untyped
 from ... import models as M
+from ...deps import Injected
 from ...store import Problem
 
 H: Any = _hubdb_untyped
@@ -176,54 +178,69 @@ def retire(c: sqlite3.Connection, actor: str, slug: str) -> Row:
     return _shown(c, slug)
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Callable[..., Any]) -> None:
-    def editor(c: sqlite3.Connection, who: Any, what: str) -> None:
-        auth.domain(who)
-        if not may_edit(auth, who, c):
-            raise Problem("forbidden", f"Only the owner, an admin or the Growth Manager {what}", 403)
+def _editor(c: sqlite3.Connection, auth: Any, who: Any, what: str) -> None:
+    auth.domain(who)
+    if not may_edit(auth, who, c):
+        raise Problem("forbidden", f"Only the owner, an admin or the Growth Manager {what}", 403)
 
-    def retirer(who: Any) -> None:
-        auth.domain(who)
-        if not admin(auth, who):
-            raise Problem("forbidden", "Only the owner or an admin retires a segment", 403)
 
-    @app.get("/api/v2/growth/segments")
-    def growth_segments(request: Request, include_retired: bool = False) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """The segments by sort then name, each with its channels. `may_edit`: the caller adds and changes them."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return {"segments": listed(c, include_retired), "may_edit": may_edit(auth, who, c)}
+def _retirer(auth: Any, who: Any) -> None:
+    auth.domain(who)
+    if not admin(auth, who):
+        raise Problem("forbidden", "Only the owner or an admin retires a segment", 403)
 
-    @app.post("/api/v2/growth/segments")
-    def growth_segment_add(request: Request, body: M.GrowthSegmentCreate) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner, admin or the Growth Manager: a new segment."""
-        who = request.state.identity
 
-        def work(c: sqlite3.Connection) -> Row:
-            editor(c, who, "adds a segment")
-            return create(c, who.actor, body)
+router = api_routing.router()
 
-        return mutate(request, body, work)
 
-    @app.patch("/api/v2/growth/segments/{slug}")
-    def growth_segment_update(request: Request, slug: str, body: M.GrowthSegmentUpdate) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner, admin or the Growth Manager: change a segment, only the fields sent."""
-        who = request.state.identity
+@router.get("/api/v2/growth/segments")
+def growth_segments(request: Request, deps: Injected, include_retired: bool = False) -> Row:
+    """The segments by sort then name, each with its channels. `may_edit`: the caller adds and changes them."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return {"segments": listed(c, include_retired), "may_edit": may_edit(auth, who, c)}
 
-        def work(c: sqlite3.Connection) -> Row:
-            editor(c, who, "changes a segment")
-            return update(c, who.actor, slug, {k: getattr(body, k) for k in body.model_fields_set})
 
-        return mutate(request, body, work)
+@router.post("/api/v2/growth/segments")
+def growth_segment_add(request: Request, body: M.GrowthSegmentCreate, deps: Injected) -> Any:
+    """Owner, admin or the Growth Manager: a new segment."""
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/growth/segments/{slug}/retire")
-    def growth_segment_retire(request: Request, slug: str, body: M.Empty) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner or admin: retire a segment; its customers keep counting under it."""
-        who = request.state.identity
+    def work(c: sqlite3.Connection) -> Row:
+        _editor(c, auth, who, "adds a segment")
+        return create(c, who.actor, body)
 
-        def work(c: sqlite3.Connection) -> Row:
-            retirer(who)
-            return retire(c, who.actor, slug)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
+
+@router.patch("/api/v2/growth/segments/{slug}")
+def growth_segment_update(request: Request, slug: str, body: M.GrowthSegmentUpdate, deps: Injected) -> Any:
+    """Owner, admin or the Growth Manager: change a segment, only the fields sent."""
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: sqlite3.Connection) -> Row:
+        _editor(c, auth, who, "changes a segment")
+        return update(c, who.actor, slug, {k: getattr(body, k) for k in body.model_fields_set})
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/growth/segments/{slug}/retire")
+def growth_segment_retire(request: Request, slug: str, body: M.Empty, deps: Injected) -> Any:
+    """Owner or admin: retire a segment; its customers keep counting under it."""
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: sqlite3.Connection) -> Row:
+        _retirer(auth, who)
+        return retire(c, who.actor, slug)
+
+    return mutate(request, body, work)

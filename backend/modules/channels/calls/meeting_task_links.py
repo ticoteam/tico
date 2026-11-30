@@ -10,11 +10,12 @@ from urllib.parse import quote
 from fastapi import Query, Request
 from pydantic import Field
 
-from backend import media, models as M, task_references
+from backend import api_routing, media, models as M, task_references
 from backend.store import H, Problem
 from backend.views import human_only
 from backend.api_contract import api_v2
 from backend.api_answers.tasks import TaskMeetings
+from backend.deps import Injected
 
 PAGE_BYTES = 64 * 1024
 
@@ -170,120 +171,136 @@ def task_meetings(c, auth, who, tid, limit=20, cursor=None):
     return page(rows, project, scope, limit)
 
 
-def install(app, store, auth, mutate):
-    @app.get(
-        '/api/v2/meetings/{rid}/tasks',
-        **api_v2(
-            "Meetings",
-            "listMeetingTasks",
-            "Readable tasks linked to a shared meeting; limit 20 by default, at most 50, cursor and 64 KB cap",
-            "MeetingTaskLinks",
-        ),
-    )
-    def listing(request: Request, rid: str, limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
-        who = request.state.identity
-        human_only(who)
-        with store.read_transaction() as c:
-            return meeting_tasks(c, auth, who, rid, limit, cursor)
+router = api_routing.router()
 
-    @app.post(
-        '/api/v2/meetings/{rid}/tasks',
-        **api_v2(
-            "Meetings",
-            "linkMeetingTasks",
-            "Link up to 20 readable tasks; sent is only for their requester. Results match input order; 404 skips an unavailable task without its data",
-            "MeetingTaskLinkBatch",
-        ),
-    )
-    def link(request: Request, rid: str, body: Link):
-        who = request.state.identity
-        human_only(who)
 
-        def check(c):
-            media.require_live(media.authorized(c, who, rid))
+@router.get(
+    '/api/v2/meetings/{rid}/tasks',
+    **api_v2(
+        "Meetings",
+        "listMeetingTasks",
+        "Readable tasks linked to a shared meeting; limit 20 by default, at most 50, cursor and 64 KB cap",
+        "MeetingTaskLinks",
+    ),
+)
+def listing(request: Request, rid: str, deps: Injected, limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read_transaction() as c:
+        return meeting_tasks(c, auth, who, rid, limit, cursor)
 
-        def available(c, tid):
-            try:
-                return auth.task(c, who, auth.resolve_task(c, who, tid))
-            except Problem as exc:
-                if exc.status not in (403, 404):
-                    raise
-                return None
 
-        def work(c):
-            check(c)
-            tasks = [task for tid in body.task_ids if (task := available(c, tid))]
-            if body.kind == 'sent' and any(t['requester_id'] != who.actor for t in tasks):
-                raise Problem('forbidden', 'Only the requester may link a sent task', 403)
-            for task in tasks:
-                c.execute(
-                    'INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) '
-                    'VALUES(?,?,?,?,?,?)',
-                    (H.new_id(), rid, task['id'], body.kind, who.actor, H.now()),
-                )
-            # Receipts carry no task data; every answer is projected with current access below.
-            return {'ok': True}
+@router.post(
+    '/api/v2/meetings/{rid}/tasks',
+    **api_v2(
+        "Meetings",
+        "linkMeetingTasks",
+        "Link up to 20 readable tasks; sent is only for their requester. Results match input order; 404 skips an unavailable task without its data",
+        "MeetingTaskLinkBatch",
+    ),
+)
+def link(request: Request, rid: str, body: Link, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    human_only(who)
 
-        mutate(request, body, work, check=check)
-        with store.read_transaction() as c:
-            # Position matches the submitted batch; unavailable tasks expose no reference or reason.
-            results = []
-            for tid in body.task_ids:
-                task = available(c, tid)
-                linked = (
-                    task
-                    and c.execute(
-                        'SELECT 1 FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id'])
-                    ).fetchone()
-                )
-                results.append({'status': 200 if linked else 404})
-            return meeting_tasks(c, auth, who, rid, extra={'results': results})
+    def check(c):
+        media.require_live(media.authorized(c, who, rid))
 
-    @app.delete(
-        '/api/v2/meetings/{rid}/tasks/{tid}',
-        **api_v2(
-            "Meetings",
-            "removeMeetingTask",
-            "Remove a link as its creator, meeting owner, task owner or requester, or org owner",
-            "MeetingTaskRemoved",
-        ),
-    )
-    def unlink(request: Request, rid: str, tid: str):
-        who = request.state.identity
-        human_only(who)
+    def available(c, tid):
+        try:
+            return auth.task(c, who, auth.resolve_task(c, who, tid))
+        except Problem as exc:
+            if exc.status not in (403, 404):
+                raise
+            return None
 
-        def check(c):
-            media.authorized(c, who, rid)
-            auth.task(c, who, auth.resolve_task(c, who, tid))
+    def work(c):
+        check(c)
+        tasks = [task for tid in body.task_ids if (task := available(c, tid))]
+        if body.kind == 'sent' and any(t['requester_id'] != who.actor for t in tasks):
+            raise Problem('forbidden', 'Only the requester may link a sent task', 403)
+        for task in tasks:
+            c.execute(
+                'INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) '
+                'VALUES(?,?,?,?,?,?)',
+                (H.new_id(), rid, task['id'], body.kind, who.actor, H.now()),
+            )
+        # Receipts carry no task data; every answer is projected with current access below.
+        return {'ok': True}
 
-        def work(c):
-            record = media.authorized(c, who, rid)
-            task = auth.task(c, who, auth.resolve_task(c, who, tid))
-            row = c.execute(
-                'SELECT * FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id'])
-            ).fetchone()
-            if row and not (
-                row['created_by'] == who.actor
-                or media.may_write(who, record)
-                or who.actor in (task['owner_id'], task['requester_id'])
-            ):
-                raise Problem('forbidden', 'You cannot remove this link', 403)
-            c.execute('DELETE FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id']))
-            return {'ok': True}
+    mutate(request, body, work, check=check)
+    with store.read_transaction() as c:
+        # Position matches the submitted batch; unavailable tasks expose no reference or reason.
+        results = []
+        for tid in body.task_ids:
+            task = available(c, tid)
+            linked = (
+                task
+                and c.execute(
+                    'SELECT 1 FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id'])
+                ).fetchone()
+            )
+            results.append({'status': 200 if linked else 404})
+        return meeting_tasks(c, auth, who, rid, extra={'results': results})
 
-        return mutate(request, M.Empty(), work, check=check)
 
-    @app.get(
-        '/api/v2/tasks/{tid}/meetings',
-        **api_v2(
-            "Tasks",
-            "listTaskMeetings",
-            "Readable linked meetings, newest first; limit 20 by default, at most 50, cursor and 64 KB cap",
-            TaskMeetings,
-        ),
-    )
-    def meetings(request: Request, tid: str, limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
-        who = request.state.identity
-        human_only(who)
-        with store.read_transaction() as c:
-            return task_meetings(c, auth, who, tid, limit, cursor)
+@router.delete(
+    '/api/v2/meetings/{rid}/tasks/{tid}',
+    **api_v2(
+        "Meetings",
+        "removeMeetingTask",
+        "Remove a link as its creator, meeting owner, task owner or requester, or org owner",
+        "MeetingTaskRemoved",
+    ),
+)
+def unlink(request: Request, rid: str, tid: str, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    human_only(who)
+
+    def check(c):
+        media.authorized(c, who, rid)
+        auth.task(c, who, auth.resolve_task(c, who, tid))
+
+    def work(c):
+        record = media.authorized(c, who, rid)
+        task = auth.task(c, who, auth.resolve_task(c, who, tid))
+        row = c.execute(
+            'SELECT * FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id'])
+        ).fetchone()
+        if row and not (
+            row['created_by'] == who.actor
+            or media.may_write(who, record)
+            or who.actor in (task['owner_id'], task['requester_id'])
+        ):
+            raise Problem('forbidden', 'You cannot remove this link', 403)
+        c.execute('DELETE FROM meeting_task_links WHERE meeting_id=? AND task_id=?', (rid, task['id']))
+        return {'ok': True}
+
+    return mutate(request, M.Empty(), work, check=check)
+
+
+@router.get(
+    '/api/v2/tasks/{tid}/meetings',
+    **api_v2(
+        "Tasks",
+        "listTaskMeetings",
+        "Readable linked meetings, newest first; limit 20 by default, at most 50, cursor and 64 KB cap",
+        TaskMeetings,
+    ),
+)
+def meetings(
+    request: Request, tid: str, deps: Injected, limit: int = Query(20, ge=1, le=50), cursor: str | None = None
+):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read_transaction() as c:
+        return task_meetings(c, auth, who, tid, limit, cursor)

@@ -593,6 +593,7 @@ def test_sse_replays_persisted_events_after_last_event_id(live, monkeypatch):
     request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "http_version": "1.1",
             "method": "GET",
             "scheme": "http",
@@ -646,6 +647,7 @@ def test_sse_replays_persisted_events_after_last_event_id(live, monkeypatch):
     after_request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "http_version": "1.1",
             "method": "GET",
             "scheme": "http",

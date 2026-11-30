@@ -23,9 +23,10 @@ import hashlib
 import logging
 import threading
 import time as clock
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Generator, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -37,6 +38,7 @@ from backend import audit_log as _audit_log
 from . import calendar_derived as _derived
 from . import calendar_events as _calendar_events
 from . import calendar_store as _store
+from backend import api_routing
 from backend import connectors as _connectors
 from backend.modules.channels.calendar import gcal_live as _gcal
 from backend.modules.channels.calendar import gcal_watch as _gcal_watch
@@ -44,6 +46,7 @@ from backend import google_workspace as _workspace
 from backend import groups as _groups
 from backend import people as _people
 from backend import reach as _reach
+from backend.deps import Injected
 from backend.models import Contract
 from backend.store import H as _H, Problem, encode
 from backend.api_contract import api_v2
@@ -1945,537 +1948,586 @@ def _create_fingerprint(body: Any) -> str:
 
 
 # ----------------------------------------------------------------------------- routes
-def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
-    auth = app.state.auth
-    write_locks_guard = threading.Lock()
-    write_locks: dict[tuple[str, str, str], list[Any]] = {}
+@dataclass(frozen=True)
+class Services:
+    write_locks_guard: threading.Lock
+    write_locks: dict[tuple[str, str, str], list[Any]]  # one lock per (actor, path, Idempotency-Key) in use, per app
 
-    def key_of(request: Request) -> str | None:
-        return request.headers.get("idempotency-key")
 
-    def require_key(request: Request) -> str:
-        key = key_of(request)
-        if not key or len(key) > 200:
-            raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        return key
+def wire(app: Any) -> None:
+    """The app's Google write locks, made where the routes are added."""
+    app.state.calendar_api_services = Services(write_locks_guard=threading.Lock(), write_locks={})
 
-    @contextmanager
-    def write_lock(actor: str, path: str, key: str) -> Generator[None]:
-        token = (actor, path, key)
+
+def _key_of(request: Request) -> str | None:
+    return request.headers.get("idempotency-key")
+
+
+def _require_key(request: Request) -> str:
+    key = _key_of(request)
+    if not key or len(key) > 200:
+        raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
+    return key
+
+
+@contextmanager
+def write_lock(request: Request, actor: str, path: str, key: str) -> Generator[None]:
+    services: Services = request.app.state.calendar_api_services
+    write_locks_guard, write_locks = services.write_locks_guard, services.write_locks
+    token = (actor, path, key)
+    with write_locks_guard:
+        entry = write_locks.setdefault(token, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
         with write_locks_guard:
-            entry = write_locks.setdefault(token, [threading.Lock(), 0])
-            entry[1] += 1
-        try:
-            with entry[0]:
-                yield
-        finally:
-            with write_locks_guard:
-                entry[1] -= 1
-                if entry[1] <= 0:
-                    write_locks.pop(token, None)
+            entry[1] -= 1
+            if entry[1] <= 0:
+                write_locks.pop(token, None)
 
-    @app.get(
-        "/api/v2/calendar/events",
-        **api_v2(
-            "Calendar",
-            "listCalendarEvents",
-            "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 62 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
-            "CalendarEvents",
-        ),
-    )
-    def calendar_events(
-        request: Request,
-        start_at: str | None = Query(None, alias="from"),
-        end_at: str | None = Query(None, alias="to"),
-        who: str | None = None,
-        kinds: str | None = None,
-        group: str | None = None,
-    ) -> Row:
-        """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days. The query is
-        declared so the contract names it; each part is still read as the text it is."""
-        start, end = _window(start_at, end_at)
-        return _gather(
-            store,
-            auth,
-            request.state.identity,
-            _refs(who),
-            start,
-            end,
-            _kinds(kinds),
-            str(group or "").lower() in ("1", "true", "yes"),
-        )
 
-    @app.get(
-        "/api/v2/calendar/calendars",
-        **api_v2(
-            "Calendar",
-            "listCalendars",
-            "Every calendar you can open: people, bots, shared, teams and your other Google calendars (`q` narrows)",
-            "CalendarList",
-        ),
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/calendar/events",
+    name="calendar_events",
+    **api_v2(
+        "Calendar",
+        "listCalendarEvents",
+        "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 62 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
+        "CalendarEvents",
+    ),
+)
+def list_calendar_events(
+    request: Request,
+    deps: Injected,
+    start_at: str | None = Query(None, alias="from"),
+    end_at: str | None = Query(None, alias="to"),
+    who: str | None = None,
+    kinds: str | None = None,
+    group: str | None = None,
+) -> Row:
+    """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days. The query is
+    declared so the contract names it; each part is still read as the text it is."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    start, end = _window(start_at, end_at)
+    return _gather(
+        store,
+        auth,
+        request.state.identity,
+        _refs(who),
+        start,
+        end,
+        _kinds(kinds),
+        str(group or "").lower() in ("1", "true", "yes"),
     )
-    def calendar_list(request: Request, q: str = "") -> Row:
-        who = request.state.identity
-        needle = q.strip().lower()
+
+
+@router.get(
+    "/api/v2/calendar/calendars",
+    **api_v2(
+        "Calendar",
+        "listCalendars",
+        "Every calendar you can open: people, bots, shared, teams and your other Google calendars (`q` narrows)",
+        "CalendarList",
+    ),
+)
+def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    needle = q.strip().lower()
+    with store.read() as c:
+        caller = _caller(c, who)
+        viewer = _viewer_google(c, caller)
+        out: list[Row] = []
+
+        def add(cal: Row, kind: str, *more: object) -> None:
+            words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
+            if len(out) < LIST_MAX and (not needle or needle in words):
+                out.append({**_view(c, auth, who, caller, cal), "kind": kind})
+
+        roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+        for person in cast("list[Row]", people_mod.visible_people(roster)):
+            cal = _person(c, str(person.get("id")))
+            if cal:
+                add(cal, "person", cal["email"])
+        for bot in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY display_name, slug"):
+            cal = _bot(c, bot["id"])
+            if cal:
+                add(cal, "bot", cal.get("slug"))
+        for row in cast("list[Row]", cal_store.shared(c)):
+            cal = _shared(c, row["id"])
+            if cal:
+                add(cal, "shared")
+        for g in cast(
+            "list[Row]",
+            groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        ):
+            if len(out) < LIST_MAX and (not needle or needle in str(g["name"]).lower()):
+                out.append(
+                    {
+                        "ref": "team:" + g["id"],
+                        "type": "team",
+                        "id": g["id"],
+                        "name": g["name"],
+                        "home": None,
+                        "time_zone": None,
+                        "work_starts": None,
+                        "work_ends": None,
+                        "work_days": None,
+                        "can_write": False,
+                        "kind": "team",
+                    }
+                )
+        errors: list[Row] = []
+        if viewer:
+            try:
+                for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
+                    if item.get("primary"):
+                        continue
+                    add(_google(str(item["id"]), item.get("name")), "google")
+            except Problem as refused:
+                errors.append({"ref": "google:" + viewer, "reason": refused.detail})
+    return {"calendars": out, "errors": errors}
+
+
+@router.get(
+    "/api/v2/calendar/search",
+    **api_v2(
+        "Calendar",
+        "searchCalendar",
+        "Search events, runs and recorded meetings (`q` with with:, bot:, kind:, before:, after:, has:transcript, automation:, trigger:, longer:); Google has 3 seconds, past that the answer is `partial`",
+        "CalendarSearch",
+    ),
+)
+def calendar_search(request: Request, deps: Injected, q: str = "") -> Row:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    params = request.query_params
+    if not q.strip():
+        raise Problem("validation", "Give words to search for", 422)
+    if len(q) > 500:
+        raise Problem("validation", "Keep a search under 500 characters", 422)
+    return _search(
+        store, auth, request.state.identity, q, _refs(params.get("who")), params.get("from"), params.get("to")
+    )
+
+
+@router.get(
+    "/api/v2/calendar/free",
+    **api_v2(
+        "Calendar",
+        "findCalendarFreeTimes",
+        "Times everyone in `who` is free for `minutes` within `within` (such as 5d), in working hours",
+        "CalendarFree",
+    ),
+)
+def calendar_free(request: Request, deps: Injected, minutes: int = 30, within: str = "5d") -> Row:
+    store: Any = deps.store
+    if not 5 <= minutes <= 8 * 60:
+        raise Problem("validation", "minutes is 5 to 480", 422)
+    params = request.query_params
+    return _free(store, request.state.identity, _refs(params.get("who")), minutes, within, params.get("from"))
+
+
+@router.post(
+    "/api/v2/calendar/events",
+    **api_v2(
+        "Calendar",
+        "createCalendarEvent",
+        "Add an event (bots and the Assistant; a person only on their own Tico calendar). A bot booking a person needs their book rule; a connected person on it puts it on Google",
+        "CalendarOccurrence",
+    ),
+)
+def calendar_create(request: Request, deps: Injected, body: EventCreate) -> Any:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    key = _require_key(request)
+    with write_lock(request, str(who.actor), request.url.path, key):
         with store.read() as c:
-            caller = _caller(c, who)
-            viewer = _viewer_google(c, caller)
-            out: list[Row] = []
-
-            def add(cal: Row, kind: str, *more: object) -> None:
-                words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
-                if len(out) < LIST_MAX and (not needle or needle in words):
-                    out.append({**_view(c, auth, who, caller, cal), "kind": kind})
-
-            roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
-            for person in cast("list[Row]", people_mod.visible_people(roster)):
-                cal = _person(c, str(person.get("id")))
-                if cal:
-                    add(cal, "person", cal["email"])
-            for bot in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY display_name, slug"):
-                cal = _bot(c, bot["id"])
-                if cal:
-                    add(cal, "bot", cal.get("slug"))
-            for row in cast("list[Row]", cal_store.shared(c)):
-                cal = _shared(c, row["id"])
-                if cal:
-                    add(cal, "shared")
-            for g in cast(
-                "list[Row]",
-                groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
-            ):
-                if len(out) < LIST_MAX and (not needle or needle in str(g["name"]).lower()):
-                    out.append(
-                        {
-                            "ref": "team:" + g["id"],
-                            "type": "team",
-                            "id": g["id"],
-                            "name": g["name"],
-                            "home": None,
-                            "time_zone": None,
-                            "work_starts": None,
-                            "work_ends": None,
-                            "work_days": None,
-                            "can_write": False,
-                            "kind": "team",
-                        }
-                    )
-            errors: list[Row] = []
-            if viewer:
-                try:
-                    for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
-                        if item.get("primary"):
-                            continue
-                        add(_google(str(item["id"]), item.get("name")), "google")
-                except Problem as refused:
-                    errors.append({"ref": "google:" + viewer, "reason": refused.detail})
-        return {"calendars": out, "errors": errors}
-
-    @app.get(
-        "/api/v2/calendar/search",
-        **api_v2(
-            "Calendar",
-            "searchCalendar",
-            "Search events, runs and recorded meetings (`q` with with:, bot:, kind:, before:, after:, has:transcript, automation:, trigger:, longer:); Google has 3 seconds, past that the answer is `partial`",
-            "CalendarSearch",
-        ),
-    )
-    def calendar_search(request: Request, q: str = "") -> Row:
-        params = request.query_params
-        if not q.strip():
-            raise Problem("validation", "Give words to search for", 422)
-        if len(q) > 500:
-            raise Problem("validation", "Keep a search under 500 characters", 422)
-        return _search(
-            store, auth, request.state.identity, q, _refs(params.get("who")), params.get("from"), params.get("to")
-        )
-
-    @app.get(
-        "/api/v2/calendar/free",
-        **api_v2(
-            "Calendar",
-            "findCalendarFreeTimes",
-            "Times everyone in `who` is free for `minutes` within `within` (such as 5d), in working hours",
-            "CalendarFree",
-        ),
-    )
-    def calendar_free(request: Request, minutes: int = 30, within: str = "5d") -> Row:
-        if not 5 <= minutes <= 8 * 60:
-            raise Problem("validation", "minutes is 5 to 480", 422)
-        params = request.query_params
-        return _free(store, request.state.identity, _refs(params.get("who")), minutes, within, params.get("from"))
-
-    @app.post(
-        "/api/v2/calendar/events",
-        **api_v2(
-            "Calendar",
-            "createCalendarEvent",
-            "Add an event (bots and the Assistant; a person only on their own Tico calendar). A bot booking a person needs their book rule; a connected person on it puts it on Google",
-            "CalendarOccurrence",
-        ),
-    )
-    def calendar_create(request: Request, body: EventCreate) -> Any:
-        who = request.state.identity
-        key = require_key(request)
-        with write_lock(str(who.actor), request.url.path, key):
-            with store.read() as c:
-                replay = store.saved(c, who, request.url.path, key)
-                plan = None if replay else _plan_create(c, auth, store, who, body)
-            if plan is None or plan["home"] == "tico":
-
-                def work(c: Any) -> Row:
-                    again = _plan_create(c, auth, store, who, body)
-                    if again["home"] != "tico":
-                        raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-                    target = again["target"]
-                    calendar_id = again["calendar_id"] or cal_store.calendar_for(c, target["type"], target["id"])["id"]
-                    created = cast(
-                        Row, cal_store.create_event(c, calendar_id, again["fields"], again["caller"]["actor"])
-                    )
-                    return _decorate(c, auth, who, again["caller"], [{**created, "calendar": _obj(target)}])[0]
-
-                return mutate(request, body, work)
-            event_id = _create_event_id(str(store._principal(who)), str(plan["calendar_id"]), key)
-            fingerprint = _create_fingerprint(body)
-            fields = {**plan["fields"], "request": fingerprint}
-            with store.read() as c:
-                try:
-                    occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], fields, event_id=event_id))
-                except Problem as refused:
-                    if refused.status != 409 and refused.code != "conflict":
-                        raise
-                    try:
-                        found = cast("Row | None", gcal.own_event(c, plan["as"], plan["calendar_id"], event_id))
-                    except Problem as lookup:
-                        if lookup.retryable:
-                            raise  # Google busy or down: the same key can be sent again
-                        found = None
-                    if found is None:
-                        raise refused from None
-                    if found.pop("tico_request", "") != fingerprint:
-                        # This key's event was made for other content (its receipt was lost): never answer it as this.
-                        raise Problem("idempotency_conflict", "This key was used for different content", 409) from None
-                    found.pop("tico_call", None)
-                    occ = found
-            occ["calendar"] = plan["calendar"]
-
-            def record(c: Any) -> Row:
-                _record_google(c, who, plan["caller"], "created", occ, plan["calendar_id"], plan["bot"])
-                return _decorate(c, auth, who, plan["caller"], [occ])[0]
-
-            return mutate(request, body, record)
-
-    def google_scope(scope: str, current: Row, event_id: str) -> str:
-        if scope == "following":
-            raise Problem("scope", "On Google, change this one or all of a repeated event", 422)
-        return str(current.get("event_id") or event_id) if scope == "all" else event_id
-
-    @app.get(
-        "/api/v2/calendar/events/{occurrence_id:path}",
-        **api_v2(
-            "Calendar",
-            "getCalendarEvent",
-            "One event as the caller sees it (404 when they cannot see it)",
-            "CalendarOccurrence",
-        ),
-    )
-    def calendar_event(request: Request, occurrence_id: str) -> Row:
-        """One occurrence as the caller sees it. 404 when it is not an event, or the caller cannot see it."""
-        with store.read() as c:
-            return _one_occurrence(c, auth, request.state.identity, occurrence_id)
-
-    @app.patch(
-        "/api/v2/calendar/events/{occurrence_id:path}",
-        **api_v2(
-            "Calendar",
-            "changeCalendarEvent",
-            "Change an event: `scope` this, following (Tico only) or all",
-            "CalendarOccurrence",
-        ),
-    )
-    def calendar_change(request: Request, occurrence_id: str, body: EventChange) -> Any:
-        who = request.state.identity
-        parsed = _parse_occurrence(occurrence_id)
-        fields = {
-            k: v for k, v in body.model_dump(exclude_unset=True).items() if k not in ("scope", "expected_sequence")
-        }
-        scope = body.scope or ("this" if parsed.get("original") else "all")
-        if parsed["home"] == "tico":
+            replay = store.saved(c, who, request.url.path, key)
+            plan = None if replay else _plan_create(c, auth, store, who, body)
+        if plan is None or plan["home"] == "tico":
 
             def work(c: Any) -> Row:
-                caller = _caller(c, who)
-                target = _tico_target(c, auth, who, caller, parsed["event_id"])
+                again = _plan_create(c, auth, store, who, body)
+                if again["home"] != "tico":
+                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+                target = again["target"]
+                calendar_id = again["calendar_id"] or cal_store.calendar_for(c, target["type"], target["id"])["id"]
+                created = cast(Row, cal_store.create_event(c, calendar_id, again["fields"], again["caller"]["actor"]))
+                return _decorate(c, auth, who, again["caller"], [{**created, "calendar": _obj(target)}])[0]
+
+            return mutate(request, body, work)
+        event_id = _create_event_id(str(store._principal(who)), str(plan["calendar_id"]), key)
+        fingerprint = _create_fingerprint(body)
+        fields = {**plan["fields"], "request": fingerprint}
+        with store.read() as c:
+            try:
+                occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], fields, event_id=event_id))
+            except Problem as refused:
+                if refused.status != 409 and refused.code != "conflict":
+                    raise
+                try:
+                    found = cast("Row | None", gcal.own_event(c, plan["as"], plan["calendar_id"], event_id))
+                except Problem as lookup:
+                    if lookup.retryable:
+                        raise  # Google busy or down: the same key can be sent again
+                    found = None
+                if found is None:
+                    raise refused from None
+                if found.pop("tico_request", "") != fingerprint:
+                    # This key's event was made for other content (its receipt was lost): never answer it as this.
+                    raise Problem("idempotency_conflict", "This key was used for different content", 409) from None
+                found.pop("tico_call", None)
+                occ = found
+        occ["calendar"] = plan["calendar"]
+
+        def record(c: Any) -> Row:
+            _record_google(c, who, plan["caller"], "created", occ, plan["calendar_id"], plan["bot"])
+            return _decorate(c, auth, who, plan["caller"], [occ])[0]
+
+        return mutate(request, body, record)
+
+
+def _google_scope(scope: str, current: Row, event_id: str) -> str:
+    if scope == "following":
+        raise Problem("scope", "On Google, change this one or all of a repeated event", 422)
+    return str(current.get("event_id") or event_id) if scope == "all" else event_id
+
+
+@router.get(
+    "/api/v2/calendar/events/{occurrence_id:path}",
+    **api_v2(
+        "Calendar",
+        "getCalendarEvent",
+        "One event as the caller sees it (404 when they cannot see it)",
+        "CalendarOccurrence",
+    ),
+)
+def calendar_event(request: Request, deps: Injected, occurrence_id: str) -> Row:
+    """One occurrence as the caller sees it. 404 when it is not an event, or the caller cannot see it."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        return _one_occurrence(c, auth, request.state.identity, occurrence_id)
+
+
+@router.patch(
+    "/api/v2/calendar/events/{occurrence_id:path}",
+    **api_v2(
+        "Calendar",
+        "changeCalendarEvent",
+        "Change an event: `scope` this, following (Tico only) or all",
+        "CalendarOccurrence",
+    ),
+)
+def calendar_change(request: Request, deps: Injected, occurrence_id: str, body: EventChange) -> Any:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    parsed = _parse_occurrence(occurrence_id)
+    fields = {k: v for k, v in body.model_dump(exclude_unset=True).items() if k not in ("scope", "expected_sequence")}
+    scope = body.scope or ("this" if parsed.get("original") else "all")
+    if parsed["home"] == "tico":
+
+        def work(c: Any) -> Row:
+            caller = _caller(c, who)
+            target = _tico_target(c, auth, who, caller, parsed["event_id"])
+            attendees = _attendees(c, caller, body.attendees) if "attendees" in fields else None
+            _check_books(c, who, caller, attendees or [])
+            changed = cast(
+                Row,
+                cal_store.update_event(
+                    c,
+                    parsed["event_id"],
+                    _tico_fields(fields, attendees),
+                    caller["actor"],
+                    original_starts_at=parsed["original"],
+                    scope=scope,
+                    expected_sequence=body.expected_sequence,
+                ),
+            )
+            return _decorate(c, auth, who, caller, [{**changed, "calendar": _obj(target["calendar"])}])[0]
+
+        return mutate(request, body, work)
+    key = _require_key(request)
+    with write_lock(request, str(who.actor), request.url.path, key):
+        occ: Row = {}
+        with store.read() as c:
+            caller = _caller(c, who)
+            replay = store.saved(c, who, request.url.path, key)
+            if not replay:
+                current = _google_target(c, who, caller, parsed)
                 attendees = _attendees(c, caller, body.attendees) if "attendees" in fields else None
                 _check_books(c, who, caller, attendees or [])
-                changed = cast(
+                bot = caller["id"] if caller["kind"] == "bot" else None
+                event_id = _google_scope(scope, current, parsed["event_id"])
+                occ = cast(
                     Row,
-                    cal_store.update_event(
+                    gcal.patch(
                         c,
-                        parsed["event_id"],
-                        _tico_fields(fields, attendees),
-                        caller["actor"],
-                        original_starts_at=parsed["original"],
-                        scope=scope,
-                        expected_sequence=body.expected_sequence,
+                        parsed["calendar_id"],
+                        parsed["calendar_id"],
+                        event_id,
+                        _google_fields(fields, attendees, caller, bot),
                     ),
                 )
-                return _decorate(c, auth, who, caller, [{**changed, "calendar": _obj(target["calendar"])}])[0]
-
-            return mutate(request, body, work)
-        key = require_key(request)
-        with write_lock(str(who.actor), request.url.path, key):
-            occ: Row = {}
-            with store.read() as c:
-                caller = _caller(c, who)
-                replay = store.saved(c, who, request.url.path, key)
-                if not replay:
-                    current = _google_target(c, who, caller, parsed)
-                    attendees = _attendees(c, caller, body.attendees) if "attendees" in fields else None
-                    _check_books(c, who, caller, attendees or [])
-                    bot = caller["id"] if caller["kind"] == "bot" else None
-                    event_id = google_scope(scope, current, parsed["event_id"])
-                    occ = cast(
-                        Row,
-                        gcal.patch(
-                            c,
-                            parsed["calendar_id"],
-                            parsed["calendar_id"],
-                            event_id,
-                            _google_fields(fields, attendees, caller, bot),
-                        ),
-                    )
-                    occ["calendar"] = current.get("calendar") or occ.get("calendar")
-
-            def record(c: Any) -> Row:
-                if replay:
-                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-                _record_google(c, who, caller, "changed", occ, parsed["calendar_id"], None)
-                return _decorate(c, auth, who, caller, [occ])[0]
-
-            return mutate(request, body, record)
-
-    @app.delete(
-        "/api/v2/calendar/events/{occurrence_id:path}",
-        **api_v2("Calendar", "cancelCalendarEvent", "Cancel an event (`scope` query: this, following or all)"),
-    )
-    def calendar_cancel(request: Request, occurrence_id: str, scope: str | None = None) -> Any:
-        who = request.state.identity
-        body = EventCancel.model_validate({"scope": scope} if scope else {})
-        parsed = _parse_occurrence(occurrence_id)
-        chosen = body.scope or ("this" if parsed.get("original") else "all")
-        if parsed["home"] == "tico":
-
-            def work(c: Any) -> Row:
-                caller = _caller(c, who)
-                _tico_target(c, auth, who, caller, parsed["event_id"])
-                cal_store.cancel_event(
-                    c, parsed["event_id"], caller["actor"], original_starts_at=parsed["original"], scope=chosen
-                )
-                return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
-
-            return mutate(request, body, work)
-        key = require_key(request)
-        with write_lock(str(who.actor), request.url.path, key):
-            with store.read() as c:
-                caller = _caller(c, who)
-                replay = store.saved(c, who, request.url.path, key)
-                deleted = ""
-                if not replay:
-                    current = _google_target(c, who, caller, parsed)
-                    deleted = google_scope(chosen, current, parsed["event_id"])
-                    gcal.delete(c, parsed["calendar_id"], parsed["calendar_id"], deleted)
-
-            def record(c: Any) -> Row:
-                if replay:
-                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-                gone = {"occurrence_id": occurrence_id, "google_id": deleted}
-                _record_google(c, who, caller, "cancelled", gone, parsed["calendar_id"], None)
-                return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
-
-            return mutate(request, body, record)
-
-    @app.post(
-        "/api/v2/calendar/events/{occurrence_id:path}/response",
-        **api_v2("Calendar", "respondToCalendarEvent", "Accept, decline or tentatively accept an event you attend"),
-    )
-    def calendar_respond(request: Request, occurrence_id: str, body: EventResponse) -> Any:
-        who = request.state.identity
-        parsed = _parse_occurrence(occurrence_id)
-        if parsed["home"] == "tico":
-
-            def work(c: Any) -> Row:
-                caller = _caller(c, who)
-                original = parsed["original"] if (body.scope or "all") == "this" else None
-                cal_store.set_response(c, parsed["event_id"], caller["ref"], body.response, original_starts_at=original)
-                return {"occurrence_id": occurrence_id, "response": body.response}
-
-            return mutate(request, body, work)
-        written: Row = {}
-        with store.read() as c:
-            caller = _caller(c, who)
-            viewer = _viewer_google(c, caller)
-            replay = store.saved(c, who, request.url.path, key_of(request))
-            if not viewer:
-                raise Problem("validation", "Only a person on Google replies to a Google event", 422)
-            if not replay:
-                refused = _company_writes(c)
-                if refused is not None:
-                    raise refused
-                # The reply goes on the viewer's own copy of the event, whoever's calendar it was read from.
-                current = cast(Row, gcal.event(c, viewer, viewer, parsed["event_id"]))
-                event_id = google_scope(body.scope or "this", current, parsed["event_id"])
-                answers = [
-                    {"email": a["email"], "response": body.response if a.get("email") == viewer else a["response"]}
-                    for a in _rows(current.get("attendees"))
-                    if a.get("email")
-                ]
-                if not any(a["email"] == viewer for a in answers):
-                    raise Problem("not_attendee", "Only an attendee can reply", 403)
-                replied = _map(
-                    gcal.patch(c, viewer, viewer, event_id, {"attendees": answers, "actor": caller["actor"]})
-                )
-                written = {
-                    "google_id": str(replied.get("occurrence_id") or "").removeprefix("google:" + viewer + ":")
-                    or event_id,
-                    "google_sequence": replied.get("google_sequence"),
-                    "event_id": replied.get("event_id"),
-                    "end": replied.get("end"),
-                    "recurring": replied.get("recurring"),
-                }
+                occ["calendar"] = current.get("calendar") or occ.get("calendar")
 
         def record(c: Any) -> Row:
             if replay:
                 raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-            _record_google(c, who, caller, "changed", {**written, "occurrence_id": occurrence_id}, viewer or "", None)
-            return {"occurrence_id": occurrence_id, "response": body.response}
+            _record_google(c, who, caller, "changed", occ, parsed["calendar_id"], None)
+            return _decorate(c, auth, who, caller, [occ])[0]
 
         return mutate(request, body, record)
 
-    def person_of(c: Any, who: Any) -> Row:
-        caller = _caller(c, who)
-        if caller["kind"] == "bot":
-            raise Problem("identity", "Calendar settings are a person's own", 403)
-        return caller
 
-    @app.get(
-        "/api/v2/calendar/settings",
-        **api_v2("Calendar", "getCalendarSettings", "Your zone, hours and recording", "CalendarSettingsView"),
-    )
-    def calendar_settings(request: Request) -> Row:
-        with store.read() as c:
-            caller = person_of(c, request.state.identity)
-            cal = _person(c, caller["id"])
-            zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
-            return _settings_view(c, caller["id"], zone)
-
-    @app.put(
-        "/api/v2/calendar/settings",
-        **api_v2(
-            "Calendar",
-            "setCalendarSettings",
-            "Change your zone or working hours (send only what changes)",
-            "CalendarSettingsView",
-        ),
-    )
-    def calendar_settings_put(request: Request, body: CalendarSettings) -> Any:
-        who = request.state.identity
-        given = body.model_dump(include=body.model_fields_set)
-        changes: Row = {}
-        if "time_zone" in given:
-            if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
-                raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
-            changes["time_zone"] = given["time_zone"]
-        for key in ("work_starts", "work_ends"):
-            if key in given:
-                changes[key] = None if given[key] is None else _clock(given[key], key)
-        if "work_days" in given:
-            changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
-        with store.read() as c:
-            caller = person_of(c, who)
-            cal = _person(c, caller["id"])
-            zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
+@router.delete(
+    "/api/v2/calendar/events/{occurrence_id:path}",
+    **api_v2("Calendar", "cancelCalendarEvent", "Cancel an event (`scope` query: this, following or all)"),
+)
+def calendar_cancel(request: Request, deps: Injected, occurrence_id: str, scope: str | None = None) -> Any:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    body = EventCancel.model_validate({"scope": scope} if scope else {})
+    parsed = _parse_occurrence(occurrence_id)
+    chosen = body.scope or ("this" if parsed.get("original") else "all")
+    if parsed["home"] == "tico":
 
         def work(c: Any) -> Row:
-            pid = person_of(c, who)["id"]
-            before = dict(
-                c.execute(
-                    "SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)
-                ).fetchone()
+            caller = _caller(c, who)
+            _tico_target(c, auth, who, caller, parsed["event_id"])
+            cal_store.cancel_event(
+                c, parsed["event_id"], caller["actor"], original_starts_at=parsed["original"], scope=chosen
             )
-            after = {**before, **changes}
-            starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
-            if starts >= ends:
-                raise Problem("validation", "Working hours end after they start", 422)
-            if changes:
-                sets = ",".join(f"{k}=?" for k in changes)
-                c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
-                audit_log.write(c, who.actor, "calendar_settings:human:" + pid, before, after)
-                H.event(c, who.actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
-            return _settings_view(c, pid, zone)
+            return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
 
         return mutate(request, body, work)
+    key = _require_key(request)
+    with write_lock(request, str(who.actor), request.url.path, key):
+        with store.read() as c:
+            caller = _caller(c, who)
+            replay = store.saved(c, who, request.url.path, key)
+            deleted = ""
+            if not replay:
+                current = _google_target(c, who, caller, parsed)
+                deleted = _google_scope(chosen, current, parsed["event_id"])
+                gcal.delete(c, parsed["calendar_id"], parsed["calendar_id"], deleted)
 
-    @app.post(
-        "/api/v2/calendar/shared", **api_v2("Calendar", "createSharedCalendar", "Make a shared calendar (admins)")
-    )
-    def calendar_shared_create(request: Request, body: SharedCreate) -> Any:
-        who = request.state.identity
+        def record(c: Any) -> Row:
+            if replay:
+                raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+            gone = {"occurrence_id": occurrence_id, "google_id": deleted}
+            _record_google(c, who, caller, "cancelled", gone, parsed["calendar_id"], None)
+            return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
+
+        return mutate(request, body, record)
+
+
+@router.post(
+    "/api/v2/calendar/events/{occurrence_id:path}/response",
+    **api_v2("Calendar", "respondToCalendarEvent", "Accept, decline or tentatively accept an event you attend"),
+)
+def calendar_respond(request: Request, deps: Injected, occurrence_id: str, body: EventResponse) -> Any:
+    store: Any = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    parsed = _parse_occurrence(occurrence_id)
+    if parsed["home"] == "tico":
 
         def work(c: Any) -> Row:
             caller = _caller(c, who)
-            if caller["kind"] == "bot" or not _is_admin(c, auth, who):
-                raise Problem("forbidden", "Only an owner or an admin makes a shared calendar", 403)
-            if _zone(body.time_zone) is None:
-                raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
-            row = cast(Row, cal_store.create_shared(c, body.name, who.actor, body.time_zone))
-            cal = _shared(c, row["id"])
-            return {"calendar": _view(c, auth, who, caller, cal or {})}
+            original = parsed["original"] if (body.scope or "all") == "this" else None
+            cal_store.set_response(c, parsed["event_id"], caller["ref"], body.response, original_starts_at=original)
+            return {"occurrence_id": occurrence_id, "response": body.response}
 
         return mutate(request, body, work)
+    written: Row = {}
+    with store.read() as c:
+        caller = _caller(c, who)
+        viewer = _viewer_google(c, caller)
+        replay = store.saved(c, who, request.url.path, _key_of(request))
+        if not viewer:
+            raise Problem("validation", "Only a person on Google replies to a Google event", 422)
+        if not replay:
+            refused = _company_writes(c)
+            if refused is not None:
+                raise refused
+            # The reply goes on the viewer's own copy of the event, whoever's calendar it was read from.
+            current = cast(Row, gcal.event(c, viewer, viewer, parsed["event_id"]))
+            event_id = _google_scope(body.scope or "this", current, parsed["event_id"])
+            answers = [
+                {"email": a["email"], "response": body.response if a.get("email") == viewer else a["response"]}
+                for a in _rows(current.get("attendees"))
+                if a.get("email")
+            ]
+            if not any(a["email"] == viewer for a in answers):
+                raise Problem("not_attendee", "Only an attendee can reply", 403)
+            replied = _map(gcal.patch(c, viewer, viewer, event_id, {"attendees": answers, "actor": caller["actor"]}))
+            written = {
+                "google_id": str(replied.get("occurrence_id") or "").removeprefix("google:" + viewer + ":") or event_id,
+                "google_sequence": replied.get("google_sequence"),
+                "event_id": replied.get("event_id"),
+                "end": replied.get("end"),
+                "recurring": replied.get("recurring"),
+            }
 
-    @app.put(
-        "/api/v2/calendar/shared/{calendar_id}/access",
-        **api_v2(
-            "Calendar",
-            "setSharedCalendarAccess",
-            "Give a person, bot or team read or read_write on a shared calendar, or take it away (admins)",
-        ),
-    )
-    def calendar_shared_access(request: Request, calendar_id: str, body: SharedAccess) -> Any:
-        who = request.state.identity
+    def record(c: Any) -> Row:
+        if replay:
+            raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+        _record_google(c, who, caller, "changed", {**written, "occurrence_id": occurrence_id}, viewer or "", None)
+        return {"occurrence_id": occurrence_id, "response": body.response}
 
-        def work(c: Any) -> Row:
-            caller = _caller(c, who)
-            if caller["kind"] == "bot" or not _is_admin(c, auth, who):
-                raise Problem("forbidden", "Only an owner or an admin shares a shared calendar", 403)
-            if _shared(c, calendar_id) is None:
-                raise Problem("not_found", "There is no such shared calendar", 404)
-            kind, _, ident = body.grantee.partition(":")
-            if kind == "team":
-                kind = "group"
-            if kind == "bot":
-                bot = H.resolve_bot(c, ident)
-                if not bot:
-                    raise Problem("not_found", f"There is no bot {ident}", 404)
-                ident = bot["id"]
-            elif kind == "human" and not H.human(c, ident):
-                raise Problem("not_found", f"There is no person {ident}", 404)
-            cal_store.set_access(c, calendar_id, kind, ident, body.level, who.actor)
-            return {"calendar_id": calendar_id, "accesses": cal_store.accesses(c, calendar_id)}
+    return mutate(request, body, record)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/calendar/absences", **api_v2("Calendar", "addAbsence", "Record days away (yours; admins anyone's)")
-    )
-    def calendar_absence(request: Request, body: AbsenceCreate) -> Any:
-        who = request.state.identity
+def _person_of(c: Any, who: Any) -> Row:
+    caller = _caller(c, who)
+    if caller["kind"] == "bot":
+        raise Problem("identity", "Calendar settings are a person's own", 403)
+    return caller
 
-        def work(c: Any) -> Row:
-            caller = person_of(c, who)
-            human = str(body.human or caller["id"]).removeprefix("human:")
-            if human != caller["id"] and not _is_admin(c, auth, who):
-                raise Problem("forbidden", "Only an owner or an admin records someone else's time away", 403)
-            return cast(Row, cal_store.add_absence(c, human, body.starts_on, body.ends_on, body.note, who.actor))
 
-        return mutate(request, body, work)
+@router.get(
+    "/api/v2/calendar/settings",
+    **api_v2("Calendar", "getCalendarSettings", "Your zone, hours and recording", "CalendarSettingsView"),
+)
+def calendar_settings(request: Request, deps: Injected) -> Row:
+    store: Any = deps.store
+    with store.read() as c:
+        caller = _person_of(c, request.state.identity)
+        cal = _person(c, caller["id"])
+        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
+        return _settings_view(c, caller["id"], zone)
+
+
+@router.put(
+    "/api/v2/calendar/settings",
+    **api_v2(
+        "Calendar",
+        "setCalendarSettings",
+        "Change your zone or working hours (send only what changes)",
+        "CalendarSettingsView",
+    ),
+)
+def calendar_settings_put(request: Request, deps: Injected, body: CalendarSettings) -> Any:
+    store: Any = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    given = body.model_dump(include=body.model_fields_set)
+    changes: Row = {}
+    if "time_zone" in given:
+        if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
+            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
+        changes["time_zone"] = given["time_zone"]
+    for key in ("work_starts", "work_ends"):
+        if key in given:
+            changes[key] = None if given[key] is None else _clock(given[key], key)
+    if "work_days" in given:
+        changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
+    with store.read() as c:
+        caller = _person_of(c, who)
+        cal = _person(c, caller["id"])
+        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
+
+    def work(c: Any) -> Row:
+        pid = _person_of(c, who)["id"]
+        before = dict(
+            c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
+        )
+        after = {**before, **changes}
+        starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
+        if starts >= ends:
+            raise Problem("validation", "Working hours end after they start", 422)
+        if changes:
+            sets = ",".join(f"{k}=?" for k in changes)
+            c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
+            audit_log.write(c, who.actor, "calendar_settings:human:" + pid, before, after)
+            H.event(c, who.actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
+        return _settings_view(c, pid, zone)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/calendar/shared", **api_v2("Calendar", "createSharedCalendar", "Make a shared calendar (admins)"))
+def calendar_shared_create(request: Request, deps: Injected, body: SharedCreate) -> Any:
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Row:
+        caller = _caller(c, who)
+        if caller["kind"] == "bot" or not _is_admin(c, auth, who):
+            raise Problem("forbidden", "Only an owner or an admin makes a shared calendar", 403)
+        if _zone(body.time_zone) is None:
+            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
+        row = cast(Row, cal_store.create_shared(c, body.name, who.actor, body.time_zone))
+        cal = _shared(c, row["id"])
+        return {"calendar": _view(c, auth, who, caller, cal or {})}
+
+    return mutate(request, body, work)
+
+
+@router.put(
+    "/api/v2/calendar/shared/{calendar_id}/access",
+    **api_v2(
+        "Calendar",
+        "setSharedCalendarAccess",
+        "Give a person, bot or team read or read_write on a shared calendar, or take it away (admins)",
+    ),
+)
+def calendar_shared_access(request: Request, deps: Injected, calendar_id: str, body: SharedAccess) -> Any:
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Row:
+        caller = _caller(c, who)
+        if caller["kind"] == "bot" or not _is_admin(c, auth, who):
+            raise Problem("forbidden", "Only an owner or an admin shares a shared calendar", 403)
+        if _shared(c, calendar_id) is None:
+            raise Problem("not_found", "There is no such shared calendar", 404)
+        kind, _, ident = body.grantee.partition(":")
+        if kind == "team":
+            kind = "group"
+        if kind == "bot":
+            bot = H.resolve_bot(c, ident)
+            if not bot:
+                raise Problem("not_found", f"There is no bot {ident}", 404)
+            ident = bot["id"]
+        elif kind == "human" and not H.human(c, ident):
+            raise Problem("not_found", f"There is no person {ident}", 404)
+        cal_store.set_access(c, calendar_id, kind, ident, body.level, who.actor)
+        return {"calendar_id": calendar_id, "accesses": cal_store.accesses(c, calendar_id)}
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/calendar/absences", **api_v2("Calendar", "addAbsence", "Record days away (yours; admins anyone's)")
+)
+def calendar_absence(request: Request, deps: Injected, body: AbsenceCreate) -> Any:
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Row:
+        caller = _person_of(c, who)
+        human = str(body.human or caller["id"]).removeprefix("human:")
+        if human != caller["id"] and not _is_admin(c, auth, who):
+            raise Problem("forbidden", "Only an owner or an admin records someone else's time away", 403)
+        return cast(Row, cal_store.add_absence(c, human, body.starts_on, body.ends_on, body.note, who.actor))
+
+    return mutate(request, body, work)

@@ -12,18 +12,20 @@ also the approval: a person pressed it.
 import difflib
 import json
 import re
-from typing import Literal
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from fastapi import Request
 from pydantic import Field
 
-from backend import media, task_references
+from backend import api_routing, media, task_references
 from . import meeting_audience
 from backend import models as M
 from backend import people as P
 from backend.store import H, Problem
 from backend.views import human_only, roster
 from backend.api_contract import api_v2
+from backend.deps import Injected
 
 SECTIONS = ("doc", "task", "feature")
 PUSHABLE = SECTIONS
@@ -409,223 +411,246 @@ def record_push(c, who, rid, iid, ref):
 
 
 # ----------------------------------------------------------------------------- routes
-def install_meeting_items(app, store, mutate, task_create, auth):
-    settings = store.settings
+@dataclass(frozen=True)
+class Services:
+    task_create: Any  # the app's task_create (backend/task_actions_routes.py), a push's new task
 
-    def reply(request, body, work, rid):
-        try:
 
-            def receipt(c):
-                result = work(c)
-                if 'item' in result:
-                    result = {**result, 'item_id': result['item']['id']}
-                    result.pop('item')
-                return result
+def wire(app, task_create):
+    """The app's task_create, kept where the routes are added."""
+    app.state.meeting_items = Services(task_create=task_create)
 
-            result = mutate(request, body, receipt, check=lambda c: media.authorized(c, request.state.identity, rid))
-        except Problem as exc:
-            if exc.code == "version_conflict":
-                with store.read() as c:
-                    exc.extra = redact(c, request.state.identity, auth, exc.extra)
-            raise
-        with store.read_transaction() as c:
-            media.authorized(c, request.state.identity, rid)
-            result = dict(result)
-            iid = result.pop('item_id', None) or (result.get('item') or {}).get('id')
-            if iid:
-                result['item'] = view(one(c, rid, iid))
-            return redact(c, request.state.identity, auth, result)
 
-    @app.get(
-        "/api/v2/meetings/{rid}/items",
-        **api_v2(
-            "Meetings",
-            "listMeetingItems",
-            "Pending and sent items grouped by section; can_send for every reader of a live meeting, audience for a private meeting. Task references are redacted per viewer",
-            "MeetingItems",
-        ),
-    )
-    @app.get("/api/meetings/{rid}/items")
-    def items(request: Request, rid: str):
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            return listing(c, who, rid, auth)
+def _reply(request, deps, body, work, rid):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    try:
 
-    @app.post(
-        "/api/v2/meetings/{rid}/items",
-        **api_v2(
-            "Meetings",
-            "addMeetingItem",
-            "Add a pending item, or upload an already sent item with status=pushed and a result_ref for a task you requested",
-        ),
-    )
-    @app.post("/api/meetings/{rid}/items")
-    def create(request: Request, rid: str, body: ItemCreate):
-        who = request.state.identity
-        human_only(who)
+        def receipt(c):
+            result = work(c)
+            if 'item' in result:
+                result = {**result, 'item_id': result['item']['id']}
+                result.pop('item')
+            return result
 
-        def work(c):
-            record = media.authorized(c, who, rid)
-            if body.proposed_task_id:
-                if body.section != 'task' or body.status != 'proposed':
-                    raise Problem('section', 'Only a proposed task item can propose a link', 422)
-                if not task_references.readable(c, auth, who, body.proposed_task_id):
-                    body_local = body.model_copy(update={'proposed_task_id': None})
-                else:
-                    body_local = body
+        result = mutate(request, body, receipt, check=lambda c: media.authorized(c, request.state.identity, rid))
+    except Problem as exc:
+        if exc.code == "version_conflict":
+            with store.read() as c:
+                exc.extra = redact(c, request.state.identity, auth, exc.extra)
+        raise
+    with store.read_transaction() as c:
+        media.authorized(c, request.state.identity, rid)
+        result = dict(result)
+        iid = result.pop('item_id', None) or (result.get('item') or {}).get('id')
+        if iid:
+            result['item'] = view(one(c, rid, iid))
+        return redact(c, request.state.identity, auth, result)
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/meetings/{rid}/items",
+    **api_v2(
+        "Meetings",
+        "listMeetingItems",
+        "Pending and sent items grouped by section; can_send for every reader of a live meeting, audience for a private meeting. Task references are redacted per viewer",
+        "MeetingItems",
+    ),
+)
+@router.get("/api/meetings/{rid}/items")
+def items(request: Request, rid: str, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        return listing(c, who, rid, auth)
+
+
+@router.post(
+    "/api/v2/meetings/{rid}/items",
+    **api_v2(
+        "Meetings",
+        "addMeetingItem",
+        "Add a pending item, or upload an already sent item with status=pushed and a result_ref for a task you requested",
+    ),
+)
+@router.post("/api/meetings/{rid}/items")
+def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
+    auth: Any = deps.auth
+    who = request.state.identity
+    human_only(who)
+
+    def work(c):
+        record = media.authorized(c, who, rid)
+        if body.proposed_task_id:
+            if body.section != 'task' or body.status != 'proposed':
+                raise Problem('section', 'Only a proposed task item can propose a link', 422)
+            if not task_references.readable(c, auth, who, body.proposed_task_id):
+                body_local = body.model_copy(update={'proposed_task_id': None})
             else:
                 body_local = body
-            if body.status == "pushed":
-                if not body.result_ref:
-                    raise Problem("result_ref", "A sent item needs a task", 422)
-                task = auth.task(c, who, body.result_ref)
-                if task['requester_id'] != who.actor:
-                    raise Problem('forbidden', 'Only the requester may link a sent task', 403)
-            elif body.result_ref:
-                raise Problem("result_ref", "Only a sent item has a task", 422)
-            item = add(c, record, who.actor, body_local)
-            if body.status == "pushed":
-                item = record_push(c, who, rid, item["id"], body.result_ref)
-                meeting_audience.record_sent_link(c, rid, body.result_ref, who.actor)
-            return {"item": item}
+        else:
+            body_local = body
+        if body.status == "pushed":
+            if not body.result_ref:
+                raise Problem("result_ref", "A sent item needs a task", 422)
+            task = auth.task(c, who, body.result_ref)
+            if task['requester_id'] != who.actor:
+                raise Problem('forbidden', 'Only the requester may link a sent task', 403)
+        elif body.result_ref:
+            raise Problem("result_ref", "Only a sent item has a task", 422)
+        item = add(c, record, who.actor, body_local)
+        if body.status == "pushed":
+            item = record_push(c, who, rid, item["id"], body.result_ref)
+            meeting_audience.record_sent_link(c, rid, body.result_ref, who.actor)
+        return {"item": item}
 
-        return reply(request, body, work, rid)
+    return _reply(request, deps, body, work, rid)
 
-    @app.post(
-        "/api/v2/meetings/{rid}/items/{iid}/link",
-        **api_v2(
-            "Meetings",
-            "acceptMeetingTaskProposal",
-            "Accept a readable task proposal without creating a task; the meeting must be shared",
-            "MeetingTaskProposalAccepted",
-        ),
-    )
-    @app.post("/api/meetings/{rid}/items/{iid}/link")
-    def accept_link(request: Request, rid: str, iid: str, body: M.Empty):
-        who = request.state.identity
-        human_only(who)
 
-        def work(c):
-            media.require_live(media.authorized(c, who, rid))
-            row = one(c, rid, iid)
-            if row['status'] == 'pushed':
-                return {'item': view(row), 'pushed': False}
-            if row['status'] != 'proposed':
-                raise Problem('status', 'This item was dismissed', 409)
-            if row['section'] != 'task' or not row['proposed_task_id']:
-                raise Problem('proposal', 'This item has no task to link', 409)
-            task = auth.task(c, who, row['proposed_task_id'])
-            c.execute(
-                'INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) '
-                "VALUES(?,?,?,'proposal',?,?)",
-                (H.new_id(), rid, task['id'], who.actor, H.now()),
-            )
-            return {'item': record_push(c, who, rid, iid, task['id']), 'pushed': True}
+@router.post(
+    "/api/v2/meetings/{rid}/items/{iid}/link",
+    **api_v2(
+        "Meetings",
+        "acceptMeetingTaskProposal",
+        "Accept a readable task proposal without creating a task; the meeting must be shared",
+        "MeetingTaskProposalAccepted",
+    ),
+)
+@router.post("/api/meetings/{rid}/items/{iid}/link")
+def accept_link(request: Request, rid: str, iid: str, body: M.Empty, deps: Injected):
+    auth: Any = deps.auth
+    who = request.state.identity
+    human_only(who)
 
-        return reply(request, body, work, rid)
+    def work(c):
+        media.require_live(media.authorized(c, who, rid))
+        row = one(c, rid, iid)
+        if row['status'] == 'pushed':
+            return {'item': view(row), 'pushed': False}
+        if row['status'] != 'proposed':
+            raise Problem('status', 'This item was dismissed', 409)
+        if row['section'] != 'task' or not row['proposed_task_id']:
+            raise Problem('proposal', 'This item has no task to link', 409)
+        task = auth.task(c, who, row['proposed_task_id'])
+        c.execute(
+            'INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) '
+            "VALUES(?,?,?,'proposal',?,?)",
+            (H.new_id(), rid, task['id'], who.actor, H.now()),
+        )
+        return {'item': record_push(c, who, rid, iid, task['id']), 'pushed': True}
 
-    @app.post(
-        "/api/v2/meetings/{rid}/items/{iid}",
-        **api_v2(
-            "Meetings",
-            "editMeetingItem",
-            "Edit at the expected version; stale writes return 409 with the current item. Detail merges keys, null or empty clears a key. Sent items refuse text and detail edits",
-            "MeetingItemResult",
-        ),
-    )
-    @app.post("/api/meetings/{rid}/items/{iid}")
-    def change(request: Request, rid: str, iid: str, body: ItemEdit):
-        who = request.state.identity
-        human_only(who)
+    return _reply(request, deps, body, work, rid)
 
-        def work(c):
-            media.authorized(c, who, rid)
-            return {"item": edit(c, rid, who.actor, iid, body)}
 
-        return reply(request, body, work, rid)
+@router.post(
+    "/api/v2/meetings/{rid}/items/{iid}",
+    **api_v2(
+        "Meetings",
+        "editMeetingItem",
+        "Edit at the expected version; stale writes return 409 with the current item. Detail merges keys, null or empty clears a key. Sent items refuse text and detail edits",
+        "MeetingItemResult",
+    ),
+)
+@router.post("/api/meetings/{rid}/items/{iid}")
+def change(request: Request, rid: str, iid: str, body: ItemEdit, deps: Injected):
+    who = request.state.identity
+    human_only(who)
 
-    @app.post(
-        "/api/v2/meetings/{rid}/items/{iid}/push",
-        **api_v2(
-            "Meetings",
-            "sendMeetingItem",
-            "Apply final fields at the expected version and send in one transaction, or reconcile an already created task you requested with result_ref. An already sent item returns its existing task with pushed=false even at a stale version; other stale sends return 409 with the current item. Private meetings require every new task reader inside the meeting audience",
-            "MeetingItemSent",
-        ),
-    )
-    @app.post("/api/meetings/{rid}/items/{iid}/push")
-    def push(request: Request, rid: str, iid: str, body: ItemPush):
-        who = request.state.identity
-        human_only(who)
+    def work(c):
+        media.authorized(c, who, rid)
+        return {"item": edit(c, rid, who.actor, iid, body)}
 
-        def work(c):
-            record, row = pushable(c, who, rid, iid)
-            if body.result_ref is not None:
-                task = auth.task(c, who, body.result_ref)
-                if body.text is not None or body.detail is not None:
-                    raise Problem("validation", "Save edits before linking a sent task", 422)
-                if row["status"] == "pushed" and row["result_ref"] != body.result_ref:
-                    raise Problem("status", "Already sent to another task", 409)
-                if row["status"] == "pushed":
-                    return {"item": view(row), "pushed": False}
-                if task['requester_id'] != who.actor:
-                    raise Problem('forbidden', 'Only the requester may link a sent task', 403)
-                require_version(row, body.version)
-                item = record_push(c, who, rid, iid, body.result_ref)
-                meeting_audience.record_sent_link(c, rid, body.result_ref, who.actor)
-                return {"item": item, "pushed": row["status"] != "pushed"}
+    return _reply(request, deps, body, work, rid)
+
+
+@router.post(
+    "/api/v2/meetings/{rid}/items/{iid}/push",
+    **api_v2(
+        "Meetings",
+        "sendMeetingItem",
+        "Apply final fields at the expected version and send in one transaction, or reconcile an already created task you requested with result_ref. An already sent item returns its existing task with pushed=false even at a stale version; other stale sends return 409 with the current item. Private meetings require every new task reader inside the meeting audience",
+        "MeetingItemSent",
+    ),
+)
+@router.post("/api/meetings/{rid}/items/{iid}/push")
+def push(request: Request, rid: str, iid: str, body: ItemPush, deps: Injected):
+    auth: Any = deps.auth
+    settings = deps.store.settings
+    task_create = request.app.state.meeting_items.task_create
+    who = request.state.identity
+    human_only(who)
+
+    def work(c):
+        record, row = pushable(c, who, rid, iid)
+        if body.result_ref is not None:
+            task = auth.task(c, who, body.result_ref)
+            if body.text is not None or body.detail is not None:
+                raise Problem("validation", "Save edits before linking a sent task", 422)
+            if row["status"] == "pushed" and row["result_ref"] != body.result_ref:
+                raise Problem("status", "Already sent to another task", 409)
             if row["status"] == "pushed":
                 return {"item": view(row), "pushed": False}
+            if task['requester_id'] != who.actor:
+                raise Problem('forbidden', 'Only the requester may link a sent task', 403)
             require_version(row, body.version)
-            if body.text is not None or body.detail is not None:
-                # The final edits and task creation are one atomic version change.
-                edit(
-                    c,
-                    rid,
-                    who.actor,
-                    iid,
-                    ItemEdit(version=body.version, text=body.text, detail=body.detail),
-                    bump_version=False,
-                )
-                row = one(c, rid, iid)
-            detail = json.loads(row["detail"] or "{}")
-            owner = (
-                owner_of(c, detail)
-                if row["section"] == "task"
-                else doc_owner(c, auth, who, detail)
-                if row["section"] == "doc"
-                else feature_owner(c)
+            item = record_push(c, who, rid, iid, body.result_ref)
+            meeting_audience.record_sent_link(c, rid, body.result_ref, who.actor)
+            return {"item": item, "pushed": row["status"] != "pushed"}
+        if row["status"] == "pushed":
+            return {"item": view(row), "pushed": False}
+        require_version(row, body.version)
+        if body.text is not None or body.detail is not None:
+            # The final edits and task creation are one atomic version change.
+            edit(
+                c,
+                rid,
+                who.actor,
+                iid,
+                ItemEdit(version=body.version, text=body.text, detail=body.detail),
+                bump_version=False,
             )
-            participants = meeting_audience.check(c, auth, who, owner, record=record)
+            row = one(c, rid, iid)
+        detail = json.loads(row["detail"] or "{}")
+        owner = (
+            owner_of(c, detail)
+            if row["section"] == "task"
+            else doc_owner(c, auth, who, detail)
+            if row["section"] == "doc"
+            else feature_owner(c)
+        )
+        participants = meeting_audience.check(c, auth, who, owner, record=record)
 
-            def create_task(c, who, body, **kwargs):
-                if participants is not None:
-                    body = body.model_copy(update={"private": True})
-                created = task_create(c, who, body, **kwargs)
-                actual = H.task(c, created['task']['id'])
-                meeting_audience.check(
-                    c,
-                    auth,
-                    who,
-                    actual['owner_id'],
-                    record=record,
-                    readers=H.task_readers(actual),
-                    requester=actual['requester_id'],
-                )
-                meeting_audience.grant(c, actual['id'], participants, who.actor)
-                meeting_audience.record_sent_link(c, rid, actual['id'], who.actor)
-                return created
+        def create_task(c, who, body, **kwargs):
+            if participants is not None:
+                body = body.model_copy(update={"private": True})
+            created = task_create(c, who, body, **kwargs)
+            actual = H.task(c, created['task']['id'])
+            meeting_audience.check(
+                c,
+                auth,
+                who,
+                actual['owner_id'],
+                record=record,
+                readers=H.task_readers(actual),
+                requester=actual['requester_id'],
+            )
+            meeting_audience.grant(c, actual['id'], participants, who.actor)
+            meeting_audience.record_sent_link(c, rid, actual['id'], who.actor)
+            return created
 
-            if row["section"] == "task":
-                result = push_task(c, settings, create_task, who, record, row, detail, body.private)
-            elif row["section"] == "doc":
-                result = push_doc(c, settings, create_task, who, record, row, detail, auth)
-            else:
-                # a close match among open tasks is refused; `force` is the person saying they meant it
-                result = push_feature(c, settings, create_task, who, record, row, detail, body.force, auth)
-            return {"item": record_push(c, who, rid, iid, result), "pushed": True}
+        if row["section"] == "task":
+            result = push_task(c, settings, create_task, who, record, row, detail, body.private)
+        elif row["section"] == "doc":
+            result = push_doc(c, settings, create_task, who, record, row, detail, auth)
+        else:
+            # a close match among open tasks is refused; `force` is the person saying they meant it
+            result = push_feature(c, settings, create_task, who, record, row, detail, body.force, auth)
+        return {"item": record_push(c, who, rid, iid, result), "pushed": True}
 
-        return reply(request, body, work, rid)
-
-    return {"add": add, "listing": listing}
+    return _reply(request, deps, body, work, rid)

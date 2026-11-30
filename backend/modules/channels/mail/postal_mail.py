@@ -44,12 +44,14 @@ from pydantic import Field
 
 from clients.gateway import user_agent
 
+from backend import api_routing
 from backend import hubdb as H
 from backend.channel_hooks import POSTAL_TRIGGER
 from backend import outbound_tls
 from backend import outbox as O
 from backend import sources as SRC
 from backend.auth import validate_identity
+from backend.deps import Injected
 from backend.models import Contract
 from backend.store import Problem
 from backend import bot_settings as BS
@@ -1042,421 +1044,478 @@ def detail(row):
     return out
 
 
-def install(app, settings, store, auth):
-    service = PostalMail(store, settings, app, auth)
+def wire(app):
+    """The app's PostalMail service, made where the routes are added (its loop runs in the app's lifespan)."""
+    deps = app.state.deps
+    service = PostalMail(deps.store, deps.settings, app, deps.auth)
     app.state.postal_mail = service
 
-    def member(c, who):
-        if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "Company members and bots only", 403)
-        validate_identity(c, who)
 
-    def admin(who):
-        return who.role in ("owner", "human") and auth.company_role(who) in ("owner", "admin")
+def _member(c, who):
+    if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "Company members and bots only", 403)
+    validate_identity(c, who)
 
-    def need_admin(who, what):
-        if not admin(who):
-            raise Problem("forbidden", f"An owner or admin {what}", 403)
 
-    def grantee(c, kind, ident, *, routing=False):
-        if kind == "bot":
-            bot = H.resolve_bot(c, ident)
-            if not bot or bot["state"] == "archived":
-                raise Problem("not_found", "No such bot", 404)
-            if reason := bot_problem(c, bot, routing=routing):
-                raise Problem("validation", reason, 422)
-            return bot["id"]
-        person = H.human(c, ident)
-        if not person:
-            raise Problem("not_found", "No such person", 404)
-        return person["id"]
+def _admin(auth, who):
+    return who.role in ("owner", "human") and auth.company_role(who) in ("owner", "admin")
 
-    def grants_page(c, scope, after="", limit=50):
+
+def _need_admin(auth, who, what):
+    if not _admin(auth, who):
+        raise Problem("forbidden", f"An owner or admin {what}", 403)
+
+
+def _grantee(c, kind, ident, *, routing=False):
+    if kind == "bot":
+        bot = H.resolve_bot(c, ident)
+        if not bot or bot["state"] == "archived":
+            raise Problem("not_found", "No such bot", 404)
+        if reason := bot_problem(c, bot, routing=routing):
+            raise Problem("validation", reason, 422)
+        return bot["id"]
+    person = H.human(c, ident)
+    if not person:
+        raise Problem("not_found", "No such person", 404)
+    return person["id"]
+
+
+def _grants_page(c, scope, after="", limit=50):
+    rows = c.execute(
+        "SELECT * FROM postal_mail_grants WHERE address_id=? AND id>? ORDER BY id LIMIT ?",
+        (scope, after, limit + 1),
+    ).fetchall()
+    out, size = [], len(json.dumps({"address_id": scope, "grants": [], "next": "pmg_" + "0" * 32}).encode())
+    for row in rows[:limit]:
+        item = dict(row)
+        added = len(json.dumps(item).encode()) + 2
+        if out and size + added > GRANT_BYTES:
+            break
+        out.append(item)
+        size += added
+    more = len(rows) > len(out)
+    return {"address_id": scope, "grants": out, "next": out[-1]["id"] if more and out else None}
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/postal/bots",
+    **api_v2(
+        "Physical mail",
+        "listPostalMailBots",
+        "Mail picker bots and read/routing restrictions; paged and 64 KB capped; owner or admin",
+        "PostalMailBots",
+    ),
+)
+def mail_bots(
+    request: Request,
+    deps: Injected,
+    after: str = Query(default="", max_length=120),
+    limit: int = Query(default=50, ge=1, le=LISTED),
+):
+    """Bots for the mail pickers, with shared server-side read/routing restrictions. Owner or admin; paged."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "chooses mail bots")
+    with store.read() as c:
+        _member(c, who)
         rows = c.execute(
-            "SELECT * FROM postal_mail_grants WHERE address_id=? AND id>? ORDER BY id LIMIT ?",
-            (scope, after, limit + 1),
+            "SELECT * FROM bots WHERE id>? AND state!='archived' ORDER BY id LIMIT ?", (after, limit + 1)
         ).fetchall()
-        out, size = [], len(json.dumps({"address_id": scope, "grants": [], "next": "pmg_" + "0" * 32}).encode())
-        for row in rows[:limit]:
-            item = dict(row)
+        out, size = [], 256
+        for bot in rows[:limit]:
+            item = {
+                "id": bot["id"],
+                "slug": bot["slug"],
+                "display_name": bot["display_name"],
+                "state": bot["state"],
+                "read_error": bot_problem(c, bot),
+                "routing_error": bot_problem(c, bot, routing=True),
+            }
             added = len(json.dumps(item).encode()) + 2
             if out and size + added > GRANT_BYTES:
                 break
             out.append(item)
             size += added
-        more = len(rows) > len(out)
-        return {"address_id": scope, "grants": out, "next": out[-1]["id"] if more and out else None}
+        return {"bots": out, "next": out[-1]["id"] if len(rows) > len(out) and out else None}
 
-    @app.get(
-        "/api/v2/postal/bots",
-        **api_v2(
-            "Physical mail",
-            "listPostalMailBots",
-            "Mail picker bots and read/routing restrictions; paged and 64 KB capped; owner or admin",
-            "PostalMailBots",
-        ),
-    )
-    def mail_bots(
-        request: Request,
-        after: str = Query(default="", max_length=120),
-        limit: int = Query(default=50, ge=1, le=LISTED),
-    ):
-        """Bots for the mail pickers, with shared server-side read/routing restrictions. Owner or admin; paged."""
-        who = request.state.identity
-        need_admin(who, "chooses mail bots")
-        with store.read() as c:
-            member(c, who)
-            rows = c.execute(
-                "SELECT * FROM bots WHERE id>? AND state!='archived' ORDER BY id LIMIT ?", (after, limit + 1)
-            ).fetchall()
-            out, size = [], 256
-            for bot in rows[:limit]:
-                item = {
-                    "id": bot["id"],
-                    "slug": bot["slug"],
-                    "display_name": bot["display_name"],
-                    "state": bot["state"],
-                    "read_error": bot_problem(c, bot),
-                    "routing_error": bot_problem(c, bot, routing=True),
-                }
-                added = len(json.dumps(item).encode()) + 2
-                if out and size + added > GRANT_BYTES:
-                    break
-                out.append(item)
-                size += added
-            return {"bots": out, "next": out[-1]["id"] if len(rows) > len(out) and out else None}
 
-    @app.get(
-        "/api/v2/postal/addresses/{address_id}/grants",
-        **api_v2(
-            "Physical mail",
-            "listPostalMailGrants",
-            "Read grants for one assignment, or all addresses (`all`); paged and 64 KB capped; owner or admin",
-            "PostalMailGrants",
-        ),
-    )
-    def mail_grants(
-        request: Request,
-        address_id: str = Path(min_length=1, max_length=300),
-        after: str = Query(default="", max_length=120),
-        limit: int = Query(default=50, ge=1, le=LISTED),
-    ):
-        """Who can read this address's letters, including private mail. Use `all` for every address. Owner or admin."""
-        who = request.state.identity
-        need_admin(who, "reads mail grants")
-        with store.read() as c:
-            member(c, who)
-            return grants_page(c, address_id, after, limit)
+@router.get(
+    "/api/v2/postal/addresses/{address_id}/grants",
+    **api_v2(
+        "Physical mail",
+        "listPostalMailGrants",
+        "Read grants for one assignment, or all addresses (`all`); paged and 64 KB capped; owner or admin",
+        "PostalMailGrants",
+    ),
+)
+def mail_grants(
+    request: Request,
+    deps: Injected,
+    address_id: str = Path(min_length=1, max_length=300),
+    after: str = Query(default="", max_length=120),
+    limit: int = Query(default=50, ge=1, le=LISTED),
+):
+    """Who can read this address's letters, including private mail. Use `all` for every address. Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "reads mail grants")
+    with store.read() as c:
+        _member(c, who)
+        return _grants_page(c, address_id, after, limit)
 
-    class PostalReadGrant(Contract):
-        level: str = Field(default="read", pattern="^read$")
 
-    @app.put(
-        "/api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}",
-        **api_v2(
-            "Physical mail",
-            "grantPostalMailRead",
-            "Give one person or bot Read, including private letters and scans; owner or admin",
-            "PostalMailGrantResult",
-            idempotency=KEYLESS,
-        ),
-    )
-    def mail_grant(
-        request: Request,
-        body: PostalReadGrant,
-        address_id: str = Path(min_length=1, max_length=300),
-        grantee_type: str = Path(pattern="^(person|bot)$"),
-        grantee_id: str = Path(min_length=1, max_length=120),
-    ):
-        """Give a bot or person Read on an assignment (or `all`), including private letters and scans. Owner or admin."""
-        who = request.state.identity
-        need_admin(who, "grants mail access")
-        with store.transaction() as c:
-            member(c, who)
-            ident, now = grantee(c, grantee_type, grantee_id), H.now()
-            c.execute(
-                "INSERT INTO postal_mail_grants(id,address_id,grantee_type,grantee_id,level,granted_by_id,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(address_id,grantee_type,grantee_id) DO NOTHING",
-                ("pmg_" + uuid.uuid4().hex, address_id, grantee_type, ident, body.level, who.actor, now, now),
+class PostalReadGrant(Contract):
+    level: str = Field(default="read", pattern="^read$")
+
+
+@router.put(
+    "/api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}",
+    **api_v2(
+        "Physical mail",
+        "grantPostalMailRead",
+        "Give one person or bot Read, including private letters and scans; owner or admin",
+        "PostalMailGrantResult",
+        idempotency=KEYLESS,
+    ),
+)
+def mail_grant(
+    request: Request,
+    deps: Injected,
+    body: PostalReadGrant,
+    address_id: str = Path(min_length=1, max_length=300),
+    grantee_type: str = Path(pattern="^(person|bot)$"),
+    grantee_id: str = Path(min_length=1, max_length=120),
+):
+    """Give a bot or person Read on an assignment (or `all`), including private letters and scans. Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "grants mail access")
+    with store.transaction() as c:
+        _member(c, who)
+        ident, now = _grantee(c, grantee_type, grantee_id), H.now()
+        c.execute(
+            "INSERT INTO postal_mail_grants(id,address_id,grantee_type,grantee_id,level,granted_by_id,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(address_id,grantee_type,grantee_id) DO NOTHING",
+            ("pmg_" + uuid.uuid4().hex, address_id, grantee_type, ident, body.level, who.actor, now, now),
+        )
+        row = c.execute(
+            "SELECT * FROM postal_mail_grants WHERE address_id=? AND grantee_type=? AND grantee_id=?",
+            (address_id, grantee_type, ident),
+        ).fetchone()
+        if c.execute("SELECT changes()").fetchone()[0]:
+            H.event(
+                c,
+                who.actor,
+                "mail.access_granted",
+                row["id"],
+                {"address_id": address_id, "grantee_type": grantee_type, "grantee_id": ident, "level": body.level},
             )
-            row = c.execute(
-                "SELECT * FROM postal_mail_grants WHERE address_id=? AND grantee_type=? AND grantee_id=?",
-                (address_id, grantee_type, ident),
-            ).fetchone()
-            if c.execute("SELECT changes()").fetchone()[0]:
-                H.event(
-                    c,
-                    who.actor,
-                    "mail.access_granted",
-                    row["id"],
-                    {"address_id": address_id, "grantee_type": grantee_type, "grantee_id": ident, "level": body.level},
-                )
-            return {"grant": dict(row)}
+        return {"grant": dict(row)}
 
-    @app.delete(
-        "/api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}",
-        **api_v2("Physical mail", "revokePostalMailRead", "Revoke one Read grant; owner or admin", "PostalMailRevoked"),
-    )
-    def mail_revoke(
-        request: Request,
-        address_id: str = Path(min_length=1, max_length=300),
-        grantee_type: str = Path(pattern="^(person|bot)$"),
-        grantee_id: str = Path(min_length=1, max_length=120),
-    ):
-        """Revoke one Read grant; task-party access and other address grants still apply. Owner or admin."""
-        who = request.state.identity
-        need_admin(who, "revokes mail access")
-        with store.transaction() as c:
-            member(c, who)
-            # Stable ids also let an admin revoke a grant after its bot was archived or deleted.
-            bot = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else None
-            ident = bot["id"] if bot else H.actor_id(grantee_id)
-            row = c.execute(
-                "SELECT * FROM postal_mail_grants WHERE address_id=? AND grantee_type=? AND grantee_id=?",
-                (address_id, grantee_type, ident),
-            ).fetchone()
-            if row:
-                c.execute("DELETE FROM postal_mail_grants WHERE id=?", (row["id"],))
-                H.event(
-                    c,
-                    who.actor,
-                    "mail.access_revoked",
-                    row["id"],
-                    {"address_id": address_id, "grantee_type": grantee_type, "grantee_id": ident},
-                )
-            return {"ok": True}
 
-    def routing_view(c):
-        return {"settings": dict(c.execute("SELECT * FROM postal_mail_settings WHERE id=1").fetchone())}
-
-    @app.get(
-        "/api/v2/postal/settings",
-        **api_v2(
-            "Physical mail",
-            "getPostalMailSettings",
-            "Legal mail routing; null legal_bot_id means owner",
-            "PostalMailSettings",
-        ),
-    )
-    def mail_settings(request: Request):
-        """Legal mail routing: a null legal_bot_id means the owner. Changing this never moves existing tasks."""
-        with store.read() as c:
-            member(c, request.state.identity)
-            return routing_view(c)
-
-    class PostalLegalRouting(Contract):
-        legal_bot_id: str | None = Field(max_length=120)
-
-    @app.put(
-        "/api/v2/postal/settings",
-        **api_v2(
-            "Physical mail",
-            "setPostalMailSettings",
-            "Route future legal mail to an active bot or the owner (null), keeping the owner informed; owner or admin",
-            "PostalMailSettings",
-            idempotency=KEYLESS,
-        ),
-    )
-    def mail_settings_set(request: Request, body: PostalLegalRouting):
-        """Choose an active bot for future legal mail, or null for the owner. The owner stays informed. Owner or admin."""
-        who = request.state.identity
-        need_admin(who, "sets legal mail routing")
-        with store.transaction() as c:
-            member(c, who)
-            ident = grantee(c, "bot", body.legal_bot_id, routing=True) if body.legal_bot_id is not None else None
-            c.execute(
-                "UPDATE postal_mail_settings SET legal_bot_id=?,updated_by_id=?,updated_at=? WHERE id=1",
-                (ident, who.actor, H.now()),
+@router.delete(
+    "/api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}",
+    **api_v2("Physical mail", "revokePostalMailRead", "Revoke one Read grant; owner or admin", "PostalMailRevoked"),
+)
+def mail_revoke(
+    request: Request,
+    deps: Injected,
+    address_id: str = Path(min_length=1, max_length=300),
+    grantee_type: str = Path(pattern="^(person|bot)$"),
+    grantee_id: str = Path(min_length=1, max_length=120),
+):
+    """Revoke one Read grant; task-party access and other address grants still apply. Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "revokes mail access")
+    with store.transaction() as c:
+        _member(c, who)
+        # Stable ids also let an admin revoke a grant after its bot was archived or deleted.
+        bot = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else None
+        ident = bot["id"] if bot else H.actor_id(grantee_id)
+        row = c.execute(
+            "SELECT * FROM postal_mail_grants WHERE address_id=? AND grantee_type=? AND grantee_id=?",
+            (address_id, grantee_type, ident),
+        ).fetchone()
+        if row:
+            c.execute("DELETE FROM postal_mail_grants WHERE id=?", (row["id"],))
+            H.event(
+                c,
+                who.actor,
+                "mail.access_revoked",
+                row["id"],
+                {"address_id": address_id, "grantee_type": grantee_type, "grantee_id": ident},
             )
-            H.event(c, who.actor, "mail.routing", "legal", {"legal_bot_id": ident})
-            return routing_view(c)
-
-    @app.get("/api/v2/postal/items")
-    def mail_list(
-        request: Request,
-        status: str | None = Query(default=None, max_length=20),
-        kind: str | None = Query(default=None, max_length=20),
-        after: str = Query(default="", max_length=200),
-        limit: int = Query(default=50, ge=1, le=LISTED),
-    ):
-        """Physical mail, newest first: each letter's kind, one-line summary, deadline, status, task and scan. A filed
-        letter shows to whoever may read its task (a private task only to its parties); a letter with no task to the
-        owner, and to admins only as its status (`redacted`). Follow `next` with `after`."""
-        who = request.state.identity
-        sql, args = "SELECT * FROM mail_items WHERE 1=1", []
-        if status:
-            if status not in STATUSES:
-                raise Problem("validation", "status is " + "|".join(STATUSES), 422)
-            sql, args = sql + " AND status=?", args + [status]
-        if kind:
-            if kind not in KINDS:
-                raise Problem("validation", "kind is " + "|".join(KINDS), 422)
-            sql, args = sql + " AND kind=?", args + [kind]
-        if after:
-            at, _, ident = after.partition("|")
-            sql, args = sql + " AND (received_at,id)<(?,?)", args + [at, ident]
-        out, next_at = [], None
-        with store.read() as c:
-            member(c, who)
-            rows = c.execute(sql + " ORDER BY received_at DESC, id DESC LIMIT ?", args + [limit * 4]).fetchall()
-            for row in rows:
-                if len(out) >= limit:
-                    break
-                next_at = f"{row['received_at']}|{row['id']}"
-                seen = access(c, auth, who, row)
-                if seen:
-                    out.append(view(row) if seen == "full" else redacted(row))
-        more = len(rows) == limit * 4 or len(out) >= limit
-        return {"items": out, "next": next_at if more and next_at else None}
-
-    @app.get("/api/v2/postal/items/{item_id}")
-    def mail_read(request: Request, item_id: str):
-        """One letter: its summary, kind, deadline, task, scan link and the mailbox flags."""
-        who = request.state.identity
-        with store.read() as c:
-            member(c, who)
-            row = c.execute("SELECT * FROM mail_items WHERE id=?", (item_id,)).fetchone()
-            seen = access(c, auth, who, row) if row else None
-            if not seen:
-                raise Problem("not_found", "No such letter", 404)
-            return {"item": detail(row) if seen == "full" else redacted(row)}
-
-    @app.post("/api/v2/postal/items/{item_id}/retry")
-    def mail_retry(request: Request, item_id: str):
-        """Try a failed letter again now. Owner or admin."""
-        who = request.state.identity
-        with store.read() as c:
-            member(c, who)
-        need_admin(who, "retries a letter")
-        if not service.retry(item_id):
-            raise Problem("not_found", "No failed letter with that id", 404)
         return {"ok": True}
 
-    def hq(method, path, body=None, key=None):
-        from backend.hook_relay import Failed, Stop
 
-        if service.off:  # a demo, or a rehearsal copy of real data that may still hold the company's Gateway key
-            raise Problem(
-                "rehearsal", "Physical mail is off in demo and rehearsal mode; nothing is sent to the Gateway", 503
-            )
-        link = service.link()
-        if not link:
-            raise Problem("gateway", "Connect Tico Gateway first", 409)
-        try:
-            return link.call(method, path, body, key, area="mail", transport=TRANSPORT)
-        except Stop:
-            raise Problem("gateway", "Tico Gateway refused this server's key", 409) from None
-        except Failed as failed:
-            raise Problem(
-                failed.code,
-                "Tico Gateway could not do that: " + failed.code.replace("_", " "),
-                failed.status if 400 <= failed.status < 500 else 503,
-            ) from None
+def _routing_view(c):
+    return {"settings": dict(c.execute("SELECT * FROM postal_mail_settings WHERE id=1").fetchone())}
 
-    @app.get("/api/v2/postal/addresses")
-    def mail_addresses(request: Request):
-        """The company's mailing addresses at Tico Gateway (state, kind, registered agent and Form 1583 status), its
-        orders, and the prices Tico Gateway sends, if any."""
-        who = request.state.identity
-        with store.read() as c:
-            member(c, who)
-        answer = hq("GET", "addresses")
-        items, orders = answer.get("items", answer.get("addresses")), answer.get("orders")
-        out = {
-            "addresses": items[:LISTED] if isinstance(items, list) else [],
-            "orders": orders[:LISTED] if isinstance(orders, list) else [],
-        }
-        if isinstance(answer.get("prices"), dict):
-            out["prices"] = answer["prices"]
-        return out
 
-    class Order(Contract):
-        kind: str = Field(pattern="^(shared|private)$")
-        state: str = Field(pattern="^[A-Z]{2}$")
-        company_name: str = Field(min_length=1, max_length=200)
+@router.get(
+    "/api/v2/postal/settings",
+    **api_v2(
+        "Physical mail",
+        "getPostalMailSettings",
+        "Legal mail routing; null legal_bot_id means owner",
+        "PostalMailSettings",
+    ),
+)
+def mail_settings(request: Request, deps: Injected):
+    """Legal mail routing: a null legal_bot_id means the owner. Changing this never moves existing tasks."""
+    store: Any = deps.store
+    with store.read() as c:
+        _member(c, request.state.identity)
+        return _routing_view(c)
 
-    @app.post("/api/v2/postal/orders")
-    def mail_order(request: Request, body: Order):
-        """Order a mailing address (`shared` or `private`) in a state. Tico staff fulfil it; its status comes back
-        as a notice. Owner or admin; send an Idempotency-Key."""
-        who = request.state.identity
-        with store.read() as c:
-            member(c, who)
-        need_admin(who, "orders an address")
-        key = request.headers.get("idempotency-key") or ""
-        if not key:
-            raise Problem("validation", "Send an Idempotency-Key", 422)
-        answer = hq("POST", "orders", body.model_dump(), "postal-order:" + key)
-        return {"order": answer.get("order", answer)}
 
-    class Intake(Contract):
-        inbox_id: str | None = Field(default=None, max_length=120)
-        senders: list[str] = Field(default_factory=list, max_length=SENDERS)
+class PostalLegalRouting(Contract):
+    legal_bot_id: str | None = Field(max_length=120)
 
-    def intake_view(c, who):
-        row = c.execute(
-            "SELECT m.*, i.address FROM mail_intake m LEFT JOIN inbound_inboxes i ON i.inbox_id=m.inbox_id "
-            "WHERE m.singleton=1"
-        ).fetchone()
-        if not row:
-            return {"intake": None}
-        from backend import inbound
 
-        if row["inbox_id"] in inbound.hidden_inboxes(c, who, auth):
-            # An inbox narrowed to a group the reader is not in (backend/inbound.py audience): it is set, nothing more.
-            return {
-                "intake": {
-                    "inbox_id": None,
-                    "address": "",
-                    "senders": [],
-                    "hidden": True,
-                    "set_by": row["set_by"],
-                    "set_at": row["set_at"],
-                }
-            }
+@router.put(
+    "/api/v2/postal/settings",
+    **api_v2(
+        "Physical mail",
+        "setPostalMailSettings",
+        "Route future legal mail to an active bot or the owner (null), keeping the owner informed; owner or admin",
+        "PostalMailSettings",
+        idempotency=KEYLESS,
+    ),
+)
+def mail_settings_set(request: Request, deps: Injected, body: PostalLegalRouting):
+    """Choose an active bot for future legal mail, or null for the owner. The owner stays informed. Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "sets legal mail routing")
+    with store.transaction() as c:
+        _member(c, who)
+        ident = _grantee(c, "bot", body.legal_bot_id, routing=True) if body.legal_bot_id is not None else None
+        c.execute(
+            "UPDATE postal_mail_settings SET legal_bot_id=?,updated_by_id=?,updated_at=? WHERE id=1",
+            (ident, who.actor, H.now()),
+        )
+        H.event(c, who.actor, "mail.routing", "legal", {"legal_bot_id": ident})
+        return _routing_view(c)
+
+
+@router.get("/api/v2/postal/items")
+def mail_list(
+    request: Request,
+    deps: Injected,
+    status: str | None = Query(default=None, max_length=20),
+    kind: str | None = Query(default=None, max_length=20),
+    after: str = Query(default="", max_length=200),
+    limit: int = Query(default=50, ge=1, le=LISTED),
+):
+    """Physical mail, newest first: each letter's kind, one-line summary, deadline, status, task and scan. A filed
+    letter shows to whoever may read its task (a private task only to its parties); a letter with no task to the
+    owner, and to admins only as its status (`redacted`). Follow `next` with `after`."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    sql, args = "SELECT * FROM mail_items WHERE 1=1", []
+    if status:
+        if status not in STATUSES:
+            raise Problem("validation", "status is " + "|".join(STATUSES), 422)
+        sql, args = sql + " AND status=?", args + [status]
+    if kind:
+        if kind not in KINDS:
+            raise Problem("validation", "kind is " + "|".join(KINDS), 422)
+        sql, args = sql + " AND kind=?", args + [kind]
+    if after:
+        at, _, ident = after.partition("|")
+        sql, args = sql + " AND (received_at,id)<(?,?)", args + [at, ident]
+    out, next_at = [], None
+    with store.read() as c:
+        _member(c, who)
+        rows = c.execute(sql + " ORDER BY received_at DESC, id DESC LIMIT ?", args + [limit * 4]).fetchall()
+        for row in rows:
+            if len(out) >= limit:
+                break
+            next_at = f"{row['received_at']}|{row['id']}"
+            seen = access(c, auth, who, row)
+            if seen:
+                out.append(view(row) if seen == "full" else redacted(row))
+    more = len(rows) == limit * 4 or len(out) >= limit
+    return {"items": out, "next": next_at if more and next_at else None}
+
+
+@router.get("/api/v2/postal/items/{item_id}")
+def mail_read(request: Request, deps: Injected, item_id: str):
+    """One letter: its summary, kind, deadline, task, scan link and the mailbox flags."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        _member(c, who)
+        row = c.execute("SELECT * FROM mail_items WHERE id=?", (item_id,)).fetchone()
+        seen = access(c, auth, who, row) if row else None
+        if not seen:
+            raise Problem("not_found", "No such letter", 404)
+        return {"item": detail(row) if seen == "full" else redacted(row)}
+
+
+@router.post("/api/v2/postal/items/{item_id}/retry")
+def mail_retry(request: Request, deps: Injected, item_id: str):
+    """Try a failed letter again now. Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        _member(c, who)
+    _need_admin(auth, who, "retries a letter")
+    if not request.app.state.postal_mail.retry(item_id):
+        raise Problem("not_found", "No failed letter with that id", 404)
+    return {"ok": True}
+
+
+def _hq(service, method, path, body=None, key=None):
+    from backend.hook_relay import Failed, Stop
+
+    if service.off:  # a demo, or a rehearsal copy of real data that may still hold the company's Gateway key
+        raise Problem(
+            "rehearsal", "Physical mail is off in demo and rehearsal mode; nothing is sent to the Gateway", 503
+        )
+    link = service.link()
+    if not link:
+        raise Problem("gateway", "Connect Tico Gateway first", 409)
+    try:
+        return link.call(method, path, body, key, area="mail", transport=TRANSPORT)
+    except Stop:
+        raise Problem("gateway", "Tico Gateway refused this server's key", 409) from None
+    except Failed as failed:
+        raise Problem(
+            failed.code,
+            "Tico Gateway could not do that: " + failed.code.replace("_", " "),
+            failed.status if 400 <= failed.status < 500 else 503,
+        ) from None
+
+
+@router.get("/api/v2/postal/addresses")
+def mail_addresses(request: Request, deps: Injected):
+    """The company's mailing addresses at Tico Gateway (state, kind, registered agent and Form 1583 status), its
+    orders, and the prices Tico Gateway sends, if any."""
+    store: Any = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        _member(c, who)
+    answer = _hq(request.app.state.postal_mail, "GET", "addresses")
+    items, orders = answer.get("items", answer.get("addresses")), answer.get("orders")
+    out = {
+        "addresses": items[:LISTED] if isinstance(items, list) else [],
+        "orders": orders[:LISTED] if isinstance(orders, list) else [],
+    }
+    if isinstance(answer.get("prices"), dict):
+        out["prices"] = answer["prices"]
+    return out
+
+
+class Order(Contract):
+    kind: str = Field(pattern="^(shared|private)$")
+    state: str = Field(pattern="^[A-Z]{2}$")
+    company_name: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/api/v2/postal/orders")
+def mail_order(request: Request, deps: Injected, body: Order):
+    """Order a mailing address (`shared` or `private`) in a state. Tico staff fulfil it; its status comes back
+    as a notice. Owner or admin; send an Idempotency-Key."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        _member(c, who)
+    _need_admin(auth, who, "orders an address")
+    key = request.headers.get("idempotency-key") or ""
+    if not key:
+        raise Problem("validation", "Send an Idempotency-Key", 422)
+    answer = _hq(request.app.state.postal_mail, "POST", "orders", body.model_dump(), "postal-order:" + key)
+    return {"order": answer.get("order", answer)}
+
+
+class Intake(Contract):
+    inbox_id: str | None = Field(default=None, max_length=120)
+    senders: list[str] = Field(default_factory=list, max_length=SENDERS)
+
+
+def _intake_view(c, auth, who):
+    row = c.execute(
+        "SELECT m.*, i.address FROM mail_intake m LEFT JOIN inbound_inboxes i ON i.inbox_id=m.inbox_id "
+        "WHERE m.singleton=1"
+    ).fetchone()
+    if not row:
+        return {"intake": None}
+    from backend import inbound
+
+    if row["inbox_id"] in inbound.hidden_inboxes(c, who, auth):
+        # An inbox narrowed to a group the reader is not in (backend/inbound.py audience): it is set, nothing more.
         return {
             "intake": {
-                "inbox_id": row["inbox_id"],
-                "address": row["address"] or "",
-                "senders": intake_senders(c),
+                "inbox_id": None,
+                "address": "",
+                "senders": [],
+                "hidden": True,
                 "set_by": row["set_by"],
                 "set_at": row["set_at"],
             }
         }
+    return {
+        "intake": {
+            "inbox_id": row["inbox_id"],
+            "address": row["address"] or "",
+            "senders": intake_senders(c),
+            "set_by": row["set_by"],
+            "set_at": row["set_at"],
+        }
+    }
 
-    @app.get("/api/v2/postal/intake")
-    def mail_intake_read(request: Request):
-        """The email-in address: the Tico address whose PDF and image attachments become letters, or null."""
-        who = request.state.identity
-        with store.read() as c:
-            member(c, who)
-            return intake_view(c, who)
 
-    @app.put("/api/v2/postal/intake")
-    def mail_intake_set(request: Request, body: Intake):
-        """Name the email inbox other mail providers send their scans to (`inbox_id`) and who sends them (`senders`:
-        addresses or `@domain`s, at least one), or stop (`null`). Owner or admin."""
-        who = request.state.identity
-        need_admin(who, "sets the mail-intake address")
-        senders = list(dict.fromkeys(s.strip().lower() for s in body.senders if s.strip()))
-        if body.inbox_id is not None and not senders:
-            raise Problem("validation", "Name at least one sender: your mail provider's address or @domain", 422)
-        bad = next((s for s in senders if len(s) > 254 or not SENDER.fullmatch(s)), None)
-        if bad:
-            raise Problem("validation", f"Not an address or @domain: {bad[:60]}", 422)
-        with store.transaction() as c:
-            member(c, who)
-            if body.inbox_id is None:
-                c.execute("DELETE FROM mail_intake")
-            else:
-                found = c.execute("SELECT kind FROM inbound_inboxes WHERE inbox_id=?", (body.inbox_id,)).fetchone()
-                if not found or found["kind"] != "email":
-                    raise Problem("not_found", "No email inbox with that id", 404)
-                c.execute(
-                    "INSERT OR REPLACE INTO mail_intake(singleton,inbox_id,set_by,set_at,senders) VALUES(1,?,?,?,?)",
-                    (body.inbox_id, who.actor, H.now(), json.dumps(senders)),
-                )
-            H.event(c, who.actor, "mail.intake", body.inbox_id or "", {})
-            return intake_view(c, who)
+@router.get("/api/v2/postal/intake")
+def mail_intake_read(request: Request, deps: Injected):
+    """The email-in address: the Tico address whose PDF and image attachments become letters, or null."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        _member(c, who)
+        return _intake_view(c, auth, who)
 
-    return service
+
+@router.put("/api/v2/postal/intake")
+def mail_intake_set(request: Request, deps: Injected, body: Intake):
+    """Name the email inbox other mail providers send their scans to (`inbox_id`) and who sends them (`senders`:
+    addresses or `@domain`s, at least one), or stop (`null`). Owner or admin."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    _need_admin(auth, who, "sets the mail-intake address")
+    senders = list(dict.fromkeys(s.strip().lower() for s in body.senders if s.strip()))
+    if body.inbox_id is not None and not senders:
+        raise Problem("validation", "Name at least one sender: your mail provider's address or @domain", 422)
+    bad = next((s for s in senders if len(s) > 254 or not SENDER.fullmatch(s)), None)
+    if bad:
+        raise Problem("validation", f"Not an address or @domain: {bad[:60]}", 422)
+    with store.transaction() as c:
+        _member(c, who)
+        if body.inbox_id is None:
+            c.execute("DELETE FROM mail_intake")
+        else:
+            found = c.execute("SELECT kind FROM inbound_inboxes WHERE inbox_id=?", (body.inbox_id,)).fetchone()
+            if not found or found["kind"] != "email":
+                raise Problem("not_found", "No email inbox with that id", 404)
+            c.execute(
+                "INSERT OR REPLACE INTO mail_intake(singleton,inbox_id,set_by,set_at,senders) VALUES(1,?,?,?,?)",
+                (body.inbox_id, who.actor, H.now(), json.dumps(senders)),
+            )
+        H.event(c, who.actor, "mail.intake", body.inbox_id or "", {})
+        return _intake_view(c, auth, who)

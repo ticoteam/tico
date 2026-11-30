@@ -23,7 +23,7 @@ from fastapi import Request
 
 from clients import transcript_formats as TF
 
-from backend import mcp_client, oauth_refresh
+from backend import api_routing, mcp_client, oauth_refresh
 from backend.auth import Identity, validate_identity
 from backend.imports import MeetingImport, segments_of
 from backend.store import H, Problem, encode
@@ -1542,70 +1542,81 @@ class GranolaMCP:
 GRANOLA_KEY = "Optional. Sync uses a two-minute debounce; connecting starts a new device sign-in."
 
 
-def install_granola(app):
-    service = app.state.granola = GranolaMCP(app)
+def wire(app):
+    """The app's Granola service, made once per app where the routes are added."""
+    app.state.granola = GranolaMCP(app)
 
-    def person(request):
-        who = request.state.identity
-        if who.role not in ("human", "owner"):
-            raise Problem("forbidden", "Open Meetings in your browser to connect your own Granola account", 403)
-        return who
 
-    async def safe(operation):
-        try:
-            return await operation
-        except GranolaError as exc:
-            raise Problem("granola_unavailable", "Granola: " + exc.code, 503) from None
+def _person(request):
+    who = request.state.identity
+    if who.role not in ("human", "owner"):
+        raise Problem("forbidden", "Open Meetings in your browser to connect your own Granola account", 403)
+    return who
 
-    @app.get(
-        "/api/v2/meetings/granola", **api_v2("Meetings", "getGranolaStatus", "Your Granola connection", "GranolaStatus")
-    )
-    def status(request: Request):
-        return service.status(person(request))
 
-    @app.post(
-        "/api/v2/meetings/granola/connect",
-        **api_v2(
-            "Meetings",
-            "connectGranola",
-            "Start personal Granola browser sign-in",
-            "GranolaDevice",
-            idempotency=GRANOLA_KEY,
-        ),
-    )
-    async def connect(request: Request):
-        return await safe(service.connect(person(request)))
+async def _safe(operation):
+    try:
+        return await operation
+    except GranolaError as exc:
+        raise Problem("granola_unavailable", "Granola: " + exc.code, 503) from None
 
-    @app.get(
-        "/api/v2/meetings/granola/connect/status",
-        **api_v2("Meetings", "pollGranolaSignIn", "Poll personal sign-in at the provider interval", "GranolaSignIn"),
-    )
-    async def poll(request: Request):
-        return await safe(service.poll(person(request)))
 
-    @app.delete(
-        "/api/v2/meetings/granola/connect",
-        **api_v2(
-            "Meetings",
-            "disconnectGranola",
-            "Delete your encrypted Granola tokens",
-            "GranolaDisconnect",
-            idempotency=GRANOLA_KEY,
-        ),
-    )
-    async def disconnect(request: Request):
-        return await safe(service.disconnect(person(request)))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/meetings/granola/sync",
-        **api_v2(
-            "Meetings",
-            "syncGranola",
-            "Start a background sync; reuse the last two minutes",
-            "GranolaSync",
-            idempotency=GRANOLA_KEY,
-        ),
-    )
-    async def sync(request: Request, now: bool = False):
-        """`now`: the person pressed Sync now, so a backoff yields after five minutes since the last attempt."""
-        return await service.trigger(person(request), now=now)
+
+@router.get(
+    "/api/v2/meetings/granola", **api_v2("Meetings", "getGranolaStatus", "Your Granola connection", "GranolaStatus")
+)
+def status(request: Request):
+    return request.app.state.granola.status(_person(request))
+
+
+@router.post(
+    "/api/v2/meetings/granola/connect",
+    **api_v2(
+        "Meetings",
+        "connectGranola",
+        "Start personal Granola browser sign-in",
+        "GranolaDevice",
+        idempotency=GRANOLA_KEY,
+    ),
+)
+async def connect(request: Request):
+    return await _safe(request.app.state.granola.connect(_person(request)))
+
+
+@router.get(
+    "/api/v2/meetings/granola/connect/status",
+    **api_v2("Meetings", "pollGranolaSignIn", "Poll personal sign-in at the provider interval", "GranolaSignIn"),
+)
+async def poll(request: Request):
+    return await _safe(request.app.state.granola.poll(_person(request)))
+
+
+@router.delete(
+    "/api/v2/meetings/granola/connect",
+    **api_v2(
+        "Meetings",
+        "disconnectGranola",
+        "Delete your encrypted Granola tokens",
+        "GranolaDisconnect",
+        idempotency=GRANOLA_KEY,
+    ),
+)
+async def disconnect(request: Request):
+    return await _safe(request.app.state.granola.disconnect(_person(request)))
+
+
+@router.post(
+    "/api/v2/meetings/granola/sync",
+    **api_v2(
+        "Meetings",
+        "syncGranola",
+        "Start a background sync; reuse the last two minutes",
+        "GranolaSync",
+        idempotency=GRANOLA_KEY,
+    ),
+)
+async def sync(request: Request, now: bool = False):
+    """`now`: the person pressed Sync now, so a backoff yields after five minutes since the last attempt."""
+    return await request.app.state.granola.trigger(_person(request), now=now)

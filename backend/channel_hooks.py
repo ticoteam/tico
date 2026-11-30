@@ -16,6 +16,8 @@ are Core's, here, and Calls imports them: Core reads them at import time, a rout
 from collections.abc import Callable, Iterable
 from typing import Any, Literal, Protocol
 
+from fastapi import APIRouter
+
 VOICE_CAPABILITY = "voice_sessions_v1"  # a runner that holds a call's resident voice session says so
 CLOSED_COMPLETION: dict[str, Any] = {"outcome": "interrupted", "message": None}  # a closed call lease's answer
 VoicePhase = Literal["ready", "busy", "restart"]  # what the resident voice session asks its inputs for
@@ -458,8 +460,8 @@ class Calls(Protocol):
         """The words for an importer's error code, or ''."""
         ...
 
-    def install_importers(self, app: Any, store: Any, auth: Any, execution: Any, mutate: Any, importer: Any) -> None:
-        """The meeting importers' routes (backend/imports.py installs them)."""
+    def importer_routes(self, app: Any, importer: Any) -> APIRouter:
+        """The meeting importers' router, its importer check kept on the app (backend/imports.py adds its routes)."""
         ...
 
     # Live meetings and voice calls on a runner (execution, fleet_runner_routes).

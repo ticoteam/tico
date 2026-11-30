@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import api_routing
 from backend import hubdb as H
 from backend import org_rule_check as OR
 from backend import screening
@@ -48,6 +49,7 @@ from . import slack_gateway as G
 from backend.auth import Identity
 from backend.store import Problem
 from backend.api_contract import api_v2
+from backend.deps import Injected
 
 LOG = logging.getLogger("tico.slack.threads")
 HISTORY_DAYS = 30
@@ -2030,60 +2032,69 @@ class LinkRequest(BaseModel):
     history: bool = False
 
 
-def install(app, settings, store, auth):
-    """`/api/v2/slack/links`: request, list, unlink and check again. Admins only: a link is an audience operation."""
+def _admin(request: Request, auth):
+    who = request.state.identity
+    auth.domain(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an owner or an admin links a Slack channel to a thread", 403)
+    return who
 
-    def admin(request: Request):
-        who = request.state.identity
-        auth.domain(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin links a Slack channel to a thread", 403)
-        return who
 
-    @app.get(
-        "/api/v2/slack/links",
-        **api_v2(
-            "Slack links",
-            "listSlackLinks",
-            "The Slack links (of one thread with `thread`), newest first, up to `limit` (at most 100) a page; `next_cursor` reads the next page; unlinked ones are left out",
-            "SlackLinkList",
-        ),
-    )
-    def links(request: Request, thread: str = "", limit: int = 50, cursor: str = ""):
-        return list_links(store, admin(request), thread, limit, cursor, auth=auth)
+# `/api/v2/slack/links`: request, list, unlink and check again. Admins only: a link is an audience operation.
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/slack/links",
-        **api_v2(
-            "Slack links",
-            "requestSlackLink",
-            "Ask for a thread to be linked to a Slack channel (`#name` or its id): the gateway checks it and activates or refuses it later; `history` also brings in its earlier messages",
-            "SlackLink",
-        ),
-    )
-    def link_add(request: Request, body: LinkRequest):
-        return request_link(store, admin(request), body.thread_id, body.channel, history=body.history, auth=auth)
 
-    @app.delete(
-        "/api/v2/slack/links/{link_id}",
-        **api_v2(
-            "Slack links",
-            "unlinkSlackLink",
-            "Stop a Slack link: nothing more is sent to the channel after this; answers the link, now unlinked",
-            "SlackLink",
-        ),
-    )
-    def link_remove(request: Request, link_id: str):
-        return unlink_link(store, admin(request), link_id, auth=auth)
+@router.get(
+    "/api/v2/slack/links",
+    **api_v2(
+        "Slack links",
+        "listSlackLinks",
+        "The Slack links (of one thread with `thread`), newest first, up to `limit` (at most 100) a page; `next_cursor` reads the next page; unlinked ones are left out",
+        "SlackLinkList",
+    ),
+)
+def links(request: Request, deps: Injected, thread: str = "", limit: int = 50, cursor: str = ""):
+    store, auth = deps.store, deps.auth
+    return list_links(store, _admin(request, auth), thread, limit, cursor, auth=auth)
 
-    @app.post(
-        "/api/v2/slack/links/{link_id}/resume",
-        **api_v2(
-            "Slack links",
-            "resumeSlackLink",
-            "Check a suspended or refused link again; any other state answers 409",
-            "SlackLink",
-        ),
-    )
-    def link_resume(request: Request, link_id: str):
-        return resume_link(store, admin(request), link_id, auth=auth)
+
+@router.post(
+    "/api/v2/slack/links",
+    **api_v2(
+        "Slack links",
+        "requestSlackLink",
+        "Ask for a thread to be linked to a Slack channel (`#name` or its id): the gateway checks it and activates or refuses it later; `history` also brings in its earlier messages",
+        "SlackLink",
+    ),
+)
+def link_add(request: Request, body: LinkRequest, deps: Injected):
+    store, auth = deps.store, deps.auth
+    return request_link(store, _admin(request, auth), body.thread_id, body.channel, history=body.history, auth=auth)
+
+
+@router.delete(
+    "/api/v2/slack/links/{link_id}",
+    **api_v2(
+        "Slack links",
+        "unlinkSlackLink",
+        "Stop a Slack link: nothing more is sent to the channel after this; answers the link, now unlinked",
+        "SlackLink",
+    ),
+)
+def link_remove(request: Request, link_id: str, deps: Injected):
+    store, auth = deps.store, deps.auth
+    return unlink_link(store, _admin(request, auth), link_id, auth=auth)
+
+
+@router.post(
+    "/api/v2/slack/links/{link_id}/resume",
+    **api_v2(
+        "Slack links",
+        "resumeSlackLink",
+        "Check a suspended or refused link again; any other state answers 409",
+        "SlackLink",
+    ),
+)
+def link_resume(request: Request, link_id: str, deps: Injected):
+    store, auth = deps.store, deps.auth
+    return resume_link(store, _admin(request, auth), link_id, auth=auth)

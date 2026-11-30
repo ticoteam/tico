@@ -1,5 +1,0 @@
-{
-  "backend/modules/channels/calls/calls.py": {
-    "no-install-closure": 1
-  }
-}

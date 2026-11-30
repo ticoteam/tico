@@ -1,5 +1,0 @@
-{
-  "backend/modules/channels/calls/meeting_review.py": {
-    "no-install-closure": 1
-  }
-}

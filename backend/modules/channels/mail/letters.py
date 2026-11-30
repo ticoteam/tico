@@ -28,8 +28,9 @@ from fastapi import Query, Request
 from pydantic import Field
 
 from clients import gateway as G
-from backend import blobs, gateway_connection, hubdb as H, lifecycle, task_asks
+from backend import api_routing, blobs, gateway_connection, hubdb as H, lifecycle, task_asks
 from backend.auth import bot_identity, validate_identity
+from backend.deps import Injected
 from backend.models import Contract
 from backend.store import Problem
 from backend.api_contract import api_v2
@@ -1264,277 +1265,323 @@ class Letters:
                 pass
 
 
-def install(app, config, store, auth, mutate):
-    service = app.state.letters = Letters(app, store, auth, config)
+def wire(app):
+    """The app's Letters service, made where the routes are added (its sync loop runs in the app's lifespan)."""
+    deps = app.state.deps
+    app.state.letters = Letters(app, deps.store, deps.auth, deps.settings)
 
-    @app.get(
-        "/api/v2/letters/settings",
-        **api_v2(
-            "Letters out", "getLettersSettings", "Company return address, mode, cap and setup state", "LettersSettings"
-        ),
-    )
-    def read_settings(request: Request, check: bool = False):
-        if check:
-            require_admin(auth, request.state.identity)
-            if not config.demo:
-                try:
-                    service.call("?limit=1")
-                except Problem as exc:
-                    if exc.code != "unconfigured":
-                        raise
-        with store.read() as c:
-            auth.domain(request.state.identity)
-            return settings(c)
 
-    @app.put(
-        "/api/v2/letters/settings",
-        **api_v2(
-            "Letters out", "setLettersSettings", "Owner or admin sets company Letters out policy", "LettersSettings"
-        ),
-    )
-    def save_settings(request: Request, body: Settings):
-        def work(c):
-            require_admin(auth, request.state.identity)
-            values = body.model_dump(exclude_unset=True)
-            if values.get("mode") is None:
-                values.pop("mode", None)
-            if "return_address" in values:
-                values["return_address"] = dump(values["return_address"]) if values["return_address"] else None
-            for key, value in values.items():
-                c.execute(f"UPDATE letter_outboxes SET {key}=?,updated_at=? WHERE id='company'", (value, H.now()))
-            H.event(c, request.state.identity.actor, "letter.settings", "company", {"fields": sorted(values)})
-            return settings(c)
+router = api_routing.router()
 
-        return mutate(request, body, work)
 
-    @app.get(
-        "/api/v2/letters/access",
-        **api_v2("Letters out", "getLettersAccess", "Whether the caller has sending access", "LettersAccess"),
-    )
-    def access(request: Request):
-        with store.read() as c:
-            auth.domain(request.state.identity)
-            return {"send": can_send(c, auth, request.state.identity), "outbox_id": "company"}
+@router.get(
+    "/api/v2/letters/settings",
+    **api_v2(
+        "Letters out", "getLettersSettings", "Company return address, mode, cap and setup state", "LettersSettings"
+    ),
+)
+def read_settings(request: Request, deps: Injected, check: bool = False):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    config = deps.settings
+    service = request.app.state.letters
+    if check:
+        require_admin(auth, request.state.identity)
+        if not config.demo:
+            try:
+                service.call("?limit=1")
+            except Problem as exc:
+                if exc.code != "unconfigured":
+                    raise
+    with store.read() as c:
+        auth.domain(request.state.identity)
+        return settings(c)
 
-    @app.get(
-        "/api/v2/letters/outboxes/{outbox_id}/grants",
-        **api_v2("Letters out", "listLettersGrants", "Sending grants on the company outbox", "LettersGrants"),
-    )
-    def grants(
-        request: Request,
-        outbox_id: Literal["company"],
-        after: str = Query(default="", max_length=128),
-        limit: int = Query(default=100, ge=1, le=100),
-    ):
-        with store.read() as c:
-            require_admin(auth, request.state.identity)
-            rows = c.execute(
-                "SELECT g.*,s.mode,s.monthly_cap_micros FROM letter_outbox_grants g "
-                "LEFT JOIN letter_bot_settings s ON g.grantee_type='bot' AND s.bot_id=g.grantee_id WHERE g.outbox_id=? "
-                "AND g.id>? ORDER BY g.id LIMIT ?",
-                (outbox_id, after, limit + 1),
-            ).fetchall()
-            shown, used = [], 0
-            for row in rows:
-                entry = dict(row)
-                size = len(dump(entry).encode())
-                if len(shown) >= limit or used + size > 60 * 1024:
-                    return {"outbox_id": outbox_id, "grants": shown, "next": shown[-1]["id"] if shown else after}
-                shown.append(entry)
-                used += size
-            return {"outbox_id": outbox_id, "grants": shown, "next": None}
 
-    @app.put(
-        "/api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}",
-        **api_v2("Letters out", "grantLettersAccess", "Owner or admin grants send access", "LettersGrant"),
-    )
-    def grant(
-        request: Request,
-        outbox_id: Literal["company"],
-        grantee_type: Literal["bot", "person"],
-        grantee_id: str,
-        body: Grant,
-    ):
-        def work(c):
-            require_admin(auth, request.state.identity)
-            teammate = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else H.human(c, grantee_id)
-            if not teammate:
-                raise Problem("not_found", "Teammate not found", 404)
-            ident = teammate["id"]
-            exists = c.execute(
-                "SELECT 1 FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
+@router.put(
+    "/api/v2/letters/settings",
+    **api_v2("Letters out", "setLettersSettings", "Owner or admin sets company Letters out policy", "LettersSettings"),
+)
+def save_settings(request: Request, body: Settings, deps: Injected):
+    auth: Any = deps.auth
+    mutate = deps.mutate
+
+    def work(c):
+        require_admin(auth, request.state.identity)
+        values = body.model_dump(exclude_unset=True)
+        if values.get("mode") is None:
+            values.pop("mode", None)
+        if "return_address" in values:
+            values["return_address"] = dump(values["return_address"]) if values["return_address"] else None
+        for key, value in values.items():
+            c.execute(f"UPDATE letter_outboxes SET {key}=?,updated_at=? WHERE id='company'", (value, H.now()))
+        H.event(c, request.state.identity.actor, "letter.settings", "company", {"fields": sorted(values)})
+        return settings(c)
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/letters/access",
+    **api_v2("Letters out", "getLettersAccess", "Whether the caller has sending access", "LettersAccess"),
+)
+def access(request: Request, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        auth.domain(request.state.identity)
+        return {"send": can_send(c, auth, request.state.identity), "outbox_id": "company"}
+
+
+@router.get(
+    "/api/v2/letters/outboxes/{outbox_id}/grants",
+    **api_v2("Letters out", "listLettersGrants", "Sending grants on the company outbox", "LettersGrants"),
+)
+def grants(
+    request: Request,
+    outbox_id: Literal["company"],
+    deps: Injected,
+    after: str = Query(default="", max_length=128),
+    limit: int = Query(default=100, ge=1, le=100),
+):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        require_admin(auth, request.state.identity)
+        rows = c.execute(
+            "SELECT g.*,s.mode,s.monthly_cap_micros FROM letter_outbox_grants g "
+            "LEFT JOIN letter_bot_settings s ON g.grantee_type='bot' AND s.bot_id=g.grantee_id WHERE g.outbox_id=? "
+            "AND g.id>? ORDER BY g.id LIMIT ?",
+            (outbox_id, after, limit + 1),
+        ).fetchall()
+        shown, used = [], 0
+        for row in rows:
+            entry = dict(row)
+            size = len(dump(entry).encode())
+            if len(shown) >= limit or used + size > 60 * 1024:
+                return {"outbox_id": outbox_id, "grants": shown, "next": shown[-1]["id"] if shown else after}
+            shown.append(entry)
+            used += size
+        return {"outbox_id": outbox_id, "grants": shown, "next": None}
+
+
+@router.put(
+    "/api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}",
+    **api_v2("Letters out", "grantLettersAccess", "Owner or admin grants send access", "LettersGrant"),
+)
+def grant(
+    request: Request,
+    outbox_id: Literal["company"],
+    grantee_type: Literal["bot", "person"],
+    grantee_id: str,
+    body: Grant,
+    deps: Injected,
+):
+    auth: Any = deps.auth
+    mutate = deps.mutate
+
+    def work(c):
+        require_admin(auth, request.state.identity)
+        teammate = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else H.human(c, grantee_id)
+        if not teammate:
+            raise Problem("not_found", "Teammate not found", 404)
+        ident = teammate["id"]
+        exists = c.execute(
+            "SELECT 1 FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
+            (outbox_id, grantee_type, ident),
+        ).fetchone()
+        if not exists and c.execute("SELECT count(*) FROM letter_outbox_grants").fetchone()[0] >= 100:
+            raise Problem("grants_cap", "At most 100 Letters out grants", 409)
+        c.execute(
+            "INSERT INTO letter_outbox_grants VALUES(?,?,?,?,'send',?,?,?) ON CONFLICT(outbox_id,grantee_type,grantee_id) "
+            "DO UPDATE SET level='send',granted_by_id=excluded.granted_by_id,updated_at=excluded.updated_at",
+            (H.new_id(), outbox_id, grantee_type, ident, request.state.identity.actor, H.now(), H.now()),
+        )
+        H.event(
+            c,
+            request.state.identity.actor,
+            "letter.access.granted",
+            outbox_id,
+            {"grantee_type": grantee_type, "grantee_id": ident, "level": "send"},
+        )
+        return dict(
+            c.execute(
+                "SELECT * FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
                 (outbox_id, grantee_type, ident),
             ).fetchone()
-            if not exists and c.execute("SELECT count(*) FROM letter_outbox_grants").fetchone()[0] >= 100:
-                raise Problem("grants_cap", "At most 100 Letters out grants", 409)
-            c.execute(
-                "INSERT INTO letter_outbox_grants VALUES(?,?,?,?,'send',?,?,?) ON CONFLICT(outbox_id,grantee_type,grantee_id) "
-                "DO UPDATE SET level='send',granted_by_id=excluded.granted_by_id,updated_at=excluded.updated_at",
-                (H.new_id(), outbox_id, grantee_type, ident, request.state.identity.actor, H.now(), H.now()),
-            )
-            H.event(
-                c,
-                request.state.identity.actor,
-                "letter.access.granted",
-                outbox_id,
-                {"grantee_type": grantee_type, "grantee_id": ident, "level": "send"},
-            )
-            return dict(
-                c.execute(
-                    "SELECT * FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
-                    (outbox_id, grantee_type, ident),
-                ).fetchone()
-            )
+        )
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.delete(
-        "/api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}",
-        **api_v2("Letters out", "revokeLettersAccess", "Owner or admin revokes send access", "LettersRevoked"),
-    )
-    def revoke(
-        request: Request, outbox_id: Literal["company"], grantee_type: Literal["bot", "person"], grantee_id: str
-    ):
-        def work(c):
-            require_admin(auth, request.state.identity)
-            teammate = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else H.human(c, grantee_id)
-            ident = teammate["id"] if teammate else grantee_id
-            c.execute(
-                "DELETE FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
-                (outbox_id, grantee_type, ident),
-            )
-            H.event(
-                c,
-                request.state.identity.actor,
-                "letter.access.revoked",
-                outbox_id,
-                {"grantee_type": grantee_type, "grantee_id": grantee_id},
-            )
-            return {"revoked": True}
 
-        return mutate(request, Contract(), work)
+@router.delete(
+    "/api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}",
+    **api_v2("Letters out", "revokeLettersAccess", "Owner or admin revokes send access", "LettersRevoked"),
+)
+def revoke(
+    request: Request,
+    outbox_id: Literal["company"],
+    grantee_type: Literal["bot", "person"],
+    grantee_id: str,
+    deps: Injected,
+):
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
-    @app.get(
-        "/api/v2/letters/bots/{bot_id}/settings",
-        **api_v2(
-            "Letters out",
-            "getBotLettersSettings",
-            "Bot's sending policy override and optional cap",
-            "LetterBotSettings",
-        ),
-    )
-    def bot_settings(request: Request, bot_id: str):
-        with store.read() as c:
-            if not H.bot(c, bot_id):
-                raise Problem("not_found", "Bot not found", 404)
-            if not auth.bot_manager(c, request.state.identity, bot_id):
-                raise Problem("forbidden", "Only this bot's manager reads its settings", 403)
-            row = c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone()
-            return dict(row) if row else {"bot_id": bot_id, "mode": None, "monthly_cap_micros": None}
+    def work(c):
+        require_admin(auth, request.state.identity)
+        teammate = H.resolve_bot(c, grantee_id) if grantee_type == "bot" else H.human(c, grantee_id)
+        ident = teammate["id"] if teammate else grantee_id
+        c.execute(
+            "DELETE FROM letter_outbox_grants WHERE outbox_id=? AND grantee_type=? AND grantee_id=?",
+            (outbox_id, grantee_type, ident),
+        )
+        H.event(
+            c,
+            request.state.identity.actor,
+            "letter.access.revoked",
+            outbox_id,
+            {"grantee_type": grantee_type, "grantee_id": grantee_id},
+        )
+        return {"revoked": True}
 
-    @app.put(
-        "/api/v2/letters/bots/{bot_id}/settings",
-        **api_v2(
-            "Letters out",
-            "setBotLettersSettings",
-            "Bot manager sets a policy that cannot loosen company policy",
-            "LetterBotSettings",
-        ),
-    )
-    def save_bot_settings(request: Request, bot_id: str, body: BotSettings):
-        def work(c):
-            if not H.bot(c, bot_id):
-                raise Problem("not_found", "Bot not found", 404)
-            if not auth.bot_manager(c, request.state.identity, bot_id) or (
-                request.state.identity.via and not request.state.identity.confirmed
-            ):
-                raise Problem("forbidden", "Only this bot's manager changes its settings", 403)
-            company = settings(c)
-            values = body.model_dump(exclude_unset=True)
-            if values.get("mode") and MODES[values["mode"]] < MODES[company["mode"]]:
-                raise Problem("policy", "A bot's setting cannot loosen the company setting", 422)
-            previous = c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone()
-            merged = ({"mode": None, "monthly_cap_micros": None} if not previous else dict(previous)) | values
-            c.execute(
-                "INSERT INTO letter_bot_settings VALUES(?,?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET "
-                "mode=excluded.mode,monthly_cap_micros=excluded.monthly_cap_micros,updated_by=excluded.updated_by,"
-                "updated_at=excluded.updated_at",
-                (bot_id, merged["mode"], merged["monthly_cap_micros"], request.state.identity.actor, H.now()),
-            )
-            H.event(c, request.state.identity.actor, "letter.bot_settings", bot_id, values)
-            return dict(c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone())
+    return mutate(request, Contract(), work)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/letters/quotes",
-        **api_v2("Letters out", "quoteLetter", "Quote a PDF or rendered text without sending", "LetterOut"),
-    )
-    def quote(request: Request, body: Quote):
-        return service.quote(request.state.identity, body)
+@router.get(
+    "/api/v2/letters/bots/{bot_id}/settings",
+    **api_v2(
+        "Letters out",
+        "getBotLettersSettings",
+        "Bot's sending policy override and optional cap",
+        "LetterBotSettings",
+    ),
+)
+def bot_settings(request: Request, bot_id: str, deps: Injected):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        if not H.bot(c, bot_id):
+            raise Problem("not_found", "Bot not found", 404)
+        if not auth.bot_manager(c, request.state.identity, bot_id):
+            raise Problem("forbidden", "Only this bot's manager reads its settings", 403)
+        row = c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone()
+        return dict(row) if row else {"bot_id": bot_id, "mode": None, "monthly_cap_micros": None}
 
-    @app.get(
-        "/api/v2/letters",
-        **api_v2("Letters out", "listLetters", "Letters the caller may read, paged and byte capped", "LetterOutPage"),
-    )
-    def listing(request: Request, before: str = "", limit: int = Query(default=25, ge=1, le=50)):
-        with store.read() as c:
-            auth.domain(request.state.identity)
-            rows = c.execute(
-                "SELECT * FROM letters WHERE (?='' OR (created_at,id)<"
-                "(SELECT created_at,id FROM letters WHERE id=?)) ORDER BY created_at DESC,id DESC LIMIT 501",
-                (before, before),
-            ).fetchall()
-            shown, used, cursor = [], 0, None
-            for row in rows:
-                cursor = row["id"]
-                level = record_access(c, auth, request.state.identity, row)
-                if level is None:
-                    continue
-                entry = public(dict(row) | {"_redacted": level != "full"})
-                size = len(dump(entry).encode())
-                if shown and (len(shown) >= limit or used + size > 96 * 1024):
-                    return {"items": shown, "next_before": shown[-1]["id"]}
-                shown.append(entry)
-                used += size
-            return {"items": shown, "next_before": cursor if len(rows) == 501 else None}
 
-    @app.get(
-        "/api/v2/letters/{letter_id}",
-        **api_v2("Letters out", "getLetter", "Letter, approved proof and tracking", "LetterOut"),
-    )
-    def detail(request: Request, letter_id: str):
-        """The letter. For the person it waits on, in their own session, it is the preview their OK is bound to:
-        `shown_hash` is what the OK sends back (POST /api/v2/tasks/{task}/asks/{approval_id}/ok)."""
-        who = request.state.identity
-        with store.read() as c:
-            row = get(c, auth, who, letter_id, metadata=True)
-            waiting = row["status"] == "waiting_for_ok" and not row["_redacted"] and row["approval_id"]
-        out = public(row)
-        if waiting and task_asks.own_click(who):
-            with store.transaction() as c:
-                current = get(c, auth, who, letter_id, metadata=True)
-                if current["approval_id"] == row["approval_id"]:
-                    out["shown_hash"] = task_asks.show(
-                        c, who.actor, row["approval_id"], content(current), own_click=True
-                    )
-        return out
+@router.put(
+    "/api/v2/letters/bots/{bot_id}/settings",
+    **api_v2(
+        "Letters out",
+        "setBotLettersSettings",
+        "Bot manager sets a policy that cannot loosen company policy",
+        "LetterBotSettings",
+    ),
+)
+def save_bot_settings(request: Request, bot_id: str, body: BotSettings, deps: Injected):
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
-    @app.post(
-        "/api/v2/letters/{letter_id}/send",
-        **api_v2("Letters out", "sendLetter", "Ask first or submit under the sending policy", "LetterOut"),
-    )
-    def send(request: Request, letter_id: str):
-        return service.send(request.state.identity, letter_id)
+    def work(c):
+        if not H.bot(c, bot_id):
+            raise Problem("not_found", "Bot not found", 404)
+        if not auth.bot_manager(c, request.state.identity, bot_id) or (
+            request.state.identity.via and not request.state.identity.confirmed
+        ):
+            raise Problem("forbidden", "Only this bot's manager changes its settings", 403)
+        company = settings(c)
+        values = body.model_dump(exclude_unset=True)
+        if values.get("mode") and MODES[values["mode"]] < MODES[company["mode"]]:
+            raise Problem("policy", "A bot's setting cannot loosen the company setting", 422)
+        previous = c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone()
+        merged = ({"mode": None, "monthly_cap_micros": None} if not previous else dict(previous)) | values
+        c.execute(
+            "INSERT INTO letter_bot_settings VALUES(?,?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET "
+            "mode=excluded.mode,monthly_cap_micros=excluded.monthly_cap_micros,updated_by=excluded.updated_by,"
+            "updated_at=excluded.updated_at",
+            (bot_id, merged["mode"], merged["monthly_cap_micros"], request.state.identity.actor, H.now()),
+        )
+        H.event(c, request.state.identity.actor, "letter.bot_settings", bot_id, values)
+        return dict(c.execute("SELECT * FROM letter_bot_settings WHERE bot_id=?", (bot_id,)).fetchone())
 
-    @app.post(
-        "/api/v2/letters/{letter_id}/cancel",
-        **api_v2(
-            "Letters out",
-            "cancelLetter",
-            "Request cancellation; pass through the provider's honest refusal",
-            "LetterOut",
-        ),
-    )
-    def cancel(request: Request, letter_id: str):
-        return service.cancel(request.state.identity, letter_id)
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/letters/quotes",
+    **api_v2("Letters out", "quoteLetter", "Quote a PDF or rendered text without sending", "LetterOut"),
+)
+def quote(request: Request, body: Quote):
+    return request.app.state.letters.quote(request.state.identity, body)
+
+
+@router.get(
+    "/api/v2/letters",
+    **api_v2("Letters out", "listLetters", "Letters the caller may read, paged and byte capped", "LetterOutPage"),
+)
+def listing(request: Request, deps: Injected, before: str = "", limit: int = Query(default=25, ge=1, le=50)):
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        auth.domain(request.state.identity)
+        rows = c.execute(
+            "SELECT * FROM letters WHERE (?='' OR (created_at,id)<"
+            "(SELECT created_at,id FROM letters WHERE id=?)) ORDER BY created_at DESC,id DESC LIMIT 501",
+            (before, before),
+        ).fetchall()
+        shown, used, cursor = [], 0, None
+        for row in rows:
+            cursor = row["id"]
+            level = record_access(c, auth, request.state.identity, row)
+            if level is None:
+                continue
+            entry = public(dict(row) | {"_redacted": level != "full"})
+            size = len(dump(entry).encode())
+            if shown and (len(shown) >= limit or used + size > 96 * 1024):
+                return {"items": shown, "next_before": shown[-1]["id"]}
+            shown.append(entry)
+            used += size
+        return {"items": shown, "next_before": cursor if len(rows) == 501 else None}
+
+
+@router.get(
+    "/api/v2/letters/{letter_id}",
+    **api_v2("Letters out", "getLetter", "Letter, approved proof and tracking", "LetterOut"),
+)
+def detail(request: Request, letter_id: str, deps: Injected):
+    """The letter. For the person it waits on, in their own session, it is the preview their OK is bound to:
+    `shown_hash` is what the OK sends back (POST /api/v2/tasks/{task}/asks/{approval_id}/ok)."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        row = get(c, auth, who, letter_id, metadata=True)
+        waiting = row["status"] == "waiting_for_ok" and not row["_redacted"] and row["approval_id"]
+    out = public(row)
+    if waiting and task_asks.own_click(who):
+        with store.transaction() as c:
+            current = get(c, auth, who, letter_id, metadata=True)
+            if current["approval_id"] == row["approval_id"]:
+                out["shown_hash"] = task_asks.show(c, who.actor, row["approval_id"], content(current), own_click=True)
+    return out
+
+
+@router.post(
+    "/api/v2/letters/{letter_id}/send",
+    **api_v2("Letters out", "sendLetter", "Ask first or submit under the sending policy", "LetterOut"),
+)
+def send(request: Request, letter_id: str):
+    return request.app.state.letters.send(request.state.identity, letter_id)
+
+
+@router.post(
+    "/api/v2/letters/{letter_id}/cancel",
+    **api_v2(
+        "Letters out",
+        "cancelLetter",
+        "Request cancellation; pass through the provider's honest refusal",
+        "LetterOut",
+    ),
+)
+def cancel(request: Request, letter_id: str):
+    return request.app.state.letters.cancel(request.state.identity, letter_id)
