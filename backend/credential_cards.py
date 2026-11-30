@@ -19,15 +19,21 @@ the person or Agent Ops makes, no message, event, receipt or log.
 
 import json
 import re
+import sqlite3
 import time
-from typing import Literal
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from pydantic import Field, SecretStr
 
 from .auth import actor_reads_task, validate_identity
-from .credentials import CredentialWrite, administrator, admin_names as _admin_names, ask_admin_detail, owned
+from . import api_routing
+from .credentials import CredentialWrite, Vault, administrator, admin_names as _admin_names, ask_admin_detail, owned
+from .deps import Injected, of
 from .models import Contract, ID
 from . import events, reconnect_tasks, reconnects, runner_online
 from .store import H, Problem
@@ -385,533 +391,591 @@ def pending_for(c, vault, viewer):
     return out
 
 
-def install_credential_cards(app, store, vault, auth, agent_ops, delegate, manager):
-    """`agent_ops` is the built-in bot's id, `delegate(c, who, ref)` Agent Ops' acting-as-the-requester check, and
+@dataclass(frozen=True)
+class Services:
+    """What the card routes keep from where their old install stood. `vault` is the app's Vault as it was then,
+    `agent_ops` the built-in bot's id, `delegate(c, who, ref)` Agent Ops' acting-as-the-requester check, and
     `manager(c, person, bot)` the rule for who may manage a bot."""
 
-    def view(c, row, viewer):
-        return card_view(c, vault, row, viewer)
+    vault: Vault
+    agent_ops: str
+    delegate: Callable[..., Any]
+    manager: Callable[..., Any]
 
-    def tools_page_owner(c):
-        """The Tools page's own owner (never the General Manager standing in): it asks for any bot's credential, as Agent Ops
-        does, and holds none itself. The person still types the value, and saving it checks they manage that bot."""
-        from . import page_owners
 
-        return page_owners.owner(c, "tools", fallback=False)
+def wire(app: FastAPI, vault: Vault, agent_ops: str, delegate: Callable[..., Any], manager: Callable[..., Any]) -> None:
+    app.state.credential_cards_services = Services(vault=vault, agent_ops=agent_ops, delegate=delegate, manager=manager)
 
-    def turn_of(c, who):
-        row = (
-            c.execute(
-                "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (who.attempt_id,)
-            ).fetchone()
-            if who.attempt_id
-            else None
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.credential_cards_services
+    return services
+
+
+router = api_routing.router()
+
+
+def _view(request: Request, c, row, viewer):
+    return card_view(c, _services(request).vault, row, viewer)
+
+
+def _tools_page_owner(c):
+    """The Tools page's own owner (never the General Manager standing in): it asks for any bot's credential, as Agent Ops
+    does, and holds none itself. The person still types the value, and saving it checks they manage that bot."""
+    from . import page_owners
+
+    return page_owners.owner(c, "tools", fallback=False)
+
+
+def _turn_of(c, who):
+    row = (
+        c.execute(
+            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (who.attempt_id,)
+        ).fetchone()
+        if who.attempt_id
+        else None
+    )
+    return H.message(c, row["message_id"]) if row else None
+
+
+def _requester(request: Request, c, who, ref="turn"):
+    """(the person a bot's turn is for, the message whose conversation the card goes in, the task or None): the
+    one whose own chat message started it, or on a task the person who fixes the bot's accounts."""
+    store, auth = of(request).store, of(request).auth
+    agent_ops, delegate = _services(request).agent_ops, _services(request).delegate
+    if (who.role != "bot" and who.via not in ("botops", "assistant")) or not who.attempt_id:
+        raise Problem(
+            "forbidden",
+            "A credential card is opened by a bot in a turn: ask the Tools Owner or your Assistant in chat, or add the "
+            "key yourself in Tools",
+            403,
         )
-        return H.message(c, row["message_id"]) if row else None
+    turn = _turn_of(c, who)
+    if who.via == "assistant":
+        # The person's own Assistant, in their chat: the card is for them, in that chat, as the message that started
+        # this turn asked (backend/assistant.py checks the turn is theirs before any write).
+        if not turn or turn["sender_id"] != who.actor:
+            raise Problem("no_person", "A credential card needs the person's own chat message to answer", 409)
+        return who, turn, None
+    if who.actor == "bot:" + agent_ops or who.via == "botops":
+        person = delegate(c, who, ref or "turn")
+        if person.role not in ("owner", "human"):
+            raise Problem("no_person", "A credential card needs a human requester", 409)
+        msg = H.message(c, ref) if ref and ref not in ("turn", "default") else turn
+        # On a task Agent Ops works, the card goes in that task's thread and the task waits on it, as any bot's does;
+        # a person who cannot read the task gets it where they asked, as before.
+        task = _task_of(c, "bot:" + agent_ops, turn, strict=False)
+        if task and msg and H.task_private_readable(c, person.actor, task):
+            return person, {**msg, "conversation_id": task["conversation_id"]}, task
+        return person, msg, None
+    msg = turn
+    refs = (msg or {}).get("refs") or {}
+    plain = bool(
+        msg
+        and str(msg["sender_id"]).startswith("human:")
+        and msg["recipient_id"] == who.actor
+        and not (refs.get("via") or refs.get("assistant") or refs.get("slack"))
+    )
+    task = _task_of(c, who.actor, msg)
+    if task:
+        # A turn on a task: the card goes in the task's thread, for the person who wrote to the bot there, else
+        # whoever fixes the bot's accounts and can read the task (backend/reconnects.py), and the task waits on it.
+        person = msg["sender_id"] if plain else reconnects.person_for(c, store.settings, H.actor_id(who.actor), task)
+        if not person:
+            raise Problem(
+                "no_person",
+                "Nobody can store a credential for this bot on this task: neither its operator "
+                "nor the company owner can read it",
+                409,
+            )
+        return auth.identity_for_actor(c, person), {**msg, "conversation_id": task["conversation_id"]}, task
+    if not plain:
+        raise Problem("no_person", "A credential card needs a person's own chat message to answer", 409)
+    return auth.identity_for_actor(c, msg["sender_id"]), msg, None
 
-    def requester(c, who, ref="turn"):
-        """(the person a bot's turn is for, the message whose conversation the card goes in, the task or None): the
-        one whose own chat message started it, or on a task the person who fixes the bot's accounts."""
-        if (who.role != "bot" and who.via not in ("botops", "assistant")) or not who.attempt_id:
+
+def _task_of(c, owner, msg, strict=True):
+    """The live task `owner` (the bot in the turn) works on, from the turn's message (its thread, or its `task`
+    reference). `strict` refuses a turn on a task it cannot card."""
+    if not msg:
+        return None
+    conversation = H.conversation(c, msg["conversation_id"]) or {}
+    task_id = conversation.get("task_id") or (
+        H._task_ref((msg.get("refs") or {}).get("task")) if msg["recipient_id"] == owner else None
+    )
+    task = H.task(c, task_id) if task_id else None
+    if task and task["owner_id"] == owner and task["status"] in H.ACTIVE_STATUSES:
+        return task
+    if strict and (
+        conversation.get("task_id") or conversation.get("scope") == "task" or (msg.get("refs") or {}).get("task")
+    ):
+        raise Problem("no_person", "A credential card in a task needs a live task the bot owns", 409)
+    return None
+
+
+def _person_only(request: Request):
+    who = request.state.identity
+    if who.role not in ("owner", "human") or who.via or who.via_token:
+        raise Problem("forbidden", "Enter it in Tico yourself, signed in", 403)
+    return who
+
+
+def _load(request: Request, c, rid, viewer):
+    return card_row(c, _services(request).vault, rid, viewer)
+
+
+@router.post("/api/v2/credential-requests")
+def open_card(request: Request, body: CredentialRequest, deps: Injected):
+    store = deps.store
+    agent_ops = _services(request).agent_ops
+    manager = _services(request).manager
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        person, msg, task = _requester(request, c, who, body.on_behalf_of or "turn")
+        asker = (
+            agent_ops
+            if who.via == "botops" and who.role in ("owner", "human")
+            else H.actor_id(who.task_actor)
+            if who.via == "assistant"
+            else H.actor_id(who.actor)
+        )
+        target = (H.resolve_bot(c, body.for_bot) or {}).get("id", body.for_bot) if body.for_bot else asker
+        # Agent Ops, the Tools page's owner and a person's own Assistant ask for any bot's key; a bot for its own.
+        for_anyone = asker == agent_ops or who.via == "assistant" or _tools_page_owner(c) == "bot:" + asker
+        if target != asker and not for_anyone:
             raise Problem(
                 "forbidden",
-                "A credential card is opened by a bot in a turn: ask the Tools Owner or your Assistant in chat, or add the "
-                "key yourself in Tools",
+                "A bot asks for its own credential; Agent Ops, the Tools Owner and your Assistant ask for any bot's. "
+                "Ask the Tools Owner to open the card for that bot",
                 403,
             )
-        turn = turn_of(c, who)
-        if who.via == "assistant":
-            # The person's own Assistant, in their chat: the card is for them, in that chat, as the message that started
-            # this turn asked (backend/assistant.py checks the turn is theirs before any write).
-            if not turn or turn["sender_id"] != who.actor:
-                raise Problem("no_person", "A credential card needs the person's own chat message to answer", 409)
-            return who, turn, None
-        if who.actor == "bot:" + agent_ops or who.via == "botops":
-            person = delegate(c, who, ref or "turn")
-            if person.role not in ("owner", "human"):
-                raise Problem("no_person", "A credential card needs a human requester", 409)
-            msg = H.message(c, ref) if ref and ref not in ("turn", "default") else turn
-            # On a task Agent Ops works, the card goes in that task's thread and the task waits on it, as any bot's does;
-            # a person who cannot read the task gets it where they asked, as before.
-            task = task_of(c, "bot:" + agent_ops, turn, strict=False)
-            if task and msg and H.task_private_readable(c, person.actor, task):
-                return person, {**msg, "conversation_id": task["conversation_id"]}, task
-            return person, msg, None
-        msg = turn
-        refs = (msg or {}).get("refs") or {}
-        plain = bool(
-            msg
-            and str(msg["sender_id"]).startswith("human:")
-            and msg["recipient_id"] == who.actor
-            and not (refs.get("via") or refs.get("assistant") or refs.get("slack"))
-        )
-        task = task_of(c, who.actor, msg)
-        if task:
-            # A turn on a task: the card goes in the task's thread, for the person who wrote to the bot there, else
-            # whoever fixes the bot's accounts and can read the task (backend/reconnects.py), and the task waits on it.
-            person = (
-                msg["sender_id"] if plain else reconnects.person_for(c, store.settings, H.actor_id(who.actor), task)
+        if for_anyone and asker != agent_ops and target == asker:
+            raise Problem(
+                "forbidden",
+                "Name the bot that needs the key (`--for-bot`): the Tools Owner and the Assistant hold none themselves",
+                403,
             )
-            if not person:
-                raise Problem(
-                    "no_person",
-                    "Nobody can store a credential for this bot on this task: neither its operator "
-                    "nor the company owner can read it",
-                    409,
-                )
-            return auth.identity_for_actor(c, person), {**msg, "conversation_id": task["conversation_id"]}, task
-        if not plain:
-            raise Problem("no_person", "A credential card needs a person's own chat message to answer", 409)
-        return auth.identity_for_actor(c, msg["sender_id"]), msg, None
-
-    def task_of(c, owner, msg, strict=True):
-        """The live task `owner` (the bot in the turn) works on, from the turn's message (its thread, or its `task`
-        reference). `strict` refuses a turn on a task it cannot card."""
-        if not msg:
-            return None
-        conversation = H.conversation(c, msg["conversation_id"]) or {}
-        task_id = conversation.get("task_id") or (
-            H._task_ref((msg.get("refs") or {}).get("task")) if msg["recipient_id"] == owner else None
-        )
-        task = H.task(c, task_id) if task_id else None
-        if task and task["owner_id"] == owner and task["status"] in H.ACTIVE_STATUSES:
-            return task
-        if strict and (
-            conversation.get("task_id") or conversation.get("scope") == "task" or (msg.get("refs") or {}).get("task")
-        ):
-            raise Problem("no_person", "A credential card in a task needs a live task the bot owns", 409)
-        return None
-
-    def person_only(request):
-        who = request.state.identity
-        if who.role not in ("owner", "human") or who.via or who.via_token:
-            raise Problem("forbidden", "Enter it in Tico yourself, signed in", 403)
-        return who
-
-    def load(c, rid, viewer):
-        return card_row(c, vault, rid, viewer)
-
-    @app.post("/api/v2/credential-requests")
-    def open_card(request: Request, body: CredentialRequest):
-        who = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, who)
-            person, msg, task = requester(c, who, body.on_behalf_of or "turn")
-            asker = (
-                agent_ops
-                if who.via == "botops" and who.role in ("owner", "human")
-                else H.actor_id(who.task_actor)
-                if who.via == "assistant"
-                else H.actor_id(who.actor)
-            )
-            target = (H.resolve_bot(c, body.for_bot) or {}).get("id", body.for_bot) if body.for_bot else asker
-            # Agent Ops, the Tools page's owner and a person's own Assistant ask for any bot's key; a bot for its own.
-            for_anyone = asker == agent_ops or who.via == "assistant" or tools_page_owner(c) == "bot:" + asker
-            if target != asker and not for_anyone:
-                raise Problem(
-                    "forbidden",
-                    "A bot asks for its own credential; Agent Ops, the Tools Owner and your Assistant ask for any bot's. "
-                    "Ask the Tools Owner to open the card for that bot",
-                    403,
-                )
-            if for_anyone and asker != agent_ops and target == asker:
-                raise Problem(
-                    "forbidden",
-                    "Name the bot that needs the key (`--for-bot`): the Tools Owner and the Assistant hold none themselves",
-                    403,
-                )
-            if not H.bot(c, target):
-                raise Problem("not_found", "Bot not found", 404)
-            manager(c, person, target)
-            url = clean_help_url(body.help_url)
-            key = reconnects.secret_key(target, body.env)
-            again = reconnects.request_of(c, task["id"], key) if task else None
-            if again and again["requester"] != person.actor:
-                # Someone else is to save it now: their card replaces the old one (reconnects.open retires it).
-                c.execute(
-                    "UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), again["id"])
-                )
-                events.needs_moved(c, card_people(c, again), "key")  # it leaves each Needs you it stood in
-                again = None
-            if again:
-                # Asked again on the same task: its card is still open, so that card is the answer, not a second one.
-                shown = view(c, again, person)
-                return {
-                    "id": again["id"],
-                    "status": "pending",
-                    "message_id": again["message_id"],
-                    "title": shown["title"],
-                    "detail": "The card is still open in the task. You are told when it is saved: do not ask for the value in words.",
-                }
-            # A newer card replaces the person's older one for the same variable, except one another task waits on.
-            waited = reconnects.waited_requests(c, target, body.env)
-            for (old,) in c.execute(
-                "SELECT id FROM credential_requests WHERE requester=? AND bot=? AND env=? AND status='pending'",
-                (person.actor, target, body.env),
-            ).fetchall():
-                if old not in waited:
-                    c.execute(
-                        "UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), old)
-                    )
-            rid = H.new_id()
-            row = {
-                "id": rid,
-                "requester": person.actor,
-                "conversation_id": msg["conversation_id"],
-                "bot": target,
-                "asker": asker,
-                "env": body.env,
-                "label": body.label.strip(),
-                "format": body.format.strip(),
-                "help_url": url,
-                "kind": body.kind,
-                "status": "pending",
-                "created_at": H.now(),
-                "updated_at": H.now(),
-                "credential_id": None,
-                "message_id": None,
-            }
+        if not H.bot(c, target):
+            raise Problem("not_found", "Bot not found", 404)
+        manager(c, person, target)
+        url = clean_help_url(body.help_url)
+        key = reconnects.secret_key(target, body.env)
+        again = reconnects.request_of(c, task["id"], key) if task else None
+        if again and again["requester"] != person.actor:
+            # Someone else is to save it now: their card replaces the old one (reconnects.open retires it).
             c.execute(
-                "INSERT INTO credential_requests VALUES(:id,:requester,:conversation_id,:bot,:asker,:env,:label,:format,:help_url,"
-                ":kind,:status,:created_at,:updated_at,:credential_id,:message_id)",
-                row,
+                "UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), again["id"])
             )
-            events.needs_moved(c, reconnects.key_people(c, person.actor, task and task["id"]), "key")
-            shown = view(c, row, person)
-            card = H._write_message(
-                c,
-                "bot:" + asker,
-                person.actor,
-                shown["title"],
-                H.conversation(c, msg["conversation_id"]),
-                "say",
-                {"credential_request": rid, **({"task": task["id"]} if task else {})},
-                None,
-                None,
-                delivered_at=H.now(),
-            )
-            c.execute("UPDATE credential_requests SET message_id=? WHERE id=?", (card["id"], rid))
-            if task and not reconnects.open(
-                c,
-                task["id"],
-                target,
-                key,
-                "secret",
-                body.label.strip() or body.env,
-                person.actor,
-                {"kind": "secret", "request": rid},
-                message_id=card["id"],
-                owner=task["owner_id"],
-            ):
-                # The task could not wait on it: no card is better than one nobody is told was not made.
-                raise Problem("no_card", "This task cannot wait on a credential card now", 409)
-            H.event(c, who.actor, "credential.requested", rid, {"env": body.env, "bot": target, "for": person.actor})
+            events.needs_moved(c, card_people(c, again), "key")  # it leaves each Needs you it stood in
+            again = None
+        if again:
+            # Asked again on the same task: its card is still open, so that card is the answer, not a second one.
+            shown = _view(request, c, again, person)
             return {
-                "id": rid,
+                "id": again["id"],
                 "status": "pending",
-                "message_id": card["id"],
+                "message_id": again["message_id"],
                 "title": shown["title"],
-                "detail": "A card is open in the chat. You are told when it is saved: do not ask for the value in words.",
+                "detail": "The card is still open in the task. You are told when it is saved: do not ask for the value in words.",
             }
-
-    @app.get("/api/v2/credential-requests/{rid}")
-    def show_card(request: Request, rid: str):
-        who = person_only(request)
-        with store.read() as c:
-            return view(c, load(c, rid, who), who)
-
-    @app.post("/api/v2/credential-requests/{rid}/cancel")
-    def cancel_card(request: Request, rid: str):
-        who = person_only(request)
-        with store.transaction() as c:
-            row = load(c, rid, who)
-            if row["requester"] != who.actor and not administrator(c, who, vault.admins):
-                # The waiting task is told its requester canceled it (reconnects._said): a manager saves it, or lets it be.
-                raise Problem("forbidden", "Only the person asked, or a credential admin, cancels this card", 403)
-            if row["status"] == "pending":
-                c.execute("UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), rid))
-                events.needs_moved(c, card_people(c, row), "key")
-                row = c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone()
-                reconnects.dropped(c, rid)  # a task waiting on this card goes on without it
-            return view(c, row, who)
-
-    @app.post("/api/v2/credential-requests/{rid}/save")
-    def save_card(request: Request, rid: str, body: CredentialSave):
-        person_only(request)  # its own words: they name nobody
-        try:
-            return save_key(request, rid, body)
-        except Problem as refused:
-            if refused.status == 403:  # a refusal names nobody: who could save it is the card's own
-                raise Problem("forbidden", "You can't save this key", 403) from None
-            raise
-
-    def save_key(request, rid, body):
-        who = person_only(request)
-        with store.transaction() as c:
-            validate_identity(c, who)
-            row = load(c, rid, who)
-            if row["status"] != "pending":
-                raise Problem("state", "This card is already " + row["status"], 409)
-            value = check_format(row["format"], body.value.get_secret_value())
-            if reconnect_tasks.card_tool(c, row) is not None:
-                # A Reconnect card: the value replaces the tool's key in place, every grant kept, and its task ends.
-                reconnect_tasks.save(c, vault, who, row, value)
-                return view(c, c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone(), who)
-            # Saved while its requester still manages the agent, or, on a card in a task's thread, by anyone who
-            # manages it (store_for_bot checks they may store it): a credential admin who does neither is refused.
-            if not requester_manages(c, auth, row) and not (task_card(c, row) and auth.bot_manager(c, who, row["bot"])):
-                raise Problem("forbidden", "You can't save this key", 403)
-            stored = store_for_bot(c, vault, who, row["env"], row["bot"], value, kind=row["kind"])
-            c.execute(
-                "UPDATE credential_requests SET status='saved',updated_at=?,credential_id=? WHERE id=?",
-                (H.now(), stored["id"], rid),
-            )
-            events.needs_moved(c, card_people(c, row), "key")  # it leaves every Needs you, whoever saved it
-            # The asking bot hears it as the person's own next message: saved, go on. The value is not in it. It stays
-            # the requester's even when an admin saved it, since its turn acts for whoever sent it (agent_ops_act). A
-            # card in a task's thread already woke the task once (backend/reconnects.py).
-            conversation = H.conversation(c, row["conversation_id"])
-            if conversation and H.bot(c, row["asker"]) and not reconnects.card_of(c, row["message_id"]):
-                H._write_message(
-                    c,
-                    row["requester"],
-                    "bot:" + row["asker"],
-                    f"Saved {row['label'] or row['env']}. Test the connection now.",
-                    conversation,
-                    "say",
-                    {"credential_saved": rid},
-                    None,
-                    None,
-                )
-            return view(c, c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone(), who)
-
-    def acting(c, who, ref, metadata_only=False):
-        """The person: the caller, or the one Agent Ops works for."""
-        if ref:
-            return delegate(c, who, ref)
-        if who.role not in ("owner", "human") or who.via not in ("", "botops"):
-            raise Problem("forbidden", "A person stores a credential, or Agent Ops for the person who asked it", 403)
-        return who
-
-    @app.post("/api/v2/credential-set")
-    def set_credential(request: Request, body: CredentialSet):
-        caller = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, caller)
-            bot = (H.resolve_bot(c, body.for_bot) or {}).get("id", body.for_bot)
-            # A bot storing a value it already holds for itself, as itself: its own key (backend/tool_access.py
-            # `_itself` decides); for anyone else a bot acts only with a person's rights.
-            own = not body.on_behalf_of and caller.role == "bot" and not caller.via and caller.actor == "bot:" + bot
-            person = caller if own else acting(c, caller, body.on_behalf_of)
-            if not own:
-                manager(c, person, bot)
-            value = check_format("", body.value.get_secret_value())
-            stored = store_for_bot(
-                c, vault, person, body.env, bot, value, body.name, body.kind, body.username, body.tool, body.level
-            )
-            if own or (body.on_behalf_of and caller.role == "bot") or (caller.via == "botops" and caller.attempt_id):
-                turn = turn_of(c, caller)
-                stored["redacted"] = (
-                    redact_value(
-                        c,
-                        person,
-                        value,
-                        body.env,
-                        (turn or {}).get("conversation_id", ""),
-                        caller.attempt_id,
-                        (turn or {}).get("id", ""),
-                    )
-                    if body.redact
-                    else 0
-                )
-            return {**stored, "granted": True}
-
-    @app.post("/api/v2/messages/{mid}/redact")
-    def redact_message(request: Request, mid: str, body: MessageRedact):
-        caller = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, caller)
-            person = acting(c, caller, body.on_behalf_of)
-            msg = H.message(c, mid)
-            if not msg:
-                raise Problem("not_found", "Message not found", 404)
-            auth.conversation(c, person, msg["conversation_id"])
-            if msg["sender_id"] != person.actor and not administrator(c, person, vault.admins):
-                raise Problem(
-                    "forbidden",
-                    "Only the person who wrote it, or a credential admin, takes a secret out of a message",
-                    403,
-                )
-            span, label = body.span.get_secret_value(), body.label.strip() or "saved"
-            if not span or span not in (msg["body"] or ""):
-                return {"redacted": 0}
-            c.execute(
-                "UPDATE messages SET body=? WHERE id=?", ((msg["body"] or "").replace(span, f"{MASK} {label}"), mid)
-            )
-            c.execute(
-                "UPDATE message_revisions SET body=replace(body, ?, ?) WHERE message_id=?",
-                (span, f"{MASK} {label}", mid),
-            )
-            H._withdraw_queued_comment_copies(c, mid)
-            from .stream_capture import scrub_value
-
-            scrub_value(c, span, f"{MASK} {label}", conversation_id=msg["conversation_id"])
-            H.event(c, person.actor, "message.redacted", mid, {"messages": 1, "label": label})
-            return {"redacted": 1}
-
-    # ------------------------------------------------------------ a secret a bot already keeps in its own file
-    def import_view(row):
+        # A newer card replaces the person's older one for the same variable, except one another task waits on.
+        waited = reconnects.waited_requests(c, target, body.env)
+        for (old,) in c.execute(
+            "SELECT id FROM credential_requests WHERE requester=? AND bot=? AND env=? AND status='pending'",
+            (person.actor, target, body.env),
+        ).fetchall():
+            if old not in waited:
+                c.execute("UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), old))
+        rid = H.new_id()
+        row = {
+            "id": rid,
+            "requester": person.actor,
+            "conversation_id": msg["conversation_id"],
+            "bot": target,
+            "asker": asker,
+            "env": body.env,
+            "label": body.label.strip(),
+            "format": body.format.strip(),
+            "help_url": url,
+            "kind": body.kind,
+            "status": "pending",
+            "created_at": H.now(),
+            "updated_at": H.now(),
+            "credential_id": None,
+            "message_id": None,
+        }
+        c.execute(
+            "INSERT INTO credential_requests VALUES(:id,:requester,:conversation_id,:bot,:asker,:env,:label,:format,:help_url,"
+            ":kind,:status,:created_at,:updated_at,:credential_id,:message_id)",
+            row,
+        )
+        events.needs_moved(c, reconnects.key_people(c, person.actor, task and task["id"]), "key")
+        shown = _view(request, c, row, person)
+        card = H._write_message(
+            c,
+            "bot:" + asker,
+            person.actor,
+            shown["title"],
+            H.conversation(c, msg["conversation_id"]),
+            "say",
+            {"credential_request": rid, **({"task": task["id"]} if task else {})},
+            None,
+            None,
+            delivered_at=H.now(),
+        )
+        c.execute("UPDATE credential_requests SET message_id=? WHERE id=?", (card["id"], rid))
+        if task and not reconnects.open(
+            c,
+            task["id"],
+            target,
+            key,
+            "secret",
+            body.label.strip() or body.env,
+            person.actor,
+            {"kind": "secret", "request": rid},
+            message_id=card["id"],
+            owner=task["owner_id"],
+        ):
+            # The task could not wait on it: no card is better than one nobody is told was not made.
+            raise Problem("no_card", "This task cannot wait on a credential card now", 409)
+        H.event(c, who.actor, "credential.requested", rid, {"env": body.env, "bot": target, "for": person.actor})
         return {
-            "id": row["id"],
-            "bot": row["bot"],
-            "env": row["env"],
-            "state": row["state"],
-            "message": row["message"],
-            "credential_id": row["credential_id"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
+            "id": rid,
+            "status": "pending",
+            "message_id": card["id"],
+            "title": shown["title"],
+            "detail": "A card is open in the chat. You are told when it is saved: do not ask for the value in words.",
         }
 
-    def imports_due(c):
-        now = H.now()
-        return c.execute(
-            "SELECT 1 FROM credential_imports WHERE (state='requested' AND created_at<?) OR created_at<? LIMIT 1",
-            (H.shift(now, seconds=-IMPORT_EXPIRES_S), H.shift(now, days=-2)),
-        ).fetchone()
 
-    def sweep_imports(c):
-        now = H.now()
+@router.get("/api/v2/credential-requests/{rid}")
+def show_card(request: Request, rid: str, deps: Injected):
+    store = deps.store
+    who = _person_only(request)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return _view(request, c, _load(request, c, rid, who), who)
+
+
+@router.post("/api/v2/credential-requests/{rid}/cancel")
+def cancel_card(request: Request, rid: str, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    who = _person_only(request)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        row = _load(request, c, rid, who)
+        if row["requester"] != who.actor and not administrator(c, who, vault.admins):
+            # The waiting task is told its requester canceled it (reconnects._said): a manager saves it, or lets it be.
+            raise Problem("forbidden", "Only the person asked, or a credential admin, cancels this card", 403)
+        if row["status"] == "pending":
+            c.execute("UPDATE credential_requests SET status='canceled',updated_at=? WHERE id=?", (H.now(), rid))
+            events.needs_moved(c, card_people(c, row), "key")
+            row = c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone()
+            reconnects.dropped(c, rid)  # a task waiting on this card goes on without it
+        return _view(request, c, row, who)
+
+
+@router.post("/api/v2/credential-requests/{rid}/save")
+def save_card(request: Request, rid: str, body: CredentialSave):
+    _person_only(request)  # its own words: they name nobody
+    try:
+        return _save_key(request, rid, body)
+    except Problem as refused:
+        if refused.status == 403:  # a refusal names nobody: who could save it is the card's own
+            raise Problem("forbidden", "You can't save this key", 403) from None
+        raise
+
+
+def _save_key(request: Request, rid, body):
+    store, auth, vault = of(request).store, of(request).auth, _services(request).vault
+    who = _person_only(request)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        row = _load(request, c, rid, who)
+        if row["status"] != "pending":
+            raise Problem("state", "This card is already " + row["status"], 409)
+        value = check_format(row["format"], body.value.get_secret_value())
+        if reconnect_tasks.card_tool(c, row) is not None:
+            # A Reconnect card: the value replaces the tool's key in place, every grant kept, and its task ends.
+            reconnect_tasks.save(c, vault, who, row, value)
+            return _view(request, c, c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone(), who)
+        # Saved while its requester still manages the agent, or, on a card in a task's thread, by anyone who
+        # manages it (store_for_bot checks they may store it): a credential admin who does neither is refused.
+        if not requester_manages(c, auth, row) and not (task_card(c, row) and auth.bot_manager(c, who, row["bot"])):
+            raise Problem("forbidden", "You can't save this key", 403)
+        stored = store_for_bot(c, vault, who, row["env"], row["bot"], value, kind=row["kind"])
         c.execute(
-            "UPDATE credential_imports SET state='failed',message='The computer did not answer in time',updated_at=? "
-            "WHERE state='requested' AND created_at<?",
-            (now, H.shift(now, seconds=-IMPORT_EXPIRES_S)),
+            "UPDATE credential_requests SET status='saved',updated_at=?,credential_id=? WHERE id=?",
+            (H.now(), stored["id"], rid),
         )
-        c.execute("DELETE FROM credential_imports WHERE created_at<?", (H.shift(now, days=-2),))
-
-    @app.post("/api/v2/credential-imports")
-    def request_import(request: Request, body: CredentialImport):
-        caller = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, caller)
-            person = acting(c, caller, body.on_behalf_of, metadata_only=True)
-            if not administrator(c, person, vault.admins):
-                raise Problem(
-                    "forbidden", ask_admin_detail(c, vault.admins, "move a bot's secret into Credentials"), 403
-                )
-            bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-            manager(c, person, bot)
-            if body.env in RESERVED_ENV or body.env.startswith(RESERVED_ENV_PREFIXES):
-                raise Problem(
-                    "env",
-                    f"{body.env} is a setting of the computer or of Tico, not a credential a bot can be given",
-                    422,
-                )
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            place = c.execute(
-                "SELECT r.last_seen_at,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
-                "WHERE a.bot=? AND r.revoked_at IS NULL",
-                (bot,),
-            ).fetchone()
-            if not place:
-                raise Problem("no_computer", "That bot is not on a computer, so there is no secrets file to read", 409)
-            if not runner_online.is_online(place["last_seen_at"]):
-                raise Problem(
-                    "offline", f"{place['label']}, where that bot runs, is offline; try again when it is back", 409
-                )
-            sweep_imports(c)
-            same = c.execute(
-                "SELECT * FROM credential_imports WHERE bot=? AND env=? AND state='requested'", (bot, body.env)
-            ).fetchone()
-            if same:
-                return import_view(same)
-            iid, now = H.new_id(), H.now()
-            c.execute(
-                "INSERT INTO credential_imports(id,requester,bot,env,name,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (iid, person.actor, bot, body.env, body.name.strip(), body.kind, "requested", now, now),
-            )
-            H.event(c, person.actor, "credential.import_requested", iid, {"env": body.env, "bot": bot})
-            return import_view(c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone())
-
-    @app.get("/api/v2/credential-imports/{iid}")
-    def show_import(request: Request, iid: str, on_behalf_of: str = ""):
-        caller = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, caller)
-            person = acting(c, caller, on_behalf_of, metadata_only=True)
-            sweep_imports(c)
-            row = c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone()
-            if not row or (row["requester"] != person.actor and not administrator(c, person, vault.admins)):
-                raise Problem("not_found", "No such import", 404)
-            return import_view(row)
-
-    @app.get("/api/v2/runner-credential-imports")
-    def runner_imports(request: Request):
-        who = request.state.identity
-        # A computer's poll: the write lock only when an import has run out.
-        with store.read() as c:
-            due = imports_due(c)
-        with store.transaction() if due else store.read() as c:
-            if (
-                who.role != "runner"
-                or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-            ):
-                raise Problem("forbidden", "Only a registered computer may ask for this", 403)
-            if due:
-                sweep_imports(c)
-            rows = c.execute(
-                "SELECT i.id,i.bot,i.env FROM credential_imports i JOIN assignments a ON a.bot=i.bot "
-                "WHERE a.runner_id=? AND i.state='requested' ORDER BY i.created_at",
-                (who.runner_id,),
-            ).fetchall()
-            return {"imports": [dict(r) for r in rows]}
-
-    @app.post("/api/v2/runner-credential-imports/{iid}/report")
-    def report_import(request: Request, iid: str, body: CredentialImportReport):
-        """The computer's answer: the one variable from that bot's own file, or why there is none. Only the computer the bot
-        is on may answer, and the person who asked must still be a credential administrator."""
-        who = request.state.identity
-        with store.transaction() as c:
-            if (
-                who.role != "runner"
-                or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-            ):
-                raise Problem("forbidden", "Only a registered computer may answer this", 403)
-            row = c.execute(
-                "SELECT i.* FROM credential_imports i JOIN assignments a ON a.bot=i.bot WHERE i.id=? AND a.runner_id=?",
-                (iid, who.runner_id),
-            ).fetchone()
-            if not row:
-                raise Problem("not_found", "No such import", 404)
-            if row["state"] != "requested":
-                return import_view(row)
-
-            def finish(state, message="", credential_id=None):
-                c.execute(
-                    "UPDATE credential_imports SET state=?,message=?,credential_id=?,updated_at=? WHERE id=?",
-                    (state, message, credential_id, H.now(), iid),
-                )
-                return import_view(c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone())
-
-            value = body.value.get_secret_value() if body.value is not None else ""
-            if not value:
-                return finish("failed", (body.error or f"{row['env']} is not in that bot's secrets file").strip()[:200])
-            try:
-                person = auth.identity_for_actor(c, row["requester"])
-            except Problem:
-                return finish("failed", "The person who asked is no longer on the team")
-            if not administrator(c, person, vault.admins):
-                return finish("failed", "The person who asked is no longer a credential administrator")
-            try:
-                value = check_format("", value)
-            except Problem:
-                return finish("failed", f"{row['env']} in that bot's secrets file is empty or has a line break in it")
-            stored = store_for_bot(c, vault, person, row["env"], row["bot"], value, row["name"], row["kind"])
-            H.event(
+        events.needs_moved(c, card_people(c, row), "key")  # it leaves every Needs you, whoever saved it
+        # The asking bot hears it as the person's own next message: saved, go on. The value is not in it. It stays
+        # the requester's even when an admin saved it, since its turn acts for whoever sent it (agent_ops_act). A
+        # card in a task's thread already woke the task once (backend/reconnects.py).
+        conversation = H.conversation(c, row["conversation_id"])
+        if conversation and H.bot(c, row["asker"]) and not reconnects.card_of(c, row["message_id"]):
+            H._write_message(
                 c,
-                who.actor,
-                "credential.imported",
-                stored["id"],
-                {"env": row["env"], "bot": row["bot"], "by": person.actor},
+                row["requester"],
+                "bot:" + row["asker"],
+                f"Saved {row['label'] or row['env']}. Test the connection now.",
+                conversation,
+                "say",
+                {"credential_saved": rid},
+                None,
+                None,
             )
-            return finish("done", "", stored["id"])
+        return _view(request, c, c.execute("SELECT * FROM credential_requests WHERE id=?", (rid,)).fetchone(), who)
+
+
+def _acting(request: Request, c, who, ref, metadata_only=False):
+    """The person: the caller, or the one Agent Ops works for."""
+    delegate = _services(request).delegate
+    if ref:
+        return delegate(c, who, ref)
+    if who.role not in ("owner", "human") or who.via not in ("", "botops"):
+        raise Problem("forbidden", "A person stores a credential, or Agent Ops for the person who asked it", 403)
+    return who
+
+
+@router.post("/api/v2/credential-set")
+def set_credential(request: Request, body: CredentialSet, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    manager = _services(request).manager
+    caller = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, caller)
+        bot = (H.resolve_bot(c, body.for_bot) or {}).get("id", body.for_bot)
+        # A bot storing a value it already holds for itself, as itself: its own key (backend/tool_access.py
+        # `_itself` decides); for anyone else a bot acts only with a person's rights.
+        own = not body.on_behalf_of and caller.role == "bot" and not caller.via and caller.actor == "bot:" + bot
+        person = caller if own else _acting(request, c, caller, body.on_behalf_of)
+        if not own:
+            manager(c, person, bot)
+        value = check_format("", body.value.get_secret_value())
+        stored = store_for_bot(
+            c, vault, person, body.env, bot, value, body.name, body.kind, body.username, body.tool, body.level
+        )
+        if own or (body.on_behalf_of and caller.role == "bot") or (caller.via == "botops" and caller.attempt_id):
+            turn = _turn_of(c, caller)
+            stored["redacted"] = (
+                redact_value(
+                    c,
+                    person,
+                    value,
+                    body.env,
+                    (turn or {}).get("conversation_id", ""),
+                    caller.attempt_id,
+                    (turn or {}).get("id", ""),
+                )
+                if body.redact
+                else 0
+            )
+        return {**stored, "granted": True}
+
+
+@router.post("/api/v2/messages/{mid}/redact")
+def redact_message(request: Request, mid: str, body: MessageRedact, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    vault = _services(request).vault
+    caller = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, caller)
+        person = _acting(request, c, caller, body.on_behalf_of)
+        msg = H.message(c, mid)
+        if not msg:
+            raise Problem("not_found", "Message not found", 404)
+        auth.conversation(c, person, msg["conversation_id"])
+        if msg["sender_id"] != person.actor and not administrator(c, person, vault.admins):
+            raise Problem(
+                "forbidden",
+                "Only the person who wrote it, or a credential admin, takes a secret out of a message",
+                403,
+            )
+        span, label = body.span.get_secret_value(), body.label.strip() or "saved"
+        if not span or span not in (msg["body"] or ""):
+            return {"redacted": 0}
+        c.execute("UPDATE messages SET body=? WHERE id=?", ((msg["body"] or "").replace(span, f"{MASK} {label}"), mid))
+        c.execute(
+            "UPDATE message_revisions SET body=replace(body, ?, ?) WHERE message_id=?",
+            (span, f"{MASK} {label}", mid),
+        )
+        H._withdraw_queued_comment_copies(c, mid)
+        from .stream_capture import scrub_value
+
+        scrub_value(c, span, f"{MASK} {label}", conversation_id=msg["conversation_id"])
+        H.event(c, person.actor, "message.redacted", mid, {"messages": 1, "label": label})
+        return {"redacted": 1}
+
+
+# ------------------------------------------------------------ a secret a bot already keeps in its own file
+def _import_view(row):
+    return {
+        "id": row["id"],
+        "bot": row["bot"],
+        "env": row["env"],
+        "state": row["state"],
+        "message": row["message"],
+        "credential_id": row["credential_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _imports_due(c):
+    now = H.now()
+    return c.execute(
+        "SELECT 1 FROM credential_imports WHERE (state='requested' AND created_at<?) OR created_at<? LIMIT 1",
+        (H.shift(now, seconds=-IMPORT_EXPIRES_S), H.shift(now, days=-2)),
+    ).fetchone()
+
+
+def _sweep_imports(c):
+    now = H.now()
+    c.execute(
+        "UPDATE credential_imports SET state='failed',message='The computer did not answer in time',updated_at=? "
+        "WHERE state='requested' AND created_at<?",
+        (now, H.shift(now, seconds=-IMPORT_EXPIRES_S)),
+    )
+    c.execute("DELETE FROM credential_imports WHERE created_at<?", (H.shift(now, days=-2),))
+
+
+@router.post("/api/v2/credential-imports")
+def request_import(request: Request, body: CredentialImport, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    manager = _services(request).manager
+    caller = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, caller)
+        person = _acting(request, c, caller, body.on_behalf_of, metadata_only=True)
+        if not administrator(c, person, vault.admins):
+            raise Problem("forbidden", ask_admin_detail(c, vault.admins, "move a bot's secret into Credentials"), 403)
+        bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
+        manager(c, person, bot)
+        if body.env in RESERVED_ENV or body.env.startswith(RESERVED_ENV_PREFIXES):
+            raise Problem(
+                "env",
+                f"{body.env} is a setting of the computer or of Tico, not a credential a bot can be given",
+                422,
+            )
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        place = c.execute(
+            "SELECT r.last_seen_at,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "WHERE a.bot=? AND r.revoked_at IS NULL",
+            (bot,),
+        ).fetchone()
+        if not place:
+            raise Problem("no_computer", "That bot is not on a computer, so there is no secrets file to read", 409)
+        if not runner_online.is_online(place["last_seen_at"]):
+            raise Problem(
+                "offline", f"{place['label']}, where that bot runs, is offline; try again when it is back", 409
+            )
+        _sweep_imports(c)
+        same = c.execute(
+            "SELECT * FROM credential_imports WHERE bot=? AND env=? AND state='requested'", (bot, body.env)
+        ).fetchone()
+        if same:
+            return _import_view(same)
+        iid, now = H.new_id(), H.now()
+        c.execute(
+            "INSERT INTO credential_imports(id,requester,bot,env,name,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (iid, person.actor, bot, body.env, body.name.strip(), body.kind, "requested", now, now),
+        )
+        H.event(c, person.actor, "credential.import_requested", iid, {"env": body.env, "bot": bot})
+        return _import_view(c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone())
+
+
+@router.get("/api/v2/credential-imports/{iid}")
+def show_import(request: Request, iid: str, deps: Injected, on_behalf_of: str = ""):
+    store = deps.store
+    vault = _services(request).vault
+    caller = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, caller)
+        person = _acting(request, c, caller, on_behalf_of, metadata_only=True)
+        _sweep_imports(c)
+        row = c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone()
+        if not row or (row["requester"] != person.actor and not administrator(c, person, vault.admins)):
+            raise Problem("not_found", "No such import", 404)
+        return _import_view(row)
+
+
+@router.get("/api/v2/runner-credential-imports")
+def runner_imports(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    # A computer's poll: the write lock only when an import has run out.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        due = _imports_due(c)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction() if due else store.read()) as c:
+        if (
+            who.role != "runner"
+            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+        ):
+            raise Problem("forbidden", "Only a registered computer may ask for this", 403)
+        if due:
+            _sweep_imports(c)
+        rows = c.execute(
+            "SELECT i.id,i.bot,i.env FROM credential_imports i JOIN assignments a ON a.bot=i.bot "
+            "WHERE a.runner_id=? AND i.state='requested' ORDER BY i.created_at",
+            (who.runner_id,),
+        ).fetchall()
+        return {"imports": [dict(r) for r in rows]}
+
+
+@router.post("/api/v2/runner-credential-imports/{iid}/report")
+def report_import(request: Request, iid: str, body: CredentialImportReport, deps: Injected):
+    """The computer's answer: the one variable from that bot's own file, or why there is none. Only the computer the bot
+    is on may answer, and the person who asked must still be a credential administrator."""
+    store = deps.store
+    auth = deps.auth
+    vault = _services(request).vault
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        if (
+            who.role != "runner"
+            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+        ):
+            raise Problem("forbidden", "Only a registered computer may answer this", 403)
+        row = c.execute(
+            "SELECT i.* FROM credential_imports i JOIN assignments a ON a.bot=i.bot WHERE i.id=? AND a.runner_id=?",
+            (iid, who.runner_id),
+        ).fetchone()
+        if not row:
+            raise Problem("not_found", "No such import", 404)
+        if row["state"] != "requested":
+            return _import_view(row)
+
+        def finish(state, message="", credential_id=None):
+            c.execute(
+                "UPDATE credential_imports SET state=?,message=?,credential_id=?,updated_at=? WHERE id=?",
+                (state, message, credential_id, H.now(), iid),
+            )
+            return _import_view(c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone())
+
+        value = body.value.get_secret_value() if body.value is not None else ""
+        if not value:
+            return finish("failed", (body.error or f"{row['env']} is not in that bot's secrets file").strip()[:200])
+        try:
+            person = auth.identity_for_actor(c, row["requester"])
+        except Problem:
+            return finish("failed", "The person who asked is no longer on the team")
+        if not administrator(c, person, vault.admins):
+            return finish("failed", "The person who asked is no longer a credential administrator")
+        try:
+            value = check_format("", value)
+        except Problem:
+            return finish("failed", f"{row['env']} in that bot's secrets file is empty or has a line break in it")
+        stored = store_for_bot(c, vault, person, row["env"], row["bot"], value, row["name"], row["kind"])
+        H.event(
+            c,
+            who.actor,
+            "credential.imported",
+            stored["id"],
+            {"env": row["env"], "bot": row["bot"], "by": person.actor},
+        )
+        return finish("done", "", stored["id"])

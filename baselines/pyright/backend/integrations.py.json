@@ -4,8 +4,8 @@
             {
                 "code": "reportGeneralTypeIssues",
                 "range": {
-                    "startColumn": 30,
-                    "endColumn": 49,
+                    "startColumn": 26,
+                    "endColumn": 45,
                     "lineCount": 1
                 }
             }

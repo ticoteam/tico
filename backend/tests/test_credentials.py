@@ -610,3 +610,14 @@ def test_a_website_login_is_sealed_and_never_in_a_table_or_the_inventory(api):
         == 'website_account'
     )
     assert post(api, f'credentials/{aid}/reveal', {})['value'] == password  # a signed-in administrator: the password
+
+
+def test_the_credential_routes_keep_the_vault_they_were_set_up_with(api, monkeypatch):
+    """Credentials and the credential cards keep the vault the app made where their routes were added, as their install
+    closures did: a later app.state.vault is not the one they read."""
+    setup(api)
+    row = create(api)
+    monkeypatch.setattr(api.app.state, 'vault', object())
+    assert [r['id'] for r in get(api, 'credentials')['credentials']] == [row['id']]
+    assert post(api, f"credentials/{row['id']}/reveal", {})['value'] == 'phx-synthetic-private-987654'
+    post(api, 'credential-imports', {'env': 'JIRA_BASIC_AUTH', 'bot': 'doc-updater'}, expected=409)  # on no computer

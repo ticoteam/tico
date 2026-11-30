@@ -69,7 +69,7 @@ from .census import Census
 from .providers import MODEL_BY_ID
 from .settings_admin import SettingsAdmin
 from .readiness import absolute as absolute_link
-from .credential_cards import install_credential_cards
+from . import credential_cards
 from .github import PATH as GITHUB_WEBHOOK_PATH
 from .github_app import CALLBACK_PATH as GITHUB_APP_CALLBACK_PATH
 from .triggers import PATH as TRIGGER_HOOK_PATH
@@ -2294,9 +2294,10 @@ def _install_features(
     from . import documents
 
     api_routing.include(app, documents.router)
-    from .docs import install_docs
+    from . import docs
 
-    install_docs(app, store, auth, mutate)
+    docs.wire(app, store, auth, mutate)
+    api_routing.include(app, docs.router)
     from . import context_search
 
     api_routing.include(app, context_search.router)
@@ -2411,9 +2412,10 @@ def _install_features(
     from .modules.channels.calls import meeting_review
 
     api_routing.include(app, meeting_review.router)
-    from .credentials import install_credentials
+    from . import credentials
 
-    install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
+    credentials.wire(app, store, delegate=delegated_identity, propose=propose_card)
+    api_routing.include(app, credentials.router)
     from . import api_tools
 
     api_routing.include(app, api_tools.router)  # Tools: API tools, their keys and levels, and the tool index
@@ -2451,12 +2453,13 @@ def _install_features(
     api_routing.include(app, google_workspace.router)
     from . import web_push
 
-    web_push.wire(app)  # after install_credentials: the VAPID key is sealed with the vault
+    web_push.wire(app)  # after credentials.wire: the VAPID key is sealed with the vault
     api_routing.include(app, web_push.router)
     from .modules.channels.mail import mailboxes
 
     api_routing.include(app, mailboxes.router)
-    install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
+    credential_cards.wire(app, app.state.vault, AGENT_OPS, delegated_identity, settings_admin._manager)
+    api_routing.include(app, credential_cards.router)
     from . import company_storage
 
     company_storage.wire(app)
@@ -2597,9 +2600,10 @@ def _install_features(
     from . import messaging
 
     api_routing.include(app, messaging.router)
-    from .integrations import install_integrations
+    from . import integrations
 
-    install_integrations(app, store, auth, mutate)
+    integrations.wire(app, store)
+    api_routing.include(app, integrations.router)
     from . import memory_history
     from .memory_history import MAX_REPORT_BYTES
 
