@@ -335,11 +335,18 @@ def _checked(
                 "only its owner's own mail, Slack direct messages or a channel the owner reads",
                 403,
             )
-        for person in AU._assistants(flow["steps"]):
+        sweep_steps = (flow.get("sweep") or cast("dict[Any, Any]", {})).get("steps")
+        for person in (*AU._assistants(flow["steps"]), *AU._assistants(sweep_steps)):
             if flow["owner"] != "person:" + person:
                 raise AU.Problem("forbidden", f"Only {person}'s own automation runs a turn on their Assistant", 403)
         assistant_bot = getattr(settings, "assistant_bot", None)
         for do, args in AU._actions(flow):
+            if do == "notify_person" and not str(flow["owner"]).startswith("person:"):
+                raise AU.Problem(
+                    "forbidden",
+                    "notify_person is for a person-owned automation only",
+                    403,
+                )
             bot = str((args or cast("dict[Any, Any]", {})).get("bot") or "")
             if (
                 do in ("wake_bot", "note")
@@ -384,7 +391,8 @@ def _bot_ids(c: Any, flow: Any):
             step = dict(step)
             if step.get("type") == "bot_turn" and step.get("bot"):
                 bot = str(step["bot"])
-                step["bot"] = bot_ref(bot) if bot.startswith("bot:") else bot_ref(bot, bare=True)
+                if not bot.startswith("assistant:"):
+                    step["bot"] = bot_ref(bot) if bot.startswith("bot:") else bot_ref(bot, bare=True)
             if step.get("type") == "llm" and str(step.get("as") or "").startswith("bot:"):
                 step["as"] = bot_ref(step["as"])
             if step.get("type") == "action":
@@ -416,6 +424,8 @@ def _bot_ids(c: Any, flow: Any):
         }
 
     flow = {**flow, "owner": bot_ref(flow["owner"]), "steps": steps_of(flow.get("steps"))}
+    if isinstance(flow.get("sweep"), dict):
+        flow["sweep"] = {**flow["sweep"], "steps": steps_of(flow["sweep"].get("steps"))}
     if flow.get("destinations"):
         flow["destinations"] = [
             {
@@ -438,10 +448,12 @@ def _bot_ids(c: Any, flow: Any):
 
 
 def _actions(flow: Any) -> Any:
-    """(do, args) of every action the flow runs: its steps' (action steps and filter rules', nested paths included) and
-    its destinations' chains."""
+    """(do, args) of every action the flow runs: its steps' (action steps and filter rules', nested paths included),
+    its sweep's steps, and its destinations' chains."""
     AU = _AU()
     yield from AU._step_actions(flow.get("steps"))
+    if isinstance(flow.get("sweep"), dict):
+        yield from AU._step_actions(flow["sweep"].get("steps"))
     for dest in flow.get("destinations") or cast("list[Any]", []):
         for action in dest.get("then") or cast("list[Any]", []):
             yield action.get("do"), action.get("args") or cast("dict[Any, Any]", {})
@@ -491,7 +503,8 @@ def _stamps(flow: Any):
     """What each stamping step sets on its task. A change to one is a change to the model its task runs on, so the
     rights are checked on the ones a save adds or alters."""
     AU = _AU()
-    return {AU._stamp(step) for step in AU._run_model_steps(flow.get("steps"))}
+    sweep_steps = (flow.get("sweep") or cast("dict[Any, Any]", {})).get("steps")
+    return {AU._stamp(step) for step in (*AU._run_model_steps(flow.get("steps")), *AU._run_model_steps(sweep_steps))}
 
 
 def _checked_run_models(flow: Any, kept: Any = frozenset()):
@@ -500,7 +513,8 @@ def _checked_run_models(flow: Any, kept: Any = frozenset()):
     model to be picked for. A stamp the saved flow already has (`kept`) is not checked again: its model may have been
     retired or taken off the catalog since, and the routine still pauses, renames and saves its other changes."""
     AU = _AU()
-    for step in AU._run_model_steps(flow.get("steps")):
+    sweep_steps = (flow.get("sweep") or cast("dict[Any, Any]", {})).get("steps")
+    for step in (*AU._run_model_steps(flow.get("steps")), *AU._run_model_steps(sweep_steps)):
         if AU._stamp(step) in kept:
             continue
         where = f"Step {step.get('id')}"
@@ -559,7 +573,8 @@ def _chooser_fits(flow: Any):
     AU = _AU()
     kind, _, ident = str(flow["owner"]).partition(":")
     want = f"assistant:{ident}" if kind == "person" else f"bot:{ident}"
-    for step in AU.F.choosing(flow.get("steps")):
+    sweep_steps = (flow.get("sweep") or cast("dict[Any, Any]", {})).get("steps")
+    for step in (*AU.F.choosing(flow.get("steps")), *AU.F.choosing(sweep_steps)):
         if step["as"] != want:
             raise AU.Problem(
                 "forbidden", f"{step['id']} runs its turn as {want}: a choose step's turn is its owner's own", 403
@@ -567,11 +582,13 @@ def _chooser_fits(flow: Any):
 
 
 def _assistants(steps: Any) -> Any:
-    """The people whose Assistant an llm step names, nested paths included."""
+    """The people whose Assistant an llm or bot_turn step names, nested paths included."""
     AU = _AU()
     for step in steps or cast("list[Any]", []):
         if step.get("type") == "llm" and str(step.get("as", "")).startswith("assistant:"):
             yield step["as"].partition(":")[2]
+        if step.get("type") == "bot_turn" and str(step.get("bot", "")).startswith("assistant:"):
+            yield step["bot"].partition(":")[2]
         for path in step.get("paths") or cast("list[Any]", []):
             yield from AU._assistants(path.get("steps"))
         yield from AU._assistants((step.get("otherwise") or cast("dict[Any, Any]", {})).get("steps"))

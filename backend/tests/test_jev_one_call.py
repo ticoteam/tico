@@ -424,10 +424,13 @@ def test_a_decide_step_after_a_find_asks_ten_items_in_one_call_each_its_own_answ
     assert len([r for r in run["steps"] if r["id"] == "after"]) == 10
 
 
-def test_a_decide_step_after_a_find_ships_one_item_per_call_until_the_replay_check():
-    services = GroupingServices(items=FOUND[:3])
-    E.execute(flow(FIND, {"id": "triage", "type": "decide", "questions": TRIAGE, "out": "d1"}), {}, services)
-    assert E.GROUP == 1 and len(services.jev.calls) == 3 and "items" not in services.jev.calls[0]
+def test_a_decide_step_after_a_find_batches_up_to_eight_items_per_call():
+    services = GroupingServices(items=FOUND)
+    run = E.execute(flow(FIND, {"id": "triage", "type": "decide", "questions": TRIAGE, "out": "d1"}), {}, services)
+    assert E.GROUP == 8 and run["status"] == "ok"
+    assert [c.get("items") for c in services.jev.calls] == [8, 2]
+    decided = [r for r in run["steps"] if r["id"] == "triage"]
+    assert [r["outputs"] for r in decided] == [item_alone(item, TRIAGE) for item in FOUND]
 
 
 def test_two_decide_steps_after_a_find_ask_every_item_and_both_steps_in_one_call(monkeypatch):

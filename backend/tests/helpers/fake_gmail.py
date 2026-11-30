@@ -50,7 +50,21 @@ class FakeGmail:
                 "attachments": {},
                 "labels": [
                     {"id": name, "name": name, "type": "system"}
-                    for name in ("INBOX", "UNREAD", "SENT", "DRAFT", "STARRED", "IMPORTANT", "SPAM", "TRASH")
+                    for name in (
+                        "INBOX",
+                        "UNREAD",
+                        "SENT",
+                        "DRAFT",
+                        "STARRED",
+                        "IMPORTANT",
+                        "SPAM",
+                        "TRASH",
+                        "CATEGORY_PERSONAL",
+                        "CATEGORY_PROMOTIONS",
+                        "CATEGORY_SOCIAL",
+                        "CATEGORY_UPDATES",
+                        "CATEGORY_FORUMS",
+                    )
                 ],
             },
         )

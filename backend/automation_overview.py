@@ -49,6 +49,7 @@ STEP_WORDS = {
     "decide": "Decide",
     "llm": "LLM",
     "find": "Find",
+    "gather": "Gather",
     "bot_turn": "Bot turn",
     "paths": "Paths",
     "action": "Action",
@@ -67,6 +68,7 @@ DONE_WORDS = {
     "call_webhook": "Webhook called",
     "assign": "Assigned",
     "unsubscribe": "Unsubscribed",
+    "notify_person": "Notified",
 }
 ACTION_WORDS = {
     "archive": "Archive",
@@ -82,6 +84,7 @@ ACTION_WORDS = {
     "call_webhook": "Call a webhook",
     "assign": "Assign",
     "unsubscribe": "Unsubscribe",
+    "notify_person": "Notify person",
 }
 
 

@@ -65,17 +65,23 @@ _AUTO_FIELDS = {
         "a due trigger is {type: due, first_due: YYYY-MM-DD, repeats: "
         "once|weekly|monthly|quarterly|yearly, open_days (default 14), tz}",
     },
+    "sweep": {
+        "type": ["object", "null"],
+        "description": "Optional scheduled sweep on a message automation: {times: [\"08:00\", ...], tz, "
+        "weekend_times?: [\"10:00\"], steps: [...]} where steps starts with find; null takes it away",
+    },
     "steps": {
         "type": "array",
         "items": {"type": "object"},
-        "description": "The step tree (filter, decide, llm, find, bot_turn, paths, action). An "
+        "description": "The step tree (filter, decide, llm, find, gather, bot_turn, paths, action). An "
         "action step is {type: action, do, args}. Args by do: draft_reply, "
         "send_reply (body or text, to, bot; Slack send); forward (to, body, "
         "webhook); label (name or tag); create_task (title, body, owner, due: a "
         "date, a due trigger's day by default); assign (owner, text); note (text "
         "or note, bot); wake_bot (bot, text); post_update (to: updates, market or "
         "[updates, market]; text, or none to post what the bot_turn before it "
-        "wrote); call_webhook (webhook, type, data); archive, leave_for_you, "
+        "wrote); notify_person (text, push: true for Web Push; person-owned only); "
+        "call_webhook (webhook, type, data); archive, leave_for_you, "
         "unsubscribe: none.",
     },
 }
