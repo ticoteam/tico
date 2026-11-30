@@ -317,3 +317,48 @@ def test_an_unreadable_stop_time_beside_a_run_with_none_leaves_the_time_out_and_
     monkeypatch.setattr(execution, "stopped_rows", two_runs)
     issue = stopped_issue(api)
     assert issue["detail"].startswith("Its computer interrupted these runs, usually for a restart"), issue["detail"]
+
+
+@pytest.mark.parametrize(
+    ("stamps", "error"),
+    [
+        # One unreadable stamp for one run: main subtracted None from None.
+        (["not a time"], "unsupported operand type(s) for -: 'NoneType' and 'NoneType'"),
+        # A readable stamp beside an unreadable one: main's sort compared them.
+        (
+            ["2026-11-30T10:00:00Z", "not a time"],
+            "'<' not supported between instances of 'NoneType' and 'datetime.datetime'",
+        ),
+    ],
+)
+def test_an_unreadable_stop_time_fails_health_with_the_error_main_raised(api, monkeypatch, stamps, error):
+    """Where main's sort or subtraction failed on an unreadable stamp, the typed move fails with that same TypeError,
+    not a narrowing's own message: the readable path is narrowed, the unreadable one runs main's operations."""
+    from backend import execution
+    from backend.tests.helpers.api import assign, claim, post, ready, runner
+    from backend.tests.helpers.execution_review import stopped_issue
+
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    task = post(api, "tasks", {"owner": "ops", "title": "Ship the receipts fix", "body": "Push it and open the PR."})
+    task_id = task.get("task", task).get("id") or task["refs"]["task"]
+    attempt = claim(api, machine)
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "drained"}, machine["token"])
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "interrupted", "last_seq": 0, "text": "Runner restarted during execution"},
+        machine["token"],
+    )
+    post(api, f"tasks/{task_id}/comments", {"text": "And tell me when it is up.", "to": "bot:ops"})
+    real = execution.stopped_rows
+
+    def runs(*args, **kwargs):
+        rows, _ = real(*args, **kwargs)
+        return [{**rows[0], "at": at} for at in stamps], len(stamps)
+
+    monkeypatch.setattr(execution, "stopped_rows", runs)
+    with pytest.raises(TypeError) as raised:
+        stopped_issue(api)
+    assert str(raised.value) == error

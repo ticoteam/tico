@@ -14,6 +14,7 @@ import json
 import os
 from clients import gateway
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, cast
 
 from . import (
@@ -27,7 +28,7 @@ from . import (
     start_places,
     task_privacy as privacy,
 )
-from .thread_narrow import got, has
+from .thread_narrow import got
 from .store import H, P, SNAPSHOT_BACKUP_ROWS, bot_readiness  # pyright: ignore[reportUnknownVariableType] - store is partly untyped: H, P, SNAPSHOT_BACKUP_ROWS, bot_readiness
 
 # What views re-exports: the private ones too, which views itself and its callers use.
@@ -559,15 +560,15 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 if rows and len(rows) == count and len(causes) == 1 and rows[0]["routine"]:
                     cause, these = causes.pop(), "this run" if count == 1 else "these runs"
                     found = [H.parse_ts(row["at"]) for row in rows if row["at"]]  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
-                    # Sorting compares stamps only when there are two: an unreadable one raises there (got), and one
-                    # alone is left as it is, as main's sorted() left it (test_views_split pins both).
-                    stamps = sorted(got(t) for t in found) if len(found) > 1 else found
+                    read = [t for t in found if t is not None]
+                    # Every stamp read: sort and compare datetimes. One unreadable (parse_ts gave None): sort the raw
+                    # values as main did, so its sort or subtraction raises main's own TypeError, or no time is named
+                    # (test_views_split pins each case).
+                    stamps = sorted(read) if len(read) == len(found) else sorted(cast("list[datetime]", found))
                     # One restart names its time; stops spread over a while (a busy evening) do not share one.
                     at = (
-                        has(stamps[0], "strftime").strftime("%H:%M")
-                        if stamps
-                        and len(stamps) == len(rows)
-                        and (got(stamps[-1]) - got(stamps[0])).total_seconds() <= 600
+                        stamps[0].strftime("%H:%M")
+                        if stamps and len(stamps) == len(rows) and (stamps[-1] - stamps[0]).total_seconds() <= 600
                         else None
                     )
                     when = f" at {at} UTC" if at else ""
