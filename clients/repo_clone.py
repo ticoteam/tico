@@ -57,10 +57,13 @@ def environment(token, helper=STATIC_HELPER):
     }
 
 
+CREDENTIALS = ("GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT")
+
+
 def git_environment(source):
     """`source` cut to what a clone needs: the kept settings, its token and helper settings, no git config files."""
     env = {k: v for k, v in source.items() if k in KEPT or k.startswith("LC_")}
-    env.update({k: v for k, v in source.items() if k in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT")})
+    env.update({k: v for k, v in source.items() if k in CREDENTIALS})
     env.update({k: v for k, v in source.items() if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))})
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
@@ -158,6 +161,8 @@ def empty_clone(path, env=None, run=subprocess.run):
     success) when GitHub's repository is still empty. Nothing in it is anyone's work, so it is not a checkout."""
     path = Path(path)
     env = git_environment(dict(os.environ if env is None else env))
+    for key in [k for k in env if k in CREDENTIALS or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
+        del env[key]  # these checks read the local clone only: no token, no helper
     git = [*GIT, "-c", "safe.directory=" + str(path), "-C", str(path)]
     try:
         if not (path / ".git").is_dir() or any(entry.name != ".git" for entry in path.iterdir()):

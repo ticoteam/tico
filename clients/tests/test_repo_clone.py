@@ -103,12 +103,15 @@ class FakeGit:
     """Stands in for git: `clone` makes the folder (with a file unless `empty`) or fails as told; the empty-repository
     probes answer as git does for an empty clone. Records each command's arguments and environment."""
 
-    def __init__(self, empty=False, code=0, stderr="", raises=None):
+    def __init__(self, empty=False, code=0, stderr="", raises=None, partial=False):
         self.empty, self.code, self.stderr, self.raises, self.calls = empty, code, stderr, raises, []
+        self.partial = partial  # `raises` comes after the clone has written part of its .git
 
     def __call__(self, argv, **kw):
         self.calls.append((argv, kw["env"]))
         if self.raises:
+            if self.partial:
+                (Path(argv[-1]) / ".git" / "objects").mkdir(parents=True)
             raise self.raises
         if "clone" in argv:
             if self.code == 0:
@@ -142,6 +145,14 @@ def test_a_clone_of_an_empty_repository_is_removed(tmp_path):
     assert state == "failed" and "Acme/bot-scribe is empty" in detail and not (tmp_path / "bot-scribe").exists()
 
 
+def test_the_local_empty_repository_checks_never_see_the_token(tmp_path):
+    fake = FakeGit(empty=True)
+    clone(tmp_path, fake)
+    probes = [env for argv, env in fake.calls if "clone" not in argv]
+    assert probes and all(TOKEN not in env.values() and "GIT_CONFIG_COUNT" not in env for env in probes)
+    assert all(not key.startswith("GIT_CONFIG_KEY_") for env in probes for key in env)
+
+
 def test_a_refused_token_or_a_missing_repository_says_so_without_the_token(tmp_path):
     refused = FakeGit(
         code=128, stderr=f"remote: Invalid token {TOKEN}\nfatal: Authentication failed for 'https://github.com/'\n"
@@ -155,9 +166,10 @@ def test_a_refused_token_or_a_missing_repository_says_so_without_the_token(tmp_p
 
 
 def test_a_clone_that_times_out_or_cannot_start_leaves_nothing(tmp_path):
-    state, detail = clone(tmp_path, FakeGit(raises=subprocess.TimeoutExpired("git", 180)))
+    state, detail = clone(tmp_path, FakeGit(raises=subprocess.TimeoutExpired("git", 180), partial=True))
     assert state == "failed" and "timed out after 180 seconds" in detail and not (tmp_path / "bot-scribe").exists()
     assert clone(tmp_path, FakeGit(raises=FileNotFoundError())) == ("failed", "FileNotFoundError")
+    assert clone(tmp_path, FakeGit()) == ("cloned", "")  # the next try finds an empty place again
 
 
 def test_a_folder_inside_the_tico_installation_is_never_cloned_into(tmp_path):
