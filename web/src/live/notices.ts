@@ -113,7 +113,10 @@ function onRinging(data: CallRinging | undefined): void {
     now.add(c.id);
     if (rung.has(c.id)) continue;
     rung.set(c.id, null);
-    void notify({ title: nameOf(c.connector) || 'Call', body: c.title, tag: `call-${c.id}`, url: `/call/${encodeURIComponent(c.id)}` }).then(
+    const g = noticeGen;
+    // Asked again after the desktop lookup: a sign-out or a ring that stopped meanwhile shows nothing.
+    const wanted = () => g === noticeGen && rung.has(c.id);
+    void notify({ title: nameOf(c.connector) || 'Call', body: c.title, tag: `call-${c.id}`, url: `/call/${encodeURIComponent(c.id)}` }, wanted).then(
       (n) => (rung.has(c.id) ? rung.set(c.id, n) : n?.close()),
     );
   }

@@ -151,6 +151,19 @@ describe('rings', () => {
     expect(FakeNote.shown[0]!.close).toHaveBeenCalled();
   });
 
+  it('never shows a call ring when sign-out lands while the desktop app is asked which company this is', async () => {
+    let answer!: (v: unknown[]) => void;
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => (answer = r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    connectionChanged('signed-out');
+    answer([{ id: 'co1', name: 'Fernhill', self: true }]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(FakeNote.shown).toHaveLength(0);
+  });
+
   it('closes open call-ring notifications on signed-out and stopLive / resetPatchState', async () => {
     queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
     await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
