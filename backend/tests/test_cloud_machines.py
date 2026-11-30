@@ -4753,6 +4753,86 @@ def test_a_refusal_for_a_machine_replaced_while_hq_answered_changes_nothing(clou
     assert (row["machine_id"], row["size"], row["problem"], row["grow_refused_size"]) == ("m9", "large", "", None)
 
 
+def test_a_not_found_for_a_machine_replaced_while_hq_answered_leaves_the_new_one(cloud, monkeypatch):
+    # HQ says it does not know the old machine; meanwhile the slot holds a new one. Only the old one is gone.
+    _resize_to_large_and_wake(cloud)
+    before = cloud.row()
+
+    def start(machine_id, size=None, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("not_found", 404)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    cloud.tick(10)
+    row = cloud.row()
+    assert (row["machine_id"], row["runner_id"]) == ("m9", before["runner_id"])
+    with cloud.store.read() as c:
+        revoked = c.execute("SELECT revoked_at FROM runners WHERE id=?", (before["runner_id"],)).fetchone()[0]
+    assert revoked is None
+
+
+def test_a_heartbeat_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
+    # The old machine's heartbeat answers after the slot took a new one in a retry: its lease and its "all well"
+    # belong to the old machine, so the new one's retry state stays.
+    enrolled(cloud)
+    current = {**cloud.row()}
+
+    def heartbeat(machine_id):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9", failures=2, next_try_at=cloud.at[0] + 60, heartbeat_at=None)
+        return 300
+
+    monkeypatch.setattr(cloud.hq, "heartbeat", heartbeat)
+    cloud.manager.act(cloud.hq, current, "heartbeat", {}, cloud.at[0])
+    row = cloud.row()
+    assert (row["machine_id"], row["failures"], row["next_try_at"], row["heartbeat_at"]) == (
+        "m9",
+        2,
+        cloud.at[0] + 60,
+        None,
+    )
+
+
+def test_an_unanswered_delete_of_a_replaced_machine_marks_only_the_old_one(cloud, monkeypatch):
+    # The delete's answer is unknown, so its retry is kept for the old machine; the slot, which holds a new
+    # machine by then, is not marked with the old one's problem.
+    enrolled(cloud)
+    current = {**cloud.row()}
+
+    def delete(machine_id):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("unreachable")
+
+    monkeypatch.setattr(cloud.hq, "delete", delete)
+    with cloud.store.transaction() as c:
+        CM.intend_delete(c, current, "never_enrolled")
+    cloud.manager.act(cloud.hq, current, "delete", {}, cloud.at[0], reserved=True)
+    row = cloud.row()
+    assert (row["machine_id"], row["problem"]) == ("m9", "")
+    with cloud.store.read() as c:
+        kept = c.execute("SELECT machine_id,failures FROM cloud_machine_deletions").fetchall()
+    assert [tuple(r) for r in kept] == [(current["machine_id"], 1)]
+
+
+def test_a_refused_create_leaves_a_machine_adopted_while_hq_answered(cloud, monkeypatch):
+    # The create is refused, but the slot took a machine meanwhile: the refusal's problem and backoff are about the
+    # create, not about the machine the slot now holds.
+    adopt(cloud)
+    work(cloud)
+
+    def create(*args, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("busy", 503)
+
+    monkeypatch.setattr(cloud.hq, "create", create)
+    cloud.tick()
+    row = cloud.row()
+    assert (row["machine_id"], row["problem"], row["failures"], row["next_try_at"]) == ("m9", "", 0, None)
+
+
 def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_running(cloud, monkeypatch):
     # The start half of an offline restart: the computer checks in while HQ answers the start, which clears
     # "restarting". The start's answer must not put "restarting" back on a machine that is up.

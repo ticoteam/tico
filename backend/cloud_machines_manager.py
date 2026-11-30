@@ -1094,7 +1094,13 @@ class Manager:
                     if not CM.deletion_settled(None, current["machine_id"], refused):
                         with self.store.transaction() as c:
                             CM.deletion_retry(c, current["machine_id"], refused)
-                            if current["enroll_fails"] < CM.ENROLL_TRIES:
+                            live = CM.row(c, key)
+                            # The retry stays with the old machine; the slot's problem only while it still holds it.
+                            if (
+                                live
+                                and live["machine_id"] == current["machine_id"]
+                                and current["enroll_fails"] < CM.ENROLL_TRIES
+                            ):
                                 CM.save(c, key, problem="delete_unknown", problem_at=CM.H.now())
                         return
                     with self.store.transaction() as c:
@@ -1115,7 +1121,7 @@ class Manager:
                 if burst and (ttl is None or ttl < 0 or not managed and not ttl):
                     raise CM.Refused("bad_answer")
                 with self.store.transaction(notify=managed) as c:
-                    live = CM.row(c, key) if burst else current
+                    live = CM.row(c, key)
                     if live and live["machine_id"] == current["machine_id"]:
                         lease = {}
                         if not managed or ttl > 0 and sent + ttl > CM.confirmed_until(live):
@@ -1298,7 +1304,8 @@ class Manager:
             # Keep the old id so its runner and codes cannot become the next attempt's initial enrollment.
             with self.store.transaction() as c:
                 live = CM.row(c, key)
-                if not CM.burst_key(key) or (live and live["machine_id"] == current["machine_id"]):
+                # Only the machine HQ said it does not know: a replacement made meanwhile is left alone.
+                if live and live["machine_id"] == current["machine_id"]:
                     if burst and live and live["burst_managed"]:
                         self.finish_burst_launch(c, live, at, failed=True)
                     CM.deleted(c, live, CM.H.TICO_ACTOR, replacing=not CM.burst_key(key), execution=self.execution)
@@ -1366,7 +1373,8 @@ class Manager:
             # HQ refused outside the write lock: the row may have changed meanwhile. A refusal is about the machine it
             # was asked of, and a size a person chose meanwhile is theirs, so no size rollback goes over it.
             live = CM.row(c, key)
-            if not live or (action != "create" and live["machine_id"] != current["machine_id"]):
+            # A create's snapshot has no machine yet: one adopted or made meanwhile is not the one HQ refused.
+            if not live or live["machine_id"] != current["machine_id"]:
                 return
             if live["size"] != current["size"]:
                 plan = None
