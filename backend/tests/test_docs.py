@@ -460,3 +460,58 @@ def test_upgrade_repairs_generated_docs_once_and_queues_a_map_refresh(api):
         assert len(tasks) == 1 and tasks[0]["status"] == "open"
         said = H.task_words(c, tasks[0]["id"])  # what Tico told the Librarian: its instructions
         assert "unreadable" in said and "archived" in said
+
+
+# FV-17 bug 2: FV-17 bug 2: a section or append write sent on an older version lands on the newer one only when it writes the body and nothing else, to a live doc, from a version that really is older (formal/DocsOptimisticLockAndSync.tla).
+STALE_GUIDE = "# Usage\nRun it.\n# FAQ\nAsk Ben.\n"
+
+
+def _stale_patch(doc_id, version, who=ANA, expected=200, **fields):
+    return lambda api: call(api, "PATCH", "docs/" + doc_id, {"version": version, **fields}, who, expected)
+
+
+def _stale_newer(api):
+    """A guide Cara changed after Ana read version 1: version 2, FAQ changed, title and path as made."""
+    doc = make(api, "Guide", STALE_GUIDE, who=CARA, path="ops/guide.md")
+    _stale_patch(doc["id"], 1, who=CARA, body=STALE_GUIDE.replace("Ask Ben.", "Ask Cara."))(api)
+    return doc["id"]
+
+
+def _stale_current(api, doc_id):
+    return call(api, "GET", "docs/" + doc_id)["doc"]
+
+
+def test_a_stale_append_still_lands_when_it_only_writes_the_body(api):
+    doc_id = _stale_newer(api)
+    landed = _stale_patch(doc_id, 1, body="More.", append=True)(api)["doc"]
+    assert landed["version"] == 3 and "Ask Cara." in landed["body"] and landed["body"].endswith("More.\n")
+
+
+def test_a_stale_partial_write_that_also_renames_moves_archives_or_locks_is_refused(api):
+    doc_id = _stale_newer(api)
+    for extra in ({"title": "Renamed"}, {"path": "elsewhere/guide.md"}, {"archived": True}, {"locked": True}):
+        refused = _stale_patch(doc_id, 1, expected=409, body="More.", append=True, **extra)(api)
+        assert refused["error"]["code"] == "version_conflict" and refused["error"]["version"] == 2, extra
+        section = _stale_patch(doc_id, 1, expected=409, body="Run twice.", section="Usage", **extra)(api)
+        assert section["error"]["code"] == "version_conflict", extra
+    after = _stale_current(api, doc_id)
+    assert (after["version"], after["title"], after["path"], after["archived"]) == (2, "Guide", "ops/guide.md", False)
+    assert after["locked"] is False and "More." not in after["body"] and "Run it." in after["body"]
+
+
+def test_a_stale_partial_write_to_an_archived_doc_is_refused(api):
+    doc_id = _stale_newer(api)
+    archived = _stale_patch(doc_id, 2, archived=True)(api)["doc"]
+    assert archived["version"] == 3 and archived["archived"] is True
+    refused = _stale_patch(doc_id, 2, expected=409, body="More.", append=True)(api)
+    assert refused["error"]["code"] == "version_conflict" and refused["error"]["version"] == 3
+    after = _stale_current(api, doc_id)
+    assert after["version"] == 3 and after["archived"] is True and "More." not in after["body"]
+
+
+def test_a_partial_write_from_a_version_that_does_not_exist_yet_is_refused(api):
+    doc_id = _stale_newer(api)
+    for version in (3, 99):
+        refused = _stale_patch(doc_id, version, expected=409, body="More.", append=True)(api)
+        assert refused["error"]["code"] == "version_conflict" and refused["error"]["version"] == 2
+    assert _stale_current(api, doc_id)["version"] == 2
