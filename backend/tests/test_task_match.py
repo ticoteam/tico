@@ -256,3 +256,140 @@ def test_waiting_on_a_private_blocker_matches_only_for_someone_who_may_open_it(a
     query = "pipeline=product&status=open&turn=" + urllib.parse.quote(secret["id"])
     assert [t["id"] for t in read(api, query)["tasks"]] == [blocked["id"]]
     assert [t["id"] for t in read(api, query, token="cara-test")["tasks"]] == []
+
+
+PALETTE = "rank=search&limit=50&search="
+
+
+def numbered(api, task, number):
+    """`task` numbered `number` (the test pipeline has no prefix, so it numbers none)."""
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET number=? WHERE id=?", (number, task["id"]))
+    return number
+
+
+def palette(api, words, token="ana-test"):
+    return [t["title"] for t in read(api, PALETTE + urllib.parse.quote(words), token=token)["tasks"]]
+
+
+def test_the_palette_ranks_open_tasks_first_then_number_title_prefix_words_and_request(api):
+    """rank=search orders on the server before the page is cut: open (snoozed too) before done and closed, and in each
+    an exact #number, the exact title, a title prefix, a word in the title or labels, then a match in the request."""
+    product(api)
+
+    def task(title, body=None, **more):
+        more |= {"body": body} if body else {}
+        return post(api, "tasks", {"title": title, "owner": "ben", "pipeline": "product", **more})
+
+    # Made worst match first, so the queue order alone would list them the other way round.
+    task("Unrelated chore", body="Rotate the deploy keys before Friday")
+    task("Fix the script", labels=["deploy"])
+    task("Fix the deploy script")
+    task("Deploy the web app")
+    finished = task("Deploy")
+    post(api, f"tasks/{finished['id']}/move", {"to": "done", "why": "Shipped."})
+    closed = task("Deploy the docs")
+    post(api, f"tasks/{closed['id']}/move", {"to": "closed", "why": "Not needed."})
+    task("Deploy")
+    snoozed = task("Deploy later")
+    post(api, f"tasks/{snoozed['id']}/snooze", {"until": H.shift(H.now(), days=5)[:10]})
+
+    assert palette(api, "deploy") == [
+        "Deploy",
+        "Deploy the web app",
+        "Deploy later",
+        "Fix the script",
+        "Fix the deploy script",
+        "Unrelated chore",
+        "Deploy",
+        "Deploy the docs",
+    ]
+    # A request word matches as a prefix, as message search does; the cut keeps the best.
+    assert palette(api, "rotat keys") == ["Unrelated chore"]
+    assert len(read(api, "rank=search&limit=2&search=deploy")["tasks"]) == 2
+
+    # An exact #number comes before a title that merely holds the number.
+    number = numbered(api, task("Target task"), 4242)
+    task(f"Error {number} again")
+    assert palette(api, f"#{number}")[:2] == palette(api, str(number))[:2] == ["Target task", f"Error {number} again"]
+
+
+def test_the_board_search_keeps_its_queue_order_and_pages_without_rank(api):
+    """Without rank the search is the board's: title, number and labels only, snoozed hidden by default, queue order
+    and keyset pages unchanged."""
+    product(api)
+    made = [
+        post(api, "tasks", {"title": title, "owner": "ben", "pipeline": "product", **more})
+        for title, more in (
+            ("Fix the deploy script", {}),
+            ("Deploy", {}),
+            ("Notes", {"body": "deploy steps"}),
+            ("Deploy the web app", {}),
+        )
+    ]
+    query = "pipeline=product&status=open&sort=queue&search=deploy"
+    whole = [t["id"] for t in read(api, query + "&limit=500")["tasks"]]
+    assert whole == [made[0]["id"], made[1]["id"], made[3]["id"]]
+    got, pages = every_page(api, query, limit=1)
+    assert [t["id"] for t in got] == whole and pages == [1, 1, 1]
+    for bad in ("rank=other", "rank=search", "rank=search&search=x&after=WzBd", "rank=search&search=x&counts=stage"):
+        get(api, "tasks?" + bad, expected=422)
+
+
+def test_a_request_matches_only_where_the_reader_reads_the_task(api):
+    """auth.task_sql first: a private task's request is no hit, and no miss either, for a teammate who may not read it."""
+    product(api)
+    post(api, "tasks", {"title": "Plan", "body": "Acquire zyzzyva corp", "owner": "ben", "pipeline": "product"})
+    post(
+        api,
+        "tasks",
+        {"title": "Quiet", "body": "Acquire zyzzyva holdings", "owner": "ben", "pipeline": "product", "private": True},
+    )
+    assert sorted(palette(api, "zyzzyva")) == ["Plan", "Quiet"]
+    assert palette(api, "zyzzyva", token="cara-test") == ["Plan"]
+    assert palette(api, "zyzzyva holdings", token="cara-test") == []
+
+
+def test_a_request_hit_counts_only_once_its_message_is_readable_and_public_readers_match_public_text(api):
+    """The request's own read check decides a request-only hit; a public-only reader matches the public title and
+    summary alone, so neither the private title nor the request answers for them."""
+    from backend import task_match
+    from backend import thread_search
+
+    product(api)
+    task = post(
+        api, "tasks", {"title": "Secret merger plan", "body": "Acquire globex", "owner": "ben", "pipeline": "product"}
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE tasks SET public_title='Roadmap item', public_summary='Faster sync' WHERE id=?", (task["id"],)
+        )
+        number = 77
+        c.execute("UPDATE tasks SET number=? WHERE id=?", (number, task["id"]))
+        candidates = [(task["id"], "Secret merger plan", number, "open")]
+        requests = thread_search.requests_matching(c, "globex")
+        assert set(requests) == {task["id"]}
+
+        def never(*_):
+            raise AssertionError("a public-only reader's search read a request")
+
+        def rank(words, public_only, readable):
+            match = task_match.Match(words=task_match.words(words))
+            found = requests if words == "globex" else {}
+            return task_match.ranked(
+                c,
+                match,
+                words,
+                candidates,
+                10,
+                public_only=public_only,
+                requests=never if public_only else lambda: found,
+                readable=readable,
+            )
+
+        assert rank("globex", False, lambda m: True) == [task["id"]]
+        assert rank("globex", False, lambda m: False) == []
+
+        for private in ("globex", "merger", "secret merger plan", str(number)):
+            assert rank(private, True, never) == []
+        assert rank("roadmap item", True, never) == rank("sync", True, never) == [task["id"]]
