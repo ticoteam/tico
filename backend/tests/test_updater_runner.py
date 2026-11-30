@@ -4,18 +4,17 @@ runner, and puts the old image back when the new one does not turn healthy."""
 import os
 import stat
 import subprocess
-import time
 from backend.tests.helpers.updater_runner import Moby, SOURCE, load
+from backend.tests.helpers.wait import wait_for
 
 
 def settled(updater, states, seconds=10.0):
     """Waits until the updater leaves `states`. Its settle thread is the only writer of that change, so this waits for
     the thread and names the state it never left."""
-    deadline = time.monotonic() + seconds
-    while updater.status["state"] in states:
-        if time.monotonic() > deadline:
-            raise AssertionError(f"the updater stayed {updater.status['state']}: {updater.status}")
-        time.sleep(0.01)
+    try:
+        wait_for(lambda: updater.status["state"] not in states, f"the updater left {sorted(states)}", seconds=seconds)
+    except AssertionError:
+        raise AssertionError(f"the updater stayed {updater.status['state']}: {updater.status}") from None
 
 
 class Docker:

@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_flight.py": {
-    "no-fixed-sleep-py": 3
-  }
-}

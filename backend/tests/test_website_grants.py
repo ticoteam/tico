@@ -219,12 +219,9 @@ def begin(s, verb="open", token=None):
 
 def prepared(s, machine):
     """Wait for preparation, without delivering a command or relying on a scheduler delay."""
-    import time
+    from backend.tests.helpers.wait import wait_for
 
-    deadline = time.monotonic() + 3
-    while not B.MAILBOX.queued(machine["runner_id"]) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert B.MAILBOX.queued(machine["runner_id"])
+    wait_for(lambda: B.MAILBOX.queued(machine["runner_id"]), "the command queued for the computer", seconds=3)
 
 
 def end(thread, box, status=200, code=None):

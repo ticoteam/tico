@@ -1,5 +1,6 @@
 """An actual Litestream process, WAL writes, and independent restores from its replica."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,13 @@ import pytest
 import yaml
 
 from backend.config import ROOT
+from backend.tests.helpers.wait import wait_for
+
+
+def ltx_txid(source):
+    """The newest transaction Litestream has taken from `source` into its local LTX files, 0 before its first."""
+    state = source.parent / f".{source.name}-litestream"
+    return max((int(path.stem.split("-")[1], 16) for path in state.glob("ltx/*/*.ltx")), default=0)
 
 
 def test_continuous_replication_restores_wal_commits(tmp_path):
@@ -35,30 +43,39 @@ def test_continuous_replication_restores_wal_commits(tmp_path):
     with (tmp_path / "replicate.log").open("w") as log:
         process = subprocess.Popen([str(binary), "replicate", "-config", str(config)], stdout=log, stderr=log)
         try:
-            for n in range(30):
-                connection.execute("INSERT INTO messages VALUES(?,?)", (n, "A durable conversation " + str(n)))
-                connection.commit()
-                time.sleep(0.02)
-            deadline, index, restored = time.monotonic() + 20, 0, False
-            while time.monotonic() < deadline:
+            # Three batches of ten commits, each taken by Litestream before the next: the replica is built from
+            # several syncs of WAL frames, not from one.
+            for batch in range(3):
+                before = ltx_txid(source)
+                for n in range(batch * 10, batch * 10 + 10):
+                    connection.execute("INSERT INTO messages VALUES(?,?)", (n, "A durable conversation " + str(n)))
+                    connection.commit()
+                wait_for(
+                    lambda before=before: ltx_txid(source) > before,
+                    f"Litestream took batch {batch}",
+                    seconds=20,
+                    every=0.05,
+                )
+            attempts = itertools.count()
+
+            def restored_all():
                 assert process.poll() is None, "Replication process exited"
-                dest = tmp_path / f"restored-{index}.sqlite"
+                dest = tmp_path / f"restored-{next(attempts)}.sqlite"
                 result = subprocess.run(
                     [str(binary), "restore", "-o", str(dest), replica.as_uri()], capture_output=True, timeout=10
                 )
-                if result.returncode == 0:
-                    with sqlite3.connect(dest) as c:
-                        if c.execute("SELECT count(*) FROM messages").fetchone()[0] == 30:
-                            assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-                            assert (
-                                c.execute("SELECT body FROM messages WHERE id=29").fetchone()[0]
-                                == "A durable conversation 29"
-                            )
-                            restored = True
-                            break
-                index += 1
-                time.sleep(0.2)
-            assert restored, "Replica never restored all committed messages"
+                if result.returncode != 0:
+                    return False
+                with sqlite3.connect(dest) as c:
+                    if c.execute("SELECT count(*) FROM messages").fetchone()[0] != 30:
+                        return False
+                    assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                    assert (
+                        c.execute("SELECT body FROM messages WHERE id=29").fetchone()[0] == "A durable conversation 29"
+                    )
+                    return True
+
+            wait_for(restored_all, "the replica restored all committed messages", seconds=20, every=0.2)
         finally:
             process.terminate()
             process.wait(timeout=15)
@@ -98,8 +115,11 @@ def stale_state_setup(tmp_path, binary):
     state = source.parent / ".hub.sqlite-litestream"
     with replicating(binary, config):
         write(source, range(5))
-        wait_until(
-            lambda: not any(p.name.startswith("0000000000000001-") for p in (state / "ltx" / "0").glob("*.ltx")), 20
+        wait_for(
+            lambda: not any(p.name.startswith("0000000000000001-") for p in (state / "ltx" / "0").glob("*.ltx")),
+            "Litestream dropped its local copy of the first changes",
+            seconds=20,
+            every=0.2,
         )
     return config, source, replica, state
 
@@ -111,12 +131,18 @@ class replicating:
         self.binary, self.config, self.graceful = binary, config, graceful
 
     def __enter__(self):
-        self.process = subprocess.Popen(
-            [str(self.binary), "replicate", "-config", str(self.config)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        log = self.config.parent / "litestream.log"
+        with log.open("w") as output:
+            self.process = subprocess.Popen(
+                [str(self.binary), "replicate", "-config", str(self.config)], stdout=output, stderr=output
+            )
+        wait_for(
+            lambda: self.process.poll() is not None or 'msg="replicating to"' in log.read_text(),
+            "Litestream started replicating",
+            seconds=20,
+            every=0.05,
         )
-        time.sleep(0.5)
+        assert self.process.poll() is None, log.read_text()
         return self
 
     def __exit__(self, *exc):
@@ -132,20 +158,22 @@ class replicating:
                 self.process.wait()
 
 
-def write(source, ids, pause=0.3):
+def write(source, ids):
+    """Each row in a commit of its own, and each taken by Litestream into an LTX file before the next is written."""
     connection = sqlite3.connect(source)
-    for n in ids:
-        connection.execute("INSERT INTO rows VALUES(?)", (n,))
-        connection.commit()
-        time.sleep(pause)
-    connection.close()
-
-
-def wait_until(condition, seconds):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, "timed out waiting"
-        time.sleep(0.2)
+    try:
+        for n in ids:
+            before = ltx_txid(source)
+            connection.execute("INSERT INTO rows VALUES(?)", (n,))
+            connection.commit()
+            wait_for(
+                lambda before=before: ltx_txid(source) > before,
+                f"Litestream took row {n} into an LTX file",
+                seconds=20,
+                every=0.05,
+            )
+    finally:
+        connection.close()
 
 
 def restored_ids(binary, replica, tmp_path):
@@ -316,7 +344,7 @@ def test_a_root_layout_replica_without_a_generation_restores_through_the_entrypo
     connection.close()
     with replicating(binary, config):
         write(source, range(5))
-        wait_until(lambda: any(replica.rglob("*.ltx")), 20)
+        wait_for(lambda: any(replica.rglob("*.ltx")), "the replica holds an LTX file", seconds=20, every=0.2)
     result, restored = entrypoint_restore(tmp_path, replica)
     assert result.returncode == 0, result.stderr
     assert rows_of(restored) == list(range(5))

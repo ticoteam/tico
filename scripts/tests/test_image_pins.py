@@ -8,13 +8,14 @@ image does, and check the apt packages and the Python pins against Debian's and 
 
 import json
 import re
-import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+
+from backend.tests.helpers.wait import wait_for
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = (ROOT / 'Dockerfile').read_text()
@@ -167,16 +168,22 @@ def pins(requirements):
 
 
 def pypi_json(name, version):
-    """One pinned version's PyPI metadata, retrying a brief network failure (a reset or a refused connection)."""
+    """One pinned version's PyPI metadata, retrying a brief network failure (a reset or a refused connection) up to
+    PYPI_ATTEMPTS times, PYPI_RETRY_BACKOFF seconds apart. The last failure is raised as it came."""
     url = f'https://pypi.org/pypi/{name}/{version}/json'
-    for attempt in range(PYPI_ATTEMPTS):
+    failures = []
+
+    def answered():
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 return json.load(response)
         except (urllib.error.URLError, ConnectionError):
-            if attempt + 1 == PYPI_ATTEMPTS:
+            failures.append(url)
+            if len(failures) == PYPI_ATTEMPTS:
                 raise
-            time.sleep(PYPI_RETRY_BACKOFF * 2**attempt)
+            return None
+
+    return wait_for(answered, 'PyPI answered for ' + url, seconds=PYPI_ATTEMPTS * 61, every=PYPI_RETRY_BACKOFF)
 
 
 def wheels_on_pypi(pin):

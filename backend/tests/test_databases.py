@@ -8,13 +8,13 @@ import json
 import shutil
 import sqlite3
 import subprocess
-import time
 import types
 import uuid
 
 import pytest
 
 from backend.tests.helpers.api import post, setup_attempt  # noqa: F401
+from backend.tests.helpers.wait import wait_for
 from clients import dbquery as D
 from clients.tico import APIError
 from backend.tests.helpers.databases import FakeHub, workspace
@@ -263,14 +263,13 @@ def postgres():
             .strip()
         )
         admin = f"postgresql://postgres:admin-pw@127.0.0.1:{port}/postgres"
-        for _ in range(60):
-            try:
-                conn = psycopg.connect(admin, autocommit=True, connect_timeout=2)
-                break
-            except psycopg.OperationalError:
-                time.sleep(1)
-        else:
-            pytest.fail(f"postgres did not come up in 60 s (container {name})")
+        conn = wait_for(
+            lambda: psycopg.connect(admin, autocommit=True, connect_timeout=2),
+            f"postgres accepting connections (container {name})",
+            seconds=120,
+            every=1,
+            ignoring=(psycopg.OperationalError,),
+        )
         conn.execute("CREATE TABLE orders (id serial PRIMARY KEY, status text, total_cents int)")
         conn.execute(
             "INSERT INTO orders (status, total_cents) SELECT CASE WHEN g % 2 = 0 THEN 'paid' ELSE 'pending' END, g * 100 "

@@ -716,7 +716,7 @@ def test_a_generated_operation_id_survives_a_lost_answer_and_an_error(door, monk
     async def committed_then_lost(scope, receive, send):
         sent.append(dict(scope["headers"]).get(b"idempotency-key", b"").decode())
         if scope["path"].endswith("/slow"):
-            await asyncio.sleep(5)  # committed, but the answer never arrives in time
+            await asyncio.Event().wait()  # committed, but the answer never arrives: the caller's deadline cancels this
         await send({"type": "http.response.start", "status": 500, "headers": [(b"content-type", b"application/json")]})
         await send({"type": "http.response.body", "body": b'{"error": {"code": "boom", "detail": "Failed"}}'})
 

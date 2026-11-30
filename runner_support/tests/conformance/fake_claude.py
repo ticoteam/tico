@@ -14,10 +14,13 @@ synthetic `rate_limit` message and an error `result`, having used no tokens (or 
 claude). Credential markers (CALL, FILE, MCPCALL, LOGIN, ECHO; credential_use.py) use what the turn was given, its
 remote MCP servers read from `--mcp-config`, and add a line each to the reply."""
 
+import collections
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 
 import credential_use
@@ -82,7 +85,17 @@ def main():
         )
         return
     session = flag("--session-id") or flag("--resume")
-    for line in sys.stdin:
+    # stdin is read on a thread of its own, so a SLOW turn can wait on it: what the runner writes meanwhile (a steer)
+    # is kept in `later` and read once the turn has answered, as Claude Code reads it.
+    lines, later = queue.Queue(), collections.deque()
+
+    def read():
+        for line in sys.stdin:
+            lines.put(line)
+        lines.put(None)  # the runner closed its end
+
+    threading.Thread(target=read, daemon=True).start()
+    for line in iter(lambda: later.popleft() if later else lines.get(), None):
         try:
             message = json.loads(line)
         except ValueError:
@@ -165,7 +178,8 @@ def main():
                     "parent_tool_use_id": None,
                 }
             )
-            sys.stdin.read()  # held until the runner closes its end, which it does when it goes away
+            while (later.popleft() if later else lines.get()) is not None:
+                pass  # held until the runner closes its end, which it does when it goes away
             return
         if "SLOW" in text:
             send(
@@ -179,7 +193,12 @@ def main():
                     "parent_tool_use_id": None,
                 }
             )
-            time.sleep(float(os.environ.get("FAKE_SLOW") or 2))
+            due = time.monotonic() + float(os.environ.get("FAKE_SLOW") or 2)
+            while (left := due - time.monotonic()) > 0:
+                try:
+                    later.append(lines.get(timeout=left))
+                except queue.Empty:
+                    break
         if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
             os.makedirs("reports", exist_ok=True)
             with open(os.path.join("reports", "acme.md"), "w") as report:

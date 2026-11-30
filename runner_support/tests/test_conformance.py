@@ -1351,15 +1351,14 @@ def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_it
     )
 
     def certified():
-        # Each config change is a full readiness pass, which inspects the computer's worktrees. The pause paces the
-        # checks, so each one gets a pass to finish before the next change starts another.
+        # Each config change is a full readiness pass, which inspects the computer's worktrees. Checks half a second
+        # apart give each pass time to finish before the next change starts another.
         with api.app.state.store.transaction() as c:
             BS.update(c, 'ops', {'touched': time.monotonic()})
             row = c.execute("SELECT state, detail FROM task_links WHERE id=?", (link["link_id"],)).fetchone()
-        time.sleep(0.5)
         return row["state"] == "present" and json.loads(row["detail"])["checkout_state"] == "ready"
 
-    until(certified, "the attached worktree reported ready", timeout=60)
+    until(certified, "the attached worktree reported ready", timeout=60, every=0.5)
 
     post(api, "chat/ops", {"text": "REMEMBER what the build taught you", "refs": {"task": task["id"]}})
     second = until(

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 import time
 from types import SimpleNamespace
 
@@ -1288,7 +1287,7 @@ def test_an_unresolved_update_lock_exits_with_retryable_status(tmp_path, monkeyp
     assert "cannot read Git metadata" in status["error"] and status["cause_count"] == 1
 
 
-def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos):
+def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos, monkeypatch):
     public, checkout, state = repos
     before = head(checkout)
     held = hold(checkout)  # another environment's update holds the checkout
@@ -1296,12 +1295,16 @@ def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos):
     assert result["state"] == "idle" and ru.read_status(state)["state"] == "idle"
     assert head(checkout) == before and calls.restarts == 0 and calls.installs == []
 
-    def release():
-        time.sleep(1.5)
+    # The other update finishes while this one waits for the lock: at its first pause, having said it is updating.
+    waits = []
+
+    def other_update_finishes(seconds):
+        waits.append(ru.read_status(state)["state"])
         held.close()
 
-    threading.Thread(target=release).start()
+    monkeypatch.setattr(ru, "_sleep", other_update_finishes)
     result, calls = run_apply(checkout, state, lock_wait=30)
+    assert waits and waits[0] == "updating"
     assert result["state"] == "healthy" and ru.checkout_release(checkout) == "0.2.0" and calls.restarts == 1
 
 
