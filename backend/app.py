@@ -352,6 +352,9 @@ def _configure_app(
 
     task_links_routes.wire(app, mover=mover, person_only=person_only, task_view=task_view)
     api_routing.include(app, task_links_routes.router)
+    from . import issue_sync_routes
+
+    api_routing.include(app, issue_sync_routes.router)  # a task synced with an outside issue, and status maps
 
     bot_seats_routes.wire(
         app,

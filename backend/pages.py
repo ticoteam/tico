@@ -508,6 +508,10 @@ class Pages:
                 from .files import list_again
 
                 list_again(c, row["id"])  # its new version brings the archived page back on each task it is on
+            from . import issue_sync
+
+            # A Counsel read of this file is a page copy now (counsel.page_copies): its sync ends in this transaction.
+            issue_sync.page_published(c, row["id"], editor.actor)
             actor = editor.actor
             page_links.link(c, row["id"], actor, "writer", actor)
             if importing:

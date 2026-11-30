@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from .store import H
 from . import task_relations as TR
 from . import task_depends
+from . import issue_sync
 from .migrations import renames
 
 
@@ -392,6 +393,7 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
                 "SELECT task_id, blob_id FROM task_assets WHERE task_id=?",
                 (tid,),
             )
+        issue_sync.detach_task(c, tid, "task_deleted", actor)  # a restore never brings the sync back
         for table in TASK_ROWS:
             column, where = _task_key(table)
             _delete(c, table, column, [tid], where)

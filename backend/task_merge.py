@@ -21,6 +21,7 @@ change.
 from collections.abc import Callable
 from typing import Any
 
+from . import issue_sync
 from . import task_asks
 from . import task_engine as _engine
 from . import task_relations as _relations_mod
@@ -471,6 +472,8 @@ def merge(
         _link_under(conn, actor, H.task(conn, child), b, ts)
         moved.append(child)
     TR.relate(conn, actor, a["id"], b["id"], "duplicate_of", mover=mover)
+    # A's sync ends: B's copy of the link is a new row that no one consented to sync.
+    issue_sync.detach_task(conn, a["id"], "merged", actor)
     note = duplicate_note(b)
     from . import question_marks
 
