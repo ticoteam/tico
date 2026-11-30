@@ -1075,6 +1075,8 @@ def main(argv=None):
 
 
 def run_update(args):
+    if not args.pid:
+        return catch_up(args)
     deadline = _now() + 600
     while in_flight(args.state_dir) and _now() < deadline:  # the runner waits for quiet first; this is the second look
         _sleep(10)
@@ -1082,8 +1084,6 @@ def run_update(args):
         result = defer_update(args.state_dir, args.version, "this computer still has work running", transient=True)
         print(json.dumps(result))
         return 1
-    if not args.pid:
-        return catch_up(args)
     helpers = restart_helpers if kind() == "mac" else restart_helpers_systemd if systemd_unit() else None
     result = apply(
         args.root,

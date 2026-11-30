@@ -100,9 +100,13 @@ fn client_headers(headers: &mut HeaderMap, peer: IpAddr, trusted: &[Network]) {
     let peer = canonical(peer);
     if trusted.iter().any(|network| network.contains(peer)) {
         let chain = headers
-            .get("x-forwarded-for")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
         let forwarded = if chain.is_empty() {
             peer.to_string()
         } else {
@@ -202,13 +206,17 @@ async fn exit_seen(
 }
 
 fn strip_hop_headers(headers: &mut HeaderMap) {
-    let connection = headers
-        .get("connection")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    for name in connection.split(',').map(str::trim) {
-        headers.remove(name);
+    let nominated: Vec<String> = headers
+        .get_all("connection")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for name in nominated {
+        headers.remove(name.as_str());
     }
     for name in [
         "connection",
@@ -494,5 +502,44 @@ mod tests {
         assert_eq!(client_ip_header("CF-Connecting-IP\n"), Ok(CfConnectingIp));
         assert!(client_ip_header("x-real-ip").is_err());
         assert!(client_ip_header("cf-connecting-ip,x-forwarded-for").is_err());
+    }
+
+    #[test]
+    fn multiple_x_forwarded_for_headers_are_joined_before_appending_the_trusted_peer() {
+        let trusted = trusted_proxies("127.0.0.1/32,172.20.0.2/32").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", "10.9.9.9".parse().unwrap());
+        headers.append("x-forwarded-for", "81.2.69.160".parse().unwrap());
+        client_headers(&mut headers, "172.20.0.2".parse().unwrap(), &trusted);
+        let values: Vec<&str> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(values, vec!["10.9.9.9, 81.2.69.160, 172.20.0.2"]);
+        assert_eq!(
+            client_ip(
+                &headers,
+                "127.0.0.1".parse().unwrap(),
+                &trusted,
+                ClientIpHeader::XForwardedFor
+            ),
+            Some("81.2.69.160".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn strip_hop_headers_removes_headers_named_across_all_connection_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append("connection", "keep-alive".parse().unwrap());
+        headers.append("connection", "X-Smuggled-Hop, x-other-hop".parse().unwrap());
+        headers.insert("x-smuggled-hop", "forged".parse().unwrap());
+        headers.insert("x-other-hop", "forged-2".parse().unwrap());
+        headers.insert("x-keep-me", "ok".parse().unwrap());
+        strip_hop_headers(&mut headers);
+        assert!(!headers.contains_key("connection"));
+        assert!(!headers.contains_key("x-smuggled-hop"));
+        assert!(!headers.contains_key("x-other-hop"));
+        assert_eq!(headers["x-keep-me"], "ok");
     }
 }

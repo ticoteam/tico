@@ -303,7 +303,7 @@ enum Action {
         ticket: String,
     },
     ModelExitGenerations {
-        generations: HashMap<String, u64>,
+        generations: BTreeMap<String, u64>,
     },
     /// Close one bot's tunnels and/or one exit's. With `bot_generation`, the bot's selection changed: only its
     /// tunnels from older generations close, and older grants are refused from now on.
@@ -966,4 +966,73 @@ async fn stopping() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn model_exit_generations_retry_is_idempotent_across_key_orders() {
+        let app = App {
+            hub: Arc::new(Mutex::new(Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new("http://127.0.0.1:1".into()),
+            http: tls::http_builder().build().unwrap(),
+            proxy: tls::http_builder().build().unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
+        };
+        app.hub.lock().unwrap().lease = Some(("lease-1".into(), Instant::now()));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", app.key).parse().unwrap(),
+        );
+
+        let forward_entries: String = (0..16)
+            .map(|i| format!(r#""owner-{i:02}": {}"#, i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reverse_entries: String = (0..16)
+            .rev()
+            .map(|i| format!(r#""owner-{i:02}": {}"#, i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first_payload = format!(
+            r#"{{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{{{forward_entries}}}}}"#
+        );
+        let retry_payload = format!(
+            r#"{{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{{{reverse_entries}}}}}"#
+        );
+
+        let first: Command = serde_json::from_str(&first_payload).unwrap();
+        let expected = command(State(app.clone()), headers.clone(), Json(first))
+            .await
+            .unwrap()
+            .0;
+
+        for attempt in 0..20 {
+            let payload = if attempt % 2 == 0 {
+                &retry_payload
+            } else {
+                &first_payload
+            };
+            let retry: Command = serde_json::from_str(payload).unwrap();
+            let reply = command(State(app.clone()), headers.clone(), Json(retry))
+                .await
+                .expect("identical model_exit_generations retry must succeed")
+                .0;
+            assert_eq!(reply, expected);
+        }
+
+        let mutated: Command = serde_json::from_str(
+            r#"{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{"owner-00":99}}"#,
+        )
+        .unwrap();
+        let err = command(State(app), headers, Json(mutated))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
 }
