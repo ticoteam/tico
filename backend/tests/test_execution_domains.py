@@ -5,6 +5,7 @@ the moved callers too. The second wave moved methods of `Execution`: the class k
 moved module's function, so `Execution.<name>`, `self.<name>` and a patch of either still reach it."""
 
 import builtins
+import json
 import re
 import subprocess
 import symtable
@@ -467,3 +468,31 @@ def test_a_patch_of_execution_reaches_the_moved_review_note(monkeypatch):
     note = Execution._cut_off_note({"finished_at": None}, facts, by="Ada")
     assert note.startswith("Your last turn was cut off at 10:30 UTC. Ada pressed Run now to run it again. ")
     assert note.endswith("it recorded merge pull request: verify whether that already took effect first.")
+
+
+def test_a_deploy_drain_record_is_dropped_only_when_every_entry_is_stamped_before_the_cutoff():
+    # release_deploy_drains drops a deploy's drain record once every entry in it has an `at` older than
+    # DEPLOY_DRAIN_MAX, so a retry of that release drains afresh; an entry with no stamp, or a recent one, keeps it.
+    import sqlite3
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(
+        "CREATE TABLE bots(id TEXT, slug TEXT, state TEXT);"
+        "CREATE TABLE bot_control(bot TEXT, draining INTEGER);"
+        "CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT);"
+    )
+    now = execution.H.now()
+    old = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 60))
+    older = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 3600))
+    records = {
+        "deployment-drain:all-old": [{"bot": "a", "at": older}, {"bot": "b", "at": old}, "not a record"],
+        "deployment-drain:one-unstamped": [{"bot": "a", "at": old}, {"bot": "b"}],
+        "deployment-drain:one-recent": [{"bot": "a", "at": old}, {"bot": "b", "at": now}],
+        "deployment-drain:empty": [],
+    }
+    for key, value in records.items():
+        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (key, json.dumps(value)))
+    assert Execution.release_deploy_drains(object.__new__(Execution), c) == []
+    left = {row["key"] for row in c.execute("SELECT key FROM registry_metadata")}
+    assert left == {"deployment-drain:one-unstamped", "deployment-drain:one-recent", "deployment-drain:empty"}

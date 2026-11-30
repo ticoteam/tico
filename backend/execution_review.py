@@ -529,8 +529,11 @@ def release_deploy_drains(self: Any, c: Any):
         "SELECT key, value FROM registry_metadata WHERE key LIKE 'deployment-drain:%'"
     ).fetchall():
         with E.isolated(c, "release_deploy_drains", key):
-            stamps = [cast(Any, r).get('at') for r in json.loads(value or '[]') if isinstance(r, dict)]
-            if stamps and all(stamps) and max(stamps) <= cutoff:
+            records: list[dict[str, str | None]] = [r for r in json.loads(value or '[]') if isinstance(r, dict)]
+            stamps = [r.get('at') for r in records]
+            present = [at for at in stamps if at]
+            # every record stamped, and the newest stamp before the cutoff
+            if stamps and len(present) == len(stamps) and max(present) <= cutoff:
                 c.execute("DELETE FROM registry_metadata WHERE key=?", (key,))
     return released
 

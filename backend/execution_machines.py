@@ -191,7 +191,8 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         if not row.get('profiles'):
             row.pop('profiles', None)
         if row.get('authenticated') != 'rejected':
-            cast(Any, (row.pop('rejected_at', None), row.pop('rejected_reason', None)))
+            row.pop('rejected_at', None)
+            row.pop('rejected_reason', None)
         if not row.get('credential_source'):
             row.pop('credential_source', None)
         # The own login's usage windows, checked as a named profile's are: a reset beyond the window is not its.
