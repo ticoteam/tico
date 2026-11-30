@@ -855,7 +855,7 @@ CONTROLS = {
 }
 
 
-# Last runs read by backend/scheduler.py (QUICK and FIXED).
+# Last runs read by backend/scheduler.py (QUICK and FIXED) and backend/thread_retention.py.
 QUICK_KEYS = (
     "kpi_asks",
     "task_manager_report",

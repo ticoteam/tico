@@ -20,11 +20,16 @@ class Script:
         return stop.is_set()
 
 
-async def offload(name, work, *args):
-    return await asyncio.to_thread(work, *args)
+async def offload(name, work, *args, unless=None):
+    """A pass on a thread, as backend/lifespan_workers.py `Workers.offload` runs it: never started once `unless()`."""
+
+    def start():
+        return None if unless is not None and unless() else work(*args)
+
+    return await asyncio.to_thread(start)
 
 
-def run(periodic):
+def run(periodic, offload=offload):
     """`periodic` run on its own until its script stops it, with passes on threads as the lifespan runs them."""
 
     async def go():

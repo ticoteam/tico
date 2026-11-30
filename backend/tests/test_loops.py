@@ -2,6 +2,7 @@
 request_guard each pass runs under. Rests are scripted (`Script`) or ended by the stop, never waited out on a clock."""
 
 import asyncio
+import concurrent.futures
 import contextlib
 import dataclasses
 import logging
@@ -15,7 +16,7 @@ from backend.app import create_app
 from backend import loops as loops_module
 from backend.loops import Loops, Periodic, request_guard
 from backend.modules.channels.mail import postal_mail
-from backend.store import Problem
+from backend.store import H, Problem
 from backend.tests.helpers.api import api_settings
 from backend.tests.helpers.loops import HANG, Script, offload, run
 
@@ -315,7 +316,7 @@ def test_a_loop_whose_name_is_no_worker_name_is_refused_by_the_workers():
 
 
 WAVE_1 = ["cloud_machines", "directory", "docs", "hook_relay", "sleep_idle"]
-WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps"]
+WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retention"]
 LOOPS = sorted(WAVE_1 + WAVE_2)
 
 
@@ -460,6 +461,63 @@ def test_a_failure_the_loop_does_not_catch_ends_it_and_its_worker_is_recorded_de
         assert [line.split(":")[0] for line in lifespan_workers.dead(c)] == ["letters"], "Health shows it dead"
 
 
+def test_before_pass_runs_on_the_event_loop_just_before_each_pass_is_handed_on():
+    log, loop_thread = [], []
+
+    def before():
+        log.append(("before", threading.current_thread() is loop_thread[0]))
+
+    periodic = Periodic("postal_mail", lambda: log.append(("pass",)), every=60, before_pass=before)
+    periodic.rest = Script(log, stop_at=2)
+
+    async def go():
+        loop_thread.append(threading.current_thread())
+        await asyncio.wait_for(periodic.run(asyncio.Event(), offload), HANG)
+
+    asyncio.run(go())
+    assert log == [("before", True), ("pass",), ("rest", 60), ("before", True), ("pass",), ("rest", 60)]
+
+
+def test_a_pass_still_waiting_for_a_thread_when_the_stop_comes_never_starts():
+    # The pool is busy (one thread, held), so the loop's pass is handed on and waits for it. The way out sets the stop,
+    # then the thread comes free: the pass never starts, and the way out has nothing of it to wait for.
+    busy, free, ran = threading.Event(), threading.Event(), []
+
+    def hold():
+        busy.set()
+        free.wait(HANG)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        pool, aside = concurrent.futures.ThreadPoolExecutor(max_workers=1), concurrent.futures.ThreadPoolExecutor(1)
+        loop.set_default_executor(pool)
+        held = loop.run_in_executor(None, hold)
+        assert await loop.run_in_executor(aside, busy.wait, HANG), "the pool's one thread is busy"
+        workers = lifespan_workers.Workers(Store(), Telemetry())
+        stop = asyncio.Event()
+        workers.on_stop("loops", stop.set)
+        registry = Loops(workers, stop)
+        registry.start(Periodic("file_library", lambda: ran.append(True), every=60))
+        await asyncio.wait_for(handed_on(workers), HANG)
+        teardown = asyncio.ensure_future(workers.shutdown())
+        await asyncio.wait_for(stop.wait(), HANG)
+        free.set()  # the thread comes free only after the stop
+        await asyncio.wait_for(teardown, HANG)
+        await held
+        aside.shutdown()
+        return registry.snapshot()[0], workers.threads
+
+    looked, threads = asyncio.run(go())
+    assert ran == [], "the pass that waited for a thread never started"
+    assert (looked["passes"], looked["failures"], looked["ended"]) == (0, 0, True) and threads == []
+
+
+async def handed_on(workers):
+    """Until a pass is handed to the executor (backend/lifespan_workers.py tracks each call it makes)."""
+    while not workers.threads:
+        await asyncio.sleep(0)
+
+
 # --------------------------------------------------------------------------------------- the loops in wave 2
 def failed_runs(store):
     with store.read() as c:
@@ -502,15 +560,16 @@ def test_a_letters_pass_that_fails_any_other_way_ends_the_loop_as_before(app):
 
 
 class Looks:
-    """Physical mail's looks for a kick while it rests, scripted: `at` maps a look's number to what happens during it
-    ("kick": a letter came; "stop": the way out)."""
+    """Physical mail's looks for a kick while it rests, scripted: each records how many drains have run and whether a
+    kick is waiting, and `at` maps a look's number to what happens during it ("kick": a letter came; "stop": the way
+    out)."""
 
     def __init__(self, log, mail, at):
-        self.log, self.mail, self.at, self.looks = log, mail, at, 0
+        self.log, self.mail, self.at, self.looks, self.periodic = log, mail, at, 0, None
 
     async def __call__(self, stop, seconds):
         self.looks += 1
-        self.log.append(("look", seconds))
+        self.log.append(("look", seconds, self.periodic.passes, self.mail.kicked.is_set()))
         if self.at.get(self.looks) == "kick":
             self.mail.kick()
         if self.at.get(self.looks) == "stop":
@@ -518,23 +577,39 @@ class Looks:
         return stop.is_set()
 
 
-def test_physical_mail_drains_at_once_then_every_minute_or_at_the_first_look_after_a_kick(app, monkeypatch):
+def physical_mail(app, at):
+    """Physical mail's loop with its looks scripted, its drains real."""
     mail, log = app.state.postal_mail, []
+    looks = Looks(log, mail, at)
+    looks.periodic = periodic = mail.periodic(look=looks)
+    return mail, periodic, log
 
-    def drain():
-        log.append(("drain", mail.kicked.is_set()))
-        return 0
 
-    monkeypatch.setattr(mail, "drain", drain)
-    mail.kick()  # a letter came before the loop started: the first drain takes it, the kick cleared first
-    periodic = mail.periodic(look=Looks(log, mail, {14: "kick", 17: "stop"}))
+def test_physical_mail_drains_at_once_then_every_minute_or_at_the_first_look_after_a_kick(app):
+    mail, periodic, log = physical_mail(app, {14: "kick", 17: "stop"})
     assert (periodic.name, periodic.interval(), periodic.wait_first) == ("postal_mail", postal_mail.EVERY, False)
+    mail.kick()  # a letter came before the loop started: the first drain takes it, the kick cleared first
     run(periodic)
-    look = ("look", postal_mail.LOOK)
-    minute = [look] * (postal_mail.EVERY // postal_mail.LOOK)
-    drained = ("drain", False)
-    assert log == [drained, *minute, drained, look, look, drained, look, look, look]
-    assert periodic.passes == 3
+    minute = postal_mail.EVERY // postal_mail.LOOK
+    looked = [(passes, kicked) for _, _, passes, kicked in log]
+    assert {seconds for _, seconds, _, _ in log} == {postal_mail.LOOK}
+    # A minute of looks after the first drain, then one after the second and a kick in the next: a drain at once.
+    assert looked == [(1, False)] * minute + [(2, False), (2, False), (3, False), (3, False), (3, False)]
+    assert (periodic.passes, periodic.failures) == (3, 0)
+
+
+def test_a_kick_that_comes_while_a_drain_waits_for_its_thread_brings_the_next_drain_at_the_first_look(app):
+    # The kick is taken as the drain is handed on: a letter that comes after (the pool busy, the drain not started) is
+    # one this drain may miss, so the next look drains again rather than waiting out the minute.
+    mail, periodic, log = physical_mail(app, {2: "stop"})
+
+    async def kicked_while_waiting(name, work, *args, unless=None):
+        if periodic.passes == 0:
+            mail.kick()
+        return await offload(name, work, *args, unless=unless)
+
+    run(periodic, offload=kicked_while_waiting)
+    assert [(passes, kicked) for _, _, passes, kicked in log] == [(1, True), (2, False)]
 
 
 def test_a_failed_physical_mail_drain_is_logged_and_the_next_one_still_runs(app, caplog):
@@ -545,22 +620,72 @@ def test_a_failed_physical_mail_drain_is_logged_and_the_next_one_still_runs(app,
     assert logged == ["Physical mail drain failed: OperationalError"] * 2
 
 
+def history(store, ids):
+    """Messages no pass has walked yet: each queues itself for read_deps (its insert trigger)."""
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO conversations(id,kind,participants,created_at) VALUES('history','chat',?,?)",
+            ('["human:ana", "bot:ops"]', H.now()),
+        )
+        for ident in ids:
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at,refs) "
+                "VALUES(?,'history','human:ana','bot:ops','say','Synthetic history',?,'{}')",
+                (ident, H.now()),
+            )
+
+
+def settled(store, ids):
+    with store.read() as c:
+        return [ident for ident in ids if c.execute("SELECT 1 FROM read_index WHERE key=?", ("m:" + ident,)).fetchone()]
+
+
+def unsettled(store):
+    with store.read() as c:
+        return c.execute("SELECT count(*) FROM read_dirty").fetchone()[0]
+
+
+class Writer:
+    """The server's writer gate, counting each admission; `on_admit` runs before the first."""
+
+    def __init__(self, inner, on_admit=None):
+        self.inner, self.on_admit, self.admitted = inner, on_admit, 0
+
+    def acquire(self, *args, **kwargs):
+        if self.on_admit is not None and not self.admitted:
+            self.on_admit()
+        self.admitted += 1
+        return self.inner.acquire(*args, **kwargs)
+
+    def release(self):
+        self.inner.release()
+
+
 def test_history_reads_settle_after_a_minute_then_every_ten_seconds_searching_on_from_the_last_pass(app, monkeypatch):
-    stop, seen, log = threading.Event(), [], []
-
-    def sweep(conn, stop=None, gate=None, searched=None):
-        seen.append((stop, gate, searched))
-        searched["messages"] = len(seen)
-        return 0
-
-    monkeypatch.setattr(read_deps, "sweep", sweep)
-    periodic = read_deps.periodic(app.state.store, stop)
+    store, stop, log = app.state.store, threading.Event(), []
+    history(store, ["old-0", "old-1", "old-2"])
+    periodic = read_deps.periodic(store, stop)
+    settling = periodic.work.__self__
     assert (periodic.name, periodic.first_wait, periodic.interval()) == ("read_deps", 60, 10)
-    periodic.rest = Script(log, stop_at=3)
+    script = Script(log, stop_at=3)
+
+    async def rest(stop_event, seconds):
+        if script.rests == 1:  # after the first pass: what it searched, and a message written since
+            log.append(("searched", dict(settling.searched)))
+            history(store, ["new-0"])
+        return await script(stop_event, seconds)
+
+    periodic.rest = rest
+    monkeypatch.setattr(store, "writer", Writer(store.writer))  # the server's writer gate, counted
     run(periodic)
-    assert log == [("rest", 60), ("rest", 10), ("rest", 10)] and len(seen) == 2
-    assert all(given is stop and gate is app.state.store.writer for given, gate, _ in seen), "the way out's stop"
-    assert seen[0][2] is seen[1][2] and seen[1][2] == {"messages": 2}, "the next pass searched on from the last"
+    with store.read() as c:
+        top = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+    assert log[0] == ("rest", 60) and log[2:] == [("rest", 10), ("rest", 10)] and periodic.passes == 2
+    assert log[1] == ("searched", {"messages": top - 1}), "the first pass searched every message there was"
+    assert settling.searched["messages"] == top, "the second searched on from there, through the new one"
+    assert settled(store, ["old-0", "old-1", "old-2", "new-0"]) == ["old-0", "old-1", "old-2", "new-0"]
+    assert unsettled(store) == 0 and store.writer.admitted > 0, "each write went through the server's writer gate"
+    assert settling.stop is stop, "the sweep is given the lifespan's stop"
 
 
 class Files:
@@ -600,30 +725,32 @@ def test_a_failed_history_reads_pass_is_logged_and_the_next_one_still_runs(app, 
 
 
 def test_the_way_out_ends_a_history_sweep_part_way_and_runs_no_further_pass(app, monkeypatch):
-    # As backend/app.py wires it: the sweep's own stop is set on the way out beside the loops' stop.
-    entered, sweeps = threading.Event(), []
-
-    def sweep(conn, stop=None, gate=None, searched=None):
-        sweeps.append(True)
-        entered.set()
-        assert stop.wait(HANG), "the way out told the sweep in flight to stop"
-        return 0
-
-    monkeypatch.setattr(read_deps, "sweep", sweep)
+    # A real sweep of a backlog, one row a write (HOLD_MS 0), held at its first write until the way out sets the stops
+    # as backend/app.py registers them (the lifespan test below checks that wiring): it settles that row and no more.
+    store, entered = app.state.store, threading.Event()
+    history(store, [f"old-{n}" for n in range(5)])
+    queued = unsettled(store)
+    monkeypatch.setattr(read_deps, "HOLD_MS", 0)
 
     async def go():
         workers = lifespan_workers.Workers(Store(), Telemetry())
         stop, reads_stop = asyncio.Event(), threading.Event()
         workers.on_stop("loops", stop.set)
         workers.on_stop("read_deps", reads_stop.set)
+
+        def at_first_write():
+            entered.set()
+            assert reads_stop.wait(HANG), "the way out told the sweep in flight to stop"
+
+        monkeypatch.setattr(store, "writer", Writer(store.writer, on_admit=at_first_write))
         registry = Loops(workers, stop)
-        registry.start(read_deps.periodic(app.state.store, reads_stop, first_wait=0))
+        registry.start(read_deps.periodic(store, reads_stop, first_wait=0))
         assert await asyncio.to_thread(entered.wait, HANG)
         await asyncio.wait_for(workers.shutdown(), HANG)
         return registry.snapshot()[0], workers.threads
 
     looked, threads = asyncio.run(go())
-    assert sweeps == [True], "no pass after the way out"
+    assert unsettled(store) == queued - 1 and store.writer.admitted == 1, "one row settled, then the sweep stopped"
     assert (looked["passes"], looked["failures"], looked["in_thread"], looked["ended"]) == (1, 0, False, True)
     assert threads == [], "nothing of the pass runs on after the way out"
 
@@ -670,3 +797,76 @@ def test_a_failed_library_files_pass_is_logged_and_the_next_one_still_runs(app, 
     logged = [record for record in caplog.records if record.name == file_library.LOG.name]
     assert [record.getMessage() for record in logged] == ["Library files pass failed; trying again"] * 2
     assert all(record.exc_info for record in logged)
+
+
+# ------------------------------------------------------------------------------ the lifespan's way out, wave 2
+class HeldPool(concurrent.futures.ThreadPoolExecutor):
+    """The lifespan's default executor (backend/app.py makes it at the start): every call runs at once, except the first
+    pass of loop `name`, which waits (`held` set) until `armed` and then `release` are set before it gets a thread, as
+    on a busy pool."""
+
+    def __init__(self, name):
+        super().__init__(max_workers=64, thread_name_prefix="tico")
+        self.name, self.held, self.armed, self.release = name, threading.Event(), threading.Event(), None
+
+    def submit(self, fn, /, *args, **kwargs):
+        if self.held.is_set() or loop_of(fn) != self.name:
+            return super().submit(fn, *args, **kwargs)
+        self.held.set()
+        later = concurrent.futures.Future()
+
+        def when_free():
+            if self.armed.wait(HANG) and self.release.wait(HANG):
+                inner = concurrent.futures.ThreadPoolExecutor.submit(self, fn, *args, **kwargs)
+                inner.add_done_callback(lambda done: copy(done, later))
+
+        threading.Thread(target=when_free, name="held-pass").start()
+        return later
+
+
+def copy(done, later):
+    if done.exception() is not None:
+        later.set_exception(done.exception())
+    else:
+        later.set_result(done.result())
+
+
+def loop_of(fn):
+    """The loop whose pass `fn` runs (asyncio.to_thread's call of Workers.offload's `run`), if any."""
+    run = fn.args[0] if getattr(fn, "args", None) else None
+    cells = dict(zip(getattr(getattr(run, "__code__", None), "co_freevars", ()), getattr(run, "__closure__", ()) or ()))
+    work = cells["work"].cell_contents if "work" in cells else None
+    return getattr(getattr(work, "__self__", None), "name", None)
+
+
+def test_the_way_out_drops_a_library_pass_still_waiting_for_a_thread_and_stops_what_the_loops_run(tmp_path, monkeypatch):
+    # A served app's real way out. Library files' first pass (at once here) waits for a thread until the way out has
+    # set its stops; then it never starts, so the purge queued before stays queued. The stops the lifespan gives the
+    # history sweep and Library indexing are set too.
+    monkeypatch.setattr(file_library, "FIRST_WAIT", 0)
+    app = create_app(dataclasses.replace(api_settings(tmp_path), scheduler_enabled=True))
+    store, blobs = app.state.store, app.state.blobs
+    store.initialize()
+    digest = blobs.put(b"Acme bytes no file holds")
+    blobs._fresh.clear()  # minutes later: a purge would remove them (blobs.FRESH_SECONDS)
+    with store.transaction() as c:
+        c.execute("INSERT INTO blob_purges(digest,kind,queued_at) VALUES(?,'',?)", (digest, H.now()))
+    pool, install = HeldPool("file_library"), asyncio.BaseEventLoop.set_default_executor
+
+    def set_default_executor(loop, executor):  # the pool the lifespan makes its loop's default is this one
+        install(loop, pool if executor._thread_name_prefix.startswith("tico") else executor)
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "set_default_executor", set_default_executor)
+    with TestClient(app):
+        registry = app.state.loops
+        assert pool.held.wait(HANG), "Library files' first pass waits for a thread"
+        library, reads = registry.get("file_library"), registry.get("read_deps")
+        stops = [library.work.__self__.stop, reads.work.__self__.stop]
+        assert not any(stop.is_set() for stop in stops)
+        pool.release = library.work.__self__.stop  # the thread comes free once the way out has set the stops
+        pool.armed.set()
+    assert all(stop.is_set() for stop in stops), "backend/app.py gives each its stop on the way out"
+    assert (library.passes, library.failures, library.in_thread) == (0, 0, False), "the waiting pass never started"
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM blob_purges").fetchone()[0] == 1, "no purge after the stop"
+    assert (blobs.directory / blobs.key(digest)).is_file()

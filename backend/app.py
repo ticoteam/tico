@@ -626,6 +626,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 stopping=stop.is_set,
             ).start()
             scheduler.outside = outside
+            scheduler.retention = retention
             try:
                 await run_passes(scheduler)
             finally:
@@ -721,6 +722,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
             loops.start(app.state.cloud_machines.periodic())
+            # Thread retention (backend/thread_retention.py): this run's own worker and cursor; its failures go on the
+            # scheduler's health row, as when the scheduler ran it.
+            from . import thread_retention
+
+            retention = thread_retention.Retention(store)
+            loops.start(retention.periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             workers.task("granola", app.state.granola.loop(stop))

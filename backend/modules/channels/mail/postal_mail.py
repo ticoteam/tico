@@ -567,13 +567,21 @@ class PostalMail:
         async def rest(stop, seconds):
             return await rest_until_kicked(self.kicked, stop, seconds, wait)
 
-        return loops.Periodic("postal_mail", self.one_pass, every=lambda: EVERY, on_error=_drain_failed, rest=rest)
+        # The kick is taken on the event loop as the drain is handed on, as before: one that comes while the drain
+        # waits for a thread, or runs, is a letter it may miss, and the next look sees it.
+        return loops.Periodic(
+            "postal_mail",
+            self.one_pass,
+            every=lambda: EVERY,
+            on_error=_drain_failed,
+            rest=rest,
+            before_pass=self.kicked.clear,
+        )
 
     def one_pass(self):
         # each drain is one run of Physical mail (Settings > Routines)
         from backend import system_routines as SR
 
-        self.kicked.clear()  # a kick from here on is a letter this drain may miss: the next look sees it
         SR.pass_of(
             self.store,
             "physical_mail",

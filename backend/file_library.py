@@ -888,13 +888,17 @@ def backfill_live(store, blobs, after="", limit=20):
     return rows[-1]["id"] if len(rows) == limit else ""
 
 
+FIRST_WAIT = 5  # seconds from the start to the first pass
+
+
 def periodic(store, blobs, stop, interval=60):
-    """Index and purge in bounded passes beside the server (backend/loops.py): the first 5 s after the start, then every
-    `interval`; a failed pass is logged and the next one tries again. `stop` (set on the lifespan's way out) ends the
-    indexing part way."""
+    """Index and purge in bounded passes beside the server (backend/loops.py): the first FIRST_WAIT seconds after the
+    start, then every `interval`; a failed pass is logged and the next one tries again. `stop` (set on the lifespan's
+    way out) ends the indexing part way."""
     from .loops import Periodic
 
-    return Periodic("file_library", Passes(store, blobs, stop).one_pass, every=interval, first_wait=5, on_error=_failed)
+    pass_ = Passes(store, blobs, stop).one_pass
+    return Periodic("file_library", pass_, every=interval, first_wait=FIRST_WAIT, on_error=_failed)
 
 
 class Passes:
