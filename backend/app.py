@@ -203,7 +203,8 @@ def _configure_app(
 
     mover, task_view, task_views, visible_tasks = task_list_routes.readers(auth)
 
-    visual_view = visuals.register(app, auth, settings, store)
+    visual_view = visuals.wire(app, settings)
+    api_routing.include(app, visuals.router)
 
     named_destination, send = thread_api.message_sender(
         app,
@@ -348,7 +349,8 @@ def _configure_app(
         if who.role == "bot" or getattr(who, "via", "") or getattr(who, "task_actor", None):
             raise Problem("forbidden", "Only a person, signed in as themselves, " + doing, 403)
 
-    task_links_routes.register(app, auth, mover, mutate, person_only, settings, store, task_view)
+    task_links_routes.wire(app, mover=mover, person_only=person_only, task_view=task_view)
+    api_routing.include(app, task_links_routes.router)
 
     bot_seats_routes.wire(
         app,
@@ -372,17 +374,18 @@ def _configure_app(
         auth, rule_check, rule_task_audience, rule_target, store
     )
     # After delegated_identity: a change Agent Ops makes for a person is made as them.
-    task_moves_routes.register(
+    task_moves_routes.wire(
         app,
-        auth,
-        delegated_identity,
-        handoff_preflight,
-        mover,
-        mutate,
-        task_rules,
-        store,
-        task_view,
+        delegated_identity=delegated_identity,
+        handoff_preflight=handoff_preflight,
+        mover=mover,
+        task_rules=task_rules,
+        task_view=task_view,
     )
+    api_routing.include(app, task_moves_routes.router)
+    api_routing.include(app, task_moves_routes.many_router)
+    task_moves_routes.place_many(app)
+    api_routing.include(app, task_moves_routes.late_router)
     bot_status_routes.wire(
         app, delegated_identity=delegated_identity, settings_admin=settings_admin, reset_bot_sessions=reset_bot_sessions
     )
@@ -2216,9 +2219,10 @@ def _install_features(
     task_view,
     task_views,
 ):
-    from .tags import install as install_tags
+    from .tags import router as tags_router, wire as wire_tags
 
-    install_tags(app, store, auth, mutate, task_views)
+    wire_tags(app, task_views=task_views)
+    api_routing.include(app, tags_router)
     # One stream of live events for people's pages (backend/events.py).
     from .events import install as install_events, install_runner as install_runner_events
 
@@ -2226,8 +2230,6 @@ def _install_features(
     app.state.task_view = task_view  # for the events' read in tests (backend/tests/test_payload_budgets.py)
     # And one for each computer, in place of its polls (runner-rs/src/events.rs).
     install_runner_events(app, store, execution)
-
-    from .views import install_views
 
     roadmaps.wire(app, mover=mover)
     api_routing.include(app, roadmaps.internal_router)
@@ -2240,7 +2242,8 @@ def _install_features(
 
     api_routing.include(app, skill_devices.router)
     api_routing.include(app, skill_marketplace.router)
-    install_views(app, store, auth, mutate, task_view)
+    views.wire(app, task_view=task_view)
+    api_routing.include(app, views.router)
 
     @app.get("/api/v2/attempts/{aid}/goal")
     def attempt_goal(request: Request, aid: str):
@@ -2275,7 +2278,7 @@ def _install_features(
             raise Problem("identity", "A registered computer is required", 403)
         return {"keeps": []}
 
-    turn_work.install(app, store, auth)
+    api_routing.include(app, turn_work.router)
     from . import run_view
 
     api_routing.include(app, run_view.router)
@@ -2400,14 +2403,16 @@ def _install_features(
     api_routing.include(app, access_requests.router)  # a bot asks for a level on a tool or a repository
     from . import website_tools
 
-    website_tools.install(app, store, auth, settings)  # Tools: website tools and their accounts
+    website_tools.wire(app)
+    api_routing.include(app, website_tools.router)  # Tools: website tools and their accounts
     from . import tool_settings, tool_templates
 
-    tool_settings.install(app, store)  # Tools: an API tool's Settings, its non-secret values
-    tool_templates.install(app, store)  # Tools: multi-secret templates, paste to classify, ungroup
+    api_routing.include(app, tool_settings.router)  # Tools: an API tool's Settings, its non-secret values
+    api_routing.include(app, tool_templates.router)  # Tools: multi-secret templates, paste to classify, ungroup
     from . import tool_proxy
 
-    tool_proxy.install(app, store)
+    tool_proxy.wire(app)
+    api_routing.include(app, tool_proxy.router)
     from . import rule_links
 
     api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
@@ -2426,7 +2431,8 @@ def _install_features(
     api_routing.include(app, google_workspace.router)
     from . import web_push
 
-    web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
+    web_push.wire(app)  # after install_credentials: the VAPID key is sealed with the vault
+    api_routing.include(app, web_push.router)
     from .modules.channels.mail import mailboxes
 
     api_routing.include(app, mailboxes.router)
@@ -2437,7 +2443,8 @@ def _install_features(
     api_routing.include(app, company_storage.router)
     from . import tico_storage
 
-    tico_storage.install(app, store, auth)
+    tico_storage.wire(app)
+    api_routing.include(app, tico_storage.router)
     from . import sql
 
     sql.wire(app, store=store)
@@ -2449,7 +2456,7 @@ def _install_features(
     api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
-    thread_catchup.install(app, store, auth, mutate)
+    api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
     flow_opinions.install(app, store, auth)
@@ -2474,14 +2481,15 @@ def _install_features(
     from . import rules as wake_rules_api
 
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
-    turn_budgets.install(app, store, auth, mutate, settings_admin)
+    turn_budgets.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, turn_budgets.router)
     from . import automations
 
     automations.install(app, store, auth, mutate)
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
-    task_caps.install(app, store, auth, mutate)
+    api_routing.include(app, task_caps.router)
     from . import ci_runs
 
     ci_runs.wire(app)
@@ -2501,7 +2509,8 @@ def _install_features(
     api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
     from . import thread_tasks
 
-    thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
+    thread_tasks.wire(app, create_task=create_task, public_url=settings.public_url or "")
+    api_routing.include(app, thread_tasks.router)  # Make task from a message
     api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
     api_routing.include(app, org_rules.router)
     from . import risk
@@ -2513,7 +2522,7 @@ def _install_features(
     from . import pipeline_notes_api
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
-    why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
+    api_routing.include(app, why_here.router)  # GET /api/v2/origins/{ref}: why an item is on the list
     assistant_changes.wire(app, settings_admin=settings_admin)
     api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
@@ -2600,10 +2609,12 @@ def _install_features(
     api_routing.include(app, github.router)
     from . import triggers
 
-    triggers.install(app, settings, store, auth, mutate)
+    triggers.wire(app)
+    api_routing.include(app, triggers.router)
     from . import webhooks
 
-    webhooks.install(app, settings, store, auth, mutate)
+    webhooks.wire(app)
+    api_routing.include(app, webhooks.router)
     from . import outbound_actions
 
     outbound_actions.wire(app)
@@ -2615,7 +2626,7 @@ def _install_features(
     api_routing.include(app, github_app.router)
     from . import worktrees
 
-    worktrees.install(app, store, auth, mutate)
+    api_routing.include(app, worktrees.router)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
     from .modules.channels.slack import slack_app
 
@@ -2667,9 +2678,9 @@ def _install_features(
 
     bot_hours.wire(app)
     api_routing.include(app, bot_hours.router)
-    from .usage import install as install_usage
+    from .usage import router as usage_router
 
-    install_usage(app, store, auth, mutate, settings)
+    api_routing.include(app, usage_router)
     from . import bot_tools
 
     def as_requester(c, who):
@@ -2686,7 +2697,8 @@ def _install_features(
     api_routing.include(app, bot_tools.router)
     from . import tool_guides
 
-    tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
+    tool_guides.wire(app, as_requester)
+    api_routing.include(app, tool_guides.router)  # the Tools registry
     from .modules.channels.mail import mail_settings
 
     api_routing.include(app, mail_settings.router)
@@ -2733,9 +2745,9 @@ def _install_features(
     from . import groups
 
     api_routing.include(app, groups.router)
-    from .team_build import install as install_team_build
+    from .team_build import router as team_build_router
 
-    install_team_build(app, store, auth, mutate, onboarding)
+    api_routing.include(app, team_build_router)
     from . import report_order
 
     api_routing.include(app, report_order.router)
@@ -2779,9 +2791,9 @@ def _install_features(
 
     support_access.wire(app)
     api_routing.include(app, support_access.router)
-    from .watchers import install as install_watchers
+    from . import watchers
 
-    install_watchers(app, store, auth, execution, mutate)
+    api_routing.include(app, watchers.router)
     from . import maintenance_health
 
     api_routing.include(app, maintenance_health.router)

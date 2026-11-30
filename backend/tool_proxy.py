@@ -34,16 +34,25 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qsl, quote, urlsplit
 
 import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import egress, outbound_tls, rule_links
+from . import api_routing, egress, outbound_tls, rule_links
 from . import tool_services as TS
 from .auth import Identity, validate_identity
 from .store import H, Problem
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .credentials import Vault
 
 LOG = logging.getLogger('tico.tool_proxy')
 PREFIX = '/api/v2/tool-proxy/'
@@ -461,12 +470,32 @@ def refused(status, code, detail):
     )
 
 
-def install(app, store):
-    vault = app.state.vault
+router = api_routing.router()
+
+
+@dataclass(frozen=True)
+class Services:
+    vault: "Vault"
+
+
+def wire(app: "FastAPI") -> None:
+    """The proxy's vault: the one the app has where the old install stood, kept for every later call."""
+    app.state.tool_proxy_services = Services(vault=app.state.vault)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.tool_proxy_services
+
+
+@router.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
+async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
+    app = request.app
+    store = deps.store
+    vault = _services(request).vault
     loop = asyncio.get_running_loop
 
     def record(tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None):
-        with store.transaction() as c:
+        with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
             c.execute(
                 'INSERT INTO tool_calls(id,tool_id,credential_id,actor,bot,access_level,method,path,status_code,'
                 'result,detail,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -582,252 +611,250 @@ def install(app, store):
                 'name': name,
             }
 
-    @app.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
-    async def tool_proxy(request: Request, tool_id: str, path: str):
-        began = time.perf_counter()
-        method = request.method.upper()
-        raw = (request.scope.get('raw_path') or request.url.path.encode()).decode('latin-1')
-        rest = raw.split('/', 5)[5] if raw.count('/') >= 5 else ''
-        query = request.scope.get('query_string', b'').decode('latin-1')
-        shown = logged_path(rest, query)
-        if any(part.lower() in ('.', '..', '%2e', '%2e%2e', '.%2e', '%2e.') for part in rest.split('/')):
-            return refused(404, 'not_found', 'Not found')
-        refusal, ready = await loop().run_in_executor(None, plan, request, tool_id, rest, method)
-        if refusal:
-            status, code, detail, log = refusal
-            if log:
-                await loop().run_in_executor(
-                    None, record, log[2], None, log[0], log[1], method, shown, status, 'refused', detail, began
-                )
-            return refused(status, code, detail)
-        assert ready is not None  # plan answers a refusal or a plan
-        tool, credential, key = ready['tool'], ready['credential'], ready['key']
-        tool_id, auth = tool['id'], ready['auth']
-        got = ready or {}  # the plan, typed as never None past the refusal above
-        if key is None:
-            from . import mcp_connect
+    began = time.perf_counter()
+    method = request.method.upper()
+    raw = (request.scope.get('raw_path') or request.url.path.encode()).decode('latin-1')
+    rest = raw.split('/', 5)[5] if raw.count('/') >= 5 else ''
+    query = request.scope.get('query_string', b'').decode('latin-1')
+    shown = logged_path(rest, query)
+    if any(part.lower() in ('.', '..', '%2e', '%2e%2e', '.%2e', '%2e.') for part in rest.split('/')):
+        return refused(404, 'not_found', 'Not found')
+    refusal, ready = await loop().run_in_executor(None, plan, request, tool_id, rest, method)
+    if refusal:
+        status, code, detail, log = refusal
+        if log:
+            await loop().run_in_executor(
+                None, record, log[2], None, log[0], log[1], method, shown, status, 'refused', detail, began
+            )
+        return refused(status, code, detail)
+    assert ready is not None  # plan answers a refusal or a plan
+    tool, credential, key = ready['tool'], ready['credential'], ready['key']
+    tool_id, auth = tool['id'], ready['auth']
+    got = ready or {}  # the plan, typed as never None past the refusal above
+    if key is None:
+        from . import mcp_connect
 
-            try:
-                key = await loop().run_in_executor(None, mcp_connect.access_token, store, vault, credential['id'])
-            except mcp_connect.Failed as exc:
-                name = tool['name'] or tool_id
-                again = isinstance(exc, mcp_connect.SignInNeeded)
-                detail = (
-                    f'{name} needs a new sign-in: Tools > {name} > Sign in.'
-                    if again
-                    else f'{name}\'s sign-in server did not answer ({exc.reason}).'
-                )
-                await loop().run_in_executor(
-                    None,
-                    record,
-                    tool_id,
-                    credential['id'],
-                    got['subject'],
-                    got['level'],
-                    method,
-                    shown,
-                    401 if again else 502,
-                    'refused' if again else 'failed',
-                    detail,
-                    began,
-                )
-                return refused(401 if again else 502, 'tool_sign_in', detail)
-        secrets = secrets_of(key, credential.get('username') or '', auth['secrets'] if auth else ())
-        checked = {}  # the write's rule check, written once with the row its call leaves (`record`)
-        log = lambda status, result, detail: loop().run_in_executor(
-            None,
-            record,
-            tool_id,
-            credential['id'],
-            ready['subject'],
-            ready['level'],
-            method,
-            shown,
-            status,
-            result,
-            scrub_text(detail, secrets),
-            began,
-            checked.pop('found', None),
-        )
-        size = request.headers.get('content-length', '')
-        if size.isdigit() and int(size) > MAX_BODY:
+        try:
+            key = await loop().run_in_executor(None, mcp_connect.access_token, store, vault, credential['id'])
+        except mcp_connect.Failed as exc:
+            name = tool['name'] or tool_id
+            again = isinstance(exc, mcp_connect.SignInNeeded)
+            detail = (
+                f'{name} needs a new sign-in: Tools > {name} > Sign in.'
+                if again
+                else f'{name}\'s sign-in server did not answer ({exc.reason}).'
+            )
+            await loop().run_in_executor(
+                None,
+                record,
+                tool_id,
+                credential['id'],
+                got['subject'],
+                got['level'],
+                method,
+                shown,
+                401 if again else 502,
+                'refused' if again else 'failed',
+                detail,
+                began,
+            )
+            return refused(401 if again else 502, 'tool_sign_in', detail)
+    secrets = secrets_of(key, credential.get('username') or '', auth['secrets'] if auth else ())
+    checked = {}  # the write's rule check, written once with the row its call leaves (`record`)
+    log = lambda status, result, detail: loop().run_in_executor(
+        None,
+        record,
+        tool_id,
+        credential['id'],
+        ready['subject'],
+        ready['level'],
+        method,
+        shown,
+        status,
+        result,
+        scrub_text(detail, secrets),
+        began,
+        checked.pop('found', None),
+    )
+    size = request.headers.get('content-length', '')
+    if size.isdigit() and int(size) > MAX_BODY:
+        await log(413, 'refused', 'Request body over 25 MB')
+        return refused(413, 'too_large', 'A tool call sends at most 25 MB.')
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_BODY:
             await log(413, 'refused', 'Request body over 25 MB')
             return refused(413, 'too_large', 'A tool call sends at most 25 MB.')
-        chunks, total = [], 0
-        async for chunk in request.stream():
-            total += len(chunk)
-            if total > MAX_BODY:
-                await log(413, 'refused', 'Request body over 25 MB')
-                return refused(413, 'too_large', 'A tool call sends at most 25 MB.')
-            chunks.append(chunk)
-        # Read authorization parses a Read caller's POST whatever its size, as before; other POSTs are parsed up to 1 MB.
-        # What the gate takes of that parse is `gate_calls`, below.
-        small = total <= rule_links.MAX_JUDGED
-        calls = rpc_calls(b''.join(chunks)) if method == 'POST' and (small or ready['reads_only']) else None
-        url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
-        query = outgoing_query(query, tool, key, auth['query'] if auth else None)
-        url += ('?' + query) if query else ''
-        # The gate's MCP read exemption, and the read-only hints it trusts, need the final address (the key's own query
-        # parameters included) to be exactly the tool's MCP address.
-        mcp = rule_links.mcp_endpoint(tool, url)
-        # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
-        marked = ready['marked'] if mcp else frozenset()
-        if ready['reads_only'] and method == 'POST':
-            # A POST passes at Read only as MCP calls that only read.
-            write = mcp_write(tool_id, calls, marked=marked) if calls is not None else 'not MCP'
-            if write:
-                detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
-                await log(403, 'refused', detail)
-                return refused(403, 'forbidden', detail)
-        listing = bool(calls) and any(m == 'tools/list' for m, _ in calls)
-        if method != 'GET' and tool.get('record_owner'):
-            from . import outbound_sms
+        chunks.append(chunk)
+    # Read authorization parses a Read caller's POST whatever its size, as before; other POSTs are parsed up to 1 MB.
+    # What the gate takes of that parse is `gate_calls`, below.
+    small = total <= rule_links.MAX_JUDGED
+    calls = rpc_calls(b''.join(chunks)) if method == 'POST' and (small or ready['reads_only']) else None
+    url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
+    query = outgoing_query(query, tool, key, auth['query'] if auth else None)
+    url += ('?' + query) if query else ''
+    # The gate's MCP read exemption, and the read-only hints it trusts, need the final address (the key's own query
+    # parameters included) to be exactly the tool's MCP address.
+    mcp = rule_links.mcp_endpoint(tool, url)
+    # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
+    marked = ready['marked'] if mcp else frozenset()
+    if ready['reads_only'] and method == 'POST':
+        # A POST passes at Read only as MCP calls that only read.
+        write = mcp_write(tool_id, calls, marked=marked) if calls is not None else 'not MCP'
+        if write:
+            detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
+            await log(403, 'refused', detail)
+            return refused(403, 'forbidden', detail)
+    listing = bool(calls) and any(m == 'tools/list' for m, _ in calls)
+    if method != 'GET' and tool.get('record_owner'):
+        from . import outbound_sms
 
-            if outbound_sms.reserved_for_queue(tool, method):
-                detail = outbound_sms.SMS_PROXY_REFUSAL
-                await log(403, 'refused', detail)
-                return refused(403, 'outbound_required', detail)
-        # The gate's hints belong to this MCP address of this tool as made: a tool made again under the same id starts
-        # with none.
-        hinted = (tool_id, tool.get('mcp_url') or '', tool.get('created_at') or '')
-        # The gate reads a parse up to 1 MB, and at the tool's MCP address Read authorization's parse whatever its size;
-        # a large POST anywhere else keeps the name-only check.
-        gate_calls = calls if small or mcp else None
-        if urlsplit(url).hostname != urlsplit(tool['base_url']).hostname:
-            await log(None, 'refused', 'Address left the tool host')
-            return refused(404, 'not_found', 'Not found')
-        try:
-            target, host, sni = await loop().run_in_executor(None, pinned, url, tool['name'] or tool_id)
-        except egress.Blocked as exc:
-            await log(None, 'refused', exc.reason)
-            return refused(403, 'tool_address', exc.reason)
-        if (
-            method not in SAFE
-            and not TS.vendor_read(tool.get('service'), method, urlsplit(url).path, url)
-            and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
-        ):
-            # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
-            # MCP methods and tools, a JSON body's key names: never a value) before it is forwarded with the key
-            # (backend/rule_links.py). Log-only: its one outcome event goes with the call's own row, after forwarding.
-            # Judged with or without an Idempotency-Key; with one, a retry under it is neither judged nor logged again.
-            sent = b''.join(chunks) if small and not gate_calls else None
-            idem = request.headers.get('idempotency-key', '')
-            # Only a large POST to the tool's MCP address could be an MCP read no parse saw: that one is unchecked. Any
-            # other large POST (an upload) keeps its name-only check.
-            unread = method == 'POST' and not small and gate_calls is None and mcp
-            checked['found'] = await loop().run_in_executor(
-                None,
-                gated,
-                got['subject'],
-                tool_id,
-                tool['name'] or tool_id,
-                method,
-                sent,
-                gate_calls,
-                idem if 0 < len(idem) <= 200 else '',
-                unread,
-                hinted,
-                marked,
-            )
-        client = httpx.AsyncClient(
-            transport=getattr(app.state, 'tool_proxy_transport', None),
-            timeout=TIMEOUT,
-            follow_redirects=False,
-            trust_env=False,
-            verify=outbound_tls.context(trust_env=False),
+        if outbound_sms.reserved_for_queue(tool, method):
+            detail = outbound_sms.SMS_PROXY_REFUSAL
+            await log(403, 'refused', detail)
+            return refused(403, 'outbound_required', detail)
+    # The gate's hints belong to this MCP address of this tool as made: a tool made again under the same id starts
+    # with none.
+    hinted = (tool_id, tool.get('mcp_url') or '', tool.get('created_at') or '')
+    # The gate reads a parse up to 1 MB, and at the tool's MCP address Read authorization's parse whatever its size;
+    # a large POST anywhere else keeps the name-only check.
+    gate_calls = calls if small or mcp else None
+    if urlsplit(url).hostname != urlsplit(tool['base_url']).hostname:
+        await log(None, 'refused', 'Address left the tool host')
+        return refused(404, 'not_found', 'Not found')
+    try:
+        target, host, sni = await loop().run_in_executor(None, pinned, url, tool['name'] or tool_id)
+    except egress.Blocked as exc:
+        await log(None, 'refused', exc.reason)
+        return refused(403, 'tool_address', exc.reason)
+    if (
+        method not in SAFE
+        and not TS.vendor_read(tool.get('service'), method, urlsplit(url).path, url)
+        and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
+    ):
+        # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
+        # MCP methods and tools, a JSON body's key names: never a value) before it is forwarded with the key
+        # (backend/rule_links.py). Log-only: its one outcome event goes with the call's own row, after forwarding.
+        # Judged with or without an Idempotency-Key; with one, a retry under it is neither judged nor logged again.
+        sent = b''.join(chunks) if small and not gate_calls else None
+        idem = request.headers.get('idempotency-key', '')
+        # Only a large POST to the tool's MCP address could be an MCP read no parse saw: that one is unchecked. Any
+        # other large POST (an upload) keeps its name-only check.
+        unread = method == 'POST' and not small and gate_calls is None and mcp
+        checked['found'] = await loop().run_in_executor(
+            None,
+            gated,
+            got['subject'],
+            tool_id,
+            tool['name'] or tool_id,
+            method,
+            sent,
+            gate_calls,
+            idem if 0 < len(idem) <= 200 else '',
+            unread,
+            hinted,
+            marked,
         )
-        forward = lambda key: client.send(
-            client.build_request(
-                method,
-                target,
-                headers=[
-                    ('Host', host),
-                    *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
-                ],
-                content=b''.join(chunks),
-                extensions={'sni_hostname': sni},
-            ),
-            stream=True,
-        )
-        from . import api_tools
+    client = httpx.AsyncClient(
+        transport=getattr(app.state, 'tool_proxy_transport', None),
+        timeout=TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        verify=outbound_tls.context(trust_env=False),
+    )
+    forward = lambda key: client.send(
+        client.build_request(
+            method,
+            target,
+            headers=[
+                ('Host', host),
+                *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
+            ],
+            content=b''.join(chunks),
+            extensions={'sni_hostname': sni},
+        ),
+        stream=True,
+    )
+    from . import api_tools
 
-        try:
-            upstream = await forward(key)
-            if upstream.status_code == 401 and credential['kind'] == 'oauth':
-                # The server ended the access token before its time: refreshed once, and the call sent again.
-                from . import mcp_connect
+    try:
+        upstream = await forward(key)
+        if upstream.status_code == 401 and credential['kind'] == 'oauth':
+            # The server ended the access token before its time: refreshed once, and the call sent again.
+            from . import mcp_connect
 
-                await upstream.aclose()
-                try:
-                    key = await loop().run_in_executor(
-                        None, lambda: mcp_connect.access_token(store, vault, credential['id'], force=True)
-                    )
-                except mcp_connect.Failed:
-                    key = None
-                if key is None:
-                    name = tool['name'] or tool_id
-                    await client.aclose()
-                    await log(401, 'refused', f'{name} needs a new sign-in')
-                    return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Tools > {name} > Sign in.')
-                secrets = secrets_of(key, '')
-                upstream = await forward(key)
-            # A 401's first bytes are read before its row is written, so the row can say whether the reply names a missing
-            # scope. They are relayed first, exactly as they came; nothing else is read ahead.
-            stream = upstream.aiter_bytes()
-            ahead, seen = [], 0
-            if upstream.status_code == 401:
-                async for chunk in stream:
-                    ahead.append(chunk)
-                    seen += len(chunk)
-                    if seen >= api_tools.SCOPE_READ:
-                        break
-        except httpx.HTTPError as exc:
-            await client.aclose()
-            detail = scrub_text(f'{type(exc).__name__}: {exc}', secrets)[:200]
-            await log(None, 'failed', detail)
-            return refused(502, 'tool_unreachable', f"{tool['name'] or tool_id} did not answer: {detail}")
-        scoped = upstream.status_code == 401 and api_tools.said_missing_scope(
-            upstream.headers.get('www-authenticate', ''), b''.join(ahead)
-        )
-        await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
-        headers = [
-            (name, scrub_text(value, secrets))
-            for name, value in upstream.headers.multi_items()
-            if name.lower() not in HOP
-            and name.lower() not in RESPONSE_DROP
-            and not name.lower().startswith(RESPONSE_DROP_PREFIXES)
-        ]
-        scrubber = Scrubber(secrets)
-        heard = [] if listing else None
-
-        async def relayed():
-            for chunk in ahead:
-                yield chunk
-            async for chunk in stream:
-                yield chunk
-
-        async def body():
+            await upstream.aclose()
             try:
-                async for chunk in relayed():
-                    if heard is not None and sum(map(len, heard)) < MAX_LISTING:
-                        heard.append(chunk)
-                    out = scrubber.feed(chunk)
-                    if out:
-                        yield out
-                tail = scrubber.end()
-                if tail:
-                    yield tail
-                if heard:
-                    learn_read_only(tool_id, b''.join(heard))
-                    if mcp:
-                        learn_read_only(hinted, b''.join(heard), GATE_READ_ONLY)
-            finally:
-                await upstream.aclose()
+                key = await loop().run_in_executor(
+                    None, lambda: mcp_connect.access_token(store, vault, credential['id'], force=True)
+                )
+            except mcp_connect.Failed:
+                key = None
+            if key is None:
+                name = tool['name'] or tool_id
                 await client.aclose()
+                await log(401, 'refused', f'{name} needs a new sign-in')
+                return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Tools > {name} > Sign in.')
+            secrets = secrets_of(key, '')
+            upstream = await forward(key)
+        # A 401's first bytes are read before its row is written, so the row can say whether the reply names a missing
+        # scope. They are relayed first, exactly as they came; nothing else is read ahead.
+        stream = upstream.aiter_bytes()
+        ahead, seen = [], 0
+        if upstream.status_code == 401:
+            async for chunk in stream:
+                ahead.append(chunk)
+                seen += len(chunk)
+                if seen >= api_tools.SCOPE_READ:
+                    break
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        detail = scrub_text(f'{type(exc).__name__}: {exc}', secrets)[:200]
+        await log(None, 'failed', detail)
+        return refused(502, 'tool_unreachable', f"{tool['name'] or tool_id} did not answer: {detail}")
+    scoped = upstream.status_code == 401 and api_tools.said_missing_scope(
+        upstream.headers.get('www-authenticate', ''), b''.join(ahead)
+    )
+    await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    headers = [
+        (name, scrub_text(value, secrets))
+        for name, value in upstream.headers.multi_items()
+        if name.lower() not in HOP
+        and name.lower() not in RESPONSE_DROP
+        and not name.lower().startswith(RESPONSE_DROP_PREFIXES)
+    ]
+    scrubber = Scrubber(secrets)
+    heard = [] if listing else None
 
-        response = StreamingResponse(body(), status_code=upstream.status_code)
-        response.raw_headers = [(k.lower().encode('latin-1'), v.encode('latin-1', 'replace')) for k, v in headers] + [
-            (b'x-content-type-options', b'nosniff'),
-            (b'content-security-policy', b"sandbox; default-src 'none'"),
-        ]
-        return response
+    async def relayed():
+        for chunk in ahead:
+            yield chunk
+        async for chunk in stream:
+            yield chunk
+
+    async def body():
+        try:
+            async for chunk in relayed():
+                if heard is not None and sum(map(len, heard)) < MAX_LISTING:
+                    heard.append(chunk)
+                out = scrubber.feed(chunk)
+                if out:
+                    yield out
+            tail = scrubber.end()
+            if tail:
+                yield tail
+            if heard:
+                learn_read_only(tool_id, b''.join(heard))
+                if mcp:
+                    learn_read_only(hinted, b''.join(heard), GATE_READ_ONLY)
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    response = StreamingResponse(body(), status_code=upstream.status_code)
+    response.raw_headers = [(k.lower().encode('latin-1'), v.encode('latin-1', 'replace')) for k, v in headers] + [
+        (b'x-content-type-options', b'nosniff'),
+        (b'content-security-policy', b"sandbox; default-src 'none'"),
+    ]
+    return response

@@ -19,10 +19,18 @@ the reply is a short excerpt of the newest messages instead.
 
 import logging
 
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
 from . import hubdb as H
 from . import sources as SRC
+from . import updates
 from .api_contract import api_v2
 from .api_answers.conversations import CatchUpResult
+from .deps import Injected
+from .models import Contract
+from .store import Problem
 
 LOG = logging.getLogger("tico.thread_catchup")
 SCOPES = ("subtree", "thread")
@@ -200,52 +208,52 @@ def post(c, auth, who, settings, plan, summary):
     }
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
-    from pydantic import Field
-    from .models import Contract
-    from .store import Problem
-    from . import updates
+class CatchUp(Contract):
+    scope: str = Field(default="subtree", max_length=10)
 
-    class CatchUp(Contract):
-        scope: str = Field(default="subtree", max_length=10)
 
-    @app.post(
-        "/api/v2/threads/{thread_id}/catch-up",
-        **api_v2(
-            "Conversations",
-            "catchUpThread",
-            "What is new in a thread (scope subtree: its sub-threads too) that you may read, summarized and posted to your Assistant DM; the newest 40 messages at most. Nothing new posts nothing",
-            CatchUpResult,
-        ),
-    )
-    def catch_up(request: Request, thread_id: str, body: CatchUp):
-        """A bounded summary of what is new in a thread (scope `subtree`: its sub-threads too), posted to the caller's
-        Assistant DM. Nothing new is a reply with `posted` null and `left_out` 0; a reply with `posted` null and
-        `left_out` above 0 means the new messages were too long for the budget, and nothing is written."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human") or not H.is_human(who.actor) or who.via:
-            raise Problem("forbidden", "Catch up is for a person, in their own Assistant", 403)
-        if body.scope not in SCOPES:
-            raise Problem("scope", "Catch up covers the thread or its subtree", 422)
-        settings = store.settings
-        with store.read() as c:
-            plan = prepare(c, auth, who, thread_id, body.scope)
-            writer = updates.writer_for(c, settings, store)
-        if not plan["messages"]:
-            words = (
-                "Nothing new since you last read it"
-                if not plan["left_out"]
-                else f"{plan['left_out']} new messages are too long to summarize here"
-            )
-            return {
-                "thread_id": thread_id,
-                "scope": body.scope,
-                "messages": 0,
-                "left_out": plan["left_out"],
-                "posted": None,
-                "words": words,
-            }
-        summary = summarize(writer, plan["name"], plan["lines"])
-        return mutate(request, body, lambda c: post(c, auth, who, settings, plan, summary))
+router = api_routing.router()
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/catch-up",
+    **api_v2(
+        "Conversations",
+        "catchUpThread",
+        "What is new in a thread (scope subtree: its sub-threads too) that you may read, summarized and posted to your Assistant DM; the newest 40 messages at most. Nothing new posts nothing",
+        CatchUpResult,
+    ),
+)
+def catch_up(request: Request, thread_id: str, body: CatchUp, deps: Injected):
+    """A bounded summary of what is new in a thread (scope `subtree`: its sub-threads too), posted to the caller's
+    Assistant DM. Nothing new is a reply with `posted` null and `left_out` 0; a reply with `posted` null and
+    `left_out` above 0 means the new messages were too long for the budget, and nothing is written."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human") or not H.is_human(who.actor) or who.via:
+        raise Problem("forbidden", "Catch up is for a person, in their own Assistant", 403)
+    if body.scope not in SCOPES:
+        raise Problem("scope", "Catch up covers the thread or its subtree", 422)
+    settings = store.settings
+    with store.read() as c:
+        plan = prepare(c, auth, who, thread_id, body.scope)
+        writer = updates.writer_for(c, settings, store)
+    if not plan["messages"]:
+        words = (
+            "Nothing new since you last read it"
+            if not plan["left_out"]
+            else f"{plan['left_out']} new messages are too long to summarize here"
+        )
+        return {
+            "thread_id": thread_id,
+            "scope": body.scope,
+            "messages": 0,
+            "left_out": plan["left_out"],
+            "posted": None,
+            "words": words,
+        }
+    summary = summarize(writer, plan["name"], plan["lines"])
+    return mutate(request, body, lambda c: post(c, auth, who, settings, plan, summary))

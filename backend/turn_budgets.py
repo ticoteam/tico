@@ -17,13 +17,22 @@ operator gets one Needs-you item and Health a finding. One release clears the ho
 is not held again by the runs that held it. Raising the budget above the count releases it too.
 """
 
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from .batch_work import shared_check
 from .models import Contract
 from .store import H, Problem
 from . import bot_settings as BS, holds
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .settings_admin import SettingsAdmin
 
 MAX = 100_000
 KEYS = ("turns_per_hour", "turns_per_day")
@@ -363,119 +372,148 @@ def check_release(c, auth, settings_admin, who, bot):
     settings_admin._manager(c, who, bot, agent_ops=True)
 
 
-def install(app, store, auth, mutate, settings_admin):
-    from fastapi import Request
+@dataclass(frozen=True)
+class Services:
+    settings_admin: "SettingsAdmin"  # create_app's SettingsAdmin: who manages a bot, and its settings
 
-    def seeing(c, who, bot):
-        auth.domain(who)
-        if not H.bot(c, bot):
-            raise Problem("not_found", "Bot not found", 404)
-        auth.require_see(c, who, bot)
 
-    @app.get(
-        "/api/v2/bots/{bot}/budget",
-        **api_v2(
-            "Bots",
-            "getBotBudget",
-            "A bot's run budget (runs per hour and per day), the team default, its runs so far and any hold; for the people who manage it",
-            "BotBudgetState",
-        ),
-    )
-    def bot_budget(request: Request, bot: str):
-        """A bot's run budget: in force, its own and the team's, its runs so far and any hold. For the people who
-        manage it."""
+def wire(app: Any, *, settings_admin: "SettingsAdmin") -> None:
+    app.state.turn_budgets_services = Services(settings_admin=settings_admin)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.turn_budgets_services
+
+
+def _seeing(auth, c, who, bot):
+    auth.domain(who)
+    if not H.bot(c, bot):
+        raise Problem("not_found", "Bot not found", 404)
+    auth.require_see(c, who, bot)
+
+
+def _admin_only(auth, who, what):
+    auth.domain(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an owner or an admin " + what, 403)
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/bots/{bot}/budget",
+    **api_v2(
+        "Bots",
+        "getBotBudget",
+        "A bot's run budget (runs per hour and per day), the team default, its runs so far and any hold; for the people who manage it",
+        "BotBudgetState",
+    ),
+)
+def bot_budget(request: Request, bot: str, deps: Injected):
+    """A bot's run budget: in force, its own and the team's, its runs so far and any hold. For the people who
+    manage it."""
+    store = deps.store
+    auth = deps.auth
+    settings_admin = _services(request).settings_admin
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        _seeing(auth, c, who, bot)
+        settings_admin._manager(c, who, bot, agent_ops=True)
+        return view(c, bot, settings_admin._config(c, bot))
+
+
+@router.post(
+    "/api/v2/bots/{bot}/budget",
+    **api_v2(
+        "Bots",
+        "setBotBudget",
+        "Set the bot's own runs per hour and per day: null follows the team, 0 is no limit; raising it above the runs that held the bot releases it",
+        "BotBudgetState",
+    ),
+)
+def bot_budget_set(request: Request, bot: str, body: BotBudget, deps: Injected):
+    """Set the bot's own runs per hour and per day; null follows the team, 0 is no limit. Raising it above the
+    runs that held the bot releases it."""
+    auth = deps.auth
+    mutate = deps.mutate
+    settings_admin = _services(request).settings_admin
+    who = request.state.identity
+
+    def work(c):
+        nonlocal bot
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        _seeing(auth, c, who, bot)
+        return set_bot(settings_admin, c, who, bot, body)
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/bots/{bot}/release",
+    **api_v2(
+        "Bots",
+        "releaseBot",
+        "Release a bot Tico stopped for failed runs or too many runs, or for queued runs it could not start; its queued work starts again",
+        "BotReleased",
+    ),
+)
+def bot_release(request: Request, bot: str, body: ReleaseBot, deps: Injected):
+    """Release a bot Tico stopped, for failed runs or for too many runs. Its queued work starts again."""
+    auth = deps.auth
+    mutate = deps.mutate
+    settings_admin = _services(request).settings_admin
+    who = request.state.identity
+
+    def work(c):
+        nonlocal bot
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        check_release(c, auth, settings_admin, who, bot)
+        from . import bot_stops
+
+        return {"bot": bot, "released": bot_stops.release(c, who.actor, bot)}
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/settings/turn-budgets",
+    **api_v2(
+        "Bots",
+        "getTeamBudgets",
+        "The team default runs per hour and per day for bots with no budget of their own (owner and admins)",
+        "TeamBudgetState",
+    ),
+)
+def team_budgets(request: Request, deps: Injected):
+    """The team defaults for each bot's runs per hour and per day."""
+    store = deps.store
+    _admin_only(deps.auth, request.state.identity, "sees the team's run budgets")
+    with store.read() as c:
+        return {**team(c), "defaults": DEFAULTS}
+
+
+@router.post(
+    "/api/v2/settings/turn-budgets",
+    **api_v2(
+        "Bots",
+        "setTeamBudgets",
+        "Set the team default runs per hour and per day; 0 is no limit (owner and admins)",
+        "TeamBudgetState",
+    ),
+)
+def team_budgets_set(request: Request, body: TeamBudgets, deps: Injected):
+    """Set the team defaults; bots with no budget of their own follow them. 0 is no limit."""
+    auth = deps.auth
+    mutate = deps.mutate
+    if not body.model_fields_set & set(KEYS):
+        raise Problem("validation", "Give turns_per_hour or turns_per_day", 422)
+
+    def permitted(c):
+        auth.sync_access(c)
         who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            seeing(c, who, bot)
-            settings_admin._manager(c, who, bot, agent_ops=True)
-            return view(c, bot, settings_admin._config(c, bot))
+        current = auth.identity_for_actor(c, who.actor) if who.role in ("owner", "human") and not who.support else who
+        _admin_only(auth, current, "changes the team's run budgets")
 
-    @app.post(
-        "/api/v2/bots/{bot}/budget",
-        **api_v2(
-            "Bots",
-            "setBotBudget",
-            "Set the bot's own runs per hour and per day: null follows the team, 0 is no limit; raising it above the runs that held the bot releases it",
-            "BotBudgetState",
-        ),
-    )
-    def bot_budget_set(request: Request, bot: str, body: BotBudget):
-        """Set the bot's own runs per hour and per day; null follows the team, 0 is no limit. Raising it above the
-        runs that held the bot releases it."""
-        who = request.state.identity
-
-        def work(c):
-            nonlocal bot
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            seeing(c, who, bot)
-            return set_bot(settings_admin, c, who, bot, body)
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/bots/{bot}/release",
-        **api_v2(
-            "Bots",
-            "releaseBot",
-            "Release a bot Tico stopped for failed runs or too many runs, or for queued runs it could not start; its queued work starts again",
-            "BotReleased",
-        ),
-    )
-    def bot_release(request: Request, bot: str, body: ReleaseBot):
-        """Release a bot Tico stopped, for failed runs or for too many runs. Its queued work starts again."""
-        who = request.state.identity
-
-        def work(c):
-            nonlocal bot
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            check_release(c, auth, settings_admin, who, bot)
-            from . import bot_stops
-
-            return {"bot": bot, "released": bot_stops.release(c, who.actor, bot)}
-
-        return mutate(request, body, work)
-
-    def admin_only(who, what):
-        auth.domain(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin " + what, 403)
-
-    @app.get(
-        "/api/v2/settings/turn-budgets",
-        **api_v2(
-            "Bots",
-            "getTeamBudgets",
-            "The team default runs per hour and per day for bots with no budget of their own (owner and admins)",
-            "TeamBudgetState",
-        ),
-    )
-    def team_budgets(request: Request):
-        """The team defaults for each bot's runs per hour and per day."""
-        admin_only(request.state.identity, "sees the team's run budgets")
-        with store.read() as c:
-            return {**team(c), "defaults": DEFAULTS}
-
-    @app.post(
-        "/api/v2/settings/turn-budgets",
-        **api_v2(
-            "Bots",
-            "setTeamBudgets",
-            "Set the team default runs per hour and per day; 0 is no limit (owner and admins)",
-            "TeamBudgetState",
-        ),
-    )
-    def team_budgets_set(request: Request, body: TeamBudgets):
-        """Set the team defaults; bots with no budget of their own follow them. 0 is no limit."""
-        if not body.model_fields_set & set(KEYS):
-            raise Problem("validation", "Give turns_per_hour or turns_per_day", 422)
-
-        def permitted(c):
-            auth.sync_access(c)
-            who = request.state.identity
-            current = (
-                auth.identity_for_actor(c, who.actor) if who.role in ("owner", "human") and not who.support else who
-            )
-            admin_only(current, "changes the team's run budgets")
-
-        return mutate(request, body, lambda c: set_team(c, request.state.identity.actor, body), check=permitted)
+    return mutate(request, body, lambda c: set_team(c, request.state.identity.actor, body), check=permitted)

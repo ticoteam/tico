@@ -20,7 +20,7 @@ from . import models as M
 from . import rooms
 from . import updates
 from .store import encode
-from . import updates_routes
+from . import batch_routes, updates_routes
 from .api_contract import ASK_REFUSED, QUESTION_REFUSED
 from .api_answers.conversations import ChatResult, Message
 import asyncio
@@ -2298,19 +2298,18 @@ def messages(
         visual_view=visual_view,
     )
     api_routing.include(app, messages_router)  # before updates_routes' routes, as they always were
-    updates_routes.register(
+    updates_routes.wire(
         app,
-        auth,
-        may_edit_routines,
-        message_checks,
-        message_write,
-        mutate,
-        owner_only,
-        rule_check,
-        rule_message_audience,
-        send,
-        settings,
-        store,
-        task_view,
+        may_edit_routines=may_edit_routines,
+        message_checks=message_checks,
+        message_write=message_write,
+        owner_only=owner_only,
+        rule_check=rule_check,
+        rule_message_audience=rule_message_audience,
+        send=send,
     )
+    api_routing.include(app, updates_routes.router)
+    batch_routes.wire(app, send=send, task_view=task_view)
+    api_routing.include(app, batch_routes.router)  # between the update routes and a conversation's /messages
+    api_routing.include(app, updates_routes.late_router)
     return chat_upload_checks, chat_upload_write, checked_write, routed_message, say_as_called

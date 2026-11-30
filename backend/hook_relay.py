@@ -928,7 +928,7 @@ def wire(app: FastAPI) -> None:
     store = deps.store
     service = HookRelay(store, deps.settings, app, deps.auth)
     app.state.hook_relay = service
-    tico_notices.install(app, store)
+    api_routing.include(app, tico_notices.router)
 
 
 def _readers(request):

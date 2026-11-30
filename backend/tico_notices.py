@@ -21,8 +21,13 @@ import json
 import re
 import secrets
 
+from fastapi import Request
+
+from . import api_routing
 from . import hubdb as H
 from .api_contract import api_v2
+from .deps import Injected
+from .store import Problem
 
 ID = "_tico"  # the built-in trigger, its event is `webhook._tico`; the underscore is not a valid
 # trigger id (triggers.ID), so nobody can make one that collides
@@ -287,25 +292,25 @@ def notices(c, message):
     return out
 
 
-def install(app, store):
-    from fastapi import Request
-    from .store import Problem
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/notices",
-        **api_v2(
-            "Notices",
-            "listNotices",
-            "Notices from Tico Team, newest first, each once (any signed-in person)",
-            "NoticeList",
-        ),
-    )
-    def notice_list(request: Request):
-        """Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release
-        check, newest first, each once."""
-        if request.state.identity.role not in ("human", "owner", "bot"):
-            raise Problem("forbidden", "Only people and bots read notices", 403)
-        from . import releases
 
-        with store.read() as c:
-            return {"notices": notices(c, releases.notice().get("message"))}
+@router.get(
+    "/api/v2/notices",
+    **api_v2(
+        "Notices",
+        "listNotices",
+        "Notices from Tico Team, newest first, each once (any signed-in person)",
+        "NoticeList",
+    ),
+)
+def notice_list(request: Request, deps: Injected):
+    """Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release
+    check, newest first, each once."""
+    store = deps.store
+    if request.state.identity.role not in ("human", "owner", "bot"):
+        raise Problem("forbidden", "Only people and bots read notices", 403)
+    from . import releases
+
+    with store.read() as c:
+        return {"notices": notices(c, releases.notice().get("message"))}

@@ -30,19 +30,26 @@ this rule into settings, else onto computer tools.
 
 import re
 from collections.abc import Callable
+from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlsplit
 
+from fastapi import Request
 from pydantic import ConfigDict, Field
 
 from clients import access_entry as access_entry_module
 
+from . import api_routing
 from . import auth as auth_mod
 from . import tool_services as tool_services_module
 from .models import Contract
 from .store import H as hub_helpers
 from .store import Problem
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 # Untyped neighbours, typed as Any at the door (as backend/website_tools.py does).
 TS: Any = tool_services_module
@@ -517,40 +524,57 @@ def repair_ids_once(store: Any, vault: Any) -> Any:
 # ---- routes
 
 
-def install(app: Any, store: Any) -> Any:
-    """`POST /api/v2/api-tools/{id}/settings`, `PATCH|DELETE …/settings/{setting_id}`: whoever manages the tool."""
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+def _admins(request: Request) -> tuple[str, ...]:
+    return _vault(request).admins  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped Vault.admins
+
+
+def _manager(request: Request, c: Any, w: Any) -> Any:
+    from . import tool_access as TA
+
+    TA.require(c, w, TA.tool(), action=TA.EDIT, admins=_admins(request), auth=_vault(request).auth)  # pyright: ignore[reportUnknownMemberType] - untyped Vault.auth
+
+
+def _change(request: Any, body: Any, fn: Callable[[Any], Any]) -> Any:
+    return _vault(request).change(  # pyright: ignore[reportUnknownMemberType] - untyped Vault.change
+        request.state.identity,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        partial(_manager, request),
+        fn,
+    )
+
+
+# `POST /api/v2/api-tools/{id}/settings`, `PATCH|DELETE …/settings/{setting_id}`: whoever manages the tool.
+router = api_routing.router()
+
+
+@router.post("/api/v2/api-tools/{tool_id}/settings")
+def add_api_tool_setting(request: Request, tool_id: str, body: SettingWrite) -> Any:
     _Receipt: Any = _api_tools()._Receipt
+    return _change(request, _Receipt(body), lambda c: add(c, request.state.identity, tool_id, body, _admins(request)))
 
-    vault = lambda: app.state.vault
 
-    def manager(c: Any, w: Any) -> Any:
-        from . import tool_access as TA
+@router.patch("/api/v2/api-tools/{tool_id}/settings/{setting_id}")
+def update_api_tool_setting(request: Request, tool_id: str, setting_id: str, body: SettingUpdate) -> Any:
+    _Receipt: Any = _api_tools()._Receipt
+    return _change(
+        request,
+        _Receipt(body, setting=setting_id),
+        lambda c: update(c, request.state.identity, tool_id, setting_id, body, _admins(request)),
+    )
 
-        TA.require(c, w, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=vault().auth)
 
-    def change(request: Any, body: Any, fn: Callable[[Any], Any]) -> Any:
-        return vault().change(
-            request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, manager, fn
-        )
+@router.delete("/api/v2/api-tools/{tool_id}/settings/{setting_id}")
+def delete_api_tool_setting(request: Request, tool_id: str, setting_id: str, deps: Injected) -> Any:
+    store = deps.store
+    validate_identity: Any = auth_module.validate_identity
 
-    from fastapi import Request
-
-    @app.post("/api/v2/api-tools/{tool_id}/settings")
-    def add_api_tool_setting(request: Request, tool_id: str, body: SettingWrite) -> Any:
-        return change(request, _Receipt(body), lambda c: add(c, request.state.identity, tool_id, body, vault().admins))
-
-    @app.patch("/api/v2/api-tools/{tool_id}/settings/{setting_id}")
-    def update_api_tool_setting(request: Request, tool_id: str, setting_id: str, body: SettingUpdate) -> Any:
-        return change(
-            request,
-            _Receipt(body, setting=setting_id),
-            lambda c: update(c, request.state.identity, tool_id, setting_id, body, vault().admins),
-        )
-
-    @app.delete("/api/v2/api-tools/{tool_id}/settings/{setting_id}")
-    def delete_api_tool_setting(request: Request, tool_id: str, setting_id: str) -> Any:
-        validate_identity: Any = auth_module.validate_identity
-
-        with store.transaction() as c:
-            validate_identity(c, request.state.identity)
-            return delete(c, request.state.identity, tool_id, setting_id, vault().admins)
+    with store.transaction() as c:
+        validate_identity(c, request.state.identity)
+        return delete(c, request.state.identity, tool_id, setting_id, _admins(request))

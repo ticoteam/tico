@@ -300,9 +300,15 @@ def core(
                 found[ident] = None
         return typed, found
 
-    task_list_routes.register(
-        app, auth, mutate, rule_check, rule_target, store, task_filters, task_idents, visible_tasks
+    task_list_routes.wire(
+        app,
+        rule_check=rule_check,
+        rule_target=rule_target,
+        task_filters=task_filters,
+        task_idents=task_idents,
+        visible_tasks=visible_tasks,
     )
+    api_routing.include(app, task_list_routes.router)
 
     def check_choice(c, who, body, owner, parent_id):
         """The check model a bot's subtask asks for (backend/check_models.py), or Problem. Only a bot files one, as
@@ -1087,11 +1093,12 @@ def core(
     )
     api_routing.include(app, router)  # after the task list's routes (task_list_routes), as the reads and writes were
 
-    task_bulk_routes.register(app, auth, mover, mutate, store, task_filters, task_idents, task_view)
+    task_bulk_routes.wire(app, mover=mover, task_filters=task_filters, task_idents=task_idents, task_view=task_view)
+    api_routing.include(app, task_bulk_routes.router)
 
     api_routing.include(app, model_router)
     api_routing.include(app, task_pipelines_routes.router)
-    task_factories_routes.register(app, auth, mutate, store)
+    api_routing.include(app, task_factories_routes.router)
     api_routing.include(app, preferences_routes.router)
     api_routing.include(app, release_schedule_routes.router)
 
@@ -1103,25 +1110,28 @@ def core(
             except Problem:
                 return None
 
-    task_comments_routes.register(
+    task_comments_routes.wire(
         app,
-        auth,
-        comment_bot,
-        comment_way_for,
-        mover,
-        mutate,
-        rule_check,
-        rule_comment_audience,
-        send,
-        settings,
-        store,
-        task_place,
-        visual_view,
+        comment_bot=comment_bot,
+        comment_way_for=comment_way_for,
+        mover=mover,
+        rule_check=rule_check,
+        rule_comment_audience=rule_comment_audience,
+        send=send,
+        task_place=task_place,
+        visual_view=visual_view,
     )
+    api_routing.include(app, task_comments_routes.router)
 
-    task_followers_routes.register(
-        app, auth, mover, mutate, rule_check, rule_task_audience, store, task_place, visual_view
+    task_followers_routes.wire(
+        app,
+        mover=mover,
+        rule_check=rule_check,
+        rule_task_audience=rule_task_audience,
+        task_place=task_place,
+        visual_view=visual_view,
     )
+    api_routing.include(app, task_followers_routes.router)
 
     api_routing.include(app, delete_router)  # after the followers' routes (task_followers_routes)
 

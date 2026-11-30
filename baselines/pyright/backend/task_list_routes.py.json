@@ -4,16 +4,16 @@
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 49,
-                    "endColumn": 54,
+                    "startColumn": 45,
+                    "endColumn": 50,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 69,
-                    "endColumn": 74,
+                    "startColumn": 65,
+                    "endColumn": 70,
                     "lineCount": 1
                 }
             },

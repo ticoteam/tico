@@ -35,16 +35,18 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Request
 from pydantic import Field
 
-from . import egress
+from . import api_routing, egress
 from .channel_hooks import calls
 from . import models as M
 from .store import H as _H
 from .store import Problem
+from .deps import Injected
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
     from .auth import Identity
+    from .credentials import Vault
 
 H: Any = _H  # hubdb's helpers: a module with no annotations, so typed as Any here
 
@@ -412,24 +414,35 @@ def ring_hook(app: Any, call_id: str, actors: list[str], payload: dict[str, str]
 # ----------------------------------------------------------------------------- the routes
 
 
-def install(app: "FastAPI", store: Any) -> None:
-    """The push key and a person's own subscriptions. Installed after install_credentials, so the vault is there."""
+def wire(app: "FastAPI") -> None:
+    """The ring hook that pushes a call. Wired after install_credentials, so the vault is there."""
     calls().add_ring_hook(ring_hook)
 
-    @app.get(PATH + "/key")
-    def push_key(request: Request) -> dict[str, str]:
-        """The install's VAPID public key, the applicationServerKey a browser subscribes with."""
-        person(request.state.identity)
-        return {"key": public_key(store, app.state.vault)}
 
-    @app.post(PATH + "/subscriptions")
-    def push_subscribe(request: Request, body: SubscriptionBody) -> dict[str, bool]:
-        """This browser's push subscription, for the person signed in."""
-        with store.transaction() as c:
-            return subscribe(c, request.state.identity, body)
+# The push key and a person's own subscriptions.
+router = api_routing.router()
 
-    @app.delete(PATH + "/subscriptions")
-    def push_unsubscribe(request: Request, body: EndpointBody) -> dict[str, bool]:
-        """Stop pushing to this browser."""
-        with store.transaction() as c:
-            return unsubscribe(c, request.state.identity, body.endpoint)
+
+@router.get(PATH + "/key")
+def push_key(request: Request, deps: Injected) -> dict[str, str]:
+    """The install's VAPID public key, the applicationServerKey a browser subscribes with."""
+    store = deps.store
+    person(request.state.identity)
+    vault: Vault = request.app.state.vault
+    return {"key": public_key(store, vault)}
+
+
+@router.post(PATH + "/subscriptions")
+def push_subscribe(request: Request, body: SubscriptionBody, deps: Injected) -> dict[str, bool]:
+    """This browser's push subscription, for the person signed in."""
+    store = deps.store
+    with store.transaction() as c:
+        return subscribe(c, request.state.identity, body)
+
+
+@router.delete(PATH + "/subscriptions")
+def push_unsubscribe(request: Request, body: EndpointBody, deps: Injected) -> dict[str, bool]:
+    """Stop pushing to this browser."""
+    store = deps.store
+    with store.transaction() as c:
+        return unsubscribe(c, request.state.identity, body.endpoint)

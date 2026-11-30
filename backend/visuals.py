@@ -22,9 +22,16 @@ import stat
 import time
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
 
 from .live_blocks import LIVE_ATTRS, fill as fill_live, has_live
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .blobs import Blobs
+    from .files import Files
 
 # What may show inline, by stored type; anything else, or bigger, is a normal file chip.
 KINDS = {
@@ -1063,11 +1070,29 @@ def _headers(rule, how="inline"):
     }
 
 
-def register(app, auth, settings, store):
+def wire(app, settings):
+    """create_app's `visual_view`, made where the old register call stood. The route below reads the app's settings,
+    files and blobs on each request."""
+
     def visual_view(c, who, rows):
         """Messages with each visual as this reader sees it now: fresh addresses on /visuals (backend/visuals.py), on the
         visual address or, in the fallback, the app's own (pictures, video and audio only)."""
         return for_reader(app, settings, c, who, rows)
+
+    return visual_view
+
+
+router = api_routing.router()
+
+
+@router.api_route("/visuals/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def visual(request: Request, token: str, deps: Injected):
+    """A visual for inline display, apart from the app's sign-in: the signed token is the only credential, and
+    the reader it names is checked again on every request (each range request too)."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    app = request.app
 
     def visual_key():
         return key_for(app, settings)
@@ -1075,21 +1100,17 @@ def register(app, auth, settings, store):
     def visual_ancestors():
         return ancestors(settings)
 
-    @app.api_route("/visuals/{token}", methods=["GET", "HEAD"], include_in_schema=False)
-    def visual(request: Request, token: str):
-        """A visual for inline display, apart from the app's sign-in: the signed token is the only credential, and
-        the reader it names is checked again on every request (each range request too)."""
-        return serve(
-            request,
-            store,
-            auth,
-            app.state.files,
-            app.state.blobs,
-            visual_key(),
-            visual_ancestors(),
-            token,
-            full=mode(settings) == "full",
-            visual_origin=settings.visual_origin,
-        )
-
-    return visual_view
+    files: Files = app.state.files
+    blobs: Blobs = app.state.blobs
+    return serve(
+        request,
+        store,
+        auth,
+        files,
+        blobs,
+        visual_key(),
+        visual_ancestors(),
+        token,
+        full=mode(settings) == "full",
+        visual_origin=settings.visual_origin,
+    )

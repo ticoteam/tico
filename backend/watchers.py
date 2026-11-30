@@ -14,15 +14,21 @@ reports each run (exit status, timeout, a short redacted log) so Health shows a 
 """
 
 import re
-from typing import Literal
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING, Literal, cast
 
 from fastapi import Request
 from pydantic import Field
 
 from clients.watchers import LIMITS, MAX_EVENTS
-from . import rooms, run_triggers, screening
+from . import api_routing, rooms, run_triggers, screening
 from .models import Contract, Slug
 from .store import H, Problem
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .execution import Execution
 
 
 class HelpDesk:
@@ -302,31 +308,38 @@ def problems(c, online_ids):
     return out
 
 
-def install(app, store, auth, execution, mutate):
-    @app.post("/api/v2/runners/watchers")
-    def watcher_report(request: Request, body: WatcherReport):
-        who = request.state.identity
+router = api_routing.router()
 
-        waited = []
 
-        def triage(c, event):
-            bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-            if desk.engine_for(store, c, getattr(app.state, "judge", None)) is None:
-                return False
-            waited.append(event.key)
-            return desk.hold(c, bot, event)
+@router.post("/api/v2/runners/watchers")
+def watcher_report(request: Request, body: WatcherReport, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    app = request.app
+    execution: Execution = app.state.execution
+    who = request.state.identity
 
-        def work(c):
-            runner = execution.runner(c, who)
-            return report(c, auth, runner, body, triage)
+    waited = []
 
-        result = mutate(request, body, work)
-        if not waited:  # tickets that waited when the server last stopped
-            with store.read() as c:
-                waited = (
-                    c.execute("SELECT 1 FROM watcher_pending LIMIT 1").fetchone()
-                    or c.execute("SELECT 1 FROM watcher_items WHERE verify_after<=? LIMIT 1", (H.now(),)).fetchone()
-                )
-        if waited:
-            desk.kick(app, store, auth)
-        return result
+    def triage(c, event):
+        bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
+        if desk.engine_for(store, c, getattr(app.state, "judge", None)) is None:
+            return False
+        waited.append(event.key)
+        return desk.hold(c, bot, event)
+
+    def work(c):
+        runner = execution.runner(c, who)
+        return report(c, auth, runner, body, triage)
+
+    result = mutate(request, body, work)
+    if not waited:  # tickets that waited when the server last stopped
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            waited = (
+                c.execute("SELECT 1 FROM watcher_pending LIMIT 1").fetchone()
+                or c.execute("SELECT 1 FROM watcher_items WHERE verify_after<=? LIMIT 1", (H.now(),)).fetchone()
+            )
+    if waited:
+        desk.kick(app, store, auth)
+    return result

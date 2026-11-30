@@ -10,12 +10,17 @@ the reader could not open on its own (a task or a conversation outside their rea
 
 import json
 import re
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import cast
 
 from fastapi import Request
 
 from .store import H, Problem
+from . import api_routing
 from . import task_privacy as privacy
 from . import bot_settings as BS
+from .deps import Injected
 
 SAID_CHARS, THINKING_CHARS, STEP_LIMIT = 280, 2000, 300
 # A tool event that opens a call; the next event for the same call closes it.
@@ -620,44 +625,48 @@ def annotate(c, auth, who, messages):
     return messages
 
 
-def install(app, store, auth):
-    @app.get("/api/v2/turns/{aid}/steps")
-    def turn_steps(request: Request, aid: str):
-        """A turn's work, one line per step. Readable by whoever can read the room it answered, and by the bots
-        above its bot on the org chart (`Auth.run_conversation`)."""
-        who = request.state.identity
-        with store.read() as c:
-            row = c.execute(
-                "SELECT a.*,j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
-                "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
-                (aid,),
-            ).fetchone()
-            message = row and H.message(c, row["message_id"])
-            if not message:
-                raise Problem("not_found", "Turn not found", 404)
-            auth.run_conversation(c, who, row["bot_id"], message)
-            privacy.require_attempt(c, who, aid)
-            auth.require_read(c, who, row["bot_id"])
-            events = [
-                (r["kind"], json.loads(r["payload"]), r["created_at"])
-                for r in c.execute(
-                    f"SELECT kind,payload,created_at FROM attempt_events WHERE attempt_id=? AND {STEP_EVENTS} ORDER BY seq",
-                    (aid,),
-                )
-                if privacy.content_readable(c, privacy.actor(who), dict(r))
-            ]
-            # A live run of a bot org rules apply to keeps what it says out until its reply is checked and delivered
-            # (backend/org_rule_check.py): its tool steps only, as the room's live view shows it.
-            from .org_rule_check import hides_run
+router = api_routing.router()
 
-            if hides_run(c, row):
-                events = [e for e in events if e[0] == "tool"]
-            steps = build_steps(events)
-            return {
-                "turn_id": aid,
-                "started_at": row["started_at"],
-                "finished_at": row["finished_at"],
-                "took_s": seconds(row["started_at"], row["finished_at"]),
-                "tool_calls": sum(s["kind"] == "tool" for s in steps),
-                "steps": steps,
-            }
+
+@router.get("/api/v2/turns/{aid}/steps")
+def turn_steps(request: Request, aid: str, deps: Injected):
+    """A turn's work, one line per step. Readable by whoever can read the room it answered, and by the bots
+    above its bot on the org chart (`Auth.run_conversation`)."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        row = c.execute(
+            "SELECT a.*,j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (aid,),
+        ).fetchone()
+        message = row and H.message(c, row["message_id"])
+        if not message:
+            raise Problem("not_found", "Turn not found", 404)
+        auth.run_conversation(c, who, row["bot_id"], message)
+        privacy.require_attempt(c, who, aid)
+        auth.require_read(c, who, row["bot_id"])
+        events = [
+            (r["kind"], json.loads(r["payload"]), r["created_at"])
+            for r in c.execute(
+                f"SELECT kind,payload,created_at FROM attempt_events WHERE attempt_id=? AND {STEP_EVENTS} ORDER BY seq",
+                (aid,),
+            )
+            if privacy.content_readable(c, privacy.actor(who), dict(r))
+        ]
+        # A live run of a bot org rules apply to keeps what it says out until its reply is checked and delivered
+        # (backend/org_rule_check.py): its tool steps only, as the room's live view shows it.
+        from .org_rule_check import hides_run
+
+        if hides_run(c, row):
+            events = [e for e in events if e[0] == "tool"]
+        steps = build_steps(events)
+        return {
+            "turn_id": aid,
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "took_s": seconds(row["started_at"], row["finished_at"]),
+            "tool_calls": sum(s["kind"] == "tool" for s in steps),
+            "steps": steps,
+        }
