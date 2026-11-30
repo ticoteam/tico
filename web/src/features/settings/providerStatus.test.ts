@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { atUsageLimit, providerBadge } from './providerStatus';
-import type { Subscription } from './queries';
+import { listedPlan } from './subscriptionFixture';
 
-const base: Subscription = {
+const base = listedPlan({
   id: 'sub-1',
   kind: 'claude_login',
   label: 'Claude plan',
@@ -24,19 +24,19 @@ const base: Subscription = {
   revision: 1,
   created_at: '',
   updated_at: '',
-};
+});
 
 describe('providerStatus', () => {
   it('marks Claude plans at 100% or 99.5% as At limit even when near is set and no quota hold exists', () => {
     const resets_at = '2099-07-01T00:00:00Z';
-    const full: Subscription = {
+    const full = listedPlan({
       ...base,
       usage: { used_pct: 100, window: 'week', cost_usd_month: null, resets_at, near: true },
-    };
-    const threshold: Subscription = {
+    });
+    const threshold = listedPlan({
       ...base,
       usage: { used_pct: 99.5, window: '5h', cost_usd_month: null, resets_at: null, near: true },
-    };
+    });
 
     expect(atUsageLimit(full)).toBe(true);
     expect(providerBadge(full).label).toBe('At limit');
@@ -47,14 +47,14 @@ describe('providerStatus', () => {
   });
 
   it('marks ChatGPT plans at 100% as At limit instead of Ready or Next', () => {
-    const chatgpt: Subscription = {
+    const chatgpt = listedPlan({
       ...base,
       kind: 'codex_login',
       runtime: 'codex',
       label: 'ChatGPT plan',
       next_in_rotation: true,
       usage: { used_pct: 100, window: 'week', cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' },
-    };
+    });
     expect(atUsageLimit(chatgpt)).toBe(true);
     expect(providerBadge(chatgpt).label).toBe('At limit');
     expect(providerBadge(chatgpt).detail).toMatch(/^Resets /);
@@ -68,10 +68,10 @@ describe('providerStatus', () => {
   });
 
   it('does not flag plans below 99.5% as At limit', () => {
-    const near: Subscription = {
+    const near = listedPlan({
       ...base,
       usage: { used_pct: 99.4, window: 'week', cost_usd_month: null, resets_at: null, near: true },
-    };
+    });
     expect(atUsageLimit(near)).toBe(false);
     expect(providerBadge(near)).toEqual({ label: 'Near limit' });
   });

@@ -1616,7 +1616,13 @@ def install(app, store, service):
 
     @app.put(
         '/api/v2/repositories/settings',
-        **api_v2("Repositories", "setRepositoryDefaults", "New bot repository default", idempotency=KEYLESS),
+        **api_v2(
+            "Repositories",
+            "setRepositoryDefaults",
+            "New bot repository default",
+            "RepositoryDefaults",
+            idempotency=KEYLESS,
+        ),
     )
     def settings(request: Request, body: RepoSettings):
         who = human(request, True)
@@ -1628,7 +1634,7 @@ def install(app, store, service):
 
     @app.put(
         '/api/v2/repositories/{owner}/{repo}',
-        **api_v2("Repositories", "updateRepository", "Tick or edit a repository", idempotency=KEYLESS),
+        **api_v2("Repositories", "updateRepository", "Tick or edit a repository", "RepositoryRow", idempotency=KEYLESS),
     )
     def update(request: Request, owner: str, repo: str, body: RepoUpdate):
         who = human(request, True)

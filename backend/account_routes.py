@@ -9,7 +9,7 @@ from . import invites, mcp_oauth, models as M, oidc, owner_link, personal_tokens
 from .auth import LOCAL_COOKIE, LOCAL_COOKIE_DAYS, LOCAL_SIGNIN_PATH, LOGOUT_PATH
 from .observability import browser_config, staff_display_name
 from .store import H, Problem, encode
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 
 # The web manifest: the app at / installs as one window, with the icons in backend/assets (backend/brand_icons.py).
 MANIFEST = {
@@ -265,7 +265,8 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
     # A person's own API tokens (backend/personal_tokens.py). Made only from a browser sign-in: a token is that
     # person everywhere else and may list and revoke its person's tokens, but it cannot mint one.
     @app.get(
-        "/api/v2/me/tokens", **api_v2("Session", "listMyTokens", "The caller's personal API tokens (never the secret)")
+        "/api/v2/me/tokens",
+        **api_v2("Session", "listMyTokens", "The caller's personal API tokens (never the secret)", "PersonalTokenList"),
     )
     def my_tokens(request: Request):
         with store.read() as c:
@@ -279,6 +280,8 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
             "Session",
             "createMyToken",
             "Mint a personal API token for server-to-server use (any person unless the owner limits it to admins; cookie sessions only)",
+            "PersonalTokenCreated",
+            responses={"403": error("forbidden: tokens are for the owner and admins here, or the caller is a token")},
         ),
     )
     def create_my_token(request: Request, body: M.PersonalTokenCreate):
@@ -287,7 +290,14 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
     @app.post(
         "/api/v2/me/tokens/{token_id}/revoke",
         **api_v2(
-            "Session", "revokeMyToken", "Revoke a personal API token: your own; the owner and admins revoke anyone's"
+            "Session",
+            "revokeMyToken",
+            "Revoke a personal API token: your own; the owner and admins revoke anyone's",
+            "PersonalTokenRevoked",
+            responses={
+                "404": error("not_found: no such token, or not the caller's to revoke"),
+                "409": error("revoked: the token is already revoked"),
+            },
         ),
     )
     def revoke_my_token(request: Request, token_id: str, body: M.Empty):

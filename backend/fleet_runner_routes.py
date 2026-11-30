@@ -133,7 +133,13 @@ def register(
 
     @app.post(
         "/api/v2/computers/{rid}/label",
-        **api_v2("Computers", "renameComputer", "Rename a computer: 1 to 100 characters, trimmed; owners and admins"),
+        **api_v2(
+            "Computers",
+            "renameComputer",
+            "Rename a computer: 1 to 100 characters, trimmed; owners and admins",
+            "ComputerRenamed",
+            responses={"404": error("not_found: no such computer, or it was removed")},
+        ),
     )
     def runner_label(request: Request, rid: str, body: M.RunnerLabel):
         """Rename a computer. A cloud machine made again keeps the name. Owners and admins."""

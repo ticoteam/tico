@@ -20,7 +20,7 @@ SCHEMAS.update(
                 "team": "s",
                 "primary_for": items("s"),
                 "handles": items("s"),
-                "bot": "n",
+                "bot": {"type": ["string", "null"], "description": "Set on a person who is also a bot's login"},
                 "reports_to": "s",
                 "slack": "s",
                 "slack_id": "s",
@@ -35,8 +35,9 @@ SCHEMAS.update(
                 "goals": "s",
                 "notes": "s",
             },
-            required=["id", "name", "email", "title", "team", "reports_to"],
         ),
+        # DELETE /api/v2/humans/{pid} (backend/people_remove.py): a left person with no history, gone for good.
+        "PersonRemoved": obj({"person": "s", "removed": {"type": "boolean", "enum": [True]}}),
         "Access": obj({"see": "b", "read": "b", "write": "b"}, required=["see", "read", "write"]),
         "OrgBot": obj(
             {

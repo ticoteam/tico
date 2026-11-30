@@ -967,6 +967,7 @@ def install(app, store, auth, mutate):
             "Screening",
             "getScreening",
             "Each door's mode, the two detector switches, the defaults, whether a decision model answers and the newest holds and warnings, never their text (an owner or an admin)",
+            "ScreeningView",
         ),
     )
     def screening_view(request: Request):
@@ -981,6 +982,7 @@ def install(app, store, auth, mutate):
             "Screening",
             "setScreening",
             "Change door modes (off, warn, hold; mail off or warn) and the patterns and model switches; an owner or an admin",
+            "ScreeningView",
         ),
     )
     def screening_save(request: Request, body: ScreeningModes):

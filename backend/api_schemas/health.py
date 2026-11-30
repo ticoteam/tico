@@ -2,11 +2,14 @@
 """The answers of the Health routes (backend/openapi_v2.py gathers them)."""
 
 from ..api_contract import ref
-from ._base import SCHEMAS, items, obj
+from ._base import SCHEMAS, items, merge, obj
 
 # The Heartbeat (backend/heartbeat.py): one short beat of ordered steps, every 10 s by default.
 INT_N = {"type": ["integer", "null"]}
 _OBJ_N = {"type": ["object", "null"]}
+_OPEN = {"type": "object", "additionalProperties": True}
+# A fix's label and link: an address (href), a Settings tab, or a control to click.
+_FIX = obj({"label": "s", "href": "s", "tab": "s", "click": "s"})
 
 
 SCHEMAS.update(
@@ -31,9 +34,59 @@ SCHEMAS.update(
                 "waits": items(obj({"reason": "s", "count": "i", "oldest": "s"})),
             }
         ),
+        "HealthFix": _FIX,
+        "HealthCheck": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "status": {"enum": ["ok", "info", "warn", "bad", "unknown"]},
+                "summary": "s",
+                "fixes": items(ref("HealthFix")),
+                "items": items({"type": "object", "additionalProperties": True}),
+            },
+            required=["id", "label", "status", "summary", "fixes"],
+        ),
+        "HealthStuck": obj(
+            {
+                "bot": "s",
+                "slug": "s",
+                "name": "s",
+                "reason": "s",
+                "why": "s",
+                "queued": "i",
+                "oldest": "n",
+                "computer": "n",
+                "since": "s",
+                "dead": "i",
+                "held": "i",
+                "quarantine_held": "i",
+                "fix": {"anyOf": [merge(_FIX, finish=_OPEN, move=_OPEN, login=_OPEN), {"type": "null"}]},
+                "queue_reasons": items({"type": "object", "additionalProperties": True}),
+                "oldest_queued": "n",
+            },
+            required=["bot", "name", "reason", "why", "fix"],
+        ),
+        "HealthSessionWorktrees": obj({"bot": "s", "name": "s", "count": "i", "bytes": "i"}),
+        "HealthComputer": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "turn_counts": ref("TurnCounts"),
+                "turn_summary": "s",
+                "disk": {
+                    "anyOf": [
+                        obj({}, session_worktrees=items(ref("HealthSessionWorktrees"))),
+                        {"type": "null"},
+                    ],
+                    "description": "Its disk (total_bytes, free_bytes, cleanup) and each bot's session worktrees on it, "
+                    "largest first; a bot reading it gets no session_worktrees",
+                },
+            },
+            required=["id"],
+        ),
         "Health": obj(
-            {"audience": "s", "checks": "a", "attention": "i", "checked": "s"},
-            computers=items(obj({"id": "s", "turn_counts": ref("TurnCounts"), "turn_summary": "s"}, required=["id"])),
+            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "checked": "s"},
+            computers=items(ref("HealthComputer")),
             stalled_runs=items(
                 obj(
                     {
@@ -53,8 +106,7 @@ SCHEMAS.update(
                 "description": "Read-only file storage usage and copy progress; Team owners only",
             },
             stuck={
-                "type": "array",
-                "items": {"type": "object"},
+                **items(ref("HealthStuck")),
                 "description": "Bots with queued work that is not starting, or left in setup for over a day (the caller may "
                 "read them): bot, name, queued, oldest, computer, reason (not_ready, computer_offline, no_computer, "
                 "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, maintaining, "

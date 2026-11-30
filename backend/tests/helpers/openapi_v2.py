@@ -56,8 +56,14 @@ def undeclared(value, schema, root, where="$"):
     found = []
     if isinstance(value, dict):
         named = {k: sub for o in options for k, sub in o.get("properties", {}).items()}
+        # A map ({id: entry}) declares its entries by additionalProperties: each key is declared, its own fields looked at.
+        entry = next(
+            (o["additionalProperties"] for o in options if isinstance(o.get("additionalProperties"), dict)), None
+        )
         for key, item in value.items():
-            if key not in named:
+            if key not in named and entry is not None:
+                found += undeclared(item, entry, root, where + "." + key)
+            elif key not in named:
                 found.append(where + "." + key)
             else:
                 found += undeclared(item, named[key], root, where + "." + key)

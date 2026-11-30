@@ -21,7 +21,7 @@ from . import routing
 from . import teammate_access
 from . import turns as turn_work
 from . import views
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .api_answers.conversations import ConversationList, MessagePage
 
 
@@ -32,6 +32,12 @@ def register(app, auth, mutate, settings, store, visual_view):
             "Team chart",
             "removePerson",
             "Remove a left person with no history for good (owner only); anyone with history stays as left",
+            "PersonRemoved",
+            responses={
+                "403": error("forbidden: only the owner removes someone"),
+                "404": error("not_found: no such person"),
+                "409": error("has_history: the person has history, so they stay as left"),
+            },
         ),
     )
     def person_remove(request: Request, pid: str):

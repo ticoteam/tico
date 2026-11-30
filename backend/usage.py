@@ -625,6 +625,13 @@ def install(app, store, auth, mutate, settings):
                 "7 for group=hour",
                 "group": "How rows are grouped: bot (default), day, hour (each UTC hour of the window up to now, empty "
                 "ones as zeros), routine, task, harness, model, effort or subscription",
+                "department": "Only the bots of this team (department)",
+                "bot": "One bot (its id or slug): its daily series, top routines, top 10 tasks and models instead of rows",
+                "bots": "Only these bots: slugs or ids, comma separated",
+                **{
+                    key: f"Only the runs with this {key} (a value from `dimensions`; __unknown__: not recorded)"
+                    for key in DIMENSIONS
+                },
             },
         ),
     )
@@ -635,6 +642,11 @@ def install(app, store, auth, mutate, settings):
         bot: str | None = None,
         start: str | None = Query(None, alias="from"),
         end: str | None = Query(None, alias="to"),
+        bots: str | None = None,
+        harness: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        subscription: str | None = None,
     ):
         """Estimated model spend per bot, per day, per hour, per routine, per task (its top TOP_TASKS by spend) or per
         dimension over `from`..`to` (UTC dates, or UTC times for an exact window; default the last seven days); `bots`
@@ -646,7 +658,8 @@ def install(app, store, auth, mutate, settings):
         if group not in GROUPS:
             raise Problem("group", "group must be one of: " + ", ".join(GROUPS), 422)
         first, last = window(start, end, None if bot else group)
-        filters = {key: request.query_params[key] for key in DIMENSIONS if request.query_params.get(key)}
+        asked = {"harness": harness, "model": model, "effort": effort, "subscription": subscription}
+        filters = {key: value for key, value in asked.items() if value}
         # One snapshot: the budget nodes, roster and spend each bot's limit reads are read once for every row.
         with store.read_transaction() as c:
             allowed = usage_bots(c, auth, who)
@@ -709,11 +722,7 @@ def install(app, store, auth, mutate, settings):
                     "tasks_more": {"count": len(rest), **rest_figures},
                     "models": models,
                 }
-            only = {
-                (H.resolve_bot(c, s) or {}).get("id", s)
-                for s in (s.strip() for s in (request.query_params.get("bots") or "").split(","))
-                if s
-            }
+            only = {(H.resolve_bot(c, s) or {}).get("id", s) for s in (s.strip() for s in (bots or "").split(",")) if s}
             slugs = {s for s in allowed if (not department or depts.get(s) == department) and (not only or s in only)}
             total = totals(query(c, "'all'", "", slugs, first, last, filters))
             if group == "bot":
