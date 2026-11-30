@@ -22,6 +22,7 @@ from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     sql,
     task_for_ops,
 )
+from backend.tests.helpers.openapi_v2 import conforms, undeclared
 from backend.tests.helpers.org_rules import rule
 from backend.tests.helpers.strategy_bot_level import level
 
@@ -772,3 +773,61 @@ def test_an_agents_review_of_new_commits_on_a_shared_page_is_held_and_sent_anywa
     sent = post(api, f"rule-holds/{held['held']['id']}/send", {"nonce": view["nonce"]}, token="ben-test")
     assert sent["hold"]["state"] == "sent", sent
     assert [r["by_id"] for r in sql(api, "SELECT by_id FROM answers WHERE requirement_id=?", (rid,))] == ["bot:ops"]
+
+
+def test_a_bulk_move_naming_a_task_its_mover_cannot_read_leaves_that_task_out_of_the_rule_check(ruled):
+    api, _ = ruled
+    color_rule(api)
+    own = task_for_ops(api)
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "human:ana", "Palette plan", "Secret.", "bot:finance", lint=False, private=True)
+    assert api.get(f"/api/v2/tasks/{hidden['id']}", headers=headers("ops-test")).status_code == 404
+    ids = [own["id"], hidden["id"]]
+
+    got = ops(api, "tasks/move", {"ids": ids, "to": "closed", "why": "Our favorite color is red."})
+    assert got["held"], got
+    assert "bot:finance" not in json.loads(hold_row(api, got["held"]["id"])["destinations"])  # no audience of its own
+
+    assert [row(api, t)["status"] for t in ids] == ["open", "open"]
+
+
+def test_bulk_task_move_checks_org_rules_and_keys_for_bots(ruled):
+    api, _ = ruled
+    color_rule(api)
+    task = task_for_ops(api)
+    before = row(api, task["id"])
+
+    # A bot's bulk move whose why breaks an org rule must be held and leave the task unchanged.
+    got = ops(api, "tasks/move", {"ids": [task["id"]], "to": "closed", "why": "Our favorite color is red."})
+    assert got["held"], got
+    # The held answer is still the declared move result, the hold included.
+    document = get(api, "openapi.json")
+    schema = document["paths"]["/api/v2/tasks/move"]["post"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    assert conforms(got, schema, document) is None, conforms(got, schema, document)
+    assert undeclared(got, schema, document) == []
+    assert (got["moved"], got["moved_unseen"], got["skipped"]) == ([], 0, [])
+    assert row(api, task["id"]) == before
+    assert {h["operation"] for h in sql(api, "SELECT operation FROM org_rule_holds")} == {"task_move"}
+
+    # A bot's bulk move with a key-shaped string in why must be refused 422 looks_like_key.
+    key_like = "".join(["gh", "p_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"])
+    refused = ops(
+        api,
+        "tasks/move",
+        {"ids": [task["id"]], "to": "closed", "why": "Closing with " + key_like},
+        expected=422,
+    )
+    assert refused["error"]["code"] == "looks_like_key"
+    assert row(api, task["id"]) == before
+
+    # Under a warn rule, the bot's bulk move succeeds and carries the rule warning.
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM org_rules")
+    color_rule(api, if_broken="warn")
+    warned = ops(api, "tasks/move", {"ids": [task["id"]], "to": "closed", "why": "Our favorite color is red."})
+    assert warned.get("moved") == [task["id"]]
+    assert warned.get("rule_warning"), warned
+    assert conforms(warned, schema, document) is None and undeclared(warned, schema, document) == []
+    assert row(api, task["id"])["status"] == "closed"

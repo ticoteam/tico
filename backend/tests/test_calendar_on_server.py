@@ -583,3 +583,57 @@ def test_no_google_token_reaches_an_answer_an_event_or_a_row(api, google):
             except Exception:  # noqa: BLE001 - a virtual table this build cannot read holds nothing of ours
                 continue
             assert SECRET not in json.dumps([[str(v) for v in row] for row in rows]), table
+
+
+def test_multipage_relist_does_not_falsely_cancel_concurrent_own_write(api, google):
+    google.put(ANA, "e1")
+    google.put(ANA, "e2")
+    tick(api)  # initial seed
+    assert announced(api) == []
+
+    # Expire the sync token and force 1 item per page so relist spans multiple passes.
+    with api.app.state.store.read() as c:
+        watch = dict(c.execute("SELECT * FROM calendar_watches WHERE calendar_id=?", (ANA,)).fetchone())
+    google.expired.add(watch["sync_token"])
+    google.page_size = 1
+
+    # Pass 1: budget allows only page 1 of the relist, leaving list_mode='relist' and list_run set on calendar_watches.
+    calls_left = [1]
+
+    class OnePageBudget:
+        def __bool__(self):
+            return True
+
+    from backend import drains
+
+    real_left = drains.left
+
+    def one_page_left(budget):
+        if isinstance(budget, OnePageBudget):
+            if calls_left[0] > 0:
+                calls_left[0] -= 1
+                return False  # stop after page 1 finishes
+            return False
+        return real_left(budget)
+
+    google.monkeypatch.setattr(drains, "left", one_page_left)
+    gcal_watch.check(api.app.state.store, watch, OnePageBudget())
+
+    with api.app.state.store.read() as c:
+        mid = dict(c.execute("SELECT * FROM calendar_watches WHERE calendar_id=?", (ANA,)).fetchone())
+    assert mid["list_mode"] == "relist" and mid["list_run"] and mid["page_token"]
+
+    # Concurrent Tico write happens mid-relist for an event not in the in-flight snapshot.
+    with api.app.state.store.transaction() as c:
+        gcal_watch.own_write(c, ANA, "e_concurrent", sequence=0, end=stamp(SOON + timedelta(minutes=30)))
+
+    # Complete the remaining relist pages.
+    google.monkeypatch.setattr(drains, "left", real_left)
+    tick(api)
+
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT status FROM calendar_watch_events WHERE calendar_id=? AND event_id='e_concurrent'", (ANA,)
+        ).fetchone()
+    assert row is not None and row["status"] == "confirmed"
+    assert not any(a == "cancelled" and t == "e_concurrent" for a, t, _ in announced(api))

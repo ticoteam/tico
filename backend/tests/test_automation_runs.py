@@ -442,6 +442,35 @@ def test_a_run_dropped_mid_step_finishes_that_step_and_runs_nothing_after_it(api
     assert hub(api).claim() is None
 
 
+def test_a_run_dropped_before_its_step_writes_still_settles_under_its_own_claim(api, monkeypatch):
+    aid = make(
+        api,
+        [
+            {"id": "one", "type": "action", "do": "wake_bot", "args": {"bot": "ops", "text": "First"}},
+            {"id": "two", "type": "action", "do": "wake_bot", "args": {"bot": "ops", "text": "Second"}},
+        ],
+    )
+    rid = queued(api, aid)
+    check, dropped = automations.HubServices._rule_check, []
+
+    def dropping(self, *args):
+        if not dropped:  # the person drops the run after step one starts and before it writes its effect
+            put_on_hold(api, aid)
+            assert post(api, f"automations/{aid}/held", {"action": "drop"})["moved"] == 1
+            dropped.append(True)
+        return check(self, *args)
+
+    monkeypatch.setattr(automations.HubServices, "_rule_check", dropping)
+    hub(api).drain()
+    run = run_row(api, rid)
+    assert dropped and run["status"] == "skipped" and run["finished_at"] and run["claimed_at"] is None
+    assert [(s["id"], s["status"]) for s in run["state"]["steps"]] == [("one", "ok")]  # settled; step two never runs
+    effects = sql(api, "SELECT key FROM automation_effects WHERE run_id=?", (rid,))
+    assert len(effects) == 1, effects  # step one's effect was written, with its receipt, after the drop
+    assert sql(api, "SELECT claim_token FROM automation_runs WHERE id=?", (rid,))[0]["claim_token"] is None
+    assert hub(api).claim() is None
+
+
 def test_a_turn_that_ends_after_its_run_was_dropped_mid_step_is_still_charged_to_it(api, monkeypatch):
     r = runner(api)
     assign(api, r, "ops")

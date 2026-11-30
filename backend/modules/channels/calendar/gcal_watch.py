@@ -226,13 +226,22 @@ def _when(item: Row) -> str | None:
     return _end(item.get("end") or item.get("original_start"))
 
 
-def _keep(c: sqlite3.Connection, calendar_id: str, item: Row, status: str, now: str) -> None:
+def _keep(
+    c: sqlite3.Connection,
+    calendar_id: str,
+    item: Row,
+    status: str,
+    now: str,
+    *,
+    listed_in: str | None = None,
+) -> None:
     c.execute(
-        "INSERT INTO calendar_watch_events(calendar_id,event_id,series_id,sequence,status,repeats,ends_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(calendar_id,event_id) DO UPDATE SET "
+        "INSERT INTO calendar_watch_events(calendar_id,event_id,series_id,sequence,status,repeats,ends_at,listed_in,"
+        "updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(calendar_id,event_id) DO UPDATE SET "
         "series_id=coalesce(excluded.series_id,calendar_watch_events.series_id),sequence=excluded.sequence,"
         "status=excluded.status,repeats=excluded.repeats,"
-        "ends_at=coalesce(excluded.ends_at,calendar_watch_events.ends_at),updated_at=excluded.updated_at",
+        "ends_at=coalesce(excluded.ends_at,calendar_watch_events.ends_at),"
+        "listed_in=coalesce(excluded.listed_in,calendar_watch_events.listed_in),updated_at=excluded.updated_at",
         (
             calendar_id,
             item["id"],
@@ -241,6 +250,7 @@ def _keep(c: sqlite3.Connection, calendar_id: str, item: Row, status: str, now: 
             status,
             1 if item.get("repeats") else 0,
             _when(item),
+            listed_in,
             now,
         ),
     )
@@ -387,12 +397,18 @@ def own_write(
         return
     if sequence is None:
         return
+    watch = c.execute(
+        "SELECT list_run FROM calendar_watches WHERE calendar_id=? AND list_mode='relist' AND list_run IS NOT NULL",
+        (calendar_id,),
+    ).fetchone()
+    listed_in = str(watch["list_run"]) if watch else None
     _keep(
         c,
         calendar_id,
         {"id": event_id, "series_id": series_id, "sequence": sequence, "repeats": repeats, "end": end},
         "confirmed",
         now,
+        listed_in=listed_in,
     )
 
 
