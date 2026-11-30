@@ -1,0 +1,6 @@
+{"state":{"outcome":{"w1":"none","w2":"none","w3":"none"},"sent":[],"held":0}}
+{"action":"Hold","params":["w1"],"state":{"outcome":{"w1":"pending","w2":"none","w3":"none"},"sent":[],"held":1}}
+{"action":"StartFlush","state":{"outcome":{"w1":"pending","w2":"none","w3":"none"},"sent":["w1"],"held":1}}
+{"action":"ClearHeld","state":{"outcome":{"w1":"rejected","w2":"none","w3":"none"},"sent":["w1"],"held":0}}
+{"action":"Hold","params":["w2"],"state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":1}}
+{"action":"SendOk","state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":0}}

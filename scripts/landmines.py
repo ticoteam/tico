@@ -38,6 +38,11 @@ One keeps backend/hubdb.py from growing back: its top-level functions are a ratc
 database helper goes into a domain module (backend/hubdb_<domain>.py) that hubdb re-exports, and each domain moved out
 lowers the count. With --base, a function whose name the base's hubdb.py does not have fails too, so deleting one
 function cannot pay for a new one.
+
+Three ratchets hold state races a model checker found (docs/formal-verification.md): an UPDATE of jobs keyed by
+message_id without attempt_id (read in backend SQL strings and .sql files), HeaderMap .get() of X-Forwarded-For or
+Connection in relay-rs/src/ (they may come as several lines: get_all), and a web/src/live/ timer handle assigned again
+with no clearTimeout of it just before.
 """
 
 import argparse
@@ -658,6 +663,106 @@ def new_hubdb_defs(root, base):
     ]
 
 
+# Three state races a model checker found (docs/formal-verification.md, formal/), each a one-line shape a reader misses.
+#
+# A job row moves from one attempt to the next while the message it answers stays the same, so an UPDATE of jobs keyed
+# by message_id alone also rewrites the job a newer attempt now runs: a late completion of attempt 1 marked attempt 2's
+# running job completed (ExecutionSteerAndClaim.tla, NoLiveJobClobber). Read in SQL text: a Python string (an f-string's
+# holes read as ?) in shipped backend code, or a .sql file under backend/.
+JOBS_UPDATE = re.compile(r"\bUPDATE\s+jobs\b", re.I)
+JOBS_WHERE = re.compile(r"\bWHERE\b(.*)", re.I | re.S)
+# A queued job belongs to no attempt yet (a requeue clears attempt_id), so a WHERE that pins state='queued' is safe.
+JOBS_QUEUED = r"\bstate\s*=\s*'queued'"
+
+
+def jobs_sql_scope(path):
+    return path.startswith("backend/") and (py_prod(path) or (path.endswith(".sql") and "/tests/" not in path))
+
+
+def _jobs_offsets(sql):
+    """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id, and neither attempt_id nor
+    state='queued'."""
+    found = []
+    for match in JOBS_UPDATE.finditer(sql):
+        end = sql.find(";", match.end())
+        where = JOBS_WHERE.search(sql[match.end() : end if end >= 0 else len(sql)])
+        clause = where.group(1) if where else ""
+        if re.search(r"(?<![.\w])message_id\b", clause, re.I) and not re.search(
+            r"\battempt_id\b|" + JOBS_QUEUED, clause, re.I
+        ):
+            found.append(match.start())
+    return found
+
+
+def _sql_strings(tree):
+    """(line, text) of each string in the tree that is not a docstring; an f-string is one string, its holes as ?."""
+    docs, inner, out = set(), set(), []
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
+            first = body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docs.add(id(first.value))
+        if isinstance(node, ast.JoinedStr):
+            inner.update(id(value) for value in node.values)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs | inner:
+            out.append((node.lineno, node.value))
+        elif isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "?" for v in node.values)
+            out.append((node.lineno, text))
+    return out
+
+
+def jobs_by_message(path, text):
+    """The line each such statement starts on."""
+    if path.endswith(".sql"):
+        sql = SQL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+        return [sql.count("\n", 0, at) + 1 for at in _jobs_offsets(sql)]
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(line + value.count("\n", 0, at) for line, value in _sql_strings(tree) for at in _jobs_offsets(value))
+
+
+# A proxy may send X-Forwarded-For and Connection as several header lines; HeaderMap::get reads only the first, so a
+# client's own first line hides the proxy's address and a second Connection line's hop headers go through. Read every
+# line with get_all (FV-3).
+RELAY_SINGLE_GET = re.compile(
+    r"""\.get\(\s*(?:"(?i:x-forwarded-for|connection)"|(?:\w+::)*(?:X_FORWARDED_FOR|CONNECTION)\b)"""
+)
+
+
+def relay_source(path):
+    return path.startswith("relay-rs/src/") and path.endswith(".rs")
+
+
+# A timer handle assigned again while the old timer may still be pending leaves the old one running: it fires after
+# stopLive() and opens a second stream (LiveStream.tla, AtMostOneRetryTimer). The assignment needs clearTimeout of the
+# same handle on its line or one of the LIVE_CLEAR_LINES lines above it. A const or let is a new handle, not a hit.
+LIVE_TIMER = re.compile(
+    r"(?<![\w.])(?<!const )(?<!let )(?<!var )(\w*[Tt]imer)\s*=\s*(?:(?:window|globalThis)\.)?setTimeout\("
+)
+LIVE_CLEAR_LINES = 3
+
+
+def live_source(path):
+    return path.startswith("web/src/live/") and path.endswith((".ts", ".tsx")) and ".test." not in path
+
+
+def live_timers(path, text):
+    lines = script_lines(text)
+    found = []
+    for number, line in enumerate(lines, 1):
+        for match in LIVE_TIMER.finditer(line):
+            clear = re.compile(rf"\bclearTimeout\(\s*{re.escape(match.group(1))}\s*\)")
+            near = [line[: match.start()], *lines[max(0, number - 1 - LIVE_CLEAR_LINES) : number - 1]]
+            if not any(clear.search(before) for before in near):
+                found.append(number)
+                break
+    return found
+
+
 @dataclass
 class Rule:
     id: str
@@ -883,6 +988,38 @@ RULES = [
         "callers read it as H.<name>. Moving a function out lowers the count: run --write in the same commit.",
         "L43",
         find=hubdb_defs,
+    ),
+    Rule(
+        "jobs-update-by-message-without-attempt",
+        "ratchet",
+        jobs_sql_scope,
+        [],
+        "An UPDATE of jobs keyed by message_id needs AND attempt_id=?: a job moves to a newer attempt while its message "
+        "stays, so a late write from the old attempt rewrites the job the new one runs (formal/"
+        "ExecutionSteerAndClaim.tla, NoLiveJobClobber). Key it by id, or add the attempt that owns it.",
+        "L47",
+        find=jobs_by_message,
+    ),
+    Rule(
+        "relay-single-header-get",
+        "ratchet",
+        relay_source,
+        [RELAY_SINGLE_GET],
+        "X-Forwarded-For and Connection may come as several header lines and .get() reads only the first: a client's "
+        "own line hides the proxy's address, and a second Connection line's hop headers pass through. Read them all "
+        "with headers.get_all(...).",
+        "L48",
+    ),
+    Rule(
+        "live-timer-reassigned-uncleared",
+        "ratchet",
+        live_source,
+        [],
+        "A timer handle in web/src/live/ is assigned while the old timer may be pending: the old one still fires, after "
+        "stopLive() or beside the new one (formal/LiveStream.tla, AtMostOneRetryTimer). Call clearTimeout(<handle>) "
+        "just before (within 3 lines) the assignment.",
+        "L49",
+        find=live_timers,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

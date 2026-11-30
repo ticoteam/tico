@@ -1,0 +1,117 @@
+# Formal verification
+
+Tests check the orders of events someone thought to write down. Races in Tico (a late completion, a timer set over
+another, a sign-out during a send) come from orders nobody wrote down. For the handful of state machines where such an
+order loses work or leaks a process, Tico keeps a small TLA+ model under `formal/` and checks every reachable state of
+it with [everystate](https://www.npmjs.com/package/everystate), a TLC-compatible model checker that needs no Java.
+
+Three tiers, cheapest first:
+
+| Tier | What | Where | Runs |
+|---|---|---|---|
+| 0 | Static landmines: one-line shapes of a bug a model found | `scripts/landmines.py` | lint, every pull request |
+| 1 | Models of the crown-jewel state machines | `formal/*.tla` | `scripts/check_formal.py` |
+| 2 | Trace conformance: a recorded run of the real code is a behaviour of its model | `everystate conform` | `scripts/check_formal.py` |
+
+## Running it
+
+```sh
+npm install -g everystate@0.4.3           # once; or let the script use npx
+python3 scripts/check_formal.py           # every model, the trace fixtures, and a fresh held.ts run
+python3 scripts/check_formal.py --offline # only an installed everystate (what the pre-push hook runs)
+python3 scripts/check_formal.py --lint    # the config rules alone, no everystate needed
+
+cd formal && everystate HeldWrites.tla                              # one model, reads HeldWrites.cfg
+cd formal && everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main before its fix
+```
+
+`scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself or
+`web/src/data/held.ts` changes, and only with an everystate already on the computer: it never downloads one, and says
+"skipped" otherwise. GitHub CI does not run the models yet; wiring them in needs a workflow change by a person.
+
+Each model has two configs, and the script checks both:
+
+- `<Spec>.cfg` sets `ApplyFixes = TRUE`, the design with its fix. It must pass (`status: ok`).
+- `<Spec>.broken.cfg` sets `ApplyFixes = FALSE`, the code before the fix. It must break an invariant (exit 12): a model
+  that cannot fail proves nothing, and the counterexample is the bug's own story.
+
+Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and differ in nothing else.
+
+## The models
+
+| Spec | Code | Promises |
+|---|---|---|
+| `HeldWrites` | `web/src/data/held.ts` | NoSilentDrop, SentInOrder |
+| `LiveStream` | `web/src/live/stream.ts` | AtMostOneRetryTimer, NoTimersAfterStop, SignedOutIsQuiet, ConnectingHasOfflineTimer |
+| `ExecutionSteerAndClaim` | `backend/execution.py` claim, expire, restore, complete | NoLiveJobClobber, RunningAttemptHasNoUncertainJobs |
+| `CodexReleaseHost` | `runner-rs/src/hosts/codex.rs` release, `keeper.rs` | NoKillOfActiveAttempt2, NoEvictForeignSession |
+| `AcpHostLifecycle` | `runner-rs/src/hosts/acp_host.rs` configure, end, give_up_on | AtMostOneLiveProcess, NoOrphanProcess, NoLeakedProcessGroup, HealthyProcessNeverDropsTurnB |
+| `RunnerUpdateDrain` | `runner-rs/src/follow.rs` decide, blocks_claims | NoDoubleUpdaterLaunch, NoClaimWhileUpdating, FollowerStateConsistent |
+| `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
+| `TicoWebCallLifecycle` | `web/src/features/calls/session.ts` | NoCallAfterSignOut, NoLeakedMicTrack, NoGhostOnServer, NoPoisonedLoader |
+
+Each spec's header names the function every action stands for, and what the model leaves out. The fixes the
+`ApplyFixes = TRUE` side describes land in their own pull requests; until one does, that model describes the design the
+code is moving to, and its broken config describes main.
+
+Read a failure as a story in the code's words: `Init -> Hold -> StartFlush -> ClearHeld -> Hold -> SendOk` is "a write
+is held, the queue starts sending it, the person signs out, a new write is held, the first send answers, and the flush
+shifts the new write out of the queue unsent". Then decide against the code which side is wrong: the code, or a model
+that allows a step the code cannot take.
+
+## Stopping spec rot: everystate conform
+
+A model that passes says nothing about code that has drifted from it. `everystate conform` closes part of that gap: it
+reads a recorded run of the real code (JSON Lines, one observation per step, in the model's action and variable names)
+and says whether the run is a behaviour of the model.
+
+`web/src/data/held.trace.test.ts` drives the real `held.ts` through every action of `HeldWrites.tla` (hold, flush, a
+network failure, a success, a refusal, a sign-out) and, with `VITE_HELD_TRACE=1` set, prints what it saw. The script
+records a fresh run and requires exit 0: change `held.ts` so that it behaves differently and the run stops conforming,
+so the model is updated in the same pull request or the check fails.
+
+`formal/traces/HeldWrites-clear-during-flush.jsonl` is the same harness's run of main's `held.ts` through the race the
+model found. It must not conform to the fixed model (exit 20) and must break NoSilentDrop under the broken one (exit 12).
+
+| Exit | `everystate conform` |
+|---|---|
+| 0 | the run is a behaviour of the model |
+| 20 | it is not: the report names the first line that cannot be matched |
+| 12 | the model allows the run, and the run breaks an invariant: the model (or the code) is wrong |
+
+Log only what the code really knows (`heldCount()`, which sends were called, how each promise settled) and name the
+action. Fix the logging before reaching for `-hidden` or `-stutter`.
+
+## The lead ledger
+
+A model's counterexample, a review comment or an incident is a lead: one bug in a state machine. Before calling it
+fixed, check the four things that found every follow-on bug in the first sweep:
+
+1. **Suspension.** Every point where other code runs in the middle of the change: an `await`, a lock dropped around a
+   call, a timer, a second request. Re-read the state after each one (`decide()` held no lock across `outcome().await`;
+   `flushHeld()` shifted the queue after `await item.send()` without asking whether it was still the same queue).
+2. **Sibling.** The same shape elsewhere: the other branch, the other function that writes the same field, the other
+   host. `onerror` and `probe(true)` both set `retryTimer`; `restore()` reset the primary job and forgot the steered
+   ones; ACP's `end()` repeated the leak Codex's fix had closed.
+3. **Exit.** Every way out (error, cancel, timeout, stop, sign-out, a newer generation) gives back what the way in took:
+   timers, microphone tracks, recorders, process groups, a server-side join.
+4. **State parity.** Fields that move together stay together on every path: `state == "updating"` exactly when
+   `running`; `media_removed_at` cleared wherever `removed_at` is; every sign-out path clears the same things.
+
+When a lead's shape fits on one line, it becomes a landmine (Tier 0): `jobs-update-by-message-without-attempt`,
+`relay-single-header-get` and `live-timer-reassigned-uncleared` in `scripts/landmines.py`, ratcheted to today's
+counts, each with its row in `skills/honest-code/LESSONS.md`.
+
+## Model or test?
+
+Write a model when the question is "can these steps happen in an order that breaks a promise?" and the answer depends on
+interleavings: two writers of one row, an `await` between a read and a write, retries, leases, timers, a process
+handed between owners. Keep it to the steps that interleave, at small bounds (two attempts, three writes): most such
+bugs show at depth 10 or less.
+
+Write a normal test for everything else: one input and its output, a branch, a format, a permission check, an edge case
+of one function. And when a model finds a bug, the fix still gets a test that fails on the old code (CLAUDE.md): the
+model shows the order, the test pins it in the code.
+
+A model is not a proof of the code: it covers the model, at its bounds, under its assumptions. Say which in the pull
+request, and change the model in the same pull request as the code it describes.

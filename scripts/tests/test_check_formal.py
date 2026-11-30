@@ -1,0 +1,136 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_formal  # noqa: E402
+
+# A stand-in for everystate: it answers like everystate -json, `ok` for a .cfg and an invariant break for a
+# .broken.cfg, unless LIE names the config it should answer the other way for.
+FAKE = """#!{python}
+import json, os, sys
+args = sys.argv[1:]
+cfg = args[args.index("-config") + 1]
+broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
+if args[0] == "conform":
+    sys.exit(int(os.environ.get("CONFORM_EXIT", "0")))
+if broken:
+    print(json.dumps({{"status": "invariant", "name": "NoSilentDrop", "trace": [{{"action": None}}, {{"action": "Hold"}}]}}))
+    sys.exit(12)
+print(json.dumps({{"status": "ok", "distinct": 5, "depth": 3}}))
+"""
+
+GOOD = """\\* the model with the fixes
+SPECIFICATION Spec
+CONSTANTS
+  ApplyFixes = TRUE
+INVARIANTS TypeOK Promise
+CHECK_DEADLOCK FALSE
+"""
+
+
+def spec_dir(tmp_path, names=("Queue",)):
+    formal = tmp_path / "formal"
+    formal.mkdir()
+    for name in names:
+        (formal / f"{name}.tla").write_text(f"---- MODULE {name} ----\n====\n")
+        (formal / f"{name}.cfg").write_text(GOOD)
+        (formal / f"{name}.broken.cfg").write_text(
+            GOOD.replace("TRUE", "FALSE").replace("with the fixes", "of main before the fix")
+        )
+    return formal
+
+
+@pytest.fixture
+def fake(tmp_path):
+    exe = tmp_path / "bin" / "everystate"
+    exe.parent.mkdir()
+    exe.write_text(FAKE.format(python=sys.executable))
+    exe.chmod(0o755)
+    return [str(exe)]
+
+
+@pytest.fixture(autouse=True)
+def no_real_fixtures(monkeypatch):
+    monkeypatch.setattr(check_formal, "FIXTURES", [])
+
+
+def test_the_real_formal_folder_keeps_its_layout(monkeypatch):
+    monkeypatch.undo()  # the real fixture list too
+    assert check_formal.lint() == []
+    assert len(list(check_formal.FORMAL.glob("*.tla"))) == 8
+
+
+def test_a_broken_config_may_differ_only_in_apply_fixes(tmp_path):
+    formal = spec_dir(tmp_path)
+    (formal / "Queue.broken.cfg").write_text(GOOD.replace("TRUE", "FALSE").replace("TypeOK Promise", "TypeOK"))
+    assert check_formal.lint(formal) == ["Queue.broken.cfg: differs from Queue.cfg in more than ApplyFixes"]
+
+
+def test_each_spec_needs_both_configs_and_no_deadlock_check(tmp_path):
+    formal = spec_dir(tmp_path, ("Queue", "Lease"))
+    (formal / "Lease.broken.cfg").unlink()
+    for name in ("Queue.cfg", "Queue.broken.cfg"):
+        (formal / name).write_text((formal / name).read_text().replace("CHECK_DEADLOCK FALSE\n", ""))
+    assert check_formal.lint(formal) == [
+        "Lease: needs both Lease.cfg and Lease.broken.cfg",
+        "Queue.cfg: needs CHECK_DEADLOCK FALSE (a model may stop when its work is done)",
+        "Queue.broken.cfg: needs CHECK_DEADLOCK FALSE (a model may stop when its work is done)",
+    ]
+
+
+def test_a_fixed_model_that_passes_and_a_broken_one_that_fails_both_pass(tmp_path, fake):
+    formal = spec_dir(tmp_path)
+    results = check_formal.check(fake, trace=False, formal=formal)
+    assert [(r.name, r.ok) for r in results] == [("Queue (Queue.cfg)", True), ("Queue (Queue.broken.cfg)", True)]
+    assert results[1].detail == "breaks NoSilentDrop as expected: Init -> Hold"
+
+
+@pytest.mark.parametrize("lie", ["Queue.cfg", "Queue.broken.cfg"])
+def test_a_model_that_answers_the_wrong_way_fails(tmp_path, fake, monkeypatch, lie):
+    """A fixed model that breaks a promise is a bug; a model of main that passes proves nothing about the fix."""
+    monkeypatch.setenv("LIE", lie)
+    results = check_formal.check(fake, trace=False, formal=spec_dir(tmp_path))
+    assert [r.ok for r in results if lie in r.name] == [False]
+
+
+def test_a_trace_fixture_must_give_its_exit(tmp_path, fake, monkeypatch):
+    formal = spec_dir(tmp_path)
+    (formal / "run.jsonl").write_text("{}\n")
+    monkeypatch.setattr(check_formal, "FIXTURES", [("run.jsonl", "Queue", "Queue.cfg", 20)])
+    monkeypatch.setenv("CONFORM_EXIT", "0")
+    assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is False
+    monkeypatch.setenv("CONFORM_EXIT", "20")
+    assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is True
+
+
+def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake):
+    results = check_formal.check(fake, trace=True, formal=spec_dir(tmp_path), root=tmp_path)
+    assert (results[-1].name, results[-1].ok) == ("held.ts trace", None)
+
+
+def test_offline_never_downloads(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "npx").write_text("#!/bin/sh\n")
+    (tmp_path / "npx").chmod(0o755)
+    with pytest.raises(check_formal.Missing):
+        check_formal.find_everystate(True, root=tmp_path)
+    assert check_formal.find_everystate(False, root=tmp_path) == ["npx", "--yes", f"everystate@{check_formal.VERSION}"]
+
+
+def test_an_installed_everystate_comes_before_npx(tmp_path, monkeypatch, fake):
+    monkeypatch.setenv("PATH", str(Path(fake[0]).parent))
+    assert check_formal.find_everystate(False, root=tmp_path) == fake
+
+
+def test_the_trace_is_the_printed_observations_in_order():
+    output = (
+        "stdout | src/data/held.trace.test.ts > records a run\n"
+        'HELD_TRACE {"state":{"held":0}}\n'
+        "some other log\n"
+        'HELD_TRACE {"action":"Hold","params":["w1"],"state":{"held":1}}\n'
+    )
+    assert check_formal.trace_lines(output) == (
+        '{"state":{"held":0}}\n{"action":"Hold","params":["w1"],"state":{"held":1}}\n'
+    )
