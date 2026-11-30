@@ -494,6 +494,9 @@ mod tests {
         stuck_stop: bool,
         /// How long its stop takes, and that it has ended.
         stop_for: Duration,
+        /// Told when its stop begins, and the stop then waits for `stop_hold`.
+        stop_entered: Option<Arc<tokio::sync::Notify>>,
+        stop_hold: Option<Arc<tokio::sync::Notify>>,
         stopped: Arc<AtomicBool>,
         killed: Arc<AtomicUsize>,
         dropped: Arc<AtomicBool>,
@@ -531,6 +534,12 @@ mod tests {
                 self.stops.fetch_add(1, Ordering::SeqCst);
                 if self.stuck_stop {
                     std::future::pending::<()>().await;
+                }
+                if let Some(entered) = &self.stop_entered {
+                    entered.notify_one();
+                }
+                if let Some(hold) = &self.stop_hold {
+                    hold.notified().await;
                 }
                 tokio::time::sleep(self.stop_for).await;
                 self.stopped.store(true, Ordering::SeqCst);
@@ -894,56 +903,53 @@ mod tests {
         assert_eq!((k.count(), second_stops.load(Ordering::SeqCst)), (0, 1));
     }
 
+    /// A `take` that comes while `release` or a `take` turning a session down is stopping the thread's old session
+    /// waits for that stop to end: a new session never starts beside it.
     #[tokio::test]
     async fn release_and_cold_fallback_take_block_concurrent_take_until_stop_finishes() {
-        // 1. Concurrent `take()` must wait for `release()`'s `stop()` to finish before returning `None`.
         let k = Arc::new(keeper());
-        let mut f = Fake::default();
-        f.stop_for = Duration::from_millis(250);
-        let stopped = f.stopped.clone();
-        k.put("thread-1", key("a"), f, None).await;
-
-        let k1 = k.clone();
-        let rel = tokio::spawn(async move { k1.release("thread-1").await });
-        // Give `release` time to enter `stop()`.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!stopped.load(Ordering::SeqCst), "release still stopping");
-
-        let k2 = k.clone();
-        let waiter = tokio::spawn(async move {
-            let got: Option<Fake> = k2.take("thread-1", &key("a"), "t").await;
-            (got.is_none(), stopped.load(Ordering::SeqCst))
-        });
-        let (is_none, was_stopped) = waiter.await.unwrap();
-        rel.await.unwrap();
-        assert!(is_none);
-        assert!(
-            was_stopped,
-            "concurrent take() returned before release() finished stopping the old session"
-        );
-
-        // 2. Concurrent `take()` must also wait for cold-fallback `take()`'s `stop()` to finish.
-        let mut f2 = Fake::default();
-        f2.stop_for = Duration::from_millis(250);
-        let stopped2 = f2.stopped.clone();
-        k.put("thread-2", key("a"), f2, None).await;
-
-        let k1 = k.clone();
-        let cold = tokio::spawn(async move { k1.take::<Fake>("thread-2", &key("b"), "t").await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!stopped2.load(Ordering::SeqCst), "cold take still stopping");
-
-        let k2 = k.clone();
-        let waiter2 = tokio::spawn(async move {
-            let got: Option<Fake> = k2.take("thread-2", &key("b"), "t").await;
-            (got.is_none(), stopped2.load(Ordering::SeqCst))
-        });
-        let (is_none2, was_stopped2) = waiter2.await.unwrap();
-        assert!(cold.await.unwrap().is_none());
-        assert!(is_none2);
-        assert!(
-            was_stopped2,
-            "concurrent take() returned before cold-fallback take() finished stopping the old session"
-        );
+        // The thread's old session goes through `release`, then through a `take` with other start inputs.
+        for (thread, cold) in [("thread-1", false), ("thread-2", true)] {
+            let (entered, hold) = (
+                Arc::new(tokio::sync::Notify::new()),
+                Arc::new(tokio::sync::Notify::new()),
+            );
+            let mut f = Fake::default();
+            f.stop_entered = Some(entered.clone());
+            f.stop_hold = Some(hold.clone());
+            let stopped = f.stopped.clone();
+            k.put(thread, key("a"), f, None).await;
+            let k1 = k.clone();
+            let stopping = tokio::spawn(async move {
+                if cold {
+                    assert!(k1.take::<Fake>(thread, &key("b"), "t").await.is_none());
+                } else {
+                    k1.release(thread).await;
+                }
+            });
+            entered.notified().await;
+            let k2 = k.clone();
+            let (old, waiter_stopped) = (stopped.clone(), stopped.clone());
+            let waiter = tokio::spawn(async move {
+                let got: Option<Fake> = k2.take(thread, &key("b"), "t").await;
+                (got.is_none(), waiter_stopped.load(Ordering::SeqCst))
+            });
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                !waiter.is_finished(),
+                "take returned while the old session was stopping ({thread})"
+            );
+            assert!(!old.load(Ordering::SeqCst));
+            hold.notify_one();
+            let (none, was_stopped) = waiter.await.unwrap();
+            stopping.await.unwrap();
+            assert!(none);
+            assert!(
+                was_stopped,
+                "take returned before the old session's stop ended ({thread})"
+            );
+        }
     }
 }

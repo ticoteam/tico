@@ -824,6 +824,10 @@ impl CodexHost {
             // `put_tracked` already stopped this host when `lend("")` failed.
             return true;
         };
+        #[cfg(test)]
+        if let Some(hook) = tests::AFTER_PARK.with(|hook| hook.borrow_mut().take()) {
+            hook().await;
+        }
         // A lease lost while handing off releases ONLY our parked entry (never a newer session or one a subsequent
         // attempt already took out). Ownership now belongs to the keeper/next attempt, so never tell the caller to
         // stop `self` a second time.
@@ -882,7 +886,22 @@ impl CodexHost {
         // the replacement, while the old process identities and scope still describe this turn.
         let replacing = self.0.reaped.lock().unwrap().is_some();
         if replacing {
+            // The stop blanks `lease-token` for the process it ends; the replacement reads the same file, so it gets
+            // back the token the attempt had lent.
+            let lent = self
+                .0
+                .tokens
+                .as_ref()
+                .and_then(|dir| std::fs::read_to_string(dir.join("lease-token")).ok())
+                .filter(|token| !token.is_empty());
             self.stop_and_reap().await.map_err(failed)?;
+            if let (Some(dir), Some(token)) = (&self.0.tokens, lent) {
+                if !crate::warm::write_token_for(&dir.join("lease-token"), &token, None) {
+                    return Err(failed(
+                        "Could not give the restarted Codex app-server the turn's token",
+                    ));
+                }
+            }
             let previous = self.0.sweep.lock().unwrap().take();
             if let Some(previous) = previous {
                 if let Some(report) = self.sweep_reaped(previous).await {
@@ -1702,14 +1721,23 @@ impl CodexHost {
         let Some(r) = stalled else {
             return;
         };
-        if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
-            return;
-        }
+        // Marked stalled before it shows as done, so `turn_running` never reads it as ended in between; a turn Codex
+        // ended meanwhile (its `turn/completed` already marked it done) loses the mark again.
         self.0
             .stalled_turns
             .lock()
             .unwrap()
             .insert(turn.to_string());
+        #[cfg(test)]
+        tests::BETWEEN_STALL_MARKS.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(self);
+            }
+        });
+        if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
+            self.0.stalled_turns.lock().unwrap().remove(turn);
+            return;
+        }
         // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
         // process is not kept or handed on while the expired turn may still run there.
         // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
@@ -3062,7 +3090,16 @@ pub(crate) mod tests {
     thread_local! {
         /// Whether the last sweep (`sweep_reaped`) read the process's sign-in file to mask it.
         pub(super) static SWEPT_SIGN_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        /// Set by a test: run once by `release` after it parked the host and before it reads `lost` again.
+        pub(super) static AFTER_PARK: std::cell::RefCell<Option<AfterPark>> =
+            const { std::cell::RefCell::new(None) };
+        /// Set by a test: called by `retry_stalled` between its two marks of the expired turn.
+        pub(super) static BETWEEN_STALL_MARKS: std::cell::RefCell<Option<Box<dyn Fn(&CodexHost)>>> =
+            const { std::cell::RefCell::new(None) };
     }
+
+    pub(super) type AfterPark =
+        Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
     #[tokio::test(start_paused = true)]
     async fn a_reaper_that_never_finishes_cannot_hold_the_attempt_open() {
@@ -5522,7 +5559,21 @@ for line in sys.stdin:
                 text: "rate limited".into(),
             },
         );
+        // A release polling `turn_running` reads it between the two marks too.
+        let between = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = between.clone();
+        BETWEEN_STALL_MARKS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |host: &CodexHost| {
+                seen.set(Some(host.turn_running("th-1")))
+            }))
+        });
         host.retry_stalled("turn-1", 1).await;
+        BETWEEN_STALL_MARKS.with(|hook| hook.borrow_mut().take());
+        assert_eq!(
+            between.get(),
+            Some(true),
+            "the expired turn read as ended between its marks"
+        );
         assert!(
             host.turn_running("th-1"),
             "stalled turn must remain running until Codex sends turn/completed"
@@ -5635,5 +5686,86 @@ while True:
             "codex stop_and_reap must blank lease-token before SIGTERM"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// An attempt whose lease is lost just after it parked its app-server stops only the session it parked: the next
+    /// attempt, which took that process and parked it again meanwhile, keeps it running.
+    #[tokio::test]
+    async fn a_lease_lost_after_the_handoff_never_stops_the_next_attempts_process() {
+        let (dir, mut env) = kept_rig("codex-kept-handoff");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let first = CodexHost::on_home(env.clone(), events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let th = first_turn(&first, &turn_settings("turn-1", "gpt-5.5"), "Hi").await;
+        let lost = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(std::sync::Mutex::new(None));
+        {
+            let (keeper, env, th, lost, second) = (
+                keeper.clone(),
+                env.clone(),
+                th.clone(),
+                lost.clone(),
+                second.clone(),
+            );
+            AFTER_PARK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    Box::pin(async move {
+                        // The next attempt takes the parked process, runs its turn and parks it again; then the first
+                        // attempt's lease is seen lost.
+                        let next = CodexHost::on_home(env, events(), None)
+                            .with_keeper(keeper)
+                            .unwrap();
+                        let two = turn_settings("turn-2", "gpt-5.5");
+                        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+                        kept.lend_started(&two).unwrap();
+                        let turn = kept.start_turn(&th, "Go on", None).await.unwrap();
+                        ended(&kept, &turn).await;
+                        assert!(kept.release(Some(&th), None, &AtomicBool::new(false)).await);
+                        *second.lock().unwrap() = Some((next, kept));
+                        lost.store(true, Ordering::SeqCst);
+                    })
+                }))
+            });
+        }
+        assert!(first.release(Some(&th), None, &lost).await);
+        let (next, kept) = second.lock().unwrap().take().expect("the next attempt ran");
+        assert_eq!(
+            keeper.count(),
+            1,
+            "the next attempt's session is still kept"
+        );
+        assert!(kept.alive(), "the next attempt's app-server still runs");
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An app-server started again in place of one that exited reads the turn's token, not the blank its stop wrote.
+    #[tokio::test]
+    async fn a_restarted_app_server_still_has_the_turns_token() {
+        let (dir, mut env) = kept_rig("codex-kept-restart");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        host.start().await.unwrap();
+        let file = host.0.tokens.clone().unwrap().join("lease-token");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        host.start().await.unwrap();
+        assert!(host.alive());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        host.stop_and_reap().await.unwrap();
+        std::fs::remove_dir_all(dir).ok();
     }
 }

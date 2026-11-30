@@ -1385,9 +1385,17 @@ impl Follower {
                 "this computer still has work running",
                 true,
             );
+            #[cfg(test)]
+            tests::BEFORE_DEFERRAL.with(|hook| {
+                if let Some(hook) = hook.borrow().as_ref() {
+                    hook(self);
+                }
+            });
             let mut s = self.inner.lock().unwrap();
-            if s.running {
-                return true;
+            // Only the update this deferred: one started meanwhile, or a newer target a check put in its place,
+            // still holds claims.
+            if s.running || s.pending.as_deref() != Some(pending.as_str()) {
+                return s.running || s.pending.is_some() || s.restart_due;
             }
             s.pending = None;
             s.pending_since = None;
@@ -1810,6 +1818,40 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Set by a test: called by the drain timeout after it wrote its deferral and before it takes the lock again.
+        pub(super) static BEFORE_DEFERRAL: std::cell::RefCell<Option<Box<dyn Fn(&Follower)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its
+    /// place meanwhile keeps that one pending, and claims stay closed for it.
+    #[tokio::test]
+    async fn a_drain_timeout_never_clears_a_newer_pending_update() {
+        let f = checkout_follower();
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.desired = Some("0.3.45".into());
+            s.pending = Some("0.3.45".into());
+            s.pending_since = Instant::now().checked_sub(f.drain_timeout.unwrap());
+            s.features = json!({"runner_drain": true});
+        }
+        BEFORE_DEFERRAL.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|f: &Follower| {
+                // `decide` saw a newer release meanwhile.
+                let mut s = f.inner.lock().unwrap();
+                s.desired = Some("0.3.46".into());
+                s.pending = Some("0.3.46".into());
+            }))
+        });
+        let blocks = f.blocks_claims(true).await;
+        BEFORE_DEFERRAL.with(|hook| hook.borrow_mut().take());
+        assert!(blocks, "claims opened while 0.3.46 was pending");
+        assert_eq!(f.inner.lock().unwrap().pending.as_deref(), Some("0.3.46"));
+        assert!(f.draining());
+        let _ = std::fs::remove_dir_all(&f.directory);
+    }
 
     fn checkout_follower() -> Follower {
         let dir = std::env::temp_dir().join(format!(

@@ -1273,6 +1273,12 @@ impl AcpHost {
         if !self.0.done_turns.lock().unwrap().insert(turn.into()) {
             return false;
         }
+        self.finish_claimed(sid, turn, reply);
+        true
+    }
+
+    /// `finish` for a turn this caller has just marked done itself (`done_turns`).
+    fn finish_claimed(&self, sid: &str, turn: &str, reply: Reply) {
         // Ended another way than by its answer: nothing waits for that answer any more.
         if let Some((client, id)) = self.0.prompts.lock().unwrap().remove(turn) {
             client.forget(id);
@@ -1315,7 +1321,7 @@ impl AcpHost {
                 fields["limit"] =
                     json!((class.is_limit() || is_limit(&msg)) && class.retryable != Some(false));
                 self.emit(event("turn_failed", s, t, fields));
-                return true;
+                return;
             }
             Ok(result) => result,
         };
@@ -1349,7 +1355,6 @@ impl AcpHost {
             ));
         }
         self.emit(event("status", s, None, json!({"state": "idle"})));
-        true
     }
 
     /// The turn's `tokens` event from its `session/prompt` answer's `usage`, as `[acp] usage` reads it. A turn that
@@ -1564,18 +1569,25 @@ impl AcpHost {
             // Marked before the turn ends: from then on the process is given no permission and takes no turn. The
             // timers of the process's other threads take this step one at a time, and one whose turn had already ended
             // unmarks only a mark it made itself, never one another thread's stop set.
+            // The turn is claimed (`done_turns`) before the process is marked, in one step under the lock: a turn
+            // that ended another way first (its answer, an exit) is never claimed, so its process is never marked.
+            // Once claimed, nothing else ends it, and the mark stays.
             let ended = {
                 let _one_at_a_time = host.0.giving_up.lock().unwrap();
-                if host.0.done_turns.lock().unwrap().contains(&turn) {
-                    false
-                } else {
-                    let marked = retiring.swap(true, Ordering::SeqCst);
-                    let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
-                    if !ended && !marked {
-                        retiring.store(false, Ordering::SeqCst);
+                #[cfg(test)]
+                tests::BEFORE_CLAIM.with(|hook| {
+                    if let Some(hook) = hook.borrow().as_ref() {
+                        hook(&host, &sid, &turn);
                     }
-                    ended
+                });
+                let claimed = host.0.done_turns.lock().unwrap().insert(turn.clone());
+                if claimed {
+                    retiring.store(true, Ordering::SeqCst);
+                    #[cfg(test)]
+                    tests::RETIRE_MARKS.with(|marks| marks.set(marks.get() + 1));
+                    host.finish_claimed(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
                 }
+                claimed
             };
             #[cfg(test)]
             if let Some(gate) = &gate {
@@ -1760,6 +1772,11 @@ mod tests {
         /// the turn, then sends its thread again (with no go) once it has.
         pub(super) static GIVE_UP_GATE: std::cell::RefCell<Option<GiveUpGate>> =
             const { std::cell::RefCell::new(None) };
+        /// Set by a test: called by a due cancel timer inside its lock, just before it claims the turn.
+        pub(super) static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn Fn(&AcpHost, &str, &str)>>> =
+            const { std::cell::RefCell::new(None) };
+        /// How many times a cancel timer marked its process retiring.
+        pub(super) static RETIRE_MARKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(super) type GiveUpGate =
@@ -3237,6 +3254,45 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
                 .all(|e| e["kind"] != "turn_completed" && e["kind"] != "turn_failed"),
             "the turn ends once: {late:?}"
         );
+        host.stop().await;
+    }
+
+    /// A cancel timer that comes due as the agent's answer ends the turn never marks that agent: here the answer lands
+    /// inside the timer's lock, just before it would claim the turn.
+    #[tokio::test]
+    async fn a_turn_answered_as_its_cancel_timer_ends_never_marks_its_agent() {
+        let fake = Fake::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.cancel_timeout = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let thread = host
+            .start_thread("acme", &settings(&fake, fake.env("{}", &[])))
+            .await
+            .unwrap();
+        host.start_turn(&thread, "ignore cancel").await.unwrap();
+        let mut due = gate_give_ups();
+        let healthy = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = healthy.clone();
+        BEFORE_CLAIM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |host: &AcpHost, sid: &str, turn: &str| {
+                assert!(host.finish(sid, turn, Ok(json!({"stopReason": "end_turn"}))));
+                seen.set(Some(host.alive()));
+            }))
+        });
+        RETIRE_MARKS.with(|marks| marks.set(0));
+        host.interrupt(&thread).await.unwrap();
+        give_up(&mut due, &mut Vec::new(), &thread).await;
+        BEFORE_CLAIM.with(|hook| hook.borrow_mut().take());
+        let events = until(&mut rx, &["turn_completed", "turn_failed"]).await;
+        assert_eq!(events.last().unwrap()["status"], "completed");
+        assert_eq!(healthy.get(), Some(true));
+        assert_eq!(
+            RETIRE_MARKS.with(|marks| marks.get()),
+            0,
+            "a finished turn's agent was marked retiring"
+        );
+        assert!(host.alive(), "its agent takes the next turn");
         host.stop().await;
     }
 
