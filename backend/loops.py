@@ -119,7 +119,7 @@ def request_guard(loop: Periodic) -> Generator[None]:
         loop.last_error = type(exc).__name__
         try:
             loop.on_error(exc)
-        except Exception:  # noqa: BLE001 - a reporter that fails must not end the loop it reports for
+        except Exception:  # a reporter that fails must not end the loop it reports for
             log.error("Loop %s could not report its failed pass", loop.name, exc_info=True)
     finally:
         loop.running = False
