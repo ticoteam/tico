@@ -11,7 +11,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 # The functions whose answer is a claim's or a job's refusal code, by file, with the code's place in a tuple answer
 # (queued_reasons yields `(job, why)`). A refusal one returns from another (`return job_refusal(...)`) is that one's.
 REFUSERS = {
-    "execution.py": {
+    "execution_claims.py": {
         "claim_refusal": 0,
         "_claim_refusal": 0,
         "job_refusal": 0,
@@ -33,6 +33,13 @@ class Unchecked(AssertionError):
     pass
 
 
+def _dotted(node):
+    """A name as the refuser means it: `E.holds.why` in a module split out of execution (`E = _E()`, execution at
+    call time) is execution's `holds.why`."""
+    name = ast.unparse(node)
+    return name.removeprefix("E.")
+
+
 def _codes(node, fn, at, seen=frozenset()):
     """Every code expression `node` can give, as a refuser answers: a string, the code's place in a tuple, both sides
     of an `if`, a constant, or a local variable's every assignment. A shape it can't read raises Unchecked, naming
@@ -52,7 +59,7 @@ def _codes(node, fn, at, seen=frozenset()):
         for value in node.values:
             yield from _codes(value, fn, at, seen)
     elif isinstance(node, ast.Attribute):
-        name = ast.unparse(node)
+        name = _dotted(node)
         if name not in CONSTANTS:
             raise Unchecked(f"line {node.lineno}: {name} is returned as a refusal: add it to CONSTANTS")
         yield CONSTANTS[name]
@@ -65,7 +72,7 @@ def _codes(node, fn, at, seen=frozenset()):
         else:
             raise Unchecked(f"line {node.lineno}: {ast.unparse(node)} is a shape the refusal test can't read")
     elif isinstance(node, ast.Call):
-        name = ast.unparse(node.func)
+        name = _dotted(node.func)
         if name not in PASSED_ON and name.rsplit(".", 1)[-1] not in PASSED_ON:
             raise Unchecked(
                 f"line {node.lineno}: {name}(...) is returned as a refusal: add it to REFUSERS or PASSED_ON"
