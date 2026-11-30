@@ -331,3 +331,47 @@ def test_a_cell_is_known_by_its_marker_or_an_older_cores_env(monkeypatch, env, c
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("TICO_UPDATER_URL", "http://10.208.0.1:8090")
     assert cloud_access.cell() is cell
+
+
+def test_an_older_answer_never_overwrites_a_newer_one_in_the_kept_copy(api, monkeypatch):  # noqa: F811
+    # Two answers arrive close together: "locked" commits first, and "open" commits after it. The copy the request
+    # gate reads must end on "open", the last word committed, even when "open" lands between the older answer's
+    # commit and its update of the copy.
+    import contextlib
+
+    store = api.app.state.store
+    real = store.transaction
+    pending = [lambda: cloud_access.apply(store, signals("open"))]
+
+    @contextlib.contextmanager
+    def transaction(*args, **kwargs):
+        with real(*args, **kwargs) as c:
+            yield c
+        while pending:
+            pending.pop()()  # the newer answer, right after the older one's commit
+
+    monkeypatch.setattr(store, "transaction", transaction)
+    cloud_access.apply(store, signals("locked", "unpaid"))
+    with store.read() as c:
+        assert cloud_access.state(c)["access"] == "open"
+    assert cloud_access.current(store)["access"] == "open"
+
+
+def test_a_first_read_of_the_copy_never_overwrites_a_newer_answer(api, monkeypatch):  # noqa: F811
+    # A new process reads the kept word ("locked") for the gate while HQ's "open" commits and is kept: the first read
+    # must not then put its older "locked" over it.
+    store = api.app.state.store
+    cloud_access.apply(store, signals("locked", "unpaid"))
+    del store._cloud_access  # a new process: read from the database
+    real = cloud_access.state
+    pending = [lambda: cloud_access.apply(store, signals("open"))]
+
+    def state(c):
+        found = real(c)
+        while pending:
+            pending.pop()()  # HQ's newer answer commits after the first read has read the database
+        return found
+
+    monkeypatch.setattr(cloud_access, "state", state)
+    assert cloud_access.current(store)["access"] == "open"
+    assert store._cloud_access["access"] == "open"
