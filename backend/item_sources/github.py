@@ -1994,6 +1994,24 @@ def undo_moot(conn: "sqlite3.Connection", effect: Row) -> bool:
     return queued_by_tico(conn, *_pr_of(effect), str(effect["pinned"]), states=("done",))
 
 
+def carried_before(conn: "sqlite3.Connection", effect: Row) -> bool:
+    """Whether a queue still owed was carried out before on its head (`source_actions.undo`): `_wanted_again` owes a
+    done queue again after an old undo took the PR out, and its `tico/merge-ok` success still stands on that head. Mooted
+    unrun, it owes its undo, so the success is failed and the PR is counted tracked until it is. Read from the task's
+    `pr_queued` history since the queue was first owed."""
+    if effect["action"] != QUEUE or not effect.get("pinned"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM history_events h JOIN visits v ON v.task_id = h.subject_id WHERE v.id=? "
+            "AND h.subject_type='task' AND h.kind='pr_queued' AND h.created_at >= ? AND json_valid(h.data) "
+            "AND lower(json_extract(h.data, '$.ref'))=lower(?) AND json_extract(h.data, '$.head')=? LIMIT 1",
+            (effect["visit_id"], effect["created_at"], pr_ref(*_pr_of(effect)), effect["pinned"]),
+        ).fetchone()
+        is not None
+    )
+
+
 def _wanted_again(conn: "sqlite3.Connection", effect: Row) -> None:
     """An old visit's `undo` took the PR out of the queue: each `queue` an open visit had carried out on it (and not
     taken back) is owed again, so the queue holds what the stage wants now. Only after Tico's own dequeue: a PR GitHub

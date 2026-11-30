@@ -552,6 +552,36 @@ def test_an_undo_given_up_before_any_dequeue_never_queues_a_pr_a_person_took_out
     assert gh.prs[(REPO, 1)]["queue_state"] == "none"
 
 
+def test_a_task_deleted_after_its_queue_was_owed_again_takes_the_success_back(company):
+    """FV-14 review. The old visit's undo takes the PR out after the open visit queued the new head, so that queue is
+    owed again, its success still posted on the new head. The task is deleted before the queue runs again: mooting it
+    must also owe its undo, which fails the success, rather than leave an untracked PR with Tico's green on its head
+    (a person queuing it would then pass its merge group as nobody's)."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+    gh.fail_next("dequeue")
+    MQ.run(company, gh)  # the undo's first try fails; the new visit's queue runs
+    assert gh.merge_ok_on(REPO, new_head) is True
+    due_now(company)
+    MQ.run(company, gh)  # the undo takes the PR out: the open visit's queue is owed again
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+    with company.transaction() as c:
+        delete_tasks(c, [task_id], apply=True, actor=X.ANA, keep_work=True)
+    due_now(company)
+    MQ.run(company, gh)
+    assert gh.merge_ok_on(REPO, new_head) is False
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+
+
 def test_a_deleted_tasks_pr_whose_undo_was_given_up_fails_its_merge_group(company):
     """Found by formal/MergeQueueSourceActions.tla (NoMergeOfUnapprovedOrDeletedTask). The deleted task's undo fails
     for good and the PR stays queued. No open task links it any more, but Tico gave up taking it out: its merge group

@@ -184,13 +184,18 @@ def owe_again(
 
 def undo(conn: "sqlite3.Connection", visit_id: str, source: str, action: str) -> list[Row]:
     """Owe an `undo` for each item an `act` of the visit was carried out on (the task closed or went back). An `act`
-    still owed is moot instead: nothing was done yet (`run` undoes one the source carried out meanwhile). Idempotent."""
+    still owed is moot instead: nothing was done yet (`run` undoes one the source carried out meanwhile), unless its
+    source says an earlier run of it still stands (`carried_before`: a queue owed again after its PR was taken out,
+    whose success is still posted), which owes its undo too. Idempotent."""
+    before = getattr(_source(source), "carried_before", None)
+    unrun = [e for e in of_visit(conn, visit_id, source, action) if e["state"] == "owed"]
     conn.execute(
         "UPDATE effects SET state='moot', updated_at=? WHERE visit_id=? AND kind=? AND source=? AND action=? "
         "AND state='owed'",
         (_h().now(), visit_id, ACT, source, action),
     )
     owed = [_owe_undo(conn, e) for e in of_visit(conn, visit_id, source, action) if e["state"] == "done"]
+    owed += [_owe_undo(conn, e) for e in unrun if before is not None and before(conn, e)]
     return [e for e in owed if e]
 
 

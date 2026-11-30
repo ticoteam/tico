@@ -53,12 +53,10 @@
 (* but only once a try of that undo called the dequeue (`dequeue_tried`,   *)
 (* here `dtried`): a PR a person took out stays out (that removal is       *)
 (* checked by test_merge_queue_undo_intent.py, not modelled).              *)
-(* NoStaleMergeOkGreen allows two successes Tico leaves standing: one an   *)
-(* undo given up leaves (its PR's merge group fails, `tracked`), and one   *)
-(* on a queue `_wanted_again` owed again (its success still posted) that   *)
-(* a move back or a delete then moots before its call: `undo` moots an     *)
-(* owed act and owes no undo for it. That second one is on main before     *)
-(* FV-14 too (`reowed` marks it) and is left to a task of its own.         *)
+(* A queue `_wanted_again` owed again still has its success posted         *)
+(* (`reowed`): mooted unrun by a move back or a delete, it owes its undo   *)
+(* (`carried_before`). NoStaleMergeOkGreen allows only the success an      *)
+(* undo given up leaves: its PR's merge group fails (`tracked`).           *)
 (*                                                                         *)
 (* Boundary: one Heartbeat at a time. The re-read and the call's first     *)
 (* post are one step, as are GitHub's answer and its `_record` (a move or  *)
@@ -121,10 +119,12 @@ Init ==
 
 Wanted(v) == vst[v] = "open" /\ act[v] = "owed" /\ ~deleted
 
-(* `source_actions.undo`: an owed act is moot, a done one owes its undo. *)
+(* `source_actions.undo`: an owed act is moot, a done one owes its undo; fixed, so does an owed one carried out before
+   (`carried_before`: owed again by `_wanted_again`, its success still posted). *)
+OwesUndo(v) == act[v] = "done" \/ (ApplyFixes /\ act[v] = "owed" /\ reowed[v])
 UndoVisit(v) ==
   /\ act' = [act EXCEPT ![v] = IF @ = "owed" THEN "moot" ELSE @]
-  /\ undo' = [undo EXCEPT ![v] = IF act[v] = "done" /\ @ = "none" THEN "owed" ELSE @]
+  /\ undo' = [undo EXCEPT ![v] = IF OwesUndo(v) /\ @ = "none" THEN "owed" ELSE @]
 
 (* `_wanted_again`: each open visit's done queue (not taken back) is owed again. *)
 WantedAgain(v) ==
@@ -150,7 +150,7 @@ Delete ==
      THEN \* the open visit's undo is owed; visits with actions stay, ended
           /\ vst' = [v \in Visits |-> IF vst[v] = "open" THEN "left" ELSE vst[v]]
           /\ act' = [v \in Visits |-> IF vst[v] = "open" /\ act[v] = "owed" THEN "moot" ELSE act[v]]
-          /\ undo' = [v \in Visits |-> IF vst[v] = "open" /\ act[v] = "done" /\ undo[v] = "none"
+          /\ undo' = [v \in Visits |-> IF vst[v] = "open" /\ OwesUndo(v) /\ undo[v] = "none"
                                        THEN "owed" ELSE undo[v]]
      ELSE \* the visits and every action they owed are deleted
           /\ vst' = [v \in Visits |-> IF vst[v] = "none" THEN "none" ELSE "gone"]
@@ -275,7 +275,6 @@ NoMergeOfUnapprovedOrDeletedTask == ~badMerge
 Settling(h) ==
   \/ wpc = "enqueuing" /\ Pin(wv) = h
   \/ \E v \in Visits : Pin(v) = h /\ undo[v] \in {"owed", "failed"}
-  \/ \E v \in Visits : Pin(v) = h /\ act[v] = "moot" /\ reowed[v]   \* main's gap, kept: see the header
 NoStaleMergeOkGreen == \A h \in Heads : mergeOk[h] = "success" => QueuedByTico(h) \/ Settling(h)
 NoStrandedActiveVisit ==
   Quiet => \A v \in Visits : (vst[v] = "open" /\ ~deleted /\ act[v] = "done" /\ ~merged) => queued = Pin(v)
