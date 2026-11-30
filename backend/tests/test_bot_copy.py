@@ -409,10 +409,10 @@ def test_agent_ops_is_given_a_read_only_token_for_a_bot_on_another_computer_only
     with api.app.state.store.transaction() as c:
         restrict(c, scribe_id, see={"everyone": True}, read={"everyone": True}, write={"everyone": True})
     seen = []
-    import runner_support.git_credentials as credentials
+    from clients import repo_clone
 
     monkeypatch.setattr(
-        credentials,
+        repo_clone,
         "clone_repository",
         lambda path, repository, env=None, url=None: seen.append((repository, env["GH_TOKEN"])) or ("failed", "no"),
     )

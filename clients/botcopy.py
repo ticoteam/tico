@@ -168,7 +168,7 @@ def unavailable(what):
 
 def fetch_repository(person, slug, into, what="the original"):
     """A bot's repository, read-only, from its recorded GitHub repository, cloned into `into`: the same clone the runner does for a bot
-    that moved (runner_support/git_credentials.py), with a read token the server gives only for a bot the requester may read."""
+    that moved (runner-rs/src/fetchrepo.rs; clients/repo_clone.py here), with a read token the server gives only for a bot the requester may read."""
     from clients.tico import APIError
 
     try:
@@ -179,10 +179,10 @@ def fetch_repository(person, slug, into, what="the original"):
         raise unavailable(what) from None
     if not granted.get("configured") or not granted.get("token") or not granted.get("repository"):
         raise unavailable(what)
-    from runner_support import git_credentials
+    from clients import repo_clone
 
-    state, detail = git_credentials.clone_repository(
-        Path(into), granted["repository"], {**os.environ, **git_credentials.environment(granted["token"])}
+    state, detail = repo_clone.clone_repository(
+        Path(into), granted["repository"], {**os.environ, **repo_clone.environment(granted["token"])}
     )
     if state != "cloned" or not head(into):
         raise CopyError("no_repository", unavailable(what).detail + (f" ({detail})" if detail else ""))

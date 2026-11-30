@@ -3,7 +3,7 @@
 import subprocess
 import unittest
 
-from runner_support import op
+from clients import op_refs
 
 
 class OnePassword(unittest.TestCase):
@@ -25,7 +25,7 @@ class OnePassword(unittest.TestCase):
             "UPFLUENCE_PASSWORD": "op://vault/Upfluence/password",
             "PANGRAM_API_KEY": "plain",
         }
-        out = op.resolve_op_refs(
+        out = op_refs.resolve_op_refs(
             env,
             run=self.fake_op(
                 {"op://vault/Upfluence/username": "bots@acme.example", "op://vault/Upfluence/password": "hunter2"}
