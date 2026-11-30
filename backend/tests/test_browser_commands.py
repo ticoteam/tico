@@ -354,9 +354,9 @@ def test_needs_you_asks_a_person_and_their_answer_wakes_the_bot(setup, tools):
     assert "browser:tool1/acct1" in mark["refs"]  # the message shows the live browser
     assert bc.session_view("acct1")["state"] == "needs_you"
     assert tools.logs[-1][:2] == ("bot:ops", "needs_you")
-    reply = post(s.api, f"tasks/{task['id']}/comments", {"text": "Done"})["comment"]
+    reply = post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "ask": rid})["comment"]
     with s.api.app.state.store.read() as c:
-        assert not bc.open_ask(c, requirement_id=rid)  # her reply clears the ❓
+        assert not bc.open_ask(c, requirement_id=rid)  # her answer to it clears the ❓
         reached = c.execute(
             "SELECT 1 FROM messages m WHERE m.id=? AND (m.recipient_id='bot:ops' OR EXISTS (SELECT 1 FROM "
             "message_deliveries d WHERE d.message_id=m.id AND d.recipient='bot:ops'))",
@@ -574,9 +574,9 @@ def test_needs_you_clears_on_done_on_giving_back_and_on_the_bots_next_command(se
         with s.api.app.state.store.read() as c:
             return bc.session_view("acct1", c)["state"]
 
-    ask()
+    rid = ask()["requirement_id"]
     assert state() == "needs_you"
-    post(s.api, f"tasks/{task['id']}/comments", {"text": "Done"})  # her reply clears the ❓
+    post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "ask": rid})  # her answer to it clears the ❓
     assert state() == "unknown"
     ask()
     assert state() == "needs_you"

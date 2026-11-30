@@ -218,7 +218,7 @@ def test_only_the_persons_own_hand_answers():
 
 def test_a_tap_answers_its_own_question_alone_and_wakes_the_bot_that_asked(ruled):
     """Two agents ask Ana on one task: her tap on one card answers that one, reaches the agent that asked it (not on
-    the task otherwise) and leaves the other open. A plain reply still answers whatever is open."""
+    the task otherwise) and leaves the other open. A plain comment on the task answers neither."""
     api, _ = ruled
     task = task_for_ops(api)
     mine = ask(api, task)
@@ -230,7 +230,7 @@ def test_a_tap_answers_its_own_question_alone_and_wakes_the_bot_that_asked(ruled
     assert cleared(api, theirs) == "replied" and cleared(api, mine) is None
     assert "finance" in [j["bot_id"] for j in sql(api, "SELECT bot_id FROM jobs WHERE state='queued'")]
     post(api, f"tasks/{task['id']}/comments", {"text": "Friday works."})
-    assert cleared(api, mine) == "replied"
+    assert cleared(api, mine) is None
 
 
 def test_send_anyway_of_a_held_answer_checks_again_that_the_question_is_open(ruled):
@@ -348,7 +348,7 @@ def test_a_questions_choices_reach_only_who_may_read_its_message(ruled, monkeypa
 
 
 def test_a_client_cannot_narrow_what_a_plain_reply_answers(ruled):
-    """`answers` in a thread post's refs is the client's word: a plain reply still answers each ❓ to them there."""
+    """`answers` in a thread post's refs is the client's word: a plain post on a task's thread answers no ❓ there."""
     api, _ = ruled
     task = task_for_ops(api)
     mine = ask(api, task)
@@ -360,4 +360,4 @@ def test_a_client_cannot_narrow_what_a_plain_reply_answers(ruled):
         headers=headers("ana-test"),
     )
     assert r.status_code == 200, r.text
-    assert (cleared(api, mine), cleared(api, theirs)) == ("replied", "replied")
+    assert (cleared(api, mine), cleared(api, theirs)) == (None, None)

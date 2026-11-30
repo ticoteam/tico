@@ -40,6 +40,14 @@ def _h() -> Any:
     return H
 
 
+def _answer(c: sqlite3.Connection, person: str, task: str, mark: dict[str, Any], text: str) -> Any:
+    """`person`'s answer to the ❓ `mark` from its card (question_marks.answering): it clears that ❓ and reaches its bot."""
+    from backend import question_marks as Q
+
+    with Q.answering(mark["id"]):
+        return _h().task_comment(c, person, task, text)
+
+
 # ----------------------------------------------------------------------------- the scenario's hands
 class Rig:
     """What a scenario does to its world: make tasks, act as a person or a bot, run a bot's wakes, move the clock, and
@@ -640,9 +648,9 @@ def s08(r: Rig) -> None:
     task = r.task(ANA, "Choose a venue", assignee=BUILDER)
     r.ran(task, BUILDER)
     # The question is the bot's message on the task's chat marked ❓; Ben's reply there is what is delivered.
-    r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which city?", checked=False), "the bot asks Ben")
+    mark = r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which city?", checked=False), "the bot asks Ben")
     r.raw(lambda c: c.execute("UPDATE bots SET state='paused' WHERE id='builder'"))
-    r.ok(BEN, lambda c: _h().task_comment(c, BEN, task, "Lisbon"), "Ben answers")
+    r.ok(BEN, lambda c: _answer(c, BEN, task, mark, "Lisbon"), "Ben answers")
     answer = r.answer_job(task, BUILDER, "Lisbon")
     expect(answer is not None, "the answer was not queued for the bot")
     r.later(hours=2)
@@ -1076,9 +1084,9 @@ def s39(r: Rig) -> None:
     runs = r.start(task, BUILDER)
     expect(len(runs) == 1, "Builder has no run on the task")
     # The question is the bot's message on the task's chat marked ❓, asked in its run; Ben answers while it runs.
-    r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which client?", checked=False), "the bot asks")
+    mark = r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which client?", checked=False), "the bot asks")
     expect(r.live(task, BUILDER) == runs, "Builder's run is not live when Ben answers")
-    r.ok(BEN, lambda c: _h().task_comment(c, BEN, task, "Acme"), "Ben answers while the bot runs")
+    r.ok(BEN, lambda c: _answer(c, BEN, task, mark, "Acme"), "Ben answers while the bot runs")
     expect(r.answer_job(task, BUILDER, "Acme") is not None, "nothing was queued for the bot")
     seen = r.row(task)["version"]
     r.ok(ANA, lambda c: E.reassign(c, task, WRITER, ANA, "Writer knows the client"), "Ana reassigns")

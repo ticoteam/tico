@@ -115,8 +115,8 @@ again (tico browser read app.example.com)." Exit codes are the ones below.
 ## Comments and @mentions
 
 `tico task comment <task> "..."` reaches only whom its text @mentions: a plain comment wakes and notifies nobody,
-except that it answers your open ❓s on the task, which reaches each agent that asked. `--reply-to <comment id>`
-makes it a Reply, `--to <agent>` a message in that agent's session, and `--ask qmark:<id>` your answer to one agent's
+and answers none of your open ❓s. `--reply-to <comment id>` makes it a Reply (to a ❓'s own message, your answer to
+that ❓), `--to <agent>` a message in that agent's session, and `--ask qmark:<id>` your answer to one agent's
 ❓, as [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows.
 
 ## Exit codes

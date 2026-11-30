@@ -74,7 +74,8 @@ def test_another_bot_or_another_task_or_a_person_asks_on_its_own(c):
 def test_once_answered_the_bots_next_ask_is_a_new_one_and_the_answer_stays_on_record(c):
     row = _new(c)
     first = _ask(c, OPS, row["id"], "Give Builder a backup model?")
-    reply = H.task_comment(c, ANA, row["id"], "Yes")
+    with Q.answering(first["id"]):
+        reply = H.task_comment(c, ANA, row["id"], "Yes")
     second = _ask(c, OPS, row["id"], "Give Analyst a backup model too?")
     assert second["id"] != first["id"]
     assert _questions(c) == [(row["id"], Q.wait_id(second))]

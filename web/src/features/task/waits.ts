@@ -64,6 +64,18 @@ export async function waitsOnYou(client: QueryClient, t: TaskData): Promise<bool
 export const questionsFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): string[] =>
   (me && t.waits?.flatMap((w) => (w.state === 'person' && w.who === me && w.requirement_id?.startsWith('qmark:') ? [w.requirement_id] : []))) || [];
 
+/** The newest ❓ on the task that waits on `me` (its requirement id), or undefined: what a plain comment of theirs answers
+    (TaskSend `ask`). */
+export const newestQuestionFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): string | undefined => {
+  const mine = new Set(questionsFor(t, me));
+  let newest: { id: string; since: string } | undefined;
+  for (const w of t.waits ?? []) {
+    const since = w.since ?? '';
+    if (w.requirement_id && mine.has(w.requirement_id) && (!newest || since > newest.since)) newest = { id: w.requirement_id, since };
+  }
+  return newest?.id;
+};
+
 /** Whether a ❓ on the task waits on `me`. */
 export const questionFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): boolean => questionsFor(t, me).length > 0;
 

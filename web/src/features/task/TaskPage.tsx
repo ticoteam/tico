@@ -34,7 +34,7 @@ import { approvalCard, useApprovalCards } from './ThreadCards';
 import { QuestionCard } from './QuestionCard';
 import { PageView, useVersions, VersionBar } from './Versions';
 import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
-import { answersHere, questionsFor, waitsNow } from './waits';
+import { answersHere, newestQuestionFor, questionsFor, waitsNow } from './waits';
 import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
 import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
@@ -177,7 +177,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       actor={t.owner_id ?? undefined}
       compose={own ? 'Add a comment' : ownTask(t, me)}
       mentionFirst={onTask(t)}
-      task={{ id: t.id }}
+      task={{ id: t.id, ask: newestQuestionFor(t, me) }}
       foot={foot}
       canPost={canPost}
       extra={extra}
