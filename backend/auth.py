@@ -220,6 +220,18 @@ def register_support_sessions(sessions):
     _support_sessions = sessions
 
 
+def _still_owner(c, who):
+    """Whether the person is the company owner as stored now, not as the request's role was read: ownership handed on
+    since leaves the old role behind. No stored owner: the environment's owner, which only a restart changes."""
+    from . import access
+
+    stored = access.owner_email(c)
+    if not stored:
+        return True
+    human = H.human(c, H.actor_id(who.actor)) or {}
+    return str(human.get("email") or "").strip().lower() == stored
+
+
 def validate_identity(c, who):
     if who.view:
         # The view must still be open and the bot still allowed; then the run it came from is checked as any bot's.
@@ -269,7 +281,7 @@ def validate_identity(c, who):
         # The owner can always sign in: nobody turns the owner's sign-in off (backend/access.py edit_person).
         if barred == "left":
             raise Problem("identity", "This person has left the company", 403)
-        if barred == "off" and who.role != "owner":
+        if barred == "off" and not (who.role == "owner" and _still_owner(c, who)):
             raise Problem("identity", "Sign-in is off for this account. Ask an admin to turn it on", 403)
         return
     if who.role == "bot" and who.agent:
@@ -431,6 +443,13 @@ class Auth:
             return policy
 
         return read_cache.value(c, ("native_read_policy",), build, shared=True)
+
+    def adopted(self, c):
+        """Whether the owner and access list in force are the ones `c` reads: a read snapshot begun after sync_access
+        may already see a newer transfer or list (visuals._snapshot)."""
+        from . import row_clock
+
+        return row_clock.access_rows(c) == self._access_seen
 
     def sync_access(self, c):
         """Adopt the stored owner and access list. One indexed read per request keeps a transfer
@@ -804,7 +823,16 @@ class Auth:
                         own_credentials = method == "GET" and path == "/api/v2/credential-runtime"
                         if path and not own_credentials and not path.startswith(("/api/v2/attempts/", "/api/v2/jobs/")):
                             validate_identity(c, who)
-                            who = self.assistant_principal(c, attempt) or who
+                            person = self.assistant_principal(c, attempt)
+                            if (
+                                not person
+                                and attempt["bot_id"] == self.settings.assistant_bot
+                                and rooms.run_scope(c, attempt["id"])[0] == "gone"
+                            ):
+                                # A turn for someone who may no longer sign in acts for nobody, never as the shared
+                                # Assistant with its own wider rights.
+                                raise Problem("identity", "The person this turn works for may no longer sign in", 403)
+                            who = person or who
                     elif not (who := self.identity_from_personal_token(c, token)):
                         raise Problem("identity", "Invalid credential", 401)
             elif self.local_session(cookies(headers)):
@@ -1283,6 +1311,26 @@ class Auth:
         role = "owner" if email and email == self.owner_email else "human"
         return Identity(actor, role, email=email)
 
+    def fresh_identity(self, c: Any, who: Identity) -> Identity:
+        """`who` with its owner role read again from the stored owner and access lists, for an owner or admin check
+        under a write's lock: a transfer or a demotion committed since the request authenticated takes effect at once
+        (bot_admin reads the lists this synced). A person who left is refused, and one whose sign-in is off unless they
+        are the owner now: the same rule as validate_identity."""
+        self.sync_access(c)
+        if who.role not in ("owner", "human") or who.support:
+            return who
+        human = H.human(c, H.actor_id(who.actor)) if str(who.actor).startswith("human:") else None
+        barred = standing(c, human["id"]) if human else "left"
+        email = str((human or {}).get("email") or "").lower()
+        if not self.owner_email:
+            # No owner is known here, so none was handed on: the role stays as signed in (validate_identity's rule).
+            role = who.role
+        else:
+            role = "owner" if email and email == self.owner_email else "human"
+        if barred == "left" or (barred and role != "owner"):
+            raise Problem("identity", "The person who requested this change is no longer on the roster", 403)
+        return replace(who, role=role, email=email)
+
     def domain(self, who):
         if who.role == "runner":
             raise Problem("identity", "Runner credentials cannot act as a human or bot", 403)
@@ -1475,7 +1523,8 @@ class Auth:
         if not actor or not str(actor).startswith("human:"):
             raise Problem("forbidden", "This " + name + " turn is not acting for a signed-in person", 403)
         human = H.human(c, H.actor_id(actor))
-        if not human:
+        # Left or with sign-in off (standing): the turn acts for nobody.
+        if not human or standing(c, human["id"]):
             raise Problem("forbidden", "The initiating person is no longer on the roster", 403)
         email = str(human.get("email") or "").lower()
         role = "owner" if email and email == self.owner_email else "human"

@@ -513,6 +513,10 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     from . import model_subscriptions
 
     model_subscriptions.owner_left(c, settings, actor, H.human_actor(row["id"]))
+    from . import webhooks
+
+    # Their endpoints delivered what they could read: they go off, and what waited is canceled.
+    webhooks.owner_gone(c, H.human_actor(row["id"]), "Its owner left")
     # Their reports move up to their manager rather than falling off the chart.
     for j, other in enumerate(people):
         if other.get("reports_to") == row["id"]:
@@ -600,6 +604,11 @@ def edit_person(c, actor, roster, pid, body, access, owner_email):
         if row["email"] and row["email"] == owner_email:
             raise Problem("owner", "The owner can always sign in", 409)
         row["sign_in"], changed["sign_in"] = bool(body.sign_in), bool(body.sign_in)
+        if not body.sign_in:
+            from . import webhooks
+
+            # As when someone leaves: their endpoints go off and what waited is canceled (turned on again by hand).
+            webhooks.owner_gone(c, H.human_actor(pid), "Its owner's sign-in was turned off")
     role = (
         body.role
         if body.role is not None

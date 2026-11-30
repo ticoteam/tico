@@ -178,7 +178,7 @@ SIZE_CHUNK = 16  # run outputs whose stored sizes a read looks up at a time, onl
 LIFETIME_SECONDS = 900  # bounded; each read and keepalive re-checks the sign-in, so this only caps stale state
 RUNNER_LIFETIME_SECONDS = 300
 KEEPALIVE_SECONDS = 15  # under the proxies' idle timeouts; TICO_STREAM_KEEPALIVE_SECONDS replaces it
-SIGN_IN_RECHECK_SECONDS = 5  # a stream's sign-in is re-checked at most this often (SignIn)
+SIGN_IN_RECHECK_SECONDS = 5  # a stream's headers' sign-in is re-checked at most this often (SignIn; reads: Standing)
 GATHER_SECONDS = 1.0  # coalesce busy teams' writes before per-viewer hydration
 GATHER_CHAT_SECONDS = 0.25  # a stream following a conversation: its messages and run output stay prompt
 LEAD_SECONDS = 0.02  # a ring after a quiet window waits only this long, for the rest of its request's writes
@@ -1887,6 +1887,7 @@ def read(
     watch=None,
     compact_runs=False,
     screens=None,
+    recheck=None,
 ):
     """What `who` may be sent after change `after`: (events, cursor, reset, more). Each event is
     (seq, topic, data). `cursor` moves past every row read, sent or not, so a resume starts after
@@ -1918,6 +1919,7 @@ def read(
             watch=watch,
             compact_runs=compact_runs,
             screens=screens,
+            recheck=recheck,
         )
     finally:
         if c.in_transaction:
@@ -1948,9 +1950,11 @@ def read_in(
     watch=None,
     compact_runs=False,
     screens=None,
+    recheck=None,
 ):
     """`read` inside a transaction its caller holds, with that transaction's _Snapshot. `screens`
-    (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent."""
+    (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent. `recheck(c)` (Standing)
+    re-checks the viewer in this same snapshot whenever there are changes to decide, and raises Problem to refuse."""
     # party= is checked on every read, not once at connect: a teammate hidden mid-stream stops matching at once.
     parties = seen_parties(c, auth, who, parties)
     newest, first = snapshot.newest, snapshot.first
@@ -1976,6 +1980,9 @@ def read_in(
     cursor = rows[-1]["seq"] if more else newest
     if not rows:
         return [], cursor, False, False
+    if recheck is not None:
+        # In the snapshot the rows came from: no change committed after a revocation is sent under the old sign-in.
+        recheck(c)
     view = _Viewer(c, auth, who, snapshot.mine(who), snapshot)
     by_topic = {}
     authorized_places = {}
@@ -2056,8 +2063,9 @@ def read_in(
             picked.append(("letters", change, {"id": ident, "letter": letters.letter_public(letter)}))
     for row in by_topic.get("calendar", []):
         # Which calendar moved, never what is on it: the reader refetches through /api/v2/calendar/events, which
-        # decides what this viewer may see (a private event is Busy).
-        picked.append(("calendar", row, {"calendar": row["ref"], "id": row["subject_id"], "kind": row["kind"]}))
+        # decides what this viewer may see (a private event is Busy). Only to a viewer who may see it (_calendar_shown).
+        if _calendar_shown(view, row):
+            picked.append(("calendar", row, {"calendar": row["ref"], "id": row["subject_id"], "kind": row["kind"]}))
     for row in by_topic.get("setup", []):
         # Which area may have moved. Its lists apply the caller's access when they read again.
         entry = (
@@ -2101,6 +2109,35 @@ def read_in(
             return events, events[-1][0], False, True
         events.append((row["seq"], topic, data))
     return events, cursor, False, more
+
+
+def _calendar_shown(view, row):
+    """Whether a `calendar` change may go to this viewer: not about a person they may not see (the calendar's owner,
+    the person away, the matter's owner, the person whose Google calendar it is), not a private matter's dates they
+    may not read, and not a Google calendar no one has shown they may read. A teammate's Google calendar is read as
+    their busy times (calendar_api._google_source); whether a connected account reaches any other Google calendar is
+    only known to Google, so its change goes only to the person whose write made it (FV-16), and everyone else's
+    calendar view reads it the next time it loads, under Calendar's own checks."""
+    c, kind, ref = view.c, row["kind"], str(row["ref"] or "")
+    person = ref[6:] if ref.startswith("human:") else None  # away, and a matter's owner (due)
+    if kind == "event":
+        owner = c.execute("SELECT owner_type, owner_id FROM calendars WHERE id=?", (ref,)).fetchone()
+        person = owner["owner_id"] if owner and owner["owner_type"] == "human" else None
+    elif kind == "google":
+        address = ref[7:].strip().lower() if ref.startswith("google:") else ""
+        found = c.execute("SELECT id FROM humans WHERE lower(email)=?", (address,)).fetchone() if address else None
+        if found:
+            person = found["id"]
+        elif row["actor"] != view.who.actor:
+            return False
+    if person and person in view.unseen_people():
+        return False
+    subject = str(row["subject_id"] or "")
+    if kind == "due" and subject.startswith("matter:"):
+        task = H.task(c, subject[7:])
+        if not task or not view.privacy.task_readable(c, view.who, task):
+            return False
+    return True
 
 
 def _alike(view, topic, rows, key, build):
@@ -2196,9 +2233,10 @@ class Beat:
 class SignIn:
     """A stream's sign-in check, run by each poll and keepalive. Re-authenticating costs several lookups and a parse of
     the people roster, and a busy team's polls come in bursts, so a check at most SIGN_IN_RECHECK_SECONDS old answers
-    for the next poll. A revoked sign-in or a changed role therefore ends the stream within that many seconds of its
-    next poll, and at the next keepalive at the latest (a quiet stream's check is never skipped that long). A refused
-    check raises Problem and is never remembered."""
+    for the next poll. It runs before the read's snapshot, so it is not what keeps a revoked viewer from being sent a
+    change: a read with changes to send re-checks the viewer in its own snapshot first (Standing). This one still
+    catches what only the request's headers carry (a lapsed proxy sign-in), and a quiet stream at its keepalive. A
+    refused check raises Problem and is never remembered."""
 
     def __init__(self, auth, headers, who, clock=time.monotonic):
         self.auth, self.headers, self.who, self.clock = auth, headers, who, clock
@@ -2216,6 +2254,46 @@ class SignIn:
             if fresh.actor == self.who.actor and fresh.role != self.who.role:
                 raise Problem("unauthenticated", "Sign in again", 401)
             self.checked_at = now
+
+
+class Standing:
+    """A stream's viewer, re-checked inside each read that has changes to send, in the read's own snapshot (read_in's
+    `recheck`): the credential is still live and the person still stands (auth.validate_identity: a revoked token, a
+    person who left, a sign-in turned off), and a person's email, role and Admin standing are still the ones the stream
+    opened with, since its reads use them. So nothing committed after a revocation, a leave, a demotion or an email
+    change is sent under the old sign-in, with no window. A read with nothing to send asks nothing. A refusal raises
+    Problem, which ends the stream with `expired`, as a refused sign-in does: the page signs in again."""
+
+    def __init__(self, auth, who):
+        self.auth, self.who = auth, who
+        self.person = who.role in ("human", "owner") and not who.support and who.actor.startswith("human:")
+        self.email = str(who.email or "").strip().lower()
+        self.admin = self.email in auth.bot_admins
+        self._access = None  # (the access rows last read, the owner's email, the Admins' emails)
+
+    def __call__(self, c):
+        from .auth import validate_identity
+
+        validate_identity(c, self.who)
+        if not self.person:
+            return
+        human = H.human(c, H.actor_id(self.who.actor)) or {}
+        email = str(human.get("email") or "").strip().lower()
+        owner, admins = self._owner_and_admins(c)
+        role = "owner" if email and email == owner else "human"
+        if email != self.email or role != self.who.role or (role == "human" and (email in admins) != self.admin):
+            raise Problem("unauthenticated", "Sign in again", 401)
+
+    def _owner_and_admins(self, c):
+        """The stored owner and Admins, read again only when the access rows moved (row_clock): one indexed read."""
+        from . import access, row_clock
+
+        rows = row_clock.access_rows(c)
+        if self._access is None or self._access[0] != rows:
+            settings = self.auth.settings
+            admins = set(access.load_access(c, settings)["admins"])
+            self._access = (rows, access.load_owner(c, settings)["email"], admins)
+        return self._access[1], self._access[2]
 
 
 class Watch:
@@ -2398,6 +2476,7 @@ def install(app, store, auth, task_views, task_view):
             raise Problem("validation", "output is full or compact", 422)
 
         sign_in = SignIn(auth, request.headers, who)
+        standing = Standing(auth, who)
         watch = Watch(store, auth, who, meetings, tasks)
 
         def check():
@@ -2433,6 +2512,7 @@ def install(app, store, auth, task_views, task_view):
                 watch=watch,
                 compact_runs=output == "compact",
                 screens=on_screen,
+                recheck=standing,
             )
 
         def newest():

@@ -333,15 +333,22 @@ def test_people_manage_their_own_endpoints_and_the_owner_all(api, net):
     assert get(api, "webhooks", token="priya-test")["items"] == []
     get(api, f"webhooks/{mine['id']}", token="priya-test", expected=404)
     post(api, f"webhooks/{mine['id']}/pause", {}, token="priya-test", expected=403)
-    listed = get(api, "webhooks")["items"]  # the owner sees it, and may change it
+    listed = get(api, "webhooks")["items"]  # the owner sees it, and may pause or delete it, never edit it (FV-16)
     assert [h["id"] for h in listed] == [mine["id"]] and listed[0]["can_change"] is True
-    updated = post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed", "events": ["task.done"]})["webhook"]
-    assert updated["name"] == "Renamed" and updated["events"] == ["task.done"] and updated["revision"] == 2
-    post(api, f"webhooks/{mine['id']}/update", {"name": "x", "expected_revision": 1}, expected=409)
+    assert listed[0]["can_edit"] is False
+    post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed"}, expected=403)
+    renamed = post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed"}, token="ben-test")["webhook"]
+    assert renamed["name"] == "Renamed" and renamed["revision"] == 2 and renamed["can_edit"] is True
+    # What it hears is Ben's to change: it is built from what Ben may read.
+    post(api, f"webhooks/{mine['id']}/update", {"events": ["task.done"]}, expected=403)
+    updated = post(api, f"webhooks/{mine['id']}/update", {"events": ["task.done"]}, token="ben-test")["webhook"]
+    assert updated["events"] == ["task.done"] and updated["revision"] == 3
+    post(api, f"webhooks/{mine['id']}/update", {"name": "x", "expected_revision": 1}, token="ben-test", expected=409)
     paused = post(api, f"webhooks/{mine['id']}/pause", {"reason": "Maintenance"})["webhook"]
     assert paused["enabled"] is False and paused["paused_reason"] == "Maintenance"
     post(api, f"webhooks/{mine['id']}/send", {"type": "custom.x"}, token="ben-test", expected=409)
-    post(api, f"webhooks/{mine['id']}/resume", {})
+    post(api, f"webhooks/{mine['id']}/resume", {}, expected=403)  # turning it on sends Ben's data: Ben's call
+    post(api, f"webhooks/{mine['id']}/resume", {}, token="ben-test")
     post(api, f"webhooks/{mine['id']}/send", {"type": "custom.x"}, token="ben-test")
     post(api, f"webhooks/{mine['id']}/send", {"type": "task.done"}, token="ben-test", expected=422)  # custom names only
     post(api, f"webhooks/{mine['id']}/example", {"type": "task.done"}, token="ben-test")
@@ -562,10 +569,13 @@ def test_endpoints_that_cannot_read_an_event_do_not_use_up_its_fan_out_places(ap
 
 
 def test_a_held_message_reaches_only_the_people_who_can_read_its_thread(api):
-    """An owner or admin hears of a held message only where they could read its thread. Ana owns the company and is in
-    neither the room nor the DM, so she hears of neither; the members and the DM's two people do."""
+    """An owner or admin hears of a held message only where they could read its thread (docs/webhooks.md). Ana owns the
+    company and is in neither the room nor the DM, so she hears of neither; Ben, an admin, is in both and hears of
+    both; Priya reads both but is not an admin, so she hears of neither."""
     from backend import threads
 
+    api.app.state.auth.owner_email = "ana@acme.example"
+    api.app.state.auth.bot_admins = {"ben@acme.example"}
     with api.app.state.store.transaction() as c:
         room = threads.create(c, "human:ben", title="Launch", audience="members", members=["human:priya"])
         dm = threads.dm(c, "human:ben", ["human:priya"], title="")
@@ -581,7 +591,7 @@ def test_a_held_message_reaches_only_the_people_who_can_read_its_thread(api):
                 who: W.view_for(c, who, "message.held", "m-held", data, {}) is not None
                 for who in ("human:ana", "human:ben", "human:priya")
             }
-            assert heard == {"human:ana": False, "human:ben": True, "human:priya": True}, thread["audience"]
+            assert heard == {"human:ana": False, "human:ben": True, "human:priya": False}, thread["audience"]
 
 
 # ----------------------------------------------------------------------------- thread producers (backend/thread_webhooks.py)
@@ -606,7 +616,9 @@ def test_a_held_post_tells_only_the_people_who_can_read_its_thread(api, net, mon
     from backend import org_rule_check, threads
 
     ben = make(api, events=["message.*"], token="ben-test")
+    priya = make(api, events=["message.*"], token="priya-test")  # reads the thread, is not an admin
     owner = make(api, events=["message.*"])  # Ana owns the company and is not in the thread
+    api.app.state.auth.bot_admins = {"ben@acme.example"}  # a held message is for owners and admins
     with api.app.state.store.transaction() as c:
         room = threads.create(c, "human:ben", title="Pricing", audience="members", members=["human:priya"])
     gate = {"held": {"id": "hold-1"}, "rule": {"id": "no-prices", "text": "No prices"}, "hold_id": "hold-1"}
@@ -627,6 +639,7 @@ def test_a_held_post_tells_only_the_people_who_can_read_its_thread(api, net, mon
     assert body["data"]["rule"] == "no-prices" and body["data"]["thread_id"] == room["id"]
     assert "$10" not in held[0]["body"], "a held event never carries the words"
     assert [s for s in sends(api, owner["id"]) if s["type"] == "message.held"] == []
+    assert [s for s in sends(api, priya["id"]) if s["type"] == "message.held"] == []
 
 
 def test_endpoint_addresses_plain_http_and_refused_senders_story(api, net, subtests):

@@ -72,6 +72,8 @@ HEADER_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
 # Why an endpoint is paused after its address changed and its secret header values were cleared: it stays paused until
 # each one is typed again or removed (`update`), and sends nothing without them (webhook_delivery.deliver).
 NEEDS_VALUE = "A secret header needs its value again: the address changed and its saved value was cleared"
+# Why a send is canceled when its endpoint's owner may no longer have it (they left, lost sign-in, or lost the subject).
+GONE = "The person who owns this endpoint may no longer read this"
 REPLAY_BATCH = 500
 DISABLE_DAYS = 5
 DISABLE_SPAN_HOURS = 12
@@ -274,6 +276,9 @@ def _thread_view(c, actor, type_, subject, data, cache):
     if not who:
         return None
     if type_ == "message.held":
+        # A held message is for owners and admins (docs/webhooks.md), and only where they could read its thread.
+        if not _admin(c, actor, cache):
+            return None
         subject = (data or {}).get("thread_id") or subject
     from . import threads
 
@@ -629,6 +634,36 @@ def may_manage(who, hook=None):
         raise Problem("forbidden", "Only the person who made this endpoint, or an admin, may change it", 403)
 
 
+def may_redirect(who, hook):
+    """Everything an endpoint sends is built under its maker's read view (`created_by`), so only the maker edits it,
+    turns it back on, rotates its secret, sends it an example or sends its log again (FV-16). An owner or admin may
+    only pause or delete someone else's endpoint: neither sends the maker's data anywhere."""
+    if hook["created_by"] != who.actor:
+        raise Problem(
+            "forbidden",
+            "Only the person who made this endpoint may change it, turn it on or send to it; an admin may pause or "
+            "delete it",
+            403,
+        )
+
+
+def readable_send(c, owner, row):
+    """Whether `owner` may still have the send `row` (type, subject, body): they have not left or lost sign-in, and may
+    read its subject now. A test message (`send_example`, no journaled event) carries no one's data."""
+    if _left(c, owner, {}):
+        return False
+    # Only an example send (send_example: a `we_` id, subject "example", never journaled) skips the subject check. A
+    # real send whose journal row was pruned is still checked from its own type, subject and body.
+    example = str(row["event_id"] or "").startswith("we_") and row["subject"] == "example"
+    if example and not c.execute("SELECT 1 FROM webhook_events WHERE id=?", (row["event_id"],)).fetchone():
+        return True
+    try:
+        data = json.loads(row["body"]).get("data") or {}
+    except (ValueError, AttributeError):
+        data = {}
+    return view_for(c, owner, row["type"], row["subject"], data, {}) is not None
+
+
 def may_send(c, who, hook, name):
     """Who may send a custom event to an endpoint: a person who manages it; a bot only with its send switch on, and
     only to an endpoint that listens for that name; never the Strategy Owner."""
@@ -704,6 +739,7 @@ def view(hook, who, tally=None):
         "revision": hook["revision"],
         "old_secret_until": grace,
         "can_change": mine,
+        "can_edit": is_person(who) and hook["created_by"] == who.actor,
         "filter": {"departments": [], "bots": [], "pipelines": [], **filter_of(hook)},
         "headers": [
             {
@@ -764,6 +800,30 @@ def listing(c, who, limit=LISTED, offset=0):
     if more:
         out["next_offset"] = offset + len(items)
     return out
+
+
+def owner_gone(c, actor, reason):
+    """`actor` left or lost sign-in: their endpoints are turned off and what they had waiting is canceled, so nothing
+    more goes out under a read view they no longer have. The number of sends canceled."""
+    now = H.now()
+    hooks = [
+        r["id"]
+        for r in c.execute("SELECT id FROM webhooks WHERE created_by=? AND deleted_at IS NULL", (actor,)).fetchall()
+    ]
+    canceled = 0
+    for hook_id in hooks:
+        c.execute(
+            "UPDATE webhooks SET enabled=0, paused_reason=?, revision=revision+1, updated_at=? WHERE id=? AND enabled=1",
+            (reason, now, hook_id),
+        )
+        n = c.execute(
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=?, claimed_at=NULL "
+            "WHERE webhook_id=? AND state IN ('ready','sending')",
+            (reason, now, hook_id),
+        ).rowcount
+        H.event(c, H.TICO_ACTOR, "webhook.paused", hook_id, {"reason": reason, "canceled": n})
+        canceled += n
+    return canceled
 
 
 # ------------------------------------------------------------------------------------------------------ the operations
@@ -978,6 +1038,7 @@ def pending_change(c, who, hook_id, body, vault=None):
     change the endpoint, as the tap would be. A secret listed without a value keeps its saved one, as the save does."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     body = body if isinstance(body, dict) else {}
     url = body.get("url") or hook["url"]
     items = body.get("headers")
@@ -993,6 +1054,7 @@ def update(c, who, hook_id, body, vault=None):
     `expected_revision`, so the decision is about the endpoint as the editor saw it."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if body.expected_revision is not None and body.expected_revision != hook["revision"]:
         raise Problem("version_conflict", "This endpoint changed; refresh before saving", 409)
     option = destinations.choice(body.credentials)
@@ -1060,6 +1122,7 @@ def rotate(c, vault, who, hook_id):
     """A new secret; the old one keeps signing beside it for a day, so the receiver can switch without a gap."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     old = vault.cipher.unseal(c, D.sealed_as(hook_id), hook["secret"])
     secret = new_secret()
     c.execute(
@@ -1090,6 +1153,7 @@ def pause(c, who, hook_id, reason=""):
 def resume(c, who, hook_id):
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if needs_value(headers_of(hook)):
         raise Problem(
             "needs_value",
@@ -1143,6 +1207,7 @@ def send_example(c, who, hook_id, body):
     """The catalog's example for an event, or a plain test message, sent now to one endpoint."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     name = canonical(body.type) if body.type else "custom.example"
     if not name:
         raise Problem("webhook", f"{body.type} is not an event Tico sends", 422)
@@ -1186,9 +1251,12 @@ def one_send(c, who, hook_id, send_id):
 
 def retry(c, who, hook_id, send_id):
     """Send a failed, canceled or delivered send again now (a delivered one is a resend). Its id and body stay, so a
-    receiver that kept the first still drops the repeat."""
+    receiver that kept the first still drops the repeat. A failed or canceled send its maker may no longer read is
+    canceled for good instead, and the route refuses once that is saved (`refused_retry`); a delivered one keeps its
+    record and is refused at once."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     row = c.execute("SELECT * FROM webhook_sends WHERE id=? AND webhook_id=?", (send_id, hook_id)).fetchone()
     if not row:
         raise Problem("not_found", "Send not found", 404)
@@ -1196,6 +1264,15 @@ def retry(c, who, hook_id, send_id):
         raise Problem("webhook", "That send is still being tried", 409)
     if row["state"] == "withheld":
         raise Problem("webhook", "A rehearsal copy sends nothing", 409)
+    if not readable_send(c, hook["created_by"], row):
+        if row["state"] == "delivered":
+            raise Problem("webhook", GONE, 409)
+        c.execute(
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=?, claimed_at=NULL WHERE id=?",
+            (GONE, H.now(), send_id),
+        )
+        # Only its id and state: its subject is what the maker may no longer read.
+        return {"id": send_id, "state": "canceled", "last_error": GONE}
     c.execute(
         "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
         (H.now(), send_id),
@@ -1224,6 +1301,7 @@ def _since(value):
 def _working(c, who, hook_id):
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if not hook["enabled"]:
         raise Problem("webhook", "That endpoint is off; turn it on first", 409)
     return hook
@@ -1232,17 +1310,24 @@ def _working(c, who, hook_id):
 def recover_failed(c, who, hook_id, since):
     """Every send that gave up since `since` goes out again, same ids and bodies (a receiver that kept the first one
     still drops the repeat). At most REPLAY_BATCH at a time; `more` says run it again."""
-    _working(c, who, hook_id)
+    hook = _working(c, who, hook_id)
     at = _since(since)
-    ids = [
-        r["id"]
-        for r in c.execute(
-            "SELECT id FROM webhook_sends WHERE webhook_id=? AND state='failed' AND next_attempt_at>=? "
-            "ORDER BY next_attempt_at LIMIT ?",
-            (hook_id, at, REPLAY_BATCH + 1),
-        )
-    ]
-    more, ids = len(ids) > REPLAY_BATCH, ids[:REPLAY_BATCH]
+    rows = c.execute(
+        "SELECT id, event_id, type, subject, body FROM webhook_sends WHERE webhook_id=? AND state='failed' "
+        "AND next_attempt_at>=? ORDER BY next_attempt_at LIMIT ?",
+        (hook_id, at, REPLAY_BATCH + 1),
+    ).fetchall()
+    more, rows = len(rows) > REPLAY_BATCH, rows[:REPLAY_BATCH]
+    ids = []
+    for row in rows:
+        if readable_send(c, hook["created_by"], row):
+            ids.append(row["id"])
+        else:
+            # Its owner may no longer read it: it is canceled, never sent again.
+            c.execute(
+                "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=? WHERE id=?",
+                (GONE, H.now(), row["id"]),
+            )
     for send_id in ids:
         c.execute(
             "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
@@ -1717,4 +1802,13 @@ def webhook_send_one(request: Request, hook_id: str, send_id: str, deps: Injecte
 def webhook_retry(request: Request, hook_id: str, send_id: str, body: M.Empty, deps: Injected):
     """Send a failed, canceled or delivered send again."""
     mutate = deps.mutate
-    return mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)})
+    return refused_retry(mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)}))
+
+
+def refused_retry(out):
+    """A retry whose send `retry` canceled (its maker may no longer read it) answers 409 once the cancellation is
+    saved, so the send is never left failed and offered again."""
+    send = out.get("send") if isinstance(out, dict) else None
+    if send and send["state"] == "canceled" and send["last_error"] == GONE:
+        raise Problem("webhook", GONE, 409)
+    return out

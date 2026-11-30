@@ -571,6 +571,7 @@ const HOOK = {
   paused_reason: '',
   disabled_reason: null,
   can_change: true,
+  can_edit: true,
   revision: 4,
   last_7_days: { delivered: 9, failed: 1, pending: 0 },
 };
@@ -692,6 +693,17 @@ describe('an outgoing webhook’s ⋯', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(await tico('tools.newWebhookSecret', { webhook: 'wh1' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await tico('tools.deleteWebhook', { webhook: 'wh1' })).toMatchObject({ ok: false, error: 'not_allowed' });
+  });
+
+  it('an Admin who did not make it may only pause or delete it: no Edit, Send test, New secret or Retry @s515', async () => {
+    serve((url) => (url === '/api/v2/webhooks/wh1' ? { webhook: { ...HOOK, can_edit: false } } : hookServer(url)));
+    openHook();
+    expect(await screen.findByText('Failed (500)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    await toolMore('Order feed');
+    expect(await screen.findByRole('menuitem', { name: 'Pause' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    for (const name of ['Edit', 'Send test', 'New secret']) expect(screen.queryByRole('menuitem', { name })).toBeNull();
   });
 
   it('shows where it sends and how its sends went; a failed send retries from its row; sends a test and pauses; Tico may pause, never restart @s515', async () => {

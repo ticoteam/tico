@@ -33,6 +33,9 @@ class Webhook(TypedDict):
     revision: int
     old_secret_until: str | None
     can_change: bool
+    """the maker, the owner or an Admin: may pause or delete it"""
+    can_edit: bool
+    """the maker only: may edit it, turn it back on, give it a new secret, send it a test or retry its sends"""
     last_7_days: WebhookLast7Days
     filter: dict[str, Any]
     """departments, bots, pipelines; an empty list means all"""
