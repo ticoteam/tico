@@ -2636,9 +2636,9 @@ class Files:
         from . import task_privacy
 
         found = {task for task in tasks if task}
-        for v in c.execute("SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=?", (fid,)).fetchall():
-            if v["attempt_id"]:
-                found |= task_privacy.attempt_tasks(c, v["attempt_id"])
+        sql = "SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=? AND attempt_id IS NOT NULL"
+        for v in c.execute(sql, (fid,)).fetchall():
+            found |= task_privacy.attempt_tasks(c, v["attempt_id"])
         return any(H.task_private(c, H.task(c, task)) for task in found)
 
     def require_manager(self, who):
