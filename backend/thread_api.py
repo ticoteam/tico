@@ -49,7 +49,7 @@ from . import (
 from .store import H, Problem
 from .api_contract import api_v2, ref
 from . import api_routing
-from .deps import Injected, get_deps
+from .deps import Injected, of as deps_of
 from .media import upload_contract
 
 
@@ -2285,7 +2285,7 @@ def messages(
 
     def say_as_called(request, body):
         """`POST /api/v2/messages` for a route that sends its message as that route does (Slack's `send_message`)."""
-        return say(request, get_deps(request), body)
+        return say(request, deps_of(request), body)
 
     app.state.thread_api_messages = MessageServices(
         chat_place=chat_place,
