@@ -24,7 +24,7 @@ mail's kick, granola) is not a Periodic yet."""
 
 import asyncio
 import contextvars
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -101,7 +101,7 @@ class Periodic:
 
 
 @contextmanager
-def request_guard(loop: Periodic) -> Iterator[None]:
+def request_guard(loop: Periodic) -> Generator[None]:
     """One pass of `loop`, guarded as a request is (see the module)."""
     tokens = [(var, var.set(default)) for var, default in REQUEST_SCOPED]
     loop.running = True
