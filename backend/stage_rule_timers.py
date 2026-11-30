@@ -547,9 +547,9 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
 
 def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> bool:
     """Whether a match waiting for the manager's wake no longer holds: the rule was retired or is not active, or the
-    task was snoozed, left the visit it matched in (the mark's visit), or changed since the match (its visit's
-    `last_change_at`, set when the never-stuck clock starts again). A Move back's tell is about the move it made, so
-    only the rule's own state ends it."""
+    task was snoozed, left the visit it matched in (the mark's visit), or its timer started again since the match (its
+    visit's `last_change_at`, set when the never-stuck clock starts again; for an in-stage rule, a person's answer). A
+    Move back's tell is about the move it made, so only the rule's own state ends it."""
     if rule.get("retired_at") or rule.get("status") != "active":
         return True
     if str(rule.get("then")) == "move_back":
@@ -557,11 +557,18 @@ def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> bo
     if conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone():
         return True
     visit = conn.execute(
-        "SELECT id, last_change_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)
+        "SELECT id, last_change_at, entered_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)
     ).fetchone()
     if not visit or str(visit[0]) != mark.partition("@")[0]:
         return True
-    return bool(matched_at) and bool(visit[1]) and str(visit[1]) > matched_at
+    if not matched_at:
+        return False
+    if (rule.get("timer") or {}).get("kind") == "in_stage":
+        # The in-stage clock starts again only at a person's answer (`_started`): a comment that moves
+        # `last_change_at` leaves it running, so the tell still holds.
+        answered = last_answers(conn, [(str(visit[0]), task_id, str(visit[2]))]).get(str(visit[0]))
+        return bool(answered) and answered > matched_at
+    return bool(visit[1]) and str(visit[1]) > matched_at
 
 
 def _settle(conn: Any, keys: list[tuple[str, str, str]], outcome: str, told_at: str | None) -> None:

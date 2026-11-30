@@ -733,3 +733,27 @@ def test_a_tell_that_no_longer_holds_by_the_wake_is_dropped_not_told(c, time_mac
         c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()[0]
         == "dropped"
     )
+
+
+def test_a_comment_before_the_wake_leaves_an_in_stage_tell_standing(c, time_machine):
+    """FV-14 bug 5, review. A person's comment to the owner bot moves the visit's `last_change_at`, but the in-stage
+    clock starts again only at a person's answer: the pending tell still holds, and the manager is told of it."""
+    _rule(c, id="in-build", name="Long in Build", timer={"kind": "in_stage", "hours": 6}, then="tell_manager")
+    _task(c, "eng", "Build", "bot:builder", "Told first")  # its tell wakes the manager; the next waits an hour
+    time_machine.shift(timedelta(minutes=30))
+    slow = _task(c, "eng", "Build", "bot:builder", "Still in Build")
+    time_machine.shift(timedelta(hours=5, minutes=30))
+    T.sweep(c)
+    time_machine.shift(timedelta(minutes=30))
+    T.sweep(c)  # slow matched and waits for the next wake
+    assert c.execute(
+        "SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)
+    ).fetchone()[0] == "pending"
+    time_machine.shift(timedelta(minutes=5))
+    E.person_spoke(c, slow, ANA)
+    time_machine.shift(timedelta(minutes=26))
+    T.flush(c)
+    assert any(_title(c, slow) in body for _, body in _told(c))
+    assert c.execute(
+        "SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)
+    ).fetchone()[0] == "told"
