@@ -12,7 +12,6 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu as DropMenu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
-import { LatePill } from '@/kit/Pill';
 import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { useFollow } from '@/live/follow';
 import { HITS } from '@/search/helpers';
@@ -142,13 +141,13 @@ function ListFace({ id }: { id: string | null | undefined }) {
   return id ? <Avatar decorative kind={who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={who?.working} size={22} /> : null;
 }
 
-function Row({ to, n, on, title, mark, late, who, at }: { to: string; n: string; on: boolean; title: string; mark?: ReactNode; late?: boolean; who?: string | null; at?: string | null }) {
+/** A task beside the open one, on one line: mark, title, who, age. Late and other status words show inside the task. */
+function Row({ to, n, on, title, mark, who, at }: { to: string; n: string; on: boolean; title: string; mark?: ReactNode; who?: string | null; at?: string | null }) {
   return (
     <Link to={to as never} className={on ? 'li is-on' : 'li'} title={title} data-target={`task:${n}`} aria-current={on ? 'true' : undefined}>
       <span className="li-mark">{mark}</span>
       <span className="li-main">
         <span className="li-title">{stripTitleTags(title)}</span>
-        {late ? <LatePill /> : null}
       </span>
       <span className="li-who">
         <ListFace id={who} />
@@ -267,7 +266,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           <Empty title="No open tasks" />
         ) : null}
         {shown?.items.map((t: TaskItem) => (
-          <Row key={t.id} to={taskTo(pipeline, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title} mark={waitsOnMe(t, needs) ? <FlowMark size={10} /> : null} late={!!t.late} who={t.owner_id} at={t.stage_since ?? t.updated_at} />
+          <Row key={t.id} to={taskTo(pipeline, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title} mark={waitsOnMe(t, needs) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.stage_since ?? t.updated_at} />
         ))}
         {more ? (
           <button className="li li-more" type="button" onClick={() => void loadMore(pipeline, filters)}>
@@ -306,7 +305,7 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
   useEffect(() => {
     if (many && at) long.current?.scrollToKey(at);
   }, [many, at]);
-  const row = (it: FlowItem) => <Row key={it.id} to={taskTo(it.pipeline_id, numberOf(it))} n={numberOf(it)} on={isOpen(it, open)} title={it.about || it.title} late={!!it.late} who={it.owner_id} at={it.since} />;
+  const row = (it: FlowItem) => <Row key={it.id} to={taskTo(it.pipeline_id, numberOf(it))} n={numberOf(it)} on={isOpen(it, open)} title={it.about || it.title} who={it.owner_id} at={it.since} />;
   return (
     <>
       <Head list={undefined} end={end} title={<span className="li-stage-name">Needs you</span>} />
@@ -388,7 +387,7 @@ function Rows({ read, tasks: drawn, open, needs, empty }: { read: FailedRead & {
         <Empty title={empty} />
       ) : null}
       {tasks?.map((t) => (
-        <Row key={t.id} to={taskTo(t.pipeline_id, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title ?? ''} mark={needs?.has(t.id) ? <FlowMark size={10} /> : null} late={t.status === 'open' && !!t.late} who={t.owner_id} at={t.updated_at} />
+        <Row key={t.id} to={taskTo(t.pipeline_id, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title ?? ''} mark={needs?.has(t.id) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.updated_at} />
       ))}
     </div>
   );
