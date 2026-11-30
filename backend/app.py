@@ -2452,7 +2452,7 @@ def _install_features(
     from . import ask_snoozes, needs_order, stage_order
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
-    needs_order.install(app, store, auth)  # the Needs you page's ask for Tico to sort it
+    api_routing.include(app, needs_order.router)  # the Needs you page's ask for Tico to sort it
     stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
 
@@ -2484,7 +2484,8 @@ def _install_features(
     org_rule_check.REPLAY["automation"] = replay_step
     org_rule_check.AUDIENCE.update(rule_audiences())
     org_rule_check.AUDIENCE["automation"] = replay_audience
-    org_rule_check.install(app, store, auth, mutate)
+    org_rule_check.wire(app, store=store)
+    api_routing.include(app, org_rule_check.router)
     api_routing.include(app, rule_breaks.router)
     thread_api.wire(app, rule_check=rule_check)
     api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
@@ -2492,7 +2493,7 @@ def _install_features(
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
     api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
-    org_rules.install(app, store, auth, mutate)
+    api_routing.include(app, org_rules.router)
     from . import risk
 
     risk.install(app, store, auth, mutate)  # risks, matters and their links (Risk plan, slice 1)
