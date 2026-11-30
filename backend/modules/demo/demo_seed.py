@@ -24,7 +24,7 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, market, onboarding, providers, question_marks, routines, updates
+from backend import docs, goals as G, hubdb, loops, market, onboarding, providers, question_marks, routines, updates
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
@@ -172,6 +172,11 @@ def populate(settings, now=None):
         Builder(settings, now, clock).build()
 
 
+async def _ended(_stop, _seconds):
+    """A loop's rest that ends it before its first pass: the demo build's previews worker, which runs no batch."""
+    return True
+
+
 class Builder:
     def __init__(self, settings, now, clock):
         self.settings, self.now, self.clock = settings, now, clock
@@ -223,7 +228,7 @@ class Builder:
         # The app's media worker would settle the scans at moments of its own choosing. The build settles them itself,
         # in order, in `finish` (drain_media), so the same build always writes the same rows.
         self.media = app.state.file_metadata
-        self.media.loop = lambda: None
+        self.media.periodic = lambda: loops.Periodic("media", lambda: None, every=0, wait_first=True, rest=_ended)
         self.at(days=7)
         with TestClient(app) as api:
             self.api = api
