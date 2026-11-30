@@ -390,6 +390,42 @@ def test_a_running_jobs_hold_outlives_its_expiry_and_a_late_run_still_counts(boo
         assert FA.budget_state(c, ai, "2026-10-16T02:00:01.000000Z").held == 5 + 30
 
 
+def test_a_repeated_late_report_after_a_restored_run_settles_one_hold(books):
+    """A run that lapsed (its hold released), was brought back by its computer (held again) and finished (that hold
+    settled) can report its end again: the released older hold stays released, so the run's cost counts once."""
+    with books.transaction() as c:
+        ai = budget(c, "AI services")
+        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
+        lapsed = FA.run_hold(c, "coder", "job1", at=AT).hold_id
+        assert FA.expire_holds(c, "2026-10-16T01:00:00.000000Z") == 1
+        restored = FA.run_hold(c, "coder", "job1", at="2026-10-16T01:30:00.000000Z").hold_id
+        assert restored and restored != lapsed
+        run = _turn(c, "coder", "2026-10-16T02:00:00.000000Z", 0.30)
+        assert FA.run_ended(c, "job1", run, "2026-10-16T02:00:01.000000Z") == "settled"
+        assert FA.run_ended(c, "job1", run, "2026-10-16T02:00:02.000000Z") == "none"
+        assert [_hold(c, h)[0] for h in (lapsed, restored)] == ["released", "settled"]
+        assert FA.budget_state(c, ai, "2026-10-16T02:00:02.000000Z").held == 30
+
+
+def test_a_repeated_late_report_never_settles_a_hold_the_posting_freed(books):
+    """A settled run hold that the month's posting freed (its meter billed nothing) is not settled again by the same
+    run reporting its end once more."""
+    with books.transaction() as c:
+        ai = budget(c, "AI services")
+        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
+        held = FA.run_hold(c, "coder", "joct", at="2026-10-20T10:00:00.000000Z").hold_id
+        run = _turn(c, "coder", "2026-10-20T11:00:00.000000Z", 0.20)
+        assert FA.run_ended(c, "joct", run, "2026-10-20T11:00:01.000000Z") == "settled"
+        zero = {"month": "2026-10", "rows": [], "as_of": "2026-10-31T23:59:59Z"}
+        FA.usage_snapshot(c, zero, fetched_at="2026-11-01T00:30:00.000000Z")
+        FA.post_usage(c, "2026-11-01T00:35:00.000000Z")
+        FA.usage_snapshot(c, zero, fetched_at="2026-11-04T00:30:00.000000Z")
+        FA.post_usage(c, "2026-11-04T00:35:00.000000Z")
+        assert _hold(c, held) == ("released", None)
+        assert FA.run_ended(c, "joct", run, "2026-11-04T01:00:00.000000Z") == "none"
+        assert _hold(c, held) == ("released", None)
+
+
 def test_a_bots_own_allocation_is_its_to_spend(books):
     from backend.finance import jobs
 
