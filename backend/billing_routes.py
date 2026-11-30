@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import api_routing
 from . import access as Access
@@ -20,6 +20,9 @@ from . import invites
 from . import team_rules
 from .usage import own_bots as usage_bots
 from . import views
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 
 @dataclass(frozen=True)
@@ -45,8 +48,9 @@ def _billing_key(request, who, does="sees billing"):
     store = of(request).store
     settings = of(request).settings
     admin_only(who, does)
+    vault: Vault = request.app.state.vault
     with store.read() as c:
-        return gateway_connection.target(c, request.app.state.vault, settings)[:2]
+        return gateway_connection.target(c, vault, settings)[:2]
 
 
 router = api_routing.router()

@@ -73,7 +73,7 @@ import re
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 
 from fastapi import Query, Request
 from pydantic import ConfigDict, Field, SecretStr
@@ -92,6 +92,9 @@ from .models import AccessAudience, Contract
 from .store import H, Problem, encode
 from .api_contract import api_v2
 from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 log = logging.getLogger(__name__)
 
@@ -2437,8 +2440,9 @@ def index_page(c, who, auth, settings, admins, limit=INDEX_LIMIT_MAX, cursor="")
 router = api_routing.router()
 
 
-def _vault(request):
-    return request.app.state.vault
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
 
 
 def _change(request, body, authorize, fn):

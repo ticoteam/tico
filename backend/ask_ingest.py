@@ -40,8 +40,9 @@ import logging
 import threading
 import weakref
 import sqlite3
+from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import cast
+from typing import Any, cast
 
 from clients import judge as J
 from fastapi import Request
@@ -1150,10 +1151,11 @@ def ingest_replay(request: Request, body: Replay, deps: Injected):
         end = _next_day(body.date)
     except ValueError:
         raise Problem("validation", "date is YYYY-MM-DD", 422)
+    judge: Callable[..., Any] | None = request.app.state.judge
     try:
         return replay(
             store,
-            request.app.state.judge,
+            judge,
             person,
             start,
             end,

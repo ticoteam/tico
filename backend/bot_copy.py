@@ -36,6 +36,9 @@ from .deps import Injected, of
 
 if TYPE_CHECKING:
     import sqlite3
+
+    from .credentials import Vault
+    from .github_app import GitHubApp
     from contextlib import AbstractContextManager
 
     from .settings_admin import SettingsAdmin
@@ -295,7 +298,7 @@ def copy_bot(request: Request, bot: str, body: M.BotCopy, deps: Injected):
         BS.write(c, copy_id, declared)
         credentials = credentials_for(
             c,
-            request.app.state.vault,
+            _vault(request),
             who,
             bot,
             copy_id,
@@ -343,6 +346,16 @@ def copy_bot(request: Request, bot: str, body: M.BotCopy, deps: Injected):
     return mutate(request, body, work)
 
 
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+def _github(request: Request) -> "GitHubApp":
+    github: GitHubApp = request.app.state.github_app
+    return github
+
+
 @router.post("/api/v2/bots/{bot}/repository-read-token")
 def repository_read_token(request: Request, bot: str, body: M.Empty, deps: Injected):
     """A short-lived, read-only GitHub token for one bot's repository, for Agent Ops to clone it when that bot runs on another
@@ -362,7 +375,7 @@ def repository_read_token(request: Request, bot: str, body: M.Empty, deps: Injec
         if not H.bot(c, bot):
             raise Problem("not_found", "Bot not found", 404)
         auth.require_read(c, who, bot)
-        app_row = request.app.state.github_app.row(c)
+        app_row = _github(request).row(c)
         repo = (
             repo_of(settings_admin._config(c, bot)["repo"] or "emp-" + H.bot(c, bot)["slug"], app_row["org"])
             if app_row
@@ -370,7 +383,7 @@ def repository_read_token(request: Request, bot: str, body: M.Empty, deps: Injec
         )
     if not repo or repo.split("/")[0].lower() != app_row["org"].lower():
         return {"configured": False}
-    token, expires = request.app.state.github_app.mint([repo], READ_PERMISSIONS)
+    token, expires = _github(request).mint([repo], READ_PERMISSIONS)[:2]
     with store.transaction() as c:
         H.event(c, who.actor, "bot.repository_read", bot, {"repository": repo})
     return {"configured": True, "token": token, "expires_at": expires, "repository": repo}
@@ -434,7 +447,7 @@ def suggest_to_original(request: Request, bot: str, body: M.BotSuggest, deps: In
             raise Problem(
                 "path", f"{file.path} is not part of a bot's instructions (AGENTS.md, skills/, playbooks/)", 422
             )
-    service = request.app.state.github_app
+    service = _github(request)
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         config, source = _origin(request, c, who, bot)

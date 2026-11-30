@@ -37,6 +37,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import httpx
@@ -54,6 +55,10 @@ from .credentials import drop_service, keep_service, kept_record, open_kept
 from .deps import Injected
 from .models import Contract
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
+    from .inbound import Inbound
 
 KEY = "company-server"
 CONTEXT = "company-server:key"
@@ -536,8 +541,14 @@ def heartbeat_later(store):
     return thread
 
 
-def _actor(request, who, tap=False):
-    return request.app.state.inbound.connection_actor(who, what="this server", code="company_connection", tap=tap)
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+def _actor(request: Request, who, tap=False):
+    inbound: Inbound = request.app.state.inbound
+    return inbound.connection_actor(who, what="this server", code="company_connection", tap=tap)
 
 
 router = api_routing.router()
@@ -571,9 +582,7 @@ async def company_server_connect(request: Request, deps: Injected):
         body = ServerConnection.model_validate(connection_json(raw))
     except (ValueError, TypeError, ValidationError, RecursionError):
         raise Problem("invalid", ERRORS["invalid"][1], 422) from None
-    return await asyncio.to_thread(
-        connect, store, request.app.state.vault, settings, who, body, proof["reported_install_id"]
-    )
+    return await asyncio.to_thread(connect, store, _vault(request), settings, who, body, proof["reported_install_id"])
 
 
 @router.get("/api/v2/company/server-connection")
@@ -581,7 +590,7 @@ def company_server_view(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     manager(auth, request.state.identity)
-    return status(store, request.app.state.vault)
+    return status(store, _vault(request))
 
 
 @router.delete("/api/v2/company/server-connection")
@@ -589,4 +598,4 @@ def company_server_disconnect(request: Request, deps: Injected):
     store = deps.store
     who = request.state.identity
     _actor(request, who, tap=True)
-    return disconnect(store, request.app.state.vault, who)
+    return disconnect(store, _vault(request), who)

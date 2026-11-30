@@ -20,6 +20,7 @@ from .api_contract import api_v2
 from .deps import Deps, Injected
 
 if TYPE_CHECKING:
+    from .credentials import Vault
     from .onboarding import Onboarding
     from .settings_admin import SettingsAdmin
 
@@ -253,10 +254,12 @@ def seat_draft(request: Request, body: M.SeatDraft, deps: Injected):
         with store.read() as c:
             boss = recruiting.boss_name(auth, c, who, body.reports_to)
 
+    vault: Vault = request.app.state.vault
+
     def gateway():
         # Read only when the model is asked, inside its time bound: a catalog draft never waits on the vault.
         with store.read() as c:
-            return gateway_connection.target(c, request.app.state.vault, settings)[:2]
+            return gateway_connection.target(c, vault, settings)[:2]
 
     return recruiting.draft(onboarding, body.title, body.team, boss, body.redraft, gateway=gateway)
 

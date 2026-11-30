@@ -24,7 +24,7 @@ followed by an add.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
@@ -39,6 +39,9 @@ from . import tool_access as TA
 from .api_contract import api_v2
 from . import api_routing
 from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 CREDENTIALS_NOTE = (
     "Store a needed Credential through Credentials or its chat card, and grant it to this bot. "
@@ -1215,8 +1218,8 @@ def services(request: Request) -> Services:
     return request.app.state.bot_tools_services
 
 
-def _admins(request):
-    vault = getattr(request.app.state, "vault", None)
+def _admins(request: Request):
+    vault: Vault | None = getattr(request.app.state, "vault", None)
     return vault.admins if vault is not None else ()
 
 
