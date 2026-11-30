@@ -10,10 +10,10 @@ callers are unchanged. This module imports nothing from views at load, so views 
 """
 
 import json
-from typing import Any
+from typing import Any, cast
 
 from . import login_holds, start_places, task_privacy as privacy, turns
-from .store import H, message_page
+from .store import H, message_page  # pyright: ignore[reportUnknownVariableType]
 
 # What views re-exports: the private ones too, which views itself and its callers use.
 __all__ = [
@@ -38,7 +38,7 @@ LIVE_PARTS_MAX = 40
 LIVE_PART_CHARS = 8000
 
 
-def page_options(limit: Any = None, max_bytes: Any = None):
+def page_options(limit: Any = None, max_bytes: Any = None) -> dict[str, int]:
     """A conversation page's `limit` (1 to 200, default 200) and `max_bytes` (at least 16 KB, at most 1 MB, default
     none) from a request: the web app opens a chat at 50 messages and 160 KB; other callers keep the old page."""
     out = {"limit": max(1, min(int(limit), 200)) if limit else 200}
@@ -47,12 +47,12 @@ def page_options(limit: Any = None, max_bytes: Any = None):
     return out
 
 
-def live_parts(parts: Any):
+def live_parts(parts: Any) -> tuple[list[dict[str, Any]], int]:
     """The newest LIVE_PARTS_MAX pieces of a run's reply, each at most LIVE_PART_CHARS (its end kept: the newest text),
     and how many earlier pieces were left out."""
     V = _V()
-    kept = parts[-V.LIVE_PARTS_MAX :]
-    cut = [
+    kept: list[dict[str, Any]] = parts[-V.LIVE_PARTS_MAX :]
+    cut: list[dict[str, Any]] = [
         p if len(p["text"]) <= V.LIVE_PART_CHARS else {**p, "text": "…" + p["text"][-V.LIVE_PART_CHARS :]} for p in kept
     ]
     return cut, len(parts) - len(kept)
@@ -60,21 +60,22 @@ def live_parts(parts: Any):
 
 def conversation_snapshot(
     c: Any, cid: Any, who: Any = None, settings: Any = None, page_args: Any = None, auth: Any = None, room: Any = None
-):
+) -> dict[str, Any]:
     V = _V()
-    page = (
-        privacy.page(c, who, cid, chat=(auth, room) if room else None, **(page_args or {}))
+    page = cast(
+        "dict[str, Any]",
+        privacy.page(c, who, cid, chat=(auth, room) if room else None, **cast("dict[str, Any]", page_args or {}))  # pyright: ignore[reportUnknownMemberType]
         if who
-        else message_page(c, cid)
+        else message_page(c, cid),
     )
-    from .chat_goals import current
+    from .chat_goals import current  # pyright: ignore[reportUnknownVariableType]
 
     return {**page, "execution": V.conversation_execution(c, cid, who, settings, auth=auth), "goal": current(c, cid)}
 
 
 def conversation_execution(
     c: Any, cid: Any, who: Any = None, settings: Any = None, bot: Any = None, auth: Any = None, people: Any = False
-):
+) -> dict[str, Any] | None:
     """The newest run in this conversation as the chat shows it while it works: its state, a label and its reply so
     far, or None. `bot` keeps to that bot's runs (a task's page follows its owner's session); `people` also takes the
     run for a message a person sent, whichever bot it went to (a person's task answered by the bot that asked it).
@@ -104,14 +105,14 @@ def conversation_execution(
         + "ORDER BY m.rowid DESC LIMIT 1",
         (cid, bot) if bot else (cid,),
     ).fetchone()
-    execution = None
+    execution: dict[str, Any] | None = None
     if (
         job
         and who
         and (
-            not privacy.message_readable(c, privacy.actor(who), H.message(c, job["message_id"]))
+            not privacy.message_readable(c, privacy.actor(who), H.message(c, job["message_id"]))  # pyright: ignore[reportUnknownMemberType]
             or job["attempt_id"]
-            and not privacy.attempt_readable(c, privacy.actor(who), job["attempt_id"])
+            and not privacy.attempt_readable(c, privacy.actor(who), job["attempt_id"])  # pyright: ignore[reportUnknownMemberType]
         )
     ):
         job = None
@@ -144,7 +145,7 @@ def conversation_execution(
             label = waiting or label
         readiness_reason = ""
         if state == "queued":
-            message = H.message(c, job["message_id"]) or {}
+            message: dict[str, Any] = H.message(c, job["message_id"]) or {}
             behind = c.execute(
                 "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id JOIN attempts a ON a.id=j.attempt_id "
                 "WHERE m.conversation_id=? AND j.bot_id=? AND a.state IN ('leased','running') LIMIT 1",
@@ -157,35 +158,35 @@ def conversation_execution(
                 settings,
                 human=bool(job["person_sent"]),
                 behind=bool(behind),
-                queued=(message.get("refs") or {}).get("delivery") == "queue",
+                queued=cast("dict[str, Any]", message.get("refs") or {}).get("delivery") == "queue",
                 job=job,
                 message=message or None,
             )
-            if (H.status(c, job['bot_id']) or {}).get('state') == 'limited' and (
-                reason := login_holds.fallback_resume_reason(c, job['attempt_id'])
+            if cast("dict[str, Any]", H.status(c, job['bot_id']) or {}).get('state') == 'limited' and (
+                reason := login_holds.fallback_resume_reason(c, job['attempt_id'])  # pyright: ignore[reportUnknownMemberType]
             ):
                 label = 'Saved — ' + reason
-        parts = []
+        parts: list[dict[str, Any]] = []
         if state in ("leased", "running"):
             steps = [
                 dict(e)
                 for e in c.execute("SELECT * FROM attempt_events WHERE attempt_id=? ORDER BY seq", (job["attempt_id"],))
             ]
-            reader = privacy.actor(who) if who else None
+            reader = privacy.actor(who) if who else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
             decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
             if reader is not None:
-                privacy.prime_references(c, decoded)  # the tasks and pages the steps name, looked up together
-            shown = []
+                privacy.prime_references(c, decoded)  # pyright: ignore[reportUnknownMemberType] -- the tasks and pages the steps name, looked up together
+            shown: list[tuple[Any, Any, Any]] = []
             for e, d in zip(steps, decoded, strict=True):
                 # Each step under the check the stream applies before it sends one (events._step_shown): a step that
                 # names what this reader may not read (a restricted page, a private task) is left out here too.
-                if reader is None or privacy.content_readable(c, reader, e, d):
+                if reader is None or privacy.content_readable(c, reader, e, d):  # pyright: ignore[reportUnknownMemberType]
                     shown.append((e["kind"], d["payload"], e["created_at"]))
-            parts = turns.reply_parts(shown)
+            parts = cast("list[dict[str, Any]]", turns.reply_parts(shown))  # pyright: ignore[reportUnknownMemberType]
         if parts:
             # A bot that org rules apply to shows that it works and its tool steps, never its reply before the reply
             # is checked and delivered (backend/org_rule_check.py).
-            from .org_rule_check import watched
+            from .org_rule_check import watched  # pyright: ignore[reportUnknownVariableType]
 
             if watched(c, job["bot_id"]):
                 parts = [p for p in parts if p["kind"] == "tool"]

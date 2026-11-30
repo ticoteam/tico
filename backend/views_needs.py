@@ -11,7 +11,7 @@ moved ones too) through `_V()` when it runs, typed as the views module itself, s
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, cast
 
 from . import task_privacy as privacy
 from .store import H, Problem
@@ -62,18 +62,19 @@ def _V():  # typed by inference as the views module itself, so moved code is che
     return views
 
 
-def _clip(text: Any, n: Any = 280):
+def _clip(text: Any, n: Any = 280) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any):
+def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any) -> list[dict[str, Any]]:
     """The bots `who` exchanged messages or tasks with since `since`, most recent first."""
     V = _V()
+    seen: dict[str, Any]
     me, seen = who.actor, {}
     access = auth.bot_accesses(c, who)
 
-    def touch(slug, ts):
+    def touch(slug: Any, ts: Any) -> None:
         if slug and access.get(slug, auth.FULL)["see"] and ts and ts > seen.get(slug, ""):
             seen[slug] = ts
 
@@ -86,33 +87,37 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
             (since, me, me),
         )
     ]
-    for row in privacy.readable_messages(c, privacy.actor(who), recent_msgs):
-        touch(H.actor_id(row["recipient_id"] if row["sender_id"] == me else row["sender_id"]), row["created_at"])
+    for row in privacy.readable_messages(c, privacy.actor(who), recent_msgs):  # pyright: ignore[reportUnknownMemberType]
+        touch(H.actor_id(row["recipient_id"] if row["sender_id"] == me else row["sender_id"]), row["created_at"])  # pyright: ignore[reportUnknownMemberType]
     visible = auth.task_sql(c, who)
     for row in c.execute(
         "SELECT id, owner_id, requester_id, updated_at FROM tasks WHERE updated_at>=? AND "
         f"((requester_id=? AND owner_id LIKE 'bot:%') OR (owner_id=? AND requester_id LIKE 'bot:%')) AND ({visible})",
         (since, me, me),
     ):
-        touch(H.actor_id(row["owner_id"] if row["requester_id"] == me else row["requester_id"]), row["updated_at"])
-    waiting = {}
+        touch(H.actor_id(row["owner_id"] if row["requester_id"] == me else row["requester_id"]), row["updated_at"])  # pyright: ignore[reportUnknownMemberType]
+    waiting: dict[str, list[str]] = {}
     for item in needs:
         actor = V.needs_actor(item, me)
-        if H.is_bot(actor):
-            waiting.setdefault(H.actor_id(actor), []).append(item.get("line") or "")
-    out = []
+        if H.is_bot(actor):  # pyright: ignore[reportUnknownMemberType]
+            waiting.setdefault(H.actor_id(actor), []).append(item.get("line") or "")  # pyright: ignore[reportUnknownMemberType]
+    out: list[dict[str, Any]] = []
     recent = sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-    status_inputs = privacy.status_inputs(c, [slug for slug, _ in recent if access.get(slug, auth.FULL)["read"]])
+    status_inputs = cast(
+        "dict[str, dict[str, Any]]",
+        privacy.status_inputs(c, [slug for slug, _ in recent if access.get(slug, auth.FULL)["read"]]),  # pyright: ignore[reportUnknownMemberType]
+    )
     for slug, last in recent:
-        bot = H.bot(c, slug) or {}
+        bot: dict[str, Any] = H.bot(c, slug) or {}
         # The bot's status is its activity: a person who may only write to it hears what it said
         # to them, not what it is doing.
-        status = (
-            (privacy.status(c, who, H.status(c, slug), **status_inputs[slug]) or {})
+        status = cast(
+            "dict[str, Any]",
+            (privacy.status(c, who, H.status(c, slug), **status_inputs[slug]) or {})  # pyright: ignore[reportUnknownMemberType]
             if access.get(slug, auth.FULL)["read"]
-            else {}
+            else {},
         )
-        actor = H.bot_actor(slug)
+        actor = H.bot_actor(slug)  # pyright: ignore[reportUnknownMemberType]
         # Newest readable line each way. Lazy, not a fixed window: deleted or unreadable newest rows must not
         # hide an older readable one, and the first row is readable almost always.
         mine = next(
@@ -121,7 +126,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
                 for m in c.execute(
                     "SELECT * FROM messages WHERE sender_id=? AND recipient_id=? ORDER BY created_at DESC", (me, actor)
                 )
-                if privacy.message_readable(c, privacy.actor(who), m)
+                if privacy.message_readable(c, privacy.actor(who), m)  # pyright: ignore[reportUnknownMemberType]
             ),
             None,
         )
@@ -133,7 +138,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
                     "ORDER BY created_at DESC",
                     (actor, me),
                 )
-                if privacy.message_readable(c, privacy.actor(who), m)
+                if privacy.message_readable(c, privacy.actor(who), m)  # pyright: ignore[reportUnknownMemberType]
             ),
             None,
         )
@@ -162,12 +167,12 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
                     "state": status.get("state") or bot.get("state"),
                     "focus": status.get("focus") or "",
                     "changed_at": status.get("changed_at"),
-                    "working_on": (current or {}).get("title"),
+                    "working_on": cast("dict[str, Any]", current or {}).get("title"),
                     "last_turn_at": status.get("last_turn_at"),
                 },
                 "conversation_id": conversation,
-                "you_said": {"text": V._clip(mine["body"]), "at": mine["created_at"]} if mine else None,
-                "it_said": {"text": V._clip(theirs["body"]), "at": theirs["created_at"]} if theirs else None,
+                "you_said": {"text": V._clip(mine["body"]), "at": mine["created_at"]} if mine else None,  # pyright: ignore[reportPrivateUsage]
+                "it_said": {"text": V._clip(theirs["body"]), "at": theirs["created_at"]} if theirs else None,  # pyright: ignore[reportPrivateUsage]
                 "open_tasks": [
                     {
                         "id": t["id"],
@@ -184,13 +189,13 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
     return out
 
 
-def _readable_task_ids(c: Any, visible: Any, ids: Any):
+def _readable_task_ids(c: Any, visible: Any, ids: Any) -> set[str]:
     """Task ids among `ids` that pass `visible` (`auth.task_sql`), in one IN-chunked pass.
 
     Needs you used to call `auth.task` once per card (and again for merged / approval / stale
     ids); the SQL predicate is the same rule lists elsewhere use.
     """
-    out = set()
+    out: set[str] = set()
     wanted = [tid for tid in dict.fromkeys(ids) if tid]
     for part in H.chunks(wanted):
         marks = ",".join("?" * len(part))
@@ -217,7 +222,7 @@ BRIEF_FIELDS = (
 )
 
 
-def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any):
+def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any) -> dict[str | None, dict[str, Any]]:
     """The brief task (docs/dev/pipelines-v3-cutover.md, "The task as JSON") of each id, read together, its turn as
     `viewer` sees it (task_reads.brief), with each task's Directory link (`entity_id`): needs_items takes out, for
     each caller, the Help links that caller may not see (_hide_help_links)."""
@@ -227,8 +232,8 @@ def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any):
     if not ids:
         return {}
     rows = H.tasks(c, ids=sorted(ids), limit=None, order="finished", visible=visible)
-    task_reads.brief(c, rows, visible, viewer)
-    briefs = {row["id"]: {k: row.get(k) for k in V.BRIEF_FIELDS} for row in rows}
+    task_reads.brief(c, rows, visible, viewer)  # pyright: ignore[reportUnknownMemberType]
+    briefs: dict[str | None, dict[str, Any]] = {row["id"]: {k: row.get(k) for k in V.BRIEF_FIELDS} for row in rows}
     for row in rows:
         if row.get("entity_id"):
             briefs[row["id"]]["entity_id"] = row["entity_id"]
@@ -240,15 +245,19 @@ def _hide_help_links(c: Any, auth: Any, who: Any, items: Any):
     never kept in a shared build: a record's sources and readers move no part of the share's change mark."""
     from . import task_reads
 
-    linked = {task["id"]: task["entity_id"] for item in items if (task := item.get("task")) and task.get("entity_id")}
-    hidden = task_reads.hidden_help_links(c, auth, who, linked)
+    linked: dict[str, Any] = {
+        task["id"]: task["entity_id"] for item in items if (task := item.get("task")) and task.get("entity_id")
+    }
+    hidden = cast("set[str]", task_reads.hidden_help_links(c, auth, who, linked))  # pyright: ignore[reportUnknownMemberType]
     for item in items:
         if (task := item.get("task")) and task.get("id") in hidden:
             task.pop("entity_id", None)
     return items
 
 
-def needs_items(c: Any, auth: Any, who: Any, task_view: Any = None, count_only: Any = False, snoozed: Any = "hide"):
+def needs_items(
+    c: Any, auth: Any, who: Any, task_view: Any = None, count_only: Any = False, snoozed: Any = "hide"
+) -> list[dict[str, Any]]:
     """Needs you, one list for a person (docs/dev/pipelines-v3-cutover.md, "Needs you"), oldest first:
     `waiting_on.needs(person)` (every OK and question asked of them, a private task they must let someone see, every
     Paused cause they can fix; never a task that only is theirs) and a bot's ❓ for them. An @ alone is not here: it is
@@ -273,30 +282,32 @@ def needs_items(c: Any, auth: Any, who: Any, task_view: Any = None, count_only: 
         c,
         needs_cache.viewer(who),
         snoozed,
-        lambda: V._needs_items(c, auth, who, False, snoozed),
-        alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),
+        lambda: V._needs_items(c, auth, who, False, snoozed),  # pyright: ignore[reportPrivateUsage]
+        alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),  # pyright: ignore[reportPrivateUsage]
         wakes=lambda: ask_snoozes.next_end(c, who),
     )
-    items = V._hide_help_links(c, auth, who, items)
+    items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage]
     if snoozed == "only":
         return items
     # Sorted again with the requests in: the same order as one sort over the whole list (a stable sort).
     return sorted(items + V.request_items(c, auth, who), key=V.needs_key)
 
 
-def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any):
+def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> list[dict[str, Any]]:
     """needs_items, built (no sharing), without the requests (`request_items`), which needs_items reads per caller."""
     V = _V()
     from . import question_marks, waiting_on
 
     visible = auth.task_sql(c, who)
     raw = list(waiting_on.needs(c, who.actor, snoozed, shots=True))  # with paid shots to reconcile: shown only
-    mentions = []  # an @ is not a wait: it is in Threads' Needs attention, not here (#4762)
+    mentions: list[dict[str, Any]] = []  # an @ is not a wait: it is in Threads' Needs attention, not here (#4762)
     wanted = {i["task_id"] for i in raw if i.get("task_id")} | {t for i in raw for t in i.get("tasks") or ()}
     wanted |= {m["task_id"] for m in mentions if m.get("task_id")}
-    readable = V._readable_task_ids(c, visible, wanted)
-    briefs = {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))
-    items = []
+    readable = V._readable_task_ids(c, visible, wanted)  # pyright: ignore[reportPrivateUsage]
+    briefs: dict[str | None, dict[str, Any]] = (
+        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage]
+    )
+    items: list[dict[str, Any]] = []
     questions = [it for it in raw if it["kind"] == "question"]
     raw = [it for it in raw if it["kind"] != "question"]
     for it in raw:
@@ -351,11 +362,17 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any):
             continue
         if not question_marks.readable(c, who.actor, message, chats.get(str(message["conversation_id"])), reader):
             continue
-        refs = H._json(message.get("refs"), {}) or {}
+        refs: object = H._json(message.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
         shows = (
-            [str(r) for r in refs.get("shows") or [] if str(r).startswith("browser:")] if isinstance(refs, dict) else []
+            [
+                str(r)
+                for r in cast("list[Any]", cast("dict[str, Any]", refs).get("shows") or [])
+                if str(r).startswith("browser:")
+            ]
+            if isinstance(refs, dict)
+            else []
         )
-        words = own is not None and threads.message_readable(c, own, message)
+        words: bool = own is not None and threads.message_readable(c, own, message)  # pyright: ignore[reportUnknownVariableType]
         detail = question_marks.detail_of(message) if words else ""
         items.append(
             {
@@ -380,7 +397,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any):
         # An ask carries its requirement as the task's own read gives it (`to_leave`), with what this person may do:
         # that entry alone (task_calls.ask_entry), not the whole view of its task.
         from . import task_asks, task_calls
-        from .files import readable_earlier
+        from .files import readable_earlier  # pyright: ignore[reportUnknownVariableType]
 
         # Every ask's task read together: the list costs what one task's view does.
         task_calls.prime_views(c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor)
@@ -402,7 +419,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any):
                     # A task filed for the OK is titled by its kind, alone or with its matter (task_asks.kind_titled);
                     # the row says what this one is about, to its party, beside that title (task #389). A Finance OK
                     # says so on any task: its bound grant's kind decides (task_asks.ALWAYS_ABOUT).
-                    title = str((item.get("task") or {}).get("title") or "")
+                    title = str(cast("dict[str, Any]", item.get("task") or {}).get("title") or "")
                     # Only to a party of the OK: one handed the ask reads its line as PRIVATE_LINE, and no more here.
                     if item["line"] != task_asks.PRIVATE_LINE:
                         said = task_asks.about(
@@ -416,7 +433,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any):
 REQUEST_KINDS = ("access", "key", "key_drop")
 
 
-def request_items(c: Any, auth: Any, who: Any):
+def request_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     """The person's open access requests, key cards and key-drop proposals as Needs-you items (`kind` access, key,
     key_drop), each read through its own list and authority check, which its action checks again: an item the person
     may not settle is never listed. The card as each kind draws it rides along under its kind."""
@@ -425,7 +442,7 @@ def request_items(c: Any, auth: Any, who: Any):
     from . import access_requests, credential_cards, key_grants
 
     vault = SimpleNamespace(admins=auth.settings.credential_admins, auth=auth)
-    items = []
+    items: list[dict[str, Any]] = []
     for r in access_requests.open_for(c, who, vault, auth):
         level = access_requests.LEVELS[r["level"]]
         line = f"{r['subject_name']} asks for {r['resource_name']} · {level}"
@@ -439,7 +456,7 @@ def request_items(c: Any, auth: Any, who: Any):
                 "access": r,
             }
         )
-    for r in credential_cards.pending_for(c, vault, who):
+    for r in cast("list[dict[str, Any]]", credential_cards.pending_for(c, vault, who)):  # pyright: ignore[reportUnknownMemberType]
         line = r["title"]
         items.append(
             {
@@ -466,25 +483,28 @@ def request_items(c: Any, auth: Any, who: Any):
     return items
 
 
-def _asked_page(item: Any):
+def _asked_page(item: Any) -> dict[str, Any] | None:
     """The page a page ask of a Needs-you item submits ({file_id, version, ref}), or None."""
-    ask = (item.get("ask") or {}) if item.get("kind") == "ask" else {}
+    ask: dict[str, Any] = (item.get("ask") or {}) if item.get("kind") == "ask" else {}
     return ask.get("page") if ask.get("kind") == "page" else None
 
 
-def needs_lines(c: Any, auth: Any, who: Any, items: Any):
+def needs_lines(c: Any, auth: Any, who: Any, items: Any) -> list[dict[str, Any]]:
     """Needs-you items as a reader is served them: a page ask's row is the submitted page's title (`about` and `line`)
     instead of its document's name ("Release report"), for a reader who may read that version (files.readable_titles,
     every page together). Read with every list, so its marks and version move with the reader's access; a changed item
     is a copy."""
     V = _V()
-    from .files import readable_titles
+    from .files import readable_titles  # pyright: ignore[reportUnknownVariableType]
 
-    pages = [V._asked_page(item) for item in items]
-    titles = readable_titles(c, auth, who, [(p["file_id"], p["version"]) for p in pages if p])
-    out = []
+    pages = [V._asked_page(item) for item in items]  # pyright: ignore[reportPrivateUsage]
+    titles = cast(
+        "dict[tuple[str, int], str]",
+        readable_titles(c, auth, who, [(p["file_id"], p["version"]) for p in pages if p]),
+    )
+    out: list[dict[str, Any]] = []
     for item, page in zip(items, pages, strict=True):
-        title = V._clip(titles.get((page["file_id"], int(page["version"])), ""), 120) if page else ""
+        title = V._clip(titles.get((page["file_id"], int(page["version"])), ""), 120) if page else ""  # pyright: ignore[reportPrivateUsage]
         out.append({**item, "about": title, "line": title} if title else item)
     return out
 
@@ -499,55 +519,66 @@ def needs_shown(c: Any, auth: Any, who: Any, task_view: Any = None, order: Any =
     return needs_order.arrange(c, auth, who, items, order)
 
 
-def needs_still_shown(c: Any, auth: Any, who: Any, items: Any):
+def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:
     """Whether items cut from a held build (backend/needs_cache.py) still show only what the caller may read: each
     page ask's title, an OK's details, and each Help task's Directory link."""
     V = _V()
     from . import task_asks, task_reads
-    from .files import readable_titles
+    from .files import readable_titles  # pyright: ignore[reportUnknownVariableType]
 
-    linked = {task["id"]: task["entity_id"] for item in items if (task := item.get("task")) and task.get("entity_id")}
-    if task_reads.hidden_help_links(c, auth, who, linked):
+    linked: dict[str, Any] = {
+        task["id"]: task["entity_id"] for item in items if (task := item.get("task")) and task.get("entity_id")
+    }
+    if task_reads.hidden_help_links(c, auth, who, linked):  # pyright: ignore[reportUnknownMemberType]
         return False
     told = [item for item in items if item.get("about")]
-    pages = [(p["file_id"], int(p["version"])) for item in told if (p := V._asked_page(item))]
-    if pages and len(readable_titles(c, auth, who, pages)) < len(set(pages)):
+    pages = [(p["file_id"], int(p["version"])) for item in told if (p := V._asked_page(item))]  # pyright: ignore[reportPrivateUsage]
+    if pages and len(cast("dict[tuple[str, int], str]", readable_titles(c, auth, who, pages))) < len(set(pages)):
         return False
-    oks = [str(item["requirement_id"]) for item in told if (item.get("ask") or {}).get("kind") == "ok"]
+    oks = [
+        str(item["requirement_id"])
+        for item in told
+        if cast("dict[str, Any]", item.get("ask") or {}).get("kind") == "ok"
+    ]
     from . import task_privacy
 
-    principals = task_privacy.actor(who)  # as the run reads (hubdb.read_as)
+    # as the run reads (hubdb.read_as)
+    principals = cast("tuple[str, str] | str", task_privacy.actor(who))  # pyright: ignore[reportUnknownMemberType]
     return not oks or task_asks.parties_to_all(c, principals[0] if isinstance(principals, tuple) else principals, oks)
 
 
-def needs_requests_still(c: Any, auth: Any, who: Any, items: Any):
+def needs_requests_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
     """Whether every access request, key card and key proposal in a held build (all of it: they are few, and its counts
     name them too) is still one the caller may settle, by each kind's own checks (request_items)."""
     V = _V()
-    held = {str(item["id"]): V._rows_of(item) for item in items if item.get("kind") in V.REQUEST_KINDS}
+    held: dict[str, list[Any]] = {
+        str(item["id"]): V._rows_of(item)  # pyright: ignore[reportPrivateUsage]
+        for item in items
+        if item.get("kind") in V.REQUEST_KINDS
+    }
     if not held:
         return True
-    now = {str(item["id"]): V._rows_of(item) for item in V.request_items(c, auth, who)}
+    now: dict[str, list[Any]] = {str(item["id"]): V._rows_of(item) for item in V.request_items(c, auth, who)}  # pyright: ignore[reportPrivateUsage]
     return all(key in now and now[key] == rows for key, rows in held.items())
 
 
-def _rows_of(item: Any):
+def _rows_of(item: Any) -> list[Any]:
     """A key proposal's rows by their places on the card (`at`): a deleted tool's row leaves, and a held page with the
     old rows is built again. Other requests have none."""
-    return [row.get("at") for row in (item.get("key_drop") or {}).get("rows") or ()]
+    return [row.get("at") for row in cast("dict[str, Any]", item.get("key_drop") or {}).get("rows") or ()]
 
 
-def needs_key(x: Any):
+def needs_key(x: Any) -> tuple[str, str]:
     """An item's place in the list: oldest first."""
     return (str(x.get("since") or ""), str(x["id"]))
 
 
-def needs_marks(items: Any):
+def needs_marks(items: Any) -> tuple[dict[str, str], str]:
     """({id: fingerprint}, version) of a Needs-you list as needs_items orders it. A fingerprint covers the item and its
     place in the order, so an item whose mark is unchanged kept its content and its order against the others: a page
     that holds the list mends it from the changed ids alone (the live `needs` event, `GET /api/v2/needs-you?ids=`)."""
     V = _V()
-    marks = {}
+    marks: dict[str, str] = {}
     for x in items:
         marks[str(x["id"])] = hashlib.sha1(
             (json.dumps(x, sort_keys=True, default=str) + repr(V.needs_key(x))).encode()
@@ -561,7 +592,7 @@ NEEDS_PAGE = 50  # a page of Needs you when `cursor` comes without `limit`
 NEEDS_PAGE_MAX = 200
 
 
-def needs_cursor(version: Any, offset: Any):
+def needs_cursor(version: Any, offset: Any) -> str:
     """The `next` of a Needs-you page: where the next page starts in the list at `version`. The app's hub-v2.ts
     needsCursor writes the same, to page on from a held list it mended."""
     return f"{version}.{offset}"
@@ -582,21 +613,21 @@ def needs_page(items: Any, version: Any, limit: Any, cursor: Any):
     return items[offset:end], (V.needs_cursor(version, end) if end < len(items) else None), restarted
 
 
-def needs_still_readable(c: Any, auth: Any, who: Any, task_ids: Any):
+def needs_still_readable(c: Any, auth: Any, who: Any, task_ids: Any) -> bool:
     """Whether the caller still reads every one of these tasks (`auth.task_sql`, as needs_items read them): one
     statement for up to 500, before a page is cut from a held build (backend/needs_cache.py)."""
     V = _V()
-    return not task_ids or V._readable_task_ids(c, auth.task_sql(c, who), task_ids) == task_ids
+    return not task_ids or V._readable_task_ids(c, auth.task_sql(c, who), task_ids) == task_ids  # pyright: ignore[reportPrivateUsage]
 
 
-def needs_bots(items: Any, me: Any):
+def needs_bots(items: Any, me: Any) -> dict[str | None, int]:
     """How many Needs-you items each bot is behind ({"bot:slug": n}, needs_actor). A page carries this for the whole
     list, so the sidebar's numbers do not wait for every page."""
     V = _V()
-    counts = {}
+    counts: dict[str | None, int] = {}
     for it in items:
         actor = V.needs_actor(it, me)
-        if H.is_bot(actor):
+        if H.is_bot(actor):  # pyright: ignore[reportUnknownMemberType]
             counts[actor] = counts.get(actor, 0) + 1
     return counts
 
@@ -606,19 +637,19 @@ def needs_bots(items: Any, me: Any):
 NEEDS_STAGE_KINDS = ("ask", "task", "question")
 
 
-def needs_stage(it: Any):
+def needs_stage(it: Any) -> str | None:
     """The stage one Needs-you item is in, for a stage's review: its task's stage, or None."""
     V = _V()
     if it.get("kind") not in V.NEEDS_STAGE_KINDS:
         return None
-    return (it.get("task") or {}).get("stage_id") or None
+    return cast("dict[str, Any]", it.get("task") or {}).get("stage_id") or None
 
 
-def needs_stages(items: Any):
+def needs_stages(items: Any) -> dict[str, int]:
     """How many Needs-you items wait in each stage ({"<stage id>": n}, needs_stage) over the whole list, so a stage's ▶
     shows its count before every page is read."""
     V = _V()
-    counts = {}
+    counts: dict[str, int] = {}
     for it in items:
         stage = V.needs_stage(it)
         if stage:
@@ -626,18 +657,18 @@ def needs_stages(items: Any):
     return counts
 
 
-def needs_kinds(items: Any):
+def needs_kinds(items: Any) -> dict[str, int]:
     """Whole-list counts by kind."""
-    counts = {}
+    counts: dict[str, int] = {}
     for it in items:
         counts[it["kind"]] = counts.get(it["kind"], 0) + 1
     return counts
 
 
-def flow_count(items: Any):
+def flow_count(items: Any) -> int:
     """Flow shows one row per task and one per request. A paused group shows as its first task."""
     V = _V()
-    tasks, requests = set(), 0
+    tasks, requests = cast("set[str]", set()), 0
     for item in items:
         if item["kind"] in V.REQUEST_KINDS:
             requests += 1
@@ -648,37 +679,40 @@ def flow_count(items: Any):
     return len(tasks) + requests
 
 
-def needs_actor(it: Any, me: Any):
+def needs_actor(it: Any, me: Any) -> str | None:
     """The bot one Needs-you item goes with, or None: the bot that asked, for an ask; the bot that asked for the task,
     for a task; the first bot that cannot run, for a Paused cause."""
     V = _V()
-    task = it.get("task") or {}
+    options: list[Any]
+    task: dict[str, Any] = it.get("task") or {}
     if it.get("kind") == "paused":
         return next(iter(it.get("bots") or ()), None)
     if it.get("kind") == "question" or it.get("kind") in V.REQUEST_KINDS:  # a ❓'s bot; the agent a request is for
-        return it.get("from_id") if H.is_bot(it.get("from_id")) else None
+        return it.get("from_id") if H.is_bot(it.get("from_id")) else None  # pyright: ignore[reportUnknownMemberType]
     if it.get("kind") == "ask":
-        asked = (it.get("ask") or {}).get("asked_by")
+        asked = cast("dict[str, Any]", it.get("ask") or {}).get("asked_by")
         options = [asked, task.get("owner_id"), task.get("requester_id")]
     elif it.get("kind") == "task":
         options = [task.get("requester_id")]
     else:
         return None
-    return next((a for a in options if H.is_bot(a) and a != me), None)
+    return next((a for a in options if H.is_bot(a) and a != me), None)  # pyright: ignore[reportUnknownMemberType]
 
 
 NEEDS_SUMMARY_ITEMS = 10  # the newest items listed under each bot (at most)
 NEEDS_SUMMARY_BOTS = 25  # the bots listed, most waiting first; the rest are counted in `bots_left`
 
 
-def needs_summary(c: Any, auth: Any, who: Any, task_view: Any, limit: Any):
+def needs_summary(c: Any, auth: Any, who: Any, task_view: Any, limit: Any) -> dict[str, Any]:
     """What the caller's Needs you holds: the total, the number per kind, and per bot (`by_bot`, needs_actor): its
     count, the ones made this week and the ones older than three days, and its newest `limit` items. Items no bot put
     there are grouped under `other`. Ages are days from each item's `since`."""
     V = _V()
     items = V.needs_shown(c, auth, who, task_view)
     now = H.now()
-    week, older = H.shift(now, days=-7), H.shift(now, days=-3)
+    week, older = H.shift(now, days=-7), H.shift(now, days=-3)  # pyright: ignore[reportUnknownMemberType]
+    groups: dict[str, dict[str, Any]]
+    kinds: dict[str, int]
     groups, kinds, this_week = {}, {}, 0
     for it in items:
         key = V.needs_actor(it, who.actor) or "other"
@@ -694,15 +728,16 @@ def needs_summary(c: Any, auth: Any, who: Any, task_view: Any, limit: Any):
                 "id": str(it["id"]),
                 "kind": it["kind"],
                 "task_id": it.get("task_id"),
-                "line": it.get("about") or V._clip(it.get("line"), 80),  # `about` is bounded where it is made
+                # `about` is bounded where it is made
+                "line": it.get("about") or V._clip(it.get("line"), 80),  # pyright: ignore[reportPrivateUsage]
                 "since": created,
                 "age_days": round(V.age_days(created, now), 1),
             }
         )
     ordered = sorted(groups.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
-    by_bot = []
+    by_bot: list[dict[str, Any]] = []
     for key, group in ordered[: V.NEEDS_SUMMARY_BOTS]:
-        group["items"].sort(key=lambda x: x["since"], reverse=True)
+        cast("list[dict[str, Any]]", group["items"]).sort(key=lambda x: x["since"], reverse=True)
         by_bot.append(
             {
                 "bot": key,
@@ -721,7 +756,7 @@ def needs_summary(c: Any, auth: Any, who: Any, task_view: Any, limit: Any):
     }
 
 
-def age_days(created: Any, now: Any):
+def age_days(created: Any, now: Any) -> float:
     """Whole-day age in days (fractions kept) from an ISO time to `now`; 0 when it does not parse."""
-    start, end = H.parse_ts(created), H.parse_ts(now)
+    start, end = H.parse_ts(created), H.parse_ts(now)  # pyright: ignore[reportUnknownMemberType]
     return max(0.0, (end - start).total_seconds() / 86400) if start and end else 0.0

@@ -12,22 +12,6 @@
             {
                 "code": "reportOperatorIssue",
                 "range": {
-                    "startColumn": 25,
-                    "endColumn": 91,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 36,
-                    "endColumn": 86,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOperatorIssue",
-                "range": {
                     "startColumn": 54,
                     "endColumn": 105,
                     "lineCount": 1
@@ -38,22 +22,6 @@
                 "range": {
                     "startColumn": 35,
                     "endColumn": 54,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOperatorIssue",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 73,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalOperand",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 48,
                     "lineCount": 1
                 }
             },
