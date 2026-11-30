@@ -460,3 +460,25 @@ def test_company_turns_row_says_when_in_clock_time_never_an_iso_stamp(api):
     done = row()
     assert not iso.search(done['summary'])
     assert done['summary'].endswith(f"Incident resolved {resolved[11:16]} UTC")
+
+
+def test_a_turn_parked_by_the_stop_is_not_counted_on_its_next_poll(api):
+    """A new turn the company's stop parked must keep waiting on its next start-place poll: its own wait is the stop's
+    (org_turns.in_use leaves it out), so it was never counted and must not take a place past the stop (FV-15 #1)."""
+    from backend import org_turns, start_places
+
+    one_person(api)
+    waiters(api, n=100, running=1)
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='leased' WHERE id='attempt-100'")
+        c.execute("UPDATE jobs SET state='leased' WHERE attempt_id='attempt-100'")
+        c.execute("DELETE FROM start_places WHERE attempt_id='attempt-100'")
+        c.execute("INSERT INTO start_places(attempt_id,managed) VALUES('attempt-100',1)")
+        assert org_turns.admission(c)['in_use'] == 100
+    for poll in (1, 2):
+        with store.transaction() as c:
+            attempt = c.execute("SELECT * FROM attempts WHERE id='attempt-100'").fetchone()
+            answer = start_places.reserve(c, attempt, store.settings)
+            assert answer == {'reserved': False, 'waiting': REASON}, poll
+            assert org_turns.admission(c)['in_use'] == 100
