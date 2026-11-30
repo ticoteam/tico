@@ -8,19 +8,22 @@ push past, each snooze a bot made with no end date, and each save of the pipelin
 GET /api/v2/company/floor is the Floor, Company's first card (backend/company_floor.py).
 """
 
-from collections.abc import Callable
+import sqlite3
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
 from . import access as _Access
+from . import api_routing
 from . import company_floor as _floor
 from . import models as M
 from . import pipeline_changes
 from .store import H as _H
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 H: Any = _H
 Access: Any = _Access
@@ -211,70 +214,83 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
     return lines[:LOG_LIMIT]
 
 
-def register(app: FastAPI, auth: Any, mutate: Callable[..., Any], store: Any) -> None:
-    @app.get(
-        "/api/v2/factories",
-        **api_v2(
-            "Pipelines",
-            "listFactories",
-            "The factories: each factory's Done count for the period, each pipeline's open count, handoffs and mark",
-            "FactoryMap",
-        ),
-    )
-    def factory_list(request: Request, period: str = "7d"):
-        """The factories: the live factories with their Done count for the period, and every live pipeline with
-        its open count, what it files into and its mark."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return factories(c, auth.task_sql(c, who), period)
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/company/floor",
-        **api_v2(
-            "Pipelines",
-            "getCompanyFloor",
-            "The Floor (Company's first card): each factory you see, its pipelines' tasks in and out over a day and a week, and each work stage's open tasks by who holds them (the 12 most loaded, the rest summed) and how many are in your Needs you",
-            "CompanyFloor",
-        ),
-    )
-    def company_floor(request: Request):
-        """The Floor: each factory the reader sees, its pipelines' in and out rates, and each work stage's open
-        tasks by who holds them (backend/company_floor.py)."""
-        who = request.state.identity
-        auth.domain(who)
-        # A read snapshot, so its Needs-you count reads the open tasks in batches (waiting_on.prime, read_cache).
-        with store.read_transaction() as c:
-            return _floor.floor(c, auth, who)
 
-    @app.post(
-        "/api/v2/factories",
-        **api_v2("Pipelines", "createFactory", "Make a factory (the company's owner and Admins)", "FactoryCreated"),
-    )
-    def factory_create(request: Request, body: M.FactoryNew):
-        """Make a factory. The company's owner and Admins only."""
-        who = request.state.identity
-        auth.domain(who)
+@router.get(
+    "/api/v2/factories",
+    **api_v2(
+        "Pipelines",
+        "listFactories",
+        "The factories: each factory's Done count for the period, each pipeline's open count, handoffs and mark",
+        "FactoryMap",
+    ),
+)
+def factory_list(request: Request, deps: Injected, period: str = "7d"):
+    """The factories: the live factories with their Done count for the period, and every live pipeline with
+    its open count, what it files into and its mark."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return factories(c, auth.task_sql(c, who), period)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
 
-        def write(c: Any) -> dict[str, Any]:
-            return {"factory": create(c, who, body)}
 
-        return mutate(request, body, write)
+@router.get(
+    "/api/v2/company/floor",
+    **api_v2(
+        "Pipelines",
+        "getCompanyFloor",
+        "The Floor (Company's first card): each factory you see, its pipelines' tasks in and out over a day and a week, and each work stage's open tasks by who holds them (the 12 most loaded, the rest summed) and how many are in your Needs you",
+        "CompanyFloor",
+    ),
+)
+def company_floor(request: Request, deps: Injected):
+    """The Floor: each factory the reader sees, its pipelines' in and out rates, and each work stage's open
+    tasks by who holds them (backend/company_floor.py)."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    # A read snapshot, so its Needs-you count reads the open tasks in batches (waiting_on.prime, read_cache).
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        return _floor.floor(c, auth, who)
 
-    @app.get(
-        "/api/v2/pipelines/{pipeline_id}/log",
-        **api_v2(
-            "Pipelines",
-            "getPipelineLog",
-            "The manager rail's Log: each push past, each snooze with no end date, and each pipeline save, newest first",
-            "PipelineLog",
-        ),
-    )
-    def pipeline_log(request: Request, pipeline_id: str):
-        """The manager rail's Log and Learned (S10). Learned has no source in this engine yet: it is always empty."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
-                raise Problem("not_found", "No such pipeline", 404)
-            return {"log": log(c, pipeline_id, auth.task_sql(c, who)), "learned": []}
+
+@router.post(
+    "/api/v2/factories",
+    **api_v2("Pipelines", "createFactory", "Make a factory (the company's owner and Admins)", "FactoryCreated"),
+)
+def factory_create(request: Request, body: M.FactoryNew, deps: Injected):
+    """Make a factory. The company's owner and Admins only."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+
+    def write(c: Any) -> dict[str, Any]:
+        return {"factory": create(c, who, body)}
+
+    return mutate(request, body, write)
+
+
+@router.get(
+    "/api/v2/pipelines/{pipeline_id}/log",
+    **api_v2(
+        "Pipelines",
+        "getPipelineLog",
+        "The manager rail's Log: each push past, each snooze with no end date, and each pipeline save, newest first",
+        "PipelineLog",
+    ),
+)
+def pipeline_log(request: Request, pipeline_id: str, deps: Injected):
+    """The manager rail's Log and Learned (S10). Learned has no source in this engine yet: it is always empty."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
+            raise Problem("not_found", "No such pipeline", 404)
+        return {"log": log(c, pipeline_id, auth.task_sql(c, who)), "learned": []}  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
