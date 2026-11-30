@@ -67,7 +67,7 @@ def no_real_fixtures(monkeypatch):
 def test_the_real_formal_folder_keeps_its_layout(monkeypatch):
     monkeypatch.undo()  # the real fixture list too
     assert check_formal.lint() == []
-    assert len(list(check_formal.FORMAL.glob("*.tla"))) == 8
+    assert len(list(check_formal.FORMAL.glob("*.tla"))) == 9
 
 
 def test_a_broken_config_may_differ_only_in_apply_fixes(tmp_path):
