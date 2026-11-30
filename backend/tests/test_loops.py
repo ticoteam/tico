@@ -646,15 +646,17 @@ def unsettled(store):
 
 
 class Writer:
-    """The server's writer gate, counting each admission; `on_admit` runs before the first."""
+    """The server's writer gate, counting each admission of a pass (on a thread, not the test's own writes); `on_admit`
+    runs before the first."""
 
     def __init__(self, inner, on_admit=None):
         self.inner, self.on_admit, self.admitted = inner, on_admit, 0
 
     def acquire(self, *args, **kwargs):
-        if self.on_admit is not None and not self.admitted:
-            self.on_admit()
-        self.admitted += 1
+        if threading.current_thread() is not threading.main_thread():
+            if self.on_admit is not None and not self.admitted:
+                self.on_admit()
+            self.admitted += 1
         return self.inner.acquire(*args, **kwargs)
 
     def release(self):
@@ -667,11 +669,12 @@ def test_history_reads_settle_after_a_minute_then_every_ten_seconds_searching_on
     periodic = read_deps.periodic(store, stop)
     settling = periodic.work.__self__
     assert (periodic.name, periodic.first_wait, periodic.interval()) == ("read_deps", 60, 10)
-    script = Script(log, stop_at=3)
+    script, carried = Script(log, stop_at=3), []
 
     async def rest(stop_event, seconds):
         if script.rests == 1:  # after the first pass: what it searched, and a message written since
             log.append(("searched", dict(settling.searched)))
+            carried.append(settling.searched)
             history(store, ["new-0"])
         return await script(stop_event, seconds)
 
@@ -682,7 +685,7 @@ def test_history_reads_settle_after_a_minute_then_every_ten_seconds_searching_on
         top = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
     assert log[0] == ("rest", 60) and log[2:] == [("rest", 10), ("rest", 10)] and periodic.passes == 2
     assert log[1] == ("searched", {"messages": top - 1}), "the first pass searched every message there was"
-    assert settling.searched["messages"] == top, "the second searched on from there, through the new one"
+    assert carried[0] is settling.searched and settling.searched["messages"] == top, "the second pass searched on"
     assert settled(store, ["old-0", "old-1", "old-2", "new-0"]) == ["old-0", "old-1", "old-2", "new-0"]
     assert unsettled(store) == 0 and store.writer.admitted > 0, "each write went through the server's writer gate"
     assert settling.stop is stop, "the sweep is given the lifespan's stop"
@@ -839,7 +842,9 @@ def loop_of(fn):
     return getattr(getattr(work, "__self__", None), "name", None)
 
 
-def test_the_way_out_drops_a_library_pass_still_waiting_for_a_thread_and_stops_what_the_loops_run(tmp_path, monkeypatch):
+def test_the_way_out_drops_a_library_pass_still_waiting_for_a_thread_and_stops_what_the_loops_run(
+    tmp_path, monkeypatch
+):
     # A served app's real way out. Library files' first pass (at once here) waits for a thread until the way out has
     # set its stops; then it never starts, so the purge queued before stays queued. The stops the lifespan gives the
     # history sweep and Library indexing are set too.
