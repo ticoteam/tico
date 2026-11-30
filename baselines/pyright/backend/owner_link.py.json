@@ -4,16 +4,16 @@
             {
                 "code": "reportAttributeAccessIssue",
                 "range": {
-                    "startColumn": 24,
-                    "endColumn": 37,
+                    "startColumn": 20,
+                    "endColumn": 33,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportAttributeAccessIssue",
                 "range": {
-                    "startColumn": 14,
-                    "endColumn": 24,
+                    "startColumn": 10,
+                    "endColumn": 20,
                     "lineCount": 1
                 }
             }

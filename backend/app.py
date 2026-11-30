@@ -257,13 +257,15 @@ def _configure_app(
     api_routing.include(app, access_routes.router)
     account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
     api_routing.include(app, account_routes.router)
-    oidc.register(app, auth)
-    owner_link.register(app, auth)
+    api_routing.include(app, oidc.router)
+    owner_link.wire(app)
+    api_routing.include(app, owner_link.router)
     setup_handoff.wire(app)
     api_routing.include(app, setup_handoff.router)
     mcp_oauth.register(app, auth, store)
     api_routing.include(app, account_routes.session_router)
-    org_routes.register(app, auth, settings, settings_admin, store)
+    org_routes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, org_routes.router)
 
     people_routes.wire(
         app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
