@@ -2274,7 +2274,7 @@ def _install_features(
             raise Problem("identity", "A registered computer is required", 403)
         return {"keeps": []}
 
-    turn_work.install(app, store, auth)
+    api_routing.include(app, turn_work.router)
     from . import run_view
 
     api_routing.include(app, run_view.router)
@@ -2512,7 +2512,7 @@ def _install_features(
     from . import pipeline_notes_api
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
-    why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
+    api_routing.include(app, why_here.router)  # GET /api/v2/origins/{ref}: why an item is on the list
     assistant_changes.wire(app, settings_admin=settings_admin)
     api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
@@ -2666,9 +2666,9 @@ def _install_features(
 
     bot_hours.wire(app)
     api_routing.include(app, bot_hours.router)
-    from .usage import install as install_usage
+    from .usage import router as usage_router
 
-    install_usage(app, store, auth, mutate, settings)
+    api_routing.include(app, usage_router)
     from . import bot_tools
 
     def as_requester(c, who):
@@ -2732,9 +2732,9 @@ def _install_features(
     from . import groups
 
     api_routing.include(app, groups.router)
-    from .team_build import install as install_team_build
+    from .team_build import router as team_build_router
 
-    install_team_build(app, store, auth, mutate, onboarding)
+    api_routing.include(app, team_build_router)
     from . import report_order
 
     api_routing.include(app, report_order.router)
