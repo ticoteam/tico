@@ -748,7 +748,9 @@ def test_an_in_stage_match_let_go_by_a_change_is_caught_again_while_its_timer_is
     T.sweep(c)  # slow matched and waits for the next wake
 
     def outcome():
-        row = c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()
+        row = c.execute(
+            "SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)
+        ).fetchone()
         return row[0] if row else None
 
     assert outcome() == "pending"
