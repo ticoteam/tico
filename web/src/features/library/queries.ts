@@ -189,8 +189,12 @@ const editOf = ({ version: _version, ...rest }: DocChange) => rest;
 /** Save a doc's text or title. `version` is the one the person was editing: the server refuses a stale one (409). */
 export function saveDoc(id: string, change: DocChange) {
   const at = new Date().toISOString();
-  const saves = docSaves.get(id) ?? { tail: Promise.resolve(), moved: new Map<number, number>(), pending: [] };
-  docSaves.set(id, saves);
+  // one queue per doc and session: a save made after a sign-out never waits behind, or goes on a version from, the
+  // signed-out person's saves
+  const epoch = sessionEpoch();
+  const queue = `${epoch}:${id}`;
+  const saves = docSaves.get(queue) ?? { tail: Promise.resolve(), moved: new Map<number, number>(), pending: [] };
+  docSaves.set(queue, saves);
   const n = ++docSaveCount;
   saves.pending.push({ n, change });
   const before = saves.tail;
@@ -203,7 +207,6 @@ export function saveDoc(id: string, change: DocChange) {
       return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, title: change.title ?? d.title, path: change.path ?? d.path, updated_at: at } : d)));
     return { ...cur, ...editOf(change), updated_at: at };
   };
-  const epoch = sessionEpoch();
   const send = async (idempotencyKey: string) => {
     await before;
     // signed out (or in as someone else) while it waited: never send it under the session there is now
@@ -224,20 +227,23 @@ export function saveDoc(id: string, change: DocChange) {
   return write<InternalDocResult>({ key: [['docs', 'detail', id], docsListQuery.queryKey], optimistic: show, send, settle }).finally(() => {
     saves.pending = saves.pending.filter((p) => p.n !== n);
     // nothing queued: a later save is made on what the doc shows then, and is sent as it is
-    if (!saves.pending.length && docSaves.get(id) === saves) docSaves.delete(id);
+    if (!saves.pending.length && docSaves.get(queue) === saves) docSaves.delete(queue);
     // a save refused before its turn (offline) still lets the next one go only after the one before it
     void before.then(done);
-    void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
 
 export function restoreDoc(id: string, version: number) {
+  const epoch = sessionEpoch();
   return write<InternalDocResult>({
     key: ['docs', 'detail', id],
     optimistic: (cur: Doc | undefined) => cur,
     send: (idempotencyKey) => operation('POST /api/v2/docs/{doc_id}/restore', { path: { doc_id: id }, body: { version } }, { idempotencyKey }),
     settle: (_cur: Doc | undefined, answer) => answer.doc,
-  }).finally(() => void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey }));
+  }).finally(() => {
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
+  });
 }
 
 export function refreshSource(id: string) {

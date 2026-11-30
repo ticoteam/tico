@@ -151,4 +151,40 @@ describe('saveDoc', () => {
     patches()[1]!.answer(200, { doc: doc(5, { title: 'Plan B', body: 'Typed again' }) });
     await third;
   });
+
+  it('does not queue a new session\'s save behind a signed-out one, nor read versions for the old one', async () => {
+    const versions = docVersionsQuery('d1').queryKey;
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const old = saveDoc('d1', { version: 3, title: 'Plan B' });
+    await turns();
+    clearHeld(); // signed out, and someone signs in on the same page
+    queryClient.clear();
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const fresh = saveDoc('d1', { version: 3, body: 'Their text' });
+    await turns();
+    expect(patches().map((p) => p.body)).toEqual([
+      { version: 3, title: 'Plan B' },
+      { version: 3, body: 'Their text' },
+    ]);
+    patches()[1]!.answer(200, { doc: doc(4, { body: 'Their text' }) });
+    await fresh;
+    queryClient.setQueryData(versions, []);
+    patches()[0]!.answer(200, { doc: doc(5, { title: 'Plan B' }) });
+    await old;
+    await turns();
+    expect(queryClient.getQueryState(versions)?.isInvalidated).toBe(false);
+  });
+
+  it('a restore answered after a sign-out reads no versions for the new session', async () => {
+    const versions = docVersionsQuery('d1').queryKey;
+    const restored = restoreDoc('d1', 2);
+    await turns();
+    clearHeld();
+    queryClient.clear();
+    queryClient.setQueryData(versions, []);
+    sent.find((s) => s.url.endsWith('/restore'))!.answer(200, { doc: doc(5) });
+    await restored;
+    await turns();
+    expect(queryClient.getQueryState(versions)?.isInvalidated).toBe(false);
+  });
 });
