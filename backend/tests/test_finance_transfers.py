@@ -901,3 +901,44 @@ def test_the_transfers_read_lists_moves_between_accounts_the_viewer_sees_both_of
         assert FR.transfers(c, "human:cara")["transfers"] == []
         act(c, "human:ben", "payment_cancel", {"transfer_id": tid})
         assert FR.transfers(c, "human:ben")["transfers"][0]["status"] == "canceled"
+
+
+def test_a_409_transfer_response_is_unknown_and_keeps_spend_limit_counters(books):
+    """HTTP 409 Conflict on Mercury transfer_create may mean the transfer already landed: mark it unknown,
+    preserve spend limit counters, ask a finance admin to check Mercury, and never send it again."""
+    fake = FakeMercury()
+    src, dst = _two(books, fake)
+    with books.transaction() as c:
+        rule_id = str(
+            act(
+                c,
+                OWNER,
+                "rule_create",
+                {
+                    "name": "Moves per month",
+                    "when": {"kind": "payment_create", "method": "internal"},
+                    "outcome": {"outcome": "limit", "limit": 50_000, "per": "month"},
+                    "examples": [
+                        {"input": {"kind": "payment_create", "method": "internal", "amount": 10}, "expect": "limit"}
+                    ],
+                },
+            ).result["rule_id"]
+        )
+        assert act(c, OWNER, "payment_create", _payload(src, dst, 10_000)).status == "committed"
+    fake.queue["create_transfer"] = [Answer(409, {"message": "duplicate idempotency key"})]
+    sync_once(books, fake)
+    sync_once(books, fake, LATER)
+    assert len(fake.sent("create_transfer")) == 1
+    with books.read() as c:
+        assert c.execute("SELECT status FROM fin_transfers").fetchone()[0] == "unknown"
+        assert c.execute("SELECT status FROM fin_outbox WHERE op='transfer_create'").fetchone()[0] == "failed"
+        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Check Mercury for transfer%'").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Mercury refused transfer%'").fetchone()[0] == 0
+        assert tuple(
+            c.execute("SELECT sum(amount), sum(count) FROM fin_rule_counters WHERE rule_id=?", (rule_id,)).fetchone()
+        ) == (10_000, 1)
+    # If its legs arrive later, the unknown transfer settles to posted without resending.
+    _arrive(fake, src[1], dst[1], 100.0)
+    sync_once(books, fake, POLL)
+    assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "posted"
+    assert len(fake.sent("create_transfer")) == 1

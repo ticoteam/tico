@@ -51,7 +51,7 @@ PRESET = {"quickbooks": "intuit", "xero": "xero"}  # a books connection's provid
 REASON = re.compile(r"[a-z_]{1,40}")  # HQ's reason, kept only when it is a plain code
 # HQ answers these by code, and each is a reason the caller acts on or shows (a 409 is not always a reconnect).
 REASONS = ("access_expired", "connected_elsewhere", "revoke_failed")
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[str, threading.RLock] = {}
 _guard = threading.Lock()
 
 
@@ -252,9 +252,9 @@ def _current(store: Any, vault: object, cid: str) -> _State:
         return _state(c, vault, cid)
 
 
-def _lock(cid: str) -> threading.Lock:
+def _lock(cid: str) -> threading.RLock:
     with _guard:
-        return _locks.setdefault(cid, threading.Lock())
+        return _locks.setdefault(cid, threading.RLock())
 
 
 def realm_of(store: Any, vault: object, cid: str) -> str:
@@ -280,13 +280,23 @@ def _refreshed(store: Any, vault: object, link: Link, cid: str, provider: str, s
 
 
 def _save_rotated(
-    store: Any, cid: str, fresh: Tokens, now: str, *, tries: int = VAULT_TRIES, expect: int | None = None
+    store: Any,
+    cid: str,
+    fresh: Tokens,
+    now: str,
+    *,
+    tries: int = VAULT_TRIES,
+    expect: int | None = None,
+    allow_disconnected: bool = False,
 ) -> bool:
-    """Writes a rotated pair to the vault, up to `tries` times. True when one write lands. With `expect`, the pair is
-    written only while the connection is still at that generation: a newer save since then raises _Superseded."""
+    """Writes a rotated pair to the vault, up to `tries` times. True when one write lands. Refuses a disconnected
+    connection unless `allow_disconnected=True` (a stopped book refreshing before HQ revoke). With `expect`, the pair is
+    written only while the connection is still at that generation: a newer save or disconnect raises _Superseded."""
     for attempt in range(1, tries + 1):
         try:
             with store.transaction() as c:
+                if not allow_disconnected and SX.books_status(c, cid) == "disconnected":
+                    raise _Superseded()
                 if expect is not None and _generation(SX.books_settings(c, cid)) != expect:
                     raise _Superseded()
                 save(c, cid, fresh, by=SYSTEM, at=now)
@@ -312,13 +322,13 @@ def _keep_rotated(store: Any, cid: str, fresh: Tokens, provider: str, now: str, 
     if _save_rotated(store, cid, fresh, now, expect=expect):
         return
     with store.transaction() as c:
-        SX.set_connection_status(c, cid, "reconnect", "vault_write_failed", now)
-        tico.needs_you(
-            c,
-            SX.connection_owner(c, cid),
-            f"Connect {provider} again",
-            "Tico could not keep the grant for this books connection. Connect it again in Finance.",
-        )
+        if SX.set_connection_status(c, cid, "reconnect", "vault_write_failed", now):
+            tico.needs_you(
+                c,
+                SX.connection_owner(c, cid),
+                f"Connect {provider} again",
+                "Tico could not keep the grant for this books connection. Connect it again in Finance.",
+            )
     raise ReconnectRequired("vault_write_failed")
 
 
@@ -329,11 +339,15 @@ def access_token(
     401). One refresh at a time per connection; a 409 marks the connection for reconnecting and raises, and so does a
     rotated pair the vault will not keep (see _keep_rotated)."""
     with store.read() as c:
+        if SX.books_status(c, cid) == "disconnected":
+            raise ReconnectRequired("disconnected")
         state = _state(c, vault, cid)
     if not force and state.access and not _due(state.expires_at, now):
         return state.access
     with _lock(cid):
         with store.read() as c:
+            if SX.books_status(c, cid) == "disconnected":
+                raise ReconnectRequired("disconnected")
             state = _state(c, vault, cid)  # a refresh that finished while this one waited
         if not force and state.access and not _due(state.expires_at, now):
             return state.access
@@ -343,14 +357,14 @@ def access_token(
             fresh, generation = _refreshed(store, vault, link, cid, provider, state)
         except ReconnectRequired:
             with store.transaction() as c:
-                SX.set_connection_status(c, cid, "reconnect", "reconnect_required", now)
-                tico.needs_you(
-                    c,
-                    SX.connection_owner(c, cid),
-                    f"Connect {provider} again",
-                    "The grant for this books connection no longer works. Connect it again in Finance; "
-                    "the mirror waits until then.",
-                )
+                if SX.set_connection_status(c, cid, "reconnect", "reconnect_required", now):
+                    tico.needs_you(
+                        c,
+                        SX.connection_owner(c, cid),
+                        f"Connect {provider} again",
+                        "The grant for this books connection no longer works. Connect it again in Finance; "
+                        "the mirror waits until then.",
+                    )
             raise
         try:
             _keep_rotated(store, cid, fresh, provider, now, expect=generation)
@@ -362,7 +376,10 @@ def access_token(
 def _newer_access(store: Any, vault: object, cid: str, *, now: str) -> str:
     """The access token of the pair a newer save put in the vault while a refresh was at HQ. The refreshed pair was dropped
     as stale: the newer pair's token is used while it is not due; otherwise the pass is retried (BrokerFailed)."""
-    current = _current(store, vault, cid)
+    with store.read() as c:
+        if SX.books_status(c, cid) == "disconnected":
+            raise ReconnectRequired("disconnected")
+        current = _state(c, vault, cid)
     if current.access and not _due(current.expires_at, now):
         return current.access
     raise BrokerFailed("superseded")
@@ -481,7 +498,7 @@ def connect_claim(
             )
         if cid is not None:
             _keep_trigger(c, cid, provider=provider, by=by, now=now)
-            SX.set_connection_status(c, cid, "reconnect", "vault_pending", now)
+            SX.set_connection_status(c, cid, "reconnect", "vault_pending", now, allow_from_disconnected=True)
             # Each connect of the connection has its own id, so a disconnect after it is a new request (see drop).
             SX.set_books_settings(c, cid, {"connect_id": tico.new_id()})
     if cid is None:
@@ -651,7 +668,12 @@ def _refresh_for_disconnect(
         if not state.refresh_token:
             raise ReconnectRequired("no_refresh_token")
         fresh, generation = _refreshed(store, vault, link, cid, provider, state)
-        unkept = None if _save_rotated(store, cid, fresh, now) else fresh
+        try:
+            unkept = (
+                None if _save_rotated(store, cid, fresh, now, expect=generation, allow_disconnected=True) else fresh
+            )
+        except _Superseded:
+            unkept = None
     held = _State(
         access=fresh.access_token,
         refresh_token=fresh.refresh_token,
@@ -668,18 +690,18 @@ def _keep_unkept(store: Any, cid: str, fresh: Tokens, provider: str, *, now: str
     lands the connection stays with its pair. When it does not, the connection asks for a reconnect and the caller
     gets a retryable error saying so. A pair saved since the refresh is newer, so this one is dropped."""
     try:
-        if _save_rotated(store, cid, fresh, now, tries=1, expect=expect):
+        if _save_rotated(store, cid, fresh, now, tries=1, expect=expect, allow_disconnected=True):
             return
     except _Superseded:
         return
     with store.transaction() as c:
-        SX.set_connection_status(c, cid, "reconnect", "vault_write_failed", now)
-        tico.needs_you(
-            c,
-            SX.connection_owner(c, cid),
-            f"Connect {provider} again",
-            "Tico could not keep the grant for this books connection. Connect it again in Finance.",
-        )
+        if SX.set_connection_status(c, cid, "reconnect", "vault_write_failed", now):
+            tico.needs_you(
+                c,
+                SX.connection_owner(c, cid),
+                f"Connect {provider} again",
+                "Tico could not keep the grant for this books connection. Connect it again in Finance.",
+            )
     raise BrokerFailed("vault_write_failed")
 
 
@@ -723,7 +745,7 @@ def clear_local(c: Any, cid: str, *, now: str) -> None:
     for key in ("access", "refresh"):
         if books.get(key):
             tico.drop_credential(c, str(books[key]))
-    SX.set_books_settings(c, cid, {"access": "", "refresh": "", "expires_at": ""})
+    SX.set_books_settings(c, cid, {"access": "", "refresh": "", "expires_at": "", "generation": _generation(books) + 1})
     SX.disconnect(c, cid, now)
     drop_trigger(c, cid, now=now)
 
@@ -732,9 +754,10 @@ def disconnect_books(store: Any, vault: object, link: Link, cid: str, provider: 
     """HQ drops the grant, then the vault rows and the connection's ids go. A failed HQ call keeps everything, so it can
     be run again. HQ answering reconnect_required means its grant is already gone, so only the local part goes. Used for
     a book switched back to native, whose grant is taken off by the pass (books_sync)."""
-    revoke_grant(store, vault, link, cid, provider, now=now)
-    with store.transaction() as c:
-        clear_local(c, cid, now=now)
+    with _lock(cid):
+        revoke_grant(store, vault, link, cid, provider, now=now)
+        with store.transaction() as c:
+            clear_local(c, cid, now=now)
 
 
 def drop_trigger(c: Any, cid: str, *, now: str) -> None:
@@ -836,17 +859,18 @@ def drop(store: Any, vault: object, link: Link, cid: str, *, by: str) -> None:
     connection that is not disconnected has the id."""
     from . import actions as FA
 
-    with store.read() as c:
-        held = [row for row in SX.books_connections(c) if row[0] == cid]
-    if not held:
-        raise UnknownConnection()
-    provider = held[0][1]
-    revoke_grant(store, vault, link, cid, provider, now=tico.now())
-    with store.transaction() as c:
-        # The key is per connect: a second disconnect after a reconnect must not replay the first one's result, which
-        # would leave the reconnected tokens and trigger in place.
-        connect = str(SX.books_settings(c, cid).get("connect_id") or "")
-        done = FA.act(c, by, "books_disconnect", {"connection_id": cid}, f"books-disconnect:{cid}:{connect}")
-        if done.status != "committed":
-            raise FA.FinanceError(done.code or "denied", done.reason or "the books connection was not disconnected")
-        tico.audit(c, by, "finance.books.disconnected", cid, {"provider": provider})
+    with _lock(cid):
+        with store.read() as c:
+            held = [row for row in SX.books_connections(c) if row[0] == cid]
+        if not held:
+            raise UnknownConnection()
+        provider = held[0][1]
+        revoke_grant(store, vault, link, cid, provider, now=tico.now())
+        with store.transaction() as c:
+            # The key is per connect: a second disconnect after a reconnect must not replay the first one's result, which
+            # would leave the reconnected tokens and trigger in place.
+            connect = str(SX.books_settings(c, cid).get("connect_id") or "")
+            done = FA.act(c, by, "books_disconnect", {"connection_id": cid}, f"books-disconnect:{cid}:{connect}")
+            if done.status != "committed":
+                raise FA.FinanceError(done.code or "denied", done.reason or "the books connection was not disconnected")
+            tico.audit(c, by, "finance.books.disconnected", cid, {"provider": provider})

@@ -339,7 +339,10 @@ def connection(
     if after is not None and before == after:
         _sign_check(store, cid, now, after)
     with store.transaction() as c:
-        conf = _settings(SK.get(c, "fin_connections", cid))
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return "gone"
+        conf = _settings(fresh)
         going = not problems and not conf.get("backfilled")
         fields: dict[str, object] = {
             "last_sync_at": now,
@@ -351,7 +354,7 @@ def connection(
             banking.pair_card_payments(load(c, now), cid)
         if problems:
             fields.update({"status": "error", "last_error": problems[0][:300]})
-            banking.sync_failed(load(c, now), cid, str(row["status"]), problems[0])
+            banking.sync_failed(load(c, now), cid, str(fresh["status"]), problems[0])
         else:
             hidden = trusted and _card_payments_hidden(c, cid)
             if hidden != bool(conf.get("card_payments_hidden")):
@@ -360,18 +363,24 @@ def connection(
             waiting = SK.unmatched_transfers(c, cid, F.BREX_BOOK_TRANSFERS) if trusted else 0
             fields.update({"status": "active", "last_error": _notes(conf, notes, waiting), "last_ok_at": now})
             banking.refresh_connection_openings(load(c, now), cid)
-        SK.update(c, "fin_connections", cid, fields)
+        if not SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'"):
+            return "gone"
     return "failed" if problems else "ok"
 
 
 def _failed(store: Any, cid: str, why: str, now: str, prior: str) -> None:
     with store.transaction() as c:
-        SK.update(
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return
+        if not SK.update(
             c,
             "fin_connections",
             cid,
             {"status": "error", "last_error": why, "updated_at": now, "next_sync_at": _after(now, POLL_MINUTES * 60)},
-        )
+            where="status != 'disconnected'",
+        ):
+            return
         banking.sync_failed(load(c, now), cid, prior, why)
 
 
