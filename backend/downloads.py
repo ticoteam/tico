@@ -27,6 +27,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 
+from . import api_routing
 from .store import Problem
 from . import releases
 
@@ -158,30 +159,40 @@ class Downloads:
         }
 
 
-def install_downloads(app, store):
+def wire(app):
+    """The app's Downloads, made once per app where the old install stood; the routes below read it from
+    `app.state.downloads`."""
+    store = app.state.deps.store
     downloads = Downloads(store.settings)
     app.state.downloads = downloads
 
-    @app.get("/download/{os_name}")
-    def installer(request: Request, os_name: str):
-        entry = downloads.installer(os_name)
-        if not entry:
-            raise Problem("not_found", "No app build is published for that system", 404)
-        return RedirectResponse(entry["url"], status_code=302)
 
-    @app.get("/api/download/{os_name}")
-    def describe(request: Request, os_name: str):
-        entry = downloads.installer(os_name)
-        if not entry:
-            return {"available": False}
-        size = entry.get("bytes")
-        return {
-            "available": True,
-            "version": entry["version"],
-            "url": entry["url"],
-            "file": entry["file"],
-            "app_kind": entry["app_kind"],
-            "size_mb": round(size / 1048576) if isinstance(size, (int, float)) and size else None,
-            "notarized": entry["notarized"],
-            "signed": entry["signed"],
-        }
+router = api_routing.router()
+
+
+@router.get("/download/{os_name}")
+def installer(request: Request, os_name: str):
+    downloads: Downloads = request.app.state.downloads
+    entry = downloads.installer(os_name)
+    if not entry:
+        raise Problem("not_found", "No app build is published for that system", 404)
+    return RedirectResponse(entry["url"], status_code=302)
+
+
+@router.get("/api/download/{os_name}")
+def describe(request: Request, os_name: str):
+    downloads: Downloads = request.app.state.downloads
+    entry = downloads.installer(os_name)
+    if not entry:
+        return {"available": False}
+    size = entry.get("bytes")
+    return {
+        "available": True,
+        "version": entry["version"],
+        "url": entry["url"],
+        "file": entry["file"],
+        "app_kind": entry["app_kind"],
+        "size_mb": round(size / 1048576) if isinstance(size, (int, float)) and size else None,
+        "notarized": entry["notarized"],
+        "signed": entry["signed"],
+    }

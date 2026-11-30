@@ -38,6 +38,7 @@ from pydantic import Field
 
 from clients import doc_fetch
 
+from . import api_routing
 from . import credentials as C
 from . import file_library
 from .entities import store as ES
@@ -52,6 +53,7 @@ from .blobs import register
 from .models import Contract
 from .store import Problem, encode
 from .api_contract import api_v2
+from .deps import Injected
 
 SLUG = H.RULES_OWNER
 NAME = "Rules Owner"
@@ -960,39 +962,47 @@ def ask(c, auth, who, question):
     return {"task_id": task["id"], "matches": matches, "disclaimer": NOT_ADVICE}
 
 
-def install(app, store, auth, mutate):
-    @app.post(
-        "/api/v2/rules/read",
-        **api_v2(
-            "Rules",
-            "readRuleDocument",
-            "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
-            "RuleDocumentRead",
-        ),
-    )
-    def rules_read_document(request: Request, body: RuleRead):
-        """Add a document for the Rules Owner to read: a file you can read, or a public link (fetched now, with no credential,
-        saved as a file version). The Rules Owner suggests the obligations in it as rules, each with its quote, for a person to add
-        or skip. The Idempotency-Key is checked before the fetch: a replay returns the saved answer and fetches nothing."""
-        who = request.state.identity
-        key = request.headers.get("idempotency-key")
-        if not key or len(key) > 200:
-            raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        files, blobs = request.app.state.files, request.app.state.blobs
-        with store.read() as c:
-            replayed = store.saved(c, who, request.url.path, key)
-        found = None if replayed else prepare(store, auth, who, blobs, body)
-        return mutate(request, body, lambda c: read(c, auth, who, files, blobs, body, found))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/rules/ask",
-        **api_v2(
-            "Rules",
-            "askRules",
-            "A can-I question: the active rules that share words with it, cited, and the Rules Owner's answer on a task",
-        ),
-    )
-    def rules_ask(request: Request, body: RuleAsk):
-        """A "can I...?" question: the rules that apply, cited, and the Rules Owner's answer as a task."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: ask(c, auth, who, body.question))
+
+@router.post(
+    "/api/v2/rules/read",
+    **api_v2(
+        "Rules",
+        "readRuleDocument",
+        "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
+        "RuleDocumentRead",
+    ),
+)
+def rules_read_document(request: Request, deps: Injected, body: RuleRead):
+    """Add a document for the Rules Owner to read: a file you can read, or a public link (fetched now, with no credential,
+    saved as a file version). The Rules Owner suggests the obligations in it as rules, each with its quote, for a person to add
+    or skip. The Idempotency-Key is checked before the fetch: a replay returns the saved answer and fetches nothing."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    key = request.headers.get("idempotency-key")
+    if not key or len(key) > 200:
+        raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
+    files, blobs = request.app.state.files, request.app.state.blobs
+    with store.read() as c:
+        replayed = store.saved(c, who, request.url.path, key)
+    found = None if replayed else prepare(store, auth, who, blobs, body)
+    return mutate(request, body, lambda c: read(c, auth, who, files, blobs, body, found))
+
+
+@router.post(
+    "/api/v2/rules/ask",
+    **api_v2(
+        "Rules",
+        "askRules",
+        "A can-I question: the active rules that share words with it, cited, and the Rules Owner's answer on a task",
+    ),
+)
+def rules_ask(request: Request, deps: Injected, body: RuleAsk):
+    """A "can I...?" question: the rules that apply, cited, and the Rules Owner's answer as a task."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: ask(c, auth, who, body.question))

@@ -379,7 +379,7 @@ def _configure_app(
     )
     api_routing.include(app, bot_status_routes.router)
 
-    computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
+    api_routing.include(app, computers_routes.router)
 
     computer_rows, place_now = fleet_runner_routes.placement(
         admin_only,
@@ -2241,9 +2241,10 @@ def _install_features(
 
     bot_task_tabs.wire(app, task_views)
     api_routing.include(app, bot_task_tabs.router)
-    from .cards import install as install_cards
+    from . import cards
 
-    install_cards(app, store, auth, mutate, settings, task_view)
+    cards.wire(app, task_view)
+    api_routing.include(app, cards.router)
 
     @app.get("/api/v2/runners/me/memory-tidy-keeps")
     def retired_memory_tidy_keeps(request: Request):
@@ -2319,9 +2320,10 @@ def _install_features(
     from .media import install_media
 
     install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
-    from .downloads import install_downloads
+    from . import downloads
 
-    install_downloads(app, store)
+    downloads.wire(app)
+    api_routing.include(app, downloads.router)
     from . import team_icon
 
     api_routing.include(app, team_icon.router)
@@ -2469,7 +2471,7 @@ def _install_features(
     from . import thread_tasks
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
-    counsel.install(app, store, auth, mutate)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
+    api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
     org_rules.install(app, store, auth, mutate)
     from . import risk
 
@@ -2540,7 +2542,8 @@ def _install_features(
     api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
     from . import dream
 
-    dream.install(app, store, auth, mutate, task_create, cap_before_preflight)  # a bot's Dream (docs/learnings.md)
+    dream.wire(app, task_create, cap_before_preflight)
+    api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
     from .learnings import install as install_learnings
 
     install_learnings(app, store, auth, mutate)
@@ -2696,9 +2699,10 @@ def _install_features(
 
     support.wire(app, census)
     api_routing.include(app, support.router)
-    from .cloud_agents import install as install_cloud_agents
+    from . import cloud_agents
 
-    install_cloud_agents(app, store, auth, settings, mutate, settings_admin, onboarding)
+    cloud_agents.wire(app, settings_admin)
+    api_routing.include(app, cloud_agents.router)
     from .inbound import install as install_inbound
 
     install_inbound(app, store, settings, auth)
@@ -2721,7 +2725,7 @@ def _install_features(
     install_cloud_machines(app, settings, store, auth, execution, mutate)
     from . import compute_pool
 
-    compute_pool.install(app, store, auth, mutate)
+    api_routing.include(app, compute_pool.router)
     api_routing.include(app, company_server.router)
     from .modules.support import support_access
 
