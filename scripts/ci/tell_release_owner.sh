@@ -9,6 +9,14 @@
 # JSON body to TICO_RELEASE_OWNER_HOOK, an incoming webhook on Tico Team, signed with TICO_RELEASE_OWNER_HOOK_SECRET
 # (HMAC-SHA256 hex in X-Hub-Signature-256). Without both (a fork, a copy of the repository) it does nothing. It never
 # fails its job: a hand-off that cannot be sent is a warning.
+#
+# `attempt` is this run attempt's link (the value for `reuse.event`; `event` stays GitHub's event name). A
+# validation-red also names its break, so Tico keeps one open task per break and comments there for each later
+# failure (the automation's create_task `reuse`):
+# `alarm` is the open main-red issue (the main-red alarm keeps one per break; none yet on a break's first failure,
+# since main-red.yml opens it after this run), and `release` is the repository, ref and version being validated, read
+# from DETAIL ("Validate <sha> as <version> from <previous>"). A lookup that fails leaves `alarm` empty; the release
+# then decides.
 set -uo pipefail
 
 kind="${1:?usage: tell_release_owner.sh KIND [DETAIL]}"
@@ -18,9 +26,29 @@ if [ -z "${TICO_RELEASE_OWNER_HOOK:-}" ] || [ -z "${TICO_RELEASE_OWNER_HOOK_SECR
   exit 0
 fi
 run="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
+attempt="$run/attempts/${GITHUB_RUN_ATTEMPT:-1}"
+
+open_alarm() {  # the open main-red issue's number, or nothing
+  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" auth=()
+  [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+  curl -fsS --max-time 10 "${auth[@]}" -H 'Accept: application/vnd.github+json' \
+    "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-}/issues?labels=main-red&state=open&per_page=20" |
+    jq -r '[.[] | select(.pull_request == null) | .number] | min // empty' 2>/dev/null
+}
+
+alarm="" version="" release=""
+if [ "$kind" = validation-red ]; then
+  if [[ "$detail" =~ \ as\ ([^ ]+)\ from\  ]]; then
+    version="${BASH_REMATCH[1]}"
+    release="${GITHUB_REPOSITORY:-}@${GITHUB_REF:-}@$version"
+  fi
+  [ -n "${GITHUB_REPOSITORY:-}" ] && alarm="$(open_alarm || true)"
+fi
 body="$(jq -cn --arg kind "$kind" --arg run "$run" --arg sha "${GITHUB_SHA:-}" --arg ref "${GITHUB_REF:-}" \
-  --arg event "${GITHUB_EVENT_NAME:-}" --arg detail "${detail:0:1500}" \
-  '{kind: $kind, run: $run, sha: $sha, ref: $ref, event: $event, detail: $detail}')"
+  --arg event "${GITHUB_EVENT_NAME:-}" --arg detail "${detail:0:1500}" --arg attempt "$attempt" --arg alarm "$alarm" \
+  --arg version "$version" --arg release "$release" \
+  '{kind: $kind, run: $run, sha: $sha, ref: $ref, event: $event, detail: $detail, attempt: $attempt, alarm: $alarm,
+    version: $version, release: $release}')"
 signature="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$TICO_RELEASE_OWNER_HOOK_SECRET" -r | cut -d' ' -f1)"
 # One hand-off per run attempt and kind: a retried delivery is the same call to Tico, which drops the repeat.
 if ! curl -fsS --max-time 20 --retry 3 --retry-all-errors -o /dev/null \
