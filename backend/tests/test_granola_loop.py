@@ -10,7 +10,8 @@ import threading
 import pytest
 
 from backend.modules.channels.calls import granola_mcp as G
-from backend.tests.helpers.granola_mcp import Provider
+from backend.tests.helpers.api import headers
+from backend.tests.helpers.granola_mcp import BASE, Provider
 from backend.tests.helpers.loops import HANG, Script, offload
 
 ACTOR = "human:ana"
@@ -144,40 +145,41 @@ def test_a_sync_still_running_when_the_loop_ends_is_cancelled(api, ends_by):
     assert service.jobs == {}
 
 
-def test_a_second_close_waits_for_the_first_and_never_cuts_a_sync_waiting_for_its_write(api):
-    # The way out closes Granola twice: the loop's finish, then the lifespan's exit. A sync cancelled by the first waits
-    # for its write's thread before it lets the person's lock go; a second cancel must not cut that wait short.
-    service = api.app.state.granola
+def test_a_second_close_waits_for_the_first_and_never_cuts_a_sync_waiting_for_its_write(api, monkeypatch):
+    # The way out closes Granola twice: the loop's finish, then the lifespan's exit. The real sync, cancelled by the
+    # first while its meeting import's write is on a thread, holds the person's lock until the write ends; a second
+    # cancel must not cut that wait short.
+    provider = Provider(api)
+    service = provider.service
     write_started, release = threading.Event(), threading.Event()
-    seen = []
+    real_import = api.app.state.import_meeting
+
+    def held_import(*args, **kwargs):
+        write_started.set()
+        release.wait(HANG)
+        return real_import(*args, **kwargs)
+
+    monkeypatch.setattr(api.app.state, "import_meeting", held_import)
+    provider.connect()
+    assert api.post(BASE + "/sync", headers=headers("ana-test")).json()["state"] == "syncing"  # imports the one note
 
     async def scenario():
-        async def sync():
-            worker = asyncio.create_task(asyncio.to_thread(lambda: (write_started.set(), release.wait(HANG))))
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                await worker  # as granola_mcp's import does: the write ends before the lock is released
-                seen.append("the write ended before the sync did")
-                raise
+        job, lock = service.jobs[ACTOR], service.lock(ACTOR)
+        first = asyncio.create_task(service.close())  # the loop's finish
+        while not job.cancelling():
+            await asyncio.sleep(0)
+        second = asyncio.create_task(service.close())  # the lifespan's exit, while the first still waits
+        for _ in range(20):  # every step the second close could take before the write ends
+            await asyncio.sleep(0)
+        while_held = (lock.locked(), first.done(), second.done(), job.cancelling())
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second), HANG)
+        return while_held, lock.locked(), job.cancelled()
 
-        job = asyncio.create_task(sync())
-        service.jobs[ACTOR] = job
-        try:
-            assert await asyncio.to_thread(write_started.wait, HANG)
-            first = asyncio.create_task(service.close())  # the loop's finish
-            while not job.cancelling():
-                await asyncio.sleep(0)
-            second = asyncio.create_task(service.close())  # the lifespan's exit, while the first still waits
-            for _ in range(20):  # every step the second close could take before the write ends
-                await asyncio.sleep(0)
-            cancels = job.cancelling()
-            release.set()
-            await asyncio.wait_for(asyncio.gather(first, second), HANG)
-            return cancels
-        finally:
-            release.set()
-            service.jobs.pop(ACTOR, None)
-
-    assert api.portal.call(scenario) == 1, "the sync was cancelled once"
-    assert seen == ["the write ended before the sync did"]
+    try:
+        assert write_started.wait(HANG), "the sync reached its import's write"
+        while_held, locked_after, cancelled = api.portal.call(scenario)
+    finally:
+        release.set()
+    assert while_held == (True, False, False, 1), "the lock held and both closes waited, with the sync cancelled once"
+    assert (locked_after, cancelled, service.jobs) == (False, True, {})
