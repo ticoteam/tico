@@ -8,6 +8,7 @@ reader can still open the file. Nothing on that route reads or sets the app's co
 
 from fastapi import Request
 
+from contextlib import contextmanager
 import base64
 import errno
 import hashlib
@@ -991,6 +992,19 @@ def readable(c, auth, files, actor, task_actor, fid, number):
     return who, row, v, page
 
 
+@contextmanager
+def _snapshot(store):
+    """A read in one snapshot (as events.read): the reader's access checks and the rows served or filled under them
+    agree, with no write committing between them."""
+    with store.read() as c:
+        c.execute("BEGIN")
+        try:
+            yield c
+        finally:
+            if c.in_transaction:
+                c.rollback()
+
+
 def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, visual_origin=""):
     """GET /visuals/<token>: one visual for the reader the token names, checked again on every request. The route
     answers on every host the server does, the app's own included, so a page or SVG is served only to a request that
@@ -1007,7 +1021,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
     if not found:
         return gone
     actor, fid, number, part, task_actor = found
-    with store.read() as c:
+    with _snapshot(store) as c:
         checked = readable(c, auth, files, actor, task_actor, fid, number)
         if not checked:
             return gone
@@ -1054,7 +1068,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
         if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
             # Filled in for this reader alone, with what they may see now: checked again in this read, so access
             # taken away since the read above is honoured before any live tag is filled.
-            with store.read() as c:
+            with _snapshot(store) as c:
                 checked = readable(c, auth, files, actor, task_actor, fid, number)
                 if not checked:
                     return gone

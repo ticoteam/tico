@@ -179,4 +179,9 @@ def test_a_kept_needs_you_is_built_again_when_a_teammates_access_row_narrows(api
 def test_a_kept_needs_you_is_built_again_when_a_teammates_access_row_is_deleted(api, fresh_needs):
     with api.app.state.store.transaction() as c:
         _row(c, {"see": {"people": ["ana", "ben"]}})
+        # A newer row stays, so the newest update time does not move: only the count and revisions see the delete.
+        c.execute(
+            "INSERT INTO teammate_accesses (id,target_type,target_id,access,revision,updated_by,created_at,updated_at) "
+            "VALUES ('ta2','human','dan','{}',1,'human:ana','2026-11-20','2026-11-20')"
+        )
     assert narrowed(api, lambda c: c.execute("DELETE FROM teammate_accesses WHERE id='ta1'")) == 2

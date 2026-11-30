@@ -139,6 +139,18 @@ def test_delivery_cancels_a_queued_send_whose_subject_the_owner_can_no_longer_re
     assert [s["state"] for s in sends(api, priyas["id"])] == ["canceled"]
 
 
+def test_delivery_checks_the_subject_even_when_the_events_journal_row_was_pruned(api, net):
+    priyas = make(api, events=["custom.*"], token="priya-test")
+    with api.app.state.store.transaction() as c:
+        private = H.task_create(c, "human:ben", "Review the packet", "Details.", "bot:cpo", private=True, lint=False)
+        hook = c.execute("SELECT * FROM webhooks WHERE id=?", (priyas["id"],)).fetchone()
+        _queue(c, hook, "we_pruned", private["id"], {"text": "packet"})
+        c.execute("DELETE FROM webhook_events WHERE id='we_pruned'")  # as prune does after KEEP_DAYS
+    run(api, net)
+    assert net.seen == []
+    assert [s["state"] for s in sends(api, priyas["id"])] == ["canceled"]
+
+
 def test_delivery_still_posts_a_send_whose_owner_may_read_it(api, net):
     bens = _queued(api, "ben-test")
     assert run(api, net) == 1

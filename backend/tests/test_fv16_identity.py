@@ -126,6 +126,20 @@ def test_the_owner_still_signs_in_with_sign_in_off_on_the_roster(api):
         validate_identity(c, Identity("human:ana", "owner", "ana@acme.example"))
 
 
+def test_the_owners_write_check_agrees_with_sign_in_when_their_sign_in_is_off(api):
+    # fresh_identity, the owner and admin routes' check under the write lock, keeps validate_identity's exception for
+    # the owner as stored now, and refuses anyone else whose sign-in is off.
+    auth = api.app.state.auth
+    with api.app.state.store.transaction() as c:
+        roster_edit(c, "ana", sign_in=False)
+        roster_edit(c, "ben", sign_in=False)
+    with api.app.state.store.transaction() as c:
+        assert auth.fresh_identity(c, Identity("human:ana", "owner", "ana@acme.example")).role == "owner"
+        with pytest.raises(Problem) as refused_ben:
+            auth.fresh_identity(c, Identity("human:ben", "human", "ben@acme.example"))
+    assert refused_ben.value.status == 403
+
+
 def test_nobody_marks_the_company_owner_as_left(api):
     # A second roster entry on the owner's address (a stale copy of Ana) is the owner as far as sign-in goes.
     with api.app.state.store.transaction() as c:

@@ -1307,15 +1307,22 @@ class Auth:
     def fresh_identity(self, c: Any, who: Identity) -> Identity:
         """`who` with its owner role read again from the stored owner and access lists, for an owner or admin check
         under a write's lock: a transfer or a demotion committed since the request authenticated takes effect at once
-        (bot_admin reads the lists this synced). A person who left or whose sign-in is off is refused."""
+        (bot_admin reads the lists this synced). A person who left is refused, and one whose sign-in is off unless they
+        are the owner now: the same rule as validate_identity."""
         self.sync_access(c)
         if who.role not in ("owner", "human") or who.support:
             return who
-        current = self.identity_for_actor(c, who.actor)
+        human = H.human(c, H.actor_id(who.actor)) if str(who.actor).startswith("human:") else None
+        barred = standing(c, human["id"]) if human else "left"
+        email = str((human or {}).get("email") or "").lower()
         if not self.owner_email:
             # No owner is known here, so none was handed on: the role stays as signed in (validate_identity's rule).
-            return replace(who, email=current.email)
-        return replace(who, role=current.role, email=current.email)
+            role = who.role
+        else:
+            role = "owner" if email and email == self.owner_email else "human"
+        if barred == "left" or (barred and role != "owner"):
+            raise Problem("identity", "The person who requested this change is no longer on the roster", 403)
+        return replace(who, role=role, email=email)
 
     def domain(self, who):
         if who.role == "runner":

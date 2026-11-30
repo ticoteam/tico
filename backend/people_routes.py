@@ -226,7 +226,7 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     "left": bool(body.left),
                 },
             )
-            if caller is not who:
+            if body.on_behalf_of:  # a delegated edit (fresh_identity rebuilds even a direct caller)
                 H.event(
                     c,
                     caller.actor,

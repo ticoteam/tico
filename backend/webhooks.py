@@ -651,7 +651,10 @@ def readable_send(c, owner, row):
     read its subject now. A test message (`send_example`, no journaled event) carries no one's data."""
     if _left(c, owner, {}):
         return False
-    if not c.execute("SELECT 1 FROM webhook_events WHERE id=?", (row["event_id"],)).fetchone():
+    # Only an example send (send_example: a `we_` id, subject "example", never journaled) skips the subject check. A
+    # real send whose journal row was pruned is still checked from its own type, subject and body.
+    example = str(row["event_id"] or "").startswith("we_") and row["subject"] == "example"
+    if example and not c.execute("SELECT 1 FROM webhook_events WHERE id=?", (row["event_id"],)).fetchone():
         return True
     try:
         data = json.loads(row["body"]).get("data") or {}
@@ -1036,10 +1039,35 @@ def pending_change(c, who, hook_id, body, vault=None):
     body = body if isinstance(body, dict) else {}
     url = body.get("url") or hook["url"]
     items = body.get("headers")
-    if any(body.get(k) is not None for k in ("events", "filter", "headers")) or url != hook["url"]:
+    if _redirects(hook, url, body):
         may_redirect(who, hook)
     kept = kept_by(headers_of(hook), items if isinstance(items, list) or items is None else [])
     return hook, destination_change(c, hook, url, kept, vault), kept
+
+
+def _redirects(hook, url, body):
+    """Whether an update `body` (as the card gets it, a dict) changes where the endpoint sends or what it hears, by the
+    values it carries, as `update` decides after cleaning them: a rename that repeats the saved events is not one."""
+    if url != hook["url"]:
+        return True
+    if body.get("events") is not None and clean_events(body["events"]) != json.loads(hook["events"]):
+        return True
+    filt = body.get("filter")
+    if filt is not None and {k: v for k, v in dict(filt).items() if v} != filter_of(hook):
+        return True
+    items = body.get("headers")
+    if items is None:
+        return False
+    saved = {(h["name"], bool(h["secret"])): (None if h["secret"] else h["value"]) for h in headers_of(hook)}
+    asked = {}
+    for item in items if isinstance(items, list) else []:
+        item = item if isinstance(item, dict) else getattr(item, "__dict__", {})
+        key = (str(item.get("name") or "").strip().lower(), bool(item.get("secret")))
+        value = item.get("value")
+        if key[1] and value not in (None, ""):
+            return True  # a new secret value
+        asked[key] = None if key[1] else value
+    return asked != saved
 
 
 def update(c, who, hook_id, body, vault=None):
