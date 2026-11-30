@@ -281,7 +281,7 @@ def _configure_app(
         task_place,
     ) = _rule_checks(app, assistant_mod, auth, lambda *args, **kwargs: routed_message(*args, **kwargs), settings, store)
 
-    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.register_messages(
+    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.messages(
         app,
         auth,
         chat_place,
@@ -2451,9 +2451,8 @@ def _install_features(
     org_rule_check.AUDIENCE["automation"] = replay_audience
     org_rule_check.install(app, store, auth, mutate)
     api_routing.include(app, rule_breaks.router)
-    thread_api.install(
-        app, store, auth, mutate, rule_check
-    )  # thread routes (§3.4); /threads/search before /threads/{id}
+    thread_api.wire(app, rule_check=rule_check)
+    api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
     from . import thread_tasks
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
