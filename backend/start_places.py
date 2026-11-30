@@ -447,7 +447,8 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
 
     # Admission is claim's job: a turn already counted in the company's in-use total (waiting, or an unmanaged
     # live lease) takes its place without raising the count, so waiters cannot freeze a stopped company.
-    counted = (place and place['wait_reason']) or (
+    # A wait the stop itself set is not counted (org_turns.in_use leaves it out): such a turn is still new work.
+    counted = (place and place['wait_reason'] and place['wait_reason'] != org_turns.REASON) or (
         attempt['lease_until'] > H.now() and not (place and place['managed'])
     )
     if settings and not counted and org_turns.observe(c, settings, detailed=False)['at_stop']:

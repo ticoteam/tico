@@ -97,6 +97,8 @@ def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = Fals
         usage_reason=self.no_usage_reason(body),
     )
     E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended
+    # Filed for good: what the claim handed a Gateway run, kept past its lapse for this result, goes now.
+    E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     E.H.event(
         c,
         E.H.TICO_ACTOR,
@@ -304,6 +306,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             )
             E.compute_pool.settle(c, row)
             E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
+            E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
             return {"attempt_id": aid, "outcome": "interrupted", "message": None, "burst_complete": True}
         return self.hand_back(c, row, body, burst_return=True)
     if planned and (row["stop_requested_at"] or not E.planned_yield_available(c, row)):

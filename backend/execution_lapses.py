@@ -178,7 +178,10 @@ def expire(
             from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
             stamp_attempt(c, row["id"], row["runner_id"], "end")
-            E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
+            # What the claim handed a Gateway run stays while its result may still settle it: a late completion
+            # (`completing`) and an `uncertain` run (restored, or decided later: file_result, review._decide) read it.
+            if not completing and state != "uncertain":
+                E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
             agent_ops, reason = False, ""
             lapsed = row["state"] == "leased" and state == "queued" and not benched
             # Pausing the bot ends its leases itself (bot_settings_routes): Tico took the run, not the computer.
@@ -469,6 +472,19 @@ def return_payer_claim(self: "Execution", c: Any, runner_id: Any, aid: Any, *, c
         E.compute_pool.settle(c, row)
         return True
     self.hand_back(c, row, SimpleNamespace(undelivered=[], outcome="interrupted"), payer=True)
+    # Nothing ran: the probes its claim took go back. A login's probe job back in the queue would hold the login's other
+    # jobs for PROBE_STALE, and a held bot's try would wait out the next gap having tried nothing.
+    now = E.H.now()
+    c.execute(
+        "UPDATE holds SET probe_job_id=NULL,probe_at=NULL,updated_at=? WHERE kind=? AND probe_job_id=? "
+        "AND released_at IS NULL",
+        (now, E.holds.LOGIN_LIMIT, row["job_id"]),
+    )
+    c.execute(
+        "UPDATE holds SET probe_job_id=NULL,probe_at=?,updated_at=? WHERE kind=? AND probe_job_id=? "
+        "AND released_at IS NULL",
+        (now, now, E.holds.FAILING, row["job_id"]),
+    )
     return True
 
 

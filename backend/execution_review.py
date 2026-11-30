@@ -345,6 +345,9 @@ def _decide(
             "UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (E.H.now(), row['message_id'])
         )
     c.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+    if not deferred:
+        # The uncertain run is settled: what its claim handed it for the Gateway (kept past its lapse) goes.
+        E.gateway_connection.forget(c, attempt_id)
     E.H.event(
         c,
         actor,

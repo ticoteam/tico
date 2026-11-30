@@ -4684,3 +4684,171 @@ def test_a_burst_return_waits_when_the_computer_it_left_is_the_shared_one_being_
         c.execute("DELETE FROM cloud_machine_deletions")
         assert compute_pool.return_guests(c, burst)
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == shared
+
+
+def _resize_to_large_and_wake(cloud):
+    """A stopped own machine at `default`, its size set to `large`, with work waiting: the next look starts it."""
+    enrolled(cloud)
+    cloud.manager.synced = None
+    cloud.tick()
+    stopped_when_idle(cloud)
+    post(cloud.api, "bots/ops/cloud-machine", {"size": "large"})
+    assert (cloud.row()["size"], cloud.row()["machine_size"]) == ("large", "default")
+    work(cloud, text="Another thing")
+    cloud.hq.calls.clear()
+
+
+def _person_picks(cloud, size):
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", size=size)
+
+
+def test_a_size_chosen_while_hq_starts_at_another_size_is_kept(cloud, monkeypatch):
+    # HQ answers the start at the old size; a person chose another size while HQ answered. The start keeps the
+    # machine's real size, but must not put its rollback (back to `default`, `large` refused) over the person's pick.
+    _resize_to_large_and_wake(cloud)
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        _person_picks(cloud, "xlarge")
+        return real(machine_id, None, **options)  # started at the size it had
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert cloud.tick(10) == ["start"]
+    row = cloud.row()
+    assert (row["size"], row["machine_size"], row["grow_refused_size"]) == ("xlarge", "default", None)
+
+
+def test_a_size_chosen_while_hq_refuses_the_size_is_kept(cloud, monkeypatch):
+    # HQ refuses the start's size; a person chose another size while HQ answered. The refusal must not put the
+    # machine's old size back over the person's pick.
+    _resize_to_large_and_wake(cloud)
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        _person_picks(cloud, "xlarge")
+        raise CM.Refused("cpu_cap", 409)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert real is not None
+    cloud.tick(10)
+    assert ("start", "m1", "large") not in cloud.hq.calls  # the wrapper took the call
+    row = cloud.row()
+    assert (row["size"], row["grow_refused_size"]) == ("xlarge", None)
+
+
+def test_a_refusal_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
+    # The machine was replaced (a new id) while HQ refused the old one's start: the refusal is about a machine the row
+    # no longer holds, so the new machine's row is left as it is.
+    _resize_to_large_and_wake(cloud)
+
+    def start(machine_id, size=None, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("cpu_cap", 409)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    cloud.tick(10)
+    row = cloud.row()
+    assert (row["machine_id"], row["size"], row["problem"], row["grow_refused_size"]) == ("m9", "large", "", None)
+
+
+def test_a_not_found_for_a_machine_replaced_while_hq_answered_leaves_the_new_one(cloud, monkeypatch):
+    # HQ says it does not know the old machine; meanwhile the slot holds a new one. Only the old one is gone.
+    _resize_to_large_and_wake(cloud)
+    before = cloud.row()
+
+    def start(machine_id, size=None, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("not_found", 404)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    cloud.tick(10)
+    row = cloud.row()
+    assert (row["machine_id"], row["runner_id"]) == ("m9", before["runner_id"])
+    with cloud.store.read() as c:
+        revoked = c.execute("SELECT revoked_at FROM runners WHERE id=?", (before["runner_id"],)).fetchone()[0]
+    assert revoked is None
+
+
+def test_a_heartbeat_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
+    # The old machine's heartbeat answers after the slot took a new one in a retry: its lease and its "all well"
+    # belong to the old machine, so the new one's retry state stays.
+    enrolled(cloud)
+    current = {**cloud.row()}
+
+    def heartbeat(machine_id):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9", failures=2, next_try_at=cloud.at[0] + 60, heartbeat_at=None)
+        return 300
+
+    monkeypatch.setattr(cloud.hq, "heartbeat", heartbeat)
+    cloud.manager.act(cloud.hq, current, "heartbeat", {}, cloud.at[0])
+    row = cloud.row()
+    assert (row["machine_id"], row["failures"], row["next_try_at"], row["heartbeat_at"]) == (
+        "m9",
+        2,
+        cloud.at[0] + 60,
+        None,
+    )
+
+
+def test_an_unanswered_delete_of_a_replaced_machine_marks_only_the_old_one(cloud, monkeypatch):
+    # The delete's answer is unknown, so its retry is kept for the old machine; the slot, which holds a new
+    # machine by then, is not marked with the old one's problem.
+    enrolled(cloud)
+    current = {**cloud.row()}
+
+    def delete(machine_id):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("unreachable")
+
+    monkeypatch.setattr(cloud.hq, "delete", delete)
+    with cloud.store.transaction() as c:
+        CM.intend_delete(c, current, "never_enrolled")
+    cloud.manager.act(cloud.hq, current, "delete", {}, cloud.at[0], reserved=True)
+    row = cloud.row()
+    assert (row["machine_id"], row["problem"]) == ("m9", "")
+    with cloud.store.read() as c:
+        kept = c.execute("SELECT machine_id,failures FROM cloud_machine_deletions").fetchall()
+    assert [tuple(r) for r in kept] == [(current["machine_id"], 1)]
+
+
+def test_a_refused_create_leaves_a_machine_adopted_while_hq_answered(cloud, monkeypatch):
+    # The create is refused, but the slot took a machine meanwhile: the refusal's problem and backoff are about the
+    # create, not about the machine the slot now holds.
+    adopt(cloud)
+    work(cloud)
+
+    def create(*args, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("busy", 503)
+
+    monkeypatch.setattr(cloud.hq, "create", create)
+    cloud.tick()
+    row = cloud.row()
+    assert (row["machine_id"], row["problem"], row["failures"], row["next_try_at"]) == ("m9", "", 0, None)
+
+
+def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_running(cloud, monkeypatch):
+    # The start half of an offline restart: the computer checks in while HQ answers the start, which clears
+    # "restarting". The start's answer must not put "restarting" back on a machine that is up.
+    computer = silent_with_waiting_work(cloud)
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        answer = real(machine_id, size, **options)
+        reported(cloud, computer)  # the runner's heartbeat lands while HQ's answer is on its way
+        assert cloud.row()["problem"] == ""
+        return answer
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert cloud.tick(1) == ["stop", "start"]
+    row = cloud.row()
+    assert (row["problem"], row["problem_at"], row["state"]) == ("", None, "running")
+    assert CM.machine_view(row)["restarting"] is False
