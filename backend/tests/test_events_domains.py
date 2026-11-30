@@ -22,7 +22,6 @@ MOVED = {
     events_triggers: (
         "Trigger",
         "_NOW",
-        "TABLE",
         "_row",
         "_needs",
         "_changed",
@@ -52,7 +51,6 @@ MOVED = {
         "SETUP_TRIGGERS",
         "NEEDS",
         "_RETIRED",
-        "_trigger_sql",
     ),
     events_runner_triggers: (
         "RUNNER_KINDS",
@@ -173,9 +171,12 @@ def test_each_trigger_is_five_strings_in_the_shape_ensure_reads():
 
 
 def test_the_runtime_writers_and_patched_names_stay_on_events():
-    # These write or read the log at run time, or a test patches them on events: they stay events' own.
+    # These write or read the log at run time, or a test patches them on events: they stay events' own. So do the
+    # table and the trigger statement ensure runs, the DDL backend/migrations/ddl_allowlist.txt counts for events.py.
     for name in (
         "ensure",
+        "TABLE",
+        "_trigger_sql",
         "mark",
         "needs_moved",
         "sidebar_moved",
@@ -184,4 +185,6 @@ def test_the_runtime_writers_and_patched_names_stay_on_events():
         "queue_voice_inputs",
         "_own",
     ):
-        assert getattr(events, name).__module__ == "backend.events", name
+        assert not any(hasattr(module, name) for module in MOVED), name
+        if callable(getattr(events, name)):
+            assert getattr(events, name).__module__ == "backend.events", name
