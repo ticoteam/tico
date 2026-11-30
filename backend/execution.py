@@ -2806,5 +2806,6 @@ class Execution:
     _covered = staticmethod(_review._covered)
     _say_settled = staticmethod(_review._say_settled)
     _hand_to_maintainer = _review._hand_to_maintainer
+    _operator = _review._operator
     _hand_to_operator = _review._hand_to_operator
     _tell_maintainer = _review._tell_maintainer
