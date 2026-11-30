@@ -1,5 +1,0 @@
-{
-  "backend/audit_log.py": {
-    "no-install-closure": 1
-  }
-}
