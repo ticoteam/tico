@@ -383,3 +383,42 @@ def test_deleting_a_task_on_merge_takes_its_pr_out_of_the_queue(company):
     assert gh.merge_ok_on(REPO, head) is False
     with company.read() as c:
         assert c.execute("SELECT count(*) FROM effects WHERE state='owed'").fetchone()[0] == 0
+
+
+def test_deleting_a_task_while_its_queue_call_is_out_still_takes_the_pr_out(company):
+    """FV-14 bug 1, the in-flight window. The task is deleted while GitHub is queuing its PR: the enqueue lands after
+    the delete, which owes its undo then (`source_actions._record`). That undo must still be carried out, so the
+    deleted task's visit stays, ended, while it has actions."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    head = gh.prs[(REPO, 1)]["head_sha"]
+    out, release = held(gh, "enqueue")
+    thread = in_background(company, gh)
+    assert out.wait(10)
+    with company.transaction() as c:
+        assert delete_tasks(c, [task_id], apply=True, actor=X.ANA, keep_work=True)["applied"] is True
+    finish(thread, release)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    MQ.run(company, gh)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+    assert gh.merge_ok_on(REPO, head) is False
+
+
+def test_a_task_deleted_on_merge_and_restored_has_one_open_visit_and_its_pr_leaves_the_queue(company):
+    """The visit a delete keeps for its undo is ended: a restore opens one new visit beside it (where `restore` places
+    it), and the old visit's undo still takes the PR out of the queue."""
+    from backend.task_delete import restore_tasks
+
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        delete_tasks(c, [task_id], apply=True, actor=X.ANA, keep_work=True)
+        restore_tasks(c, [task_id], actor=X.ANA)
+        assert E.task(c, task_id)["status"] == "open"
+        opened = c.execute("SELECT count(*) FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)).fetchone()
+        assert opened[0] == 1
+    MQ.run(company, gh)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
