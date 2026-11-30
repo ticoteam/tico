@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { refusal, run } from '@/actions';
+import { reasonIn, refusal, run } from '@/actions';
 import type { MailboxDetail } from '@/api/schema';
 import { useActors } from '@/data';
 import { Button } from '@/kit/Button';
@@ -8,6 +8,7 @@ import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
@@ -30,6 +31,8 @@ import {
   postalAddressesQuery,
   sendingQuery,
   sharedInbox,
+  type GoogleOAuthApp,
+  type GoogleState,
   type MailMay,
   type NumberRequest,
   type SendPolicy,
@@ -84,75 +87,100 @@ export function MayFacts({ may }: { may?: MailboxDetail['may'] }) {
 
 const KEY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Waits for Google', failing: 'Failing' };
 const MY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Connecting', failed: 'Failed', none: 'Not connected' };
+export const CLOUD_SHELL = 'https://shell.cloud.google.com/';
+/** How often the setup wizard reads the Google state while the command it showed has not sent its key yet. */
+export const KEY_POLL_MS = 3000;
 
-/** How Email connects: the Workspace key (company) and the person's own Google sign-in; inline connect when disconnected, other actions in its ⋯. */
+const domainOf = (mailbox: string | null | undefined) => mailbox?.split('@')[1]?.toLowerCase() ?? '';
+/** The key Google has not allowed yet: a first key (the server's `workspace` while none is active), or a replacement. */
+const waitingKey = (g: GoogleState) => g.pending ?? (g.workspace?.status === 'pending' ? g.workspace : null);
+
+/** How Email connects: the Workspace key (company) and the person's own Google sign-in. The next step is a button on
+    its line (connect, continue setup, check a failing key); everything else is in the ⋯. */
 export function useGoogle() {
   const google = useQuery(googleQuery);
   const mine = useQuery(myGoogleQuery);
-  const [dialog, setDialog] = useState<'setup' | 'key' | 'disconnect' | null>(null);
+  const [dialog, setDialog] = useState<'setup' | 'key' | 'oauth' | 'disconnect' | null>(null);
   const g = google.data;
   if (!g) return { facts: null, actions: null };
   const key = g.pending ?? g.workspace;
+  const waiting = waitingKey(g);
   const me = mine.data;
-  const meOn = me && me.status !== 'none' && me.status !== 'failed';
-  const canConnectWorkspace = g.can_admin && !key;
-  const canConnectMe = !!me?.configured && !meOn;
+  const meOn = !!me && me.status !== 'none' && me.status !== 'failed';
+  const covered = !!g.me?.covered_by_workspace;
+  const admin = g.can_admin;
+  // The one filled button on the line that needs it: connect, continue, or check a failing key.
+  const next = !admin ? null : !key ? 'connect' : waiting ? 'continue' : g.workspace?.status === 'failing' ? 'check' : null;
+  const canConnectMe = !!me?.configured && !meOn && !covered;
+  const mailbox = g.me?.mailbox ?? me?.mailbox;
+  const ownDomain = domainOf(mailbox);
+  const workspaceTrail =
+    next === 'connect' ? (
+      <Button variant="primary" onClick={() => setDialog('setup')}>
+        Connect Workspace
+      </Button>
+    ) : next === 'continue' ? (
+      <Button variant="primary" onClick={() => setDialog('setup')}>
+        Continue setup
+      </Button>
+    ) : next === 'check' ? (
+      <Button variant="primary" onClick={() => press('tools.checkGoogle', {}, 'Not checked')}>
+        Check
+      </Button>
+    ) : null;
+  const account = meOn
+    ? (MY_STATE[me.status] ?? me.status)
+    : covered
+      ? `${mailbox}, covered by Workspace`
+      : me?.status === 'failed'
+        ? me.message || MY_STATE.failed
+        : me?.configured
+          ? MY_STATE.none
+          : key && ownDomain === key.domain
+            ? 'Covered once Workspace connects'
+            : 'Not set up';
   const facts = (
     <Facts>
-      <LabelValue
-        label="Workspace"
-        trail={
-          canConnectWorkspace && (
-            <Button variant="primary" onClick={() => setDialog('setup')}>
-              Connect Workspace
-            </Button>
-          )
-        }
-      >
+      <LabelValue label="Workspace" trail={workspaceTrail}>
         {key ? `${key.domain}, ${(KEY_STATE[key.status] ?? key.status).toLowerCase()}` : 'Not connected'}
       </LabelValue>
-      {g.pending && (
-        <LabelValue label="Allow in Google">
-          <a href={g.pending.delegation_url} target="_blank" rel="noopener noreferrer">
-            Admin console
-          </a>
-        </LabelValue>
-      )}
       {key?.checked_at && <LabelValue label="Checked">{when(key.checked_at)}</LabelValue>}
       {key?.last_error && <LabelValue label="Problem">{key.last_error}</LabelValue>}
-      {me && (
+      {(me || g.me) && (
         <LabelValue
           label="Your account"
           trail={
             canConnectMe && (
-              <Button variant={canConnectWorkspace ? 'plain' : 'primary'} onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
-                Connect Google
+              <Button variant={next ? 'plain' : 'primary'} onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
+                {me.status === 'failed' ? 'Try again' : 'Connect Google'}
               </Button>
             )
           }
         >
-          {me.status === 'failed' && me.message ? me.message : (MY_STATE[me.status] ?? me.status)}
+          {account}
         </LabelValue>
       )}
     </Facts>
   );
-  const actions = (g.can_admin || me) && (
+  const oauthEditable = admin && !!g.oauth && g.oauth.source !== 'env';
+  const actions = (admin || meOn) && (
     <>
       <Menu trigger={<IconButton icon="more" label="Google settings" size="sm" />}>
-        {g.can_admin && key && <MenuItem label="Check" onSelect={() => void press('tools.checkGoogle', {}, 'Not checked')} />}
-        {g.can_admin && <MenuItem label="Setup command" onSelect={() => setDialog('setup')} />}
-        {g.can_admin && <MenuItem label={key ? 'Replace key' : 'Upload key'} onSelect={() => setDialog('key')} />}
-        {me?.configured && !meOn && <MenuItem label="Connect your Google" onSelect={() => void press('tools.connectMyGoogle', {}, 'Not connected')} />}
+        {admin && key && next !== 'check' && <MenuItem label="Check" onSelect={() => void press('tools.checkGoogle', {}, 'Not checked')} />}
+        {admin && key && !waiting && <MenuItem label="Setup command" onSelect={() => setDialog('setup')} />}
+        {admin && <MenuItem label={key ? 'Replace key' : 'Upload key'} onSelect={() => setDialog('key')} />}
+        {oauthEditable && <MenuItem label="Google OAuth app" onSelect={() => setDialog('oauth')} />}
         {meOn && <MenuItem label="Disconnect your Google" onSelect={() => void press('tools.disconnectMyGoogle', {}, 'Not disconnected')} />}
-        {g.can_admin && key && (
+        {admin && key && (
           <>
             <MenuRule />
             <MenuItem label="Disconnect Workspace" onSelect={() => setDialog('disconnect')} />
           </>
         )}
       </Menu>
-      {dialog === 'setup' && <SetupDialog domain={key?.domain ?? ''} onClose={() => setDialog(null)} />}
-      {dialog === 'key' && <KeyDialog domain={key?.domain ?? ''} onClose={() => setDialog(null)} />}
+      {dialog === 'setup' && <SetupDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
+      {dialog === 'key' && <KeyDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
+      {dialog === 'oauth' && g.oauth && <OAuthAppDialog app={g.oauth} onClose={() => setDialog(null)} />}
       {dialog === 'disconnect' && key && (
         <Confirm
           title={`Disconnect ${key.domain}?`}
@@ -167,11 +195,58 @@ export function useGoogle() {
   return { facts, actions };
 }
 
-/** A one-time command an agent or a terminal runs to make the key. The code in it is shown here once, never kept. */
+const STEPS = ['Make the key', 'Allow it in Google', 'Check'] as const;
+
+/** Where the wizard is: its three steps, the current one marked. */
+function Steps({ at }: { at: 0 | 1 | 2 }) {
+  return (
+    <ol className="connect-steps" aria-label="Steps">
+      {STEPS.map((s, i) => (
+        <li key={s} aria-current={i === at ? 'step' : undefined} className={i < at ? 'is-done' : undefined}>
+          {s}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** A value to copy: the setup command, a client ID, a redirect address. `shown`: its label above it. */
+function Copyable({ label, value, shown = false }: { label: string; value: string; shown?: boolean }) {
+  const block = (
+    <div className="connect-cmd" role="group" aria-label={label}>
+      <code>{value}</code>
+      <IconButton
+        icon="copy"
+        label={`Copy ${label.toLowerCase()}`}
+        size="sm"
+        onClick={() => void navigator.clipboard?.writeText(value).then(() => toast({ text: 'Copied', kind: 'done' }))}
+      />
+    </div>
+  );
+  if (!shown) return block;
+  return (
+    <div className="connect-copy">
+      <span className="connect-label" aria-hidden="true">
+        {label}
+      </span>
+      {block}
+    </div>
+  );
+}
+
+/** Connect Workspace, start to end. Step 1 makes a one-time command (its code is shown here once, never kept) to run in
+    Cloud Shell, which makes the service account and sends its key here; the wizard reads the Google state until the
+    key lands. Steps 2 and 3: allow the key in Google Admin, whose page comes with the client ID and scopes filled in,
+    then ask Google whether it works; once it does, Email is connected. Opened while a key waits, it starts at step 2. */
 export function SetupDialog({ domain: was, onClose }: { domain: string; onClose: () => void }) {
   const [domain, setDomain] = useState(was);
   const [command, setCommand] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const google = useQuery({ ...googleQuery, refetchInterval: (q) => (command && !(q.state.data && waitingKey(q.state.data)) ? KEY_POLL_MS : false) });
+  const waiting = google.data ? waitingKey(google.data) : null;
   const make = async () => {
     setBusy(true);
     const r = await run('tools.googleSetup', { domain: domain.trim() }, { via: 'click' });
@@ -179,23 +254,106 @@ export function SetupDialog({ domain: was, onClose }: { domain: string; onClose:
     if (r.ok && typeof r.out === 'string') setCommand(r.out);
     else toast(refusal(r, 'Not made'));
   };
+  const check = async () => {
+    setBusy(true);
+    const r = await run('tools.checkGoogle', {}, { via: 'click' });
+    setBusy(false);
+    const out = r.out as { ok?: boolean; message?: string } | undefined;
+    if (!r.ok) setProblem(reasonIn(r) ?? 'Not checked');
+    else if (out?.ok === false) setProblem(out.message || 'Google did not accept it yet');
+    else {
+      toast({ text: `${waiting?.domain ?? 'Workspace'} connected`, kind: 'done' });
+      onClose();
+    }
+  };
+  if (uploading) return <KeyDialog domain={domain.trim()} onClose={() => setUploading(false)} />;
+  const close = (o: boolean) => !o && onClose();
+  if (waiting) {
+    return (
+      <Dialog
+        open
+        onOpenChange={close}
+        lead={<Steps at={opened ? 2 : 1} />}
+        title={`Allow ${waiting.domain} in Google`}
+        description="Google Admin opens with the client ID and scopes filled in: press Authorize there, then check here."
+        className="connect"
+        actions={
+          <>
+            <Button onClick={onClose}>Close</Button>
+            <Button variant={opened ? 'primary' : 'plain'} busy={busy} onClick={() => void check()}>
+              Check connection
+            </Button>
+            {!opened && (
+              <a className="btn btn-fill" href={waiting.delegation_url} target="_blank" rel="noopener noreferrer" onClick={() => setOpened(true)} onAuxClick={() => setOpened(true)}>
+                <Icon name="popout" />
+                Google Admin
+              </a>
+            )}
+          </>
+        }
+      >
+        <Copyable label="Client ID" value={waiting.client_id} shown />
+        {opened && (
+          <a className="connect-link" href={waiting.delegation_url} target="_blank" rel="noopener noreferrer">
+            Open Google Admin again
+          </a>
+        )}
+        {(problem ?? waiting.last_error) && (
+          <p className="connect-problem" role="alert">
+            {problem ?? waiting.last_error}
+          </p>
+        )}
+      </Dialog>
+    );
+  }
+  const upload = (
+    <Button variant="quiet" onClick={() => setUploading(true)}>
+      Upload key
+    </Button>
+  );
+  if (command) {
+    return (
+      <Dialog
+        open
+        onOpenChange={close}
+        lead={<Steps at={0} />}
+        title="Run the setup command"
+        description="Paste it in Cloud Shell, signed in as your Google Workspace admin. It makes the key and sends it here. Works once, for 30 minutes."
+        className="connect"
+        actions={
+          <>
+            {upload}
+            <Button onClick={onClose}>Cancel</Button>
+            <a className="btn btn-fill" href={CLOUD_SHELL} target="_blank" rel="noopener noreferrer">
+              <Icon name="popout" />
+              Cloud Shell
+            </a>
+          </>
+        }
+      >
+        <Copyable label="Setup command" value={command} />
+        <p className="connect-wait" role="status">
+          Waiting for the key…
+        </p>
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && onClose()}
-      title="Setup command"
-      description={command ? 'Works once, for 30 minutes.' : undefined}
+      onOpenChange={close}
+      lead={<Steps at={0} />}
+      title="Connect Workspace"
+      description="Tico makes a one-time command that creates a Google service account for your domain and sends its key here."
       className="connect"
-      actions={command ? <Button onClick={onClose}>Done</Button> : <Foot onClose={onClose} label="Make" busy={busy} ready={/\.\w/.test(domain)} onGo={() => void make()} />}
+      actions={
+        <>
+          {upload}
+          <Foot onClose={onClose} label="Make command" busy={busy} ready={/\.\w/.test(domain)} onGo={() => void make()} />
+        </>
+      }
     >
-      {command ? (
-        <div className="connect-cmd" role="group" aria-label="Setup command">
-          <code>{command}</code>
-          <IconButton icon="copy" label="Copy" size="sm" onClick={() => navigator.clipboard?.writeText(command)} />
-        </div>
-      ) : (
-        <Field label="Domain" value={domain} onValueChange={setDomain} placeholder="example.com" autoFocus />
-      )}
+      <Field label="Domain" value={domain} onValueChange={setDomain} placeholder="example.com" autoFocus />
     </Dialog>
   );
 }
@@ -224,6 +382,43 @@ function KeyDialog({ domain: was, onClose }: { domain: string; onClose: () => vo
     >
       <Field label="Domain" value={domain} onValueChange={setDomain} placeholder="example.com" />
       <Field label="Key (JSON)" value={key} onValueChange={setKey} area autoFocus />
+    </Dialog>
+  );
+}
+
+/** The Google OAuth app people sign in with when no Workspace key covers their mail: its client ID and secret (the
+    secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. */
+function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => void }) {
+  const [id, setId] = useState(app.client_id ?? '');
+  const [secret, setSecret] = useState('');
+  const [busy, go] = useGo(onClose);
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Google OAuth app"
+      description="For mail Workspace does not cover: each person connects their own Google with it. Add this redirect address to the app in Google Cloud."
+      className="connect"
+      actions={
+        <>
+          {app.source === 'settings' && (
+            <Button variant="quiet" disabled={busy} onClick={() => void go('tools.removeGoogleOAuthApp', {}, 'Not removed')}>
+              Remove
+            </Button>
+          )}
+          <Foot
+            onClose={onClose}
+            label="Save"
+            busy={busy}
+            ready={!!id.trim() && !!secret.trim()}
+            onGo={() => void go('tools.setGoogleOAuthApp', { client_id: id.trim(), client_secret: secret.trim() }, 'Not saved')}
+          />
+        </>
+      }
+    >
+      <Copyable label="Redirect address" value={app.redirect_uri} shown />
+      <Field label="Client ID" value={id} onValueChange={setId} autoFocus />
+      <Field label="Client secret" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
     </Dialog>
   );
 }

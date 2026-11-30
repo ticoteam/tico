@@ -1681,6 +1681,14 @@ export interface GoogleState {
   pending: GoogleKey | null;
   me: { mailbox: string; covered_by_workspace: boolean } | null;
   permissions: MailMay;
+  /** The OAuth app Connect Google signs in with: the server's environment (`env`, fixed) or one an admin saved here. */
+  oauth?: GoogleOAuthApp;
+}
+export interface GoogleOAuthApp {
+  configured: boolean;
+  source: 'env' | 'settings' | null;
+  redirect_uri: string;
+  client_id: string | null;
 }
 /** GET /api/v2/mail/google: the person's own Google sign-in. */
 export interface MyGoogle {
@@ -1719,6 +1727,15 @@ export const uploadGoogleKey = (domain: string, key: Record<string, unknown>) =>
   });
 
 export const disconnectGoogle = () => api.delete<unknown>('/api/v2/google/workspace').then(googleChanged);
+
+/** The OAuth app for Connect Google, its secret sealed on the server. A new app asks people signed in with another to
+    sign in again: `googleChanged` reads their own state (`['tools', 'google', 'me']`) again too. */
+export const setGoogleOAuthApp = (client_id: string, client_secret: string) =>
+  api.put<{ oauth: GoogleOAuthApp }>('/api/v2/google/oauth-client', { client_id, client_secret }).then(async (r) => {
+    await googleChanged();
+    return r;
+  });
+export const removeGoogleOAuthApp = () => api.delete<{ oauth: GoogleOAuthApp }>('/api/v2/google/oauth-client').then(googleChanged);
 
 /** The person's own Google sign-in: Google's page to go to. */
 export const connectMyGoogle = () => api.post<{ auth_url: string }>('/api/v2/mail/google/connect', {});

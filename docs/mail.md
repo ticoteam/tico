@@ -502,9 +502,9 @@ bot cannot work around them.
 
 **Whole Workspace** lets Tico read the mailboxes of your Google Workspace through one service account. A Workspace admin does this once:
 
-1. **Run one command in Cloud Shell.** Click **New command**, click **Open Cloud Shell**, and paste the command there (or click **Make prompt** to hand the same command to your agent, with what to do after it). If you belong to more than one organization, Cloud Shell asks which one to use. The command makes a service account in a Google Cloud project for Tico, turns on Gmail and Calendar for it, and sends its key to Tico. It never shows the key. If an organization policy blocks service account keys, the command turns that rule off for that project only. A setup command works once and expires after 30 minutes; each New command or Make prompt makes a new one, and an older one stops working. **Or upload a key file** takes a key you made yourself.
-2. **Authorize in Google Admin.** Back in Tico, click **Open Google Admin**. Add the client ID and scopes shown in Tico, then click **Authorize**. An admin clicks this themselves; an agent can't.
-3. **Check.** Under **Mailbox to check**, enter one covered mailbox (a team member's on the domain, or a shared inbox) and click **Check**. When Google accepts the key, Tico shows the mailbox as connected. If Google hasn't accepted it yet, Tico lists what to check and keeps checking every 20 seconds for 10 minutes.
+1. **Run one command in Cloud Shell.** Click **Connect Workspace** (the domain comes filled in from your own address), then **Make command**, click **Cloud Shell**, and paste the command there, signed in as your Google Workspace admin. If you belong to more than one organization, Cloud Shell asks which one to use. The command makes a service account in a Google Cloud project for Tico, turns on Gmail and Calendar for it, and sends its key to Tico. It never shows the key. If an organization policy blocks service account keys, the command turns that rule off for that project only. A setup command works once and expires after 30 minutes; a new one stops an older one working. **Upload key** takes a key you made yourself. Tico watches for the key and moves on to step 2 when it lands.
+2. **Authorize in Google Admin.** Click **Google Admin**: it opens with the client ID and scopes filled in, so you click **Authorize**. An admin clicks this themselves; an agent can't. Closed the dialog in between? **Continue setup** on the Workspace line opens it here.
+3. **Check.** Click **Check connection**. Tico asks Google about your own mailbox when the domain covers it, else the one it checked last or the first covered one. When Google accepts the key, the dialog closes and Email shows the domain as connected; **Your account** then reads Covered by Workspace. If Google hasn't accepted it yet, Tico shows Google's answer; Google can take a few minutes, so check again. A failing key shows **Check** on its line.
 
 To change the key later, click **Replace key**. **Disconnect** stops Tico reading every covered mailbox.
 
@@ -514,7 +514,7 @@ To change the key later, click **Replace key**. **Disconnect** stops Tico readin
    1. Enter the Google Cloud project ID (a project under your Google organization, for the Internal audience), then turn on the **Gmail API** and the **Google Calendar API** in it. Without them, Google's calls fail.
    2. Open **Auth overview** and fill in the app name, support email and audience.
    3. Open **Create a client**, choose Web application, and add the redirect URI that Tico shows.
-   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them, then click **Save**.
+   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Tools > Email, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
 2. **Connect your account**: **Connect Google** for your own mailbox.
 3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Tools > Email to send them yourself; Tico sends nothing. Each person connects their own mailbox.
 
@@ -522,7 +522,7 @@ Choose the audience in step 1:
 - **Internal**: only accounts in your domain. Gmail needs no Google verification. It needs a project in your organization.
 - **External**: any Google account, but Gmail is a restricted scope, so Google's verification applies.
 
-**Remove Google app** turns it off for everyone. A server's Google app can also come from its environment; see [Manual or self-hosted](#manual-or-self-hosted).
+**Remove** in the same dialog turns it off for everyone. A server's Google app can also come from its environment; see [Manual or self-hosted](#manual-or-self-hosted).
 
 ### Which mailbox a message bot uses
 

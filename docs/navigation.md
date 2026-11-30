@@ -28,7 +28,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Store a Credential and grant it | Tools → Add → Key; then open it under the Keys filter → Access → Grant access |
 | Connect or review a Tool | Tools; Slack channels are under Tools → Slack channels |
 | Add or manage people and member rules | Settings → People |
-| Connect your Google account, or the whole Workspace (admins) | Library → Tools → Email (`/library/tools?tool=mailbox`): ⋯ > Connect your Google, or Setup command for the whole Workspace |
+| Connect your Google account, or the whole Workspace (admins) | Library → Tools → Email (`/library/tools?tool=mailbox`): **Connect Google** on Your account, or **Connect Workspace** for the whole Workspace; ⋯ > Google OAuth app sets the company's own sign-in app |
 | See and manage every mailbox, Tico address, number and mailing address | Tools |
 | Add plans and API keys | Settings → Providers |
 | Choose the default model | Settings → Agents → Defaults |
