@@ -1001,9 +1001,7 @@ def give_ok(
     if not own_click or not is_human(person):
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
     found = on_ok(conn, kind_of(row["subject"]))
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in (*NEEDS_STEP, *STEP_REQUIRED):
-        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
-    step = found
+    step = None if isinstance(found, Off) else found
     if step and ctx is None:
         # Its own step acts as the person who OK'd it (a page rebuilt, a letter sent): without them, nothing is given.
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
@@ -1013,6 +1011,9 @@ def give_ok(
         _refuse(conn, person, "consumed", "This OK was already used", task_id)
     if state == OK:
         return row.get("answer_id")
+    # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
+    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in (*NEEDS_STEP, *STEP_REQUIRED):
+        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
     if row.get("revoked_at"):
         _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
     if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):

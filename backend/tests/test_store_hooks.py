@@ -241,3 +241,37 @@ def test_a_new_store_on_a_live_stores_file_starts_with_none_and_two_open_stores_
             assert area_hooks.finance_of(c).name == "off"
     finally:
         second.close()
+
+
+def test_a_files_hooks_have_one_owner_across_every_kind_of_hook(two, monkeypatch):
+    from backend.store import Store
+
+    one, _ = two
+    monkeypatch.setattr(area_hooks, "_finance", Books("process"))
+    second = Store(one.settings)  # the first is still open and referenced
+    try:
+        area_hooks.register_finance(Books("off"), store=one)
+        with pytest.raises(ValueError, match="Another open Store"):
+            task_asks.register_on_ok(
+                "finance", None, store=second
+            )  # never one file's Finance from one, its step from the other
+        task_asks.register_on_ok("finance", None, store=one)  # one owner binds as many kinds as it has
+        with closing(H.connect(one.settings.db_path)) as c:
+            assert area_hooks.finance_of(c).name == "off"
+            assert isinstance(task_asks.on_ok(c, "finance"), store_hooks.Off)
+    finally:
+        second.close()
+
+
+def test_an_ok_already_given_stays_given_after_its_stores_step_is_turned_off(two):
+    one, _ = two
+    ran = []
+    task_asks.register_on_ok("finance", lambda conn, grant, ctx: ran.append(grant["subject"]), store=one)
+    rid, shown = _asked(one, "finance:act-1")
+    with one.transaction() as c:
+        given = task_asks.give_ok(c, ANA, rid, shown, own_click=True, ctx=task_asks.Context())
+    task_asks.register_on_ok("finance", None, store=one)
+    with one.transaction() as c:
+        assert task_asks.give_ok(c, ANA, rid, shown, own_click=True, ctx=task_asks.Context()) == given
+        assert task_asks.standing(c, rid) == task_asks.OK
+    assert ran == ["finance:act-1"]

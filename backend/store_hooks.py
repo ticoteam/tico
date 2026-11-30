@@ -13,7 +13,7 @@ bound anything a lookup reads nothing from the database: the process's hooks ans
 
 One store owns a file's hooks at a time. A new Store on a file starts with none (`opened`, from Store.__init__), a
 closed Store's hooks go at once (`closed`, from Store.close), and a store binding a file another open Store still holds
-hooks for is refused, never mixed with that store's."""
+hooks for, in any registry, is refused, never mixed with that store's."""
 
 import os
 import threading
@@ -50,6 +50,12 @@ def store_database(store: Any) -> str:
 
 
 _registries: "weakref.WeakSet[StoreHooks[Any]]" = weakref.WeakSet()
+_binding = threading.Lock()  # one bind at a time, so the file's one owner is checked across every registry
+
+
+def _other_owner(key: str, store: Any) -> bool:
+    """Whether an open Store other than `store` holds hooks for file `key` in any registry."""
+    return any(hooks.owner(key) not in (None, store) for hooks in list(_registries))
 
 
 def opened(store: Any) -> None:
@@ -76,16 +82,21 @@ class StoreHooks(Generic[V]):
         """`store`'s own hook for `name`, or OFF: what its connections reach in place of the process's. Refused while
         another open Store holds hooks for the same file."""
         key = store_database(store)
-        with self._lock:
-            held = self._stores.get(key)
-            if held is not None and held[0]() is not None and held[0]() is not store:
+        with _binding, self._lock:
+            if _other_owner(key, store):
                 raise ValueError(f"Another open Store has its own hooks for {key}")
+            held = self._stores.get(key)
             if held is None or held[0]() is not store:
                 own: dict[str, V | Off] = {}
                 held = (weakref.ref(store), own)
                 self._stores[key] = held
                 weakref.finalize(store, self._gone, key, held[0])
             held[1][name] = hook
+
+    def owner(self, key: str) -> Any:
+        """The open Store that holds hooks for file `key` here, or None."""
+        held = self._stores.get(key)
+        return held[0]() if held is not None else None
 
     def drop(self, key: str, *, keep: Any = None, only: Any = None) -> None:
         """Forget the hooks bound for file `key`: those of any store but `keep`, or only `only`'s."""
