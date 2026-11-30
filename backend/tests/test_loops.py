@@ -208,22 +208,28 @@ def test_the_stop_ends_a_rest_at_once_and_a_pass_in_flight_finishes_first():
 def test_a_loop_cancelled_mid_pass_ends_and_runs_no_further_pass():
     # The way out's deadline cancels a worker still running: the loop's task ends cancelled, at once.
     entered, hold, calls = threading.Event(), threading.Event(), []
+    stop = loop = None
 
     def work():
         calls.append(True)
+        if len(calls) > 1:  # a loop the cancel did not end: stop it here, so the test fails rather than hangs
+            loop.call_soon_threadsafe(stop.set)
+            return
         entered.set()
         hold.wait(HANG)
 
     async def go():
+        nonlocal stop, loop
+        loop = asyncio.get_running_loop()
         workers = lifespan_workers.Workers(Store(), Telemetry())
         stop = asyncio.Event()
         registry = Loops(workers, stop)
         task = registry.start(Periodic("cloud_machines", work, every=0))
         assert await asyncio.to_thread(entered.wait, HANG)
         task.cancel()
+        hold.set()
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.wait_for(task, HANG)
-        hold.set()
         return task.cancelled(), registry.get("cloud_machines")
 
     cancelled, periodic = asyncio.run(go())
