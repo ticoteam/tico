@@ -906,23 +906,14 @@ time.sleep(60)
 
         // Dropping `Launched` must SIGKILL the entire process group, killing the helper child too.
         drop(launched);
-        let by = std::time::Instant::now() + Duration::from_secs(3);
-        while std::time::Instant::now() < by {
-            if unsafe { libc::kill(helper_pid, 0) } != 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_ne!(
-            unsafe { libc::kill(helper_pid, 0) },
-            0,
+        assert!(
+            gone_within(helper_pid, Duration::from_secs(3)).await,
             "dropping Launched must kill Chrome helper processes in its process group"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Alive and not a zombie (a killed helper waits for init to reap it).
-    #[cfg(target_os = "linux")]
+    /// Alive and not a zombie (a killed helper waits for init to reap it; where there is no /proc, alive).
     fn running(pid: libc::pid_t) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         let exists = unsafe { libc::kill(pid, 0) } == 0;
@@ -934,7 +925,6 @@ time.sleep(60)
         exists && !zombie
     }
 
-    #[cfg(target_os = "linux")]
     async fn gone_within(pid: libc::pid_t, within: Duration) -> bool {
         let by = Instant::now() + within;
         while running(pid) {

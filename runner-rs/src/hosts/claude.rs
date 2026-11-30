@@ -2613,9 +2613,14 @@ impl ClaudeHost {
                     }
                 }
             };
-            // Killed on its wait, after its answer, or stopped by this host for staying up after its output closed:
-            // the turn completed. Whether it succeeded is still its result's to say.
-            let by_host = stopped_after_eof && (rc == -libc::SIGTERM || rc == -libc::SIGKILL);
+            // Killed on its wait, after its answer, or stopped by this host for staying up after a result with no
+            // error: the turn completed. After an error result the stop's code stands, so the missing-session restart
+            // below still runs.
+            let errored = result
+                .as_ref()
+                .is_some_and(|r| crate::util::truthy(r.get("is_error")));
+            let by_host =
+                stopped_after_eof && !errored && (rc == -libc::SIGTERM || rc == -libc::SIGKILL);
             let rc = if (kept && rc == -libc::SIGKILL) || by_host {
                 0
             } else {
@@ -6227,15 +6232,29 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         resumed: bool,
         require_existing_session: bool,
     ) -> Vec<Value> {
+        error_first_turn_with(first, then, resumed, require_existing_session, false).await
+    }
+
+    /// `error_first_turn`; with `linger`, the first run closes its output after `first` and stays up until stopped.
+    async fn error_first_turn_with(
+        first: &str,
+        then: &str,
+        resumed: bool,
+        require_existing_session: bool,
+        linger: bool,
+    ) -> Vec<Value> {
         let dir =
             std::env::temp_dir().join(format!("claude-err-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
+        if linger {
+            std::fs::write(dir.join("linger"), "").unwrap();
+        }
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         std::fs::write(dir.join("then.jsonl"), then).unwrap();
         let path = dir.join("claude");
         crate::util::write_script(
             &path,
-            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nif [ -f ran ]; then cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nexit 1\n",
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nif [ -f ran ]; then cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nif [ -f linger ]; then exec 1>&-; while :; do sleep 0.1; done; fi\nexit 1\n",
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
@@ -6299,6 +6318,31 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
     }
 
     #[tokio::test]
+    async fn a_missing_session_answer_from_a_claude_stopped_after_its_output_closed_still_restarts()
+    {
+        // The error result, then Claude stays up past CLOSE_WAIT and dies of the host's stop: still an error exit.
+        let missing = r#"{"type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 0, "errors": ["No conversation found with session ID: 5b1"], "usage": {"input_tokens": 0, "output_tokens": 0}}"#;
+        let got = error_first_turn_with(
+            &format!("{missing}\n"),
+            &format!(
+                "{}\n{}\n",
+                assistant_line("m1", "Recovered."),
+                result_line("Recovered.")
+            ),
+            true,
+            false,
+            true,
+        )
+        .await;
+        assert!(
+            got.iter()
+                .any(|e| e["kind"] == "diagnostic" && e["text"] == RESTORING),
+            "{got:?}"
+        );
+        assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
+    }
+
+    #[tokio::test]
     async fn a_capacity_continuation_with_a_missing_claude_session_never_restarts() {
         let missing = r#"{"type":"result","is_error":true,"num_turns":0,"errors":["No conversation found with session ID: 5b1"]}"#;
         let then = format!(
@@ -6345,7 +6389,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         // The first process answers only after the follow-up is on its stdin; the second records the three lines it reads.
         crate::util::write_script(
             &path,
-            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nIFS= read -r steer\nif [ -f ran ]; then IFS= read -r later; printf '%s\\n%s\\n%s\\n' \"$line\" \"$steer\" \"$later\" > read.jsonl; cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nexit 1\n",
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nIFS= read -r steer\nif [ -f ran ]; then IFS= read -r later; printf '%s\\n%s\\n%s\\n' \"$line\" \"$steer\" \"$later\" > read.jsonl; cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nif [ -f linger ]; then exec 1>&-; while :; do sleep 0.1; done; fi\nexit 1\n",
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
