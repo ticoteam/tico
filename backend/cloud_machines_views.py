@@ -6,7 +6,7 @@ one (`removable`, `remove`, `deleted`) and the Health lines (`health`, `disk_wor
 Split out of cloud_machines.py, which re-exports every name here, so `cloud_machines.waiting` and `from .cloud_machines import ...` callers are unchanged. This module imports nothing from cloud_machines at load, so cloud_machines can import it; it reaches cloud_machines' names (its own moved ones too) through `_CM()` when it runs, so a test that patches `cloud_machines.now` patches every caller. Moved code logs on cloud_machines' logger (`CM.log`).
 """
 
-from typing import Any
+from typing import Any, cast
 
 
 # What cloud_machines re-exports: the private ones too, which cloud_machines itself and its callers use.
@@ -246,7 +246,7 @@ def homes(c: Any):
     CM = _CM()
     found = CM.rows(c)
     shared = found.get(CM.SHARED)
-    out = {}
+    out: dict[str, Any] = {}
     for bot, current in found.items():
         if bot == CM.SHARED or current["mode"] != "cloud":
             continue
@@ -260,9 +260,9 @@ def view(c: Any, bot: Any, settings: Any = None):
     CM = _CM()
     if not CM.offered(c, settings):
         return None
-    from .agents import external_harness
+    from . import agents
 
-    if external_harness(c, bot):
+    if cast(Any, agents).external_harness(c, bot):
         return None
     assigned = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
     found = CM.visible_rows(c)
@@ -351,9 +351,9 @@ def change(
     CM.manage(c, auth, who, bot)
     if not CM.offered(c, execution.store.settings):
         raise CM.Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-    from .agents import external_harness
+    from . import agents
 
-    if external_harness(c, bot):
+    if cast(Any, agents).external_harness(c, bot):
         raise CM.Problem("harness", "This bot is run by an external agent; it has no computer", 422)
     if size is not None and size not in CM.size_names(c):
         raise CM.Problem("validation", "Choose one of: " + ", ".join(CM.size_names(c)), 422)
@@ -416,7 +416,7 @@ def size_fields(c: Any, before: Any, size: Any, grow_storage: Any):
     refused (`size_unavailable`, with the sizes it can), and so is one with less disk than the machine has: a disk
     cannot shrink, so HQ would refuse the restart."""
     CM = _CM()
-    fields = {}
+    fields: dict[str, Any] = {}
     if size is not None and size != before["size"]:
         offered_now = CM.sizes(c)
         why = CM.unavailable(offered_now, size)
@@ -629,6 +629,9 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
     if not token or len(token) > 200:
         raise CM.Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
     explicit = replace or key == CM.SHARED
+    # Read below only when this is no replay (a replay returns first): bound here so every path has them.
+    current: Any = None
+    send_delete, hq, hold = False, None, None
     with store.transaction() as c:
         replay = store.saved(c, who, request.url.path, token)
         if not replay:
@@ -658,11 +661,15 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
             if send_delete:
                 CM.intend_delete(c, current)
     if replay:
-        return mutate(request, CM.Empty(), lambda c: {"ok": True})
+
+        def replayed(c: Any) -> dict[str, bool]:
+            return {"ok": True}
+
+        return mutate(request, CM.Empty(), replayed)
     if explicit:
         service.relist_until = 0
 
-    def finish(c):
+    def finish(c: Any):
         from . import model_subscriptions as MS
 
         live = CM.row(c, key)
@@ -674,7 +681,7 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
             c,
             live,
             who.actor,
-            live["changed_by"] if replace and not MS.may_grant(c, auth, who.actor) else who.actor,
+            live["changed_by"] if replace and not cast(Any, MS).may_grant(c, auth, who.actor) else who.actor,
             replacing=explicit,
             execution=service.execution,
         )
@@ -682,7 +689,7 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
 
     refusal, answer = None, None
     try:
-        if send_delete:
+        if hq is not None:  # exactly when send_delete: a delete to send with no HQ was refused above
             try:
                 answer = hq.delete(current["machine_id"])
             except CM.Refused as refused:
@@ -724,7 +731,7 @@ def machine_name(c: Any, key: Any):
     CM = _CM()
     if key == CM.SHARED:
         return "Shared cloud machine"
-    found = CM.H.bot(c, key) or {}
+    found: dict[str, Any] = CM.H.bot(c, key) or {}
     return f"{found.get('slug') or key}'s cloud machine"
 
 
@@ -733,11 +740,13 @@ def disk_words(c: Any):
     since it last started, or None to say nothing (stopped, or nothing read since a restart: an older reading is of
     the old disk); `advice` what happens next or why it cannot grow, and how to let it."""
     CM = _CM()
-    from .performance import latest_disks
+    from . import performance
 
     shared, offered, found = CM.row(c, CM.SHARED), CM.sizes(c), CM.rows(c)
-    disks = latest_disks(c, [m["runner_id"] for m in found.values() if m["runner_id"]])
-    out = {}
+    disks: dict[str, Any] = cast(Any, performance).latest_disks(
+        c, [m["runner_id"] for m in found.values() if m["runner_id"]]
+    )
+    out: dict[str, Any] = {}
     for key, current in found.items():
         if not current["runner_id"]:
             continue
@@ -793,8 +802,9 @@ def health(c: Any, settings: Any = None, skip: Any = frozenset()):
         and not (machine["problem"] == "out_of_credit" and CM.cloud_access.access(c) == "frozen")
     )
     machines_by_key = {key: m for key, m in CM.rows(c).items() if m["runner_id"] not in skip}
-    shared_stuck = (machines_by_key.get(CM.SHARED) or {}).get("problem") == "no_enroll"
-    lines = []
+    shared_row: dict[str, Any] = machines_by_key.get(CM.SHARED) or {}
+    shared_stuck = shared_row.get("problem") == "no_enroll"
+    lines: list[str] = []
     for key, current in sorted(machines_by_key.items()):
         if current["problem"] == "disk_full" and current["state"] in CM.ON:
             lines.append(f"{CM.machine_name(c, key)}: {current['grow_note'] or CM.PROBLEMS['disk_full']}.")
@@ -824,11 +834,11 @@ def health(c: Any, settings: Any = None, skip: Any = frozenset()):
             )
     if not shared_stuck and not stuck and not old and not lines:
         return None
-    names = [
-        f"{(CM.H.bot(c, bot) or {}).get('slug') or bot}: {CM.problem_words(machines[bot]['problem'])}"
-        for bot in stuck[:5]
-    ]
-    summary = []
+    names: list[str] = []
+    for bot in stuck[:5]:
+        named: dict[str, Any] = CM.H.bot(c, bot) or {}
+        names.append(f"{named.get('slug') or bot}: {CM.problem_words(machines[bot]['problem'])}")
+    summary: list[str] = []
     if shared_stuck:
         summary.append("Shared cloud machine never connected. Its member bots cannot run. Replace it in Computers.")
     if stuck:

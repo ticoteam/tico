@@ -7,7 +7,7 @@ docstring and `decide`.
 Split out of cloud_machines.py, which re-exports every name here, so `cloud_machines.Manager` and `from .cloud_machines import ...` callers are unchanged. This module imports nothing from cloud_machines at load, so cloud_machines can import it; it reaches cloud_machines' names (its own moved ones too) through `_CM()` when it runs, so a test that patches `cloud_machines.decide` patches every caller. Moved code logs on cloud_machines' logger (`CM.log`).
 """
 
-from typing import Any
+from typing import Any, cast
 
 
 # What cloud_machines re-exports: the private ones too, which cloud_machines itself and its callers use.
@@ -38,7 +38,7 @@ class Manager:
         self.list_refused = None  # the code of HQ's last refused list, None once one is read: a waiting create says it
         self.burst_waiting = None
         self.burst_hint = None
-        self.inventory = {}
+        self.inventory: dict[str, Any] = {}
 
     @property
     def off(self):
@@ -141,7 +141,7 @@ class Manager:
         if (
             CM.cloud_access.locked(c)
             or not c.execute("SELECT 1 FROM jobs WHERE state='queued' AND held=0 LIMIT 1").fetchone()
-            or org_turns.admission(c)["at_stop"]
+            or cast(Any, org_turns).admission(c)["at_stop"]
         ):
             return None, None
         base = self.burst_base(c)
@@ -151,7 +151,7 @@ class Manager:
         if slot:
             return offer, slot
         # Base and Burst boot from the same image. Use Burst readiness once a worker has confirmed its lease.
-        images = []
+        images: list[Any] = []
         for worker in workers:
             if worker["runner_id"] and worker["machine_size"] == CM.BURST_SIZE:
                 runner = c.execute(
@@ -216,7 +216,7 @@ class Manager:
                     if current_slot != slot:
                         hint = None
                 if hint and hint != self.burst_hint:
-                    events.tell_runners(c, "assignments", "SELECT ? AS rid", (hint[0],))
+                    cast(Any, events).tell_runners(c, "assignments", "SELECT ? AS rid", (hint[0],))
                 for key in updates:
                     worker = CM.row(c, key)
                     if not worker or worker["state"] != "running" or worker["drain_started_at"] is not None:
@@ -242,7 +242,11 @@ class Manager:
             from . import org_turns
 
             at = CM.now()
-            if not CM.compute_pool.autoscale(c) or CM.cloud_access.locked(c) or org_turns.admission(c)["at_stop"]:
+            if (
+                not CM.compute_pool.autoscale(c)
+                or CM.cloud_access.locked(c)
+                or cast(Any, org_turns).admission(c)["at_stop"]
+            ):
                 return
             workers = self.burst_workers(c)
             if not self.burst_launchable(c, workers, job, at):
@@ -449,10 +453,11 @@ class Manager:
             mine = CM.rows(c)
             # Per key, a machine that is not dead wins, then the one this row already has. HQ renames a machine a new
             # one replaces (key ":superseded:"), so it lists one per key; a dead one already counted is never re-read.
-            latest = {}
+            latest: dict[str, Any] = {}
             for machine in listed["machines"]:
                 had = latest.get(machine["key"])
-                mine_id = (mine.get(machine["key"]) or {}).get("machine_id")
+                mine_row: dict[str, Any] = mine.get(machine["key"]) or {}
+                mine_id = mine_row.get("machine_id")
                 if (
                     had is None
                     or had["state"] in CM.DEAD
@@ -485,7 +490,9 @@ class Manager:
                         CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
                         CM.save(c, key, last_error=machine["last_error"])
                         continue
-                    gone = {"enroll_by": None, "start_asked_at": None} if machine["state"] == "deleted" else {}
+                    gone: dict[str, Any] = (
+                        {"enroll_by": None, "start_asked_at": None} if machine["state"] == "deleted" else {}
+                    )
                     if machine["state"] == "failed" or machine["state"] == "deleted" and not current["runner_id"]:
                         counted = CM.count_enrollment_failure(c, key, machine["id"], machine["last_error"])
                         if not managed and machine["state"] == "failed" and current["state"] != "failed":
@@ -633,7 +640,7 @@ class Manager:
                 CM.deletion_retry(c, machine_id, refusal)
 
     @staticmethod
-    def described(machine: Any):
+    def described(machine: Any) -> dict[str, Any]:
         return {
             "machine_id": machine["id"],
             "state": machine["state"],
@@ -646,7 +653,7 @@ class Manager:
         }
 
     @staticmethod
-    def burst_state(c: Any, current: Any, machine: Any, at: Any, settled: Any):
+    def burst_state(c: Any, current: Any, machine: Any, at: Any, settled: Any) -> dict[str, Any]:
         CM = _CM()
         pending = machine.get("pending")
         if pending in ("stop", "delete") and machine["state"] in CM.ON:
@@ -875,7 +882,8 @@ class Manager:
             with self.store.read() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
-                unbound = CM.unplaced(c, key) or bool((CM.row(c, key) or {}).get("move_drain"))
+                live: dict[str, Any] = CM.row(c, key) or {}
+                unbound = CM.unplaced(c, key) or bool(live.get("move_drain"))
             if unbound:  # a write only when there is one to make
                 with self.store.transaction() as c:
                     CM.bind(c, self.execution, key)
@@ -918,7 +926,8 @@ class Manager:
         with self.store.read() as c:
             found = CM.facts(c, self.settings, current, at)
         action, problem = CM.decide(current, found, at, CM.pause_after(current))
-        woke_for = (current or {}).get("wake_key")
+        known: dict[str, Any] = current or {}
+        woke_for = known.get("wake_key")
         if problem is not None and problem != current["problem"] and not action:
             with self.store.transaction() as c:
                 CM.save(c, key, problem=problem, problem_at=CM.H.now())
@@ -962,10 +971,11 @@ class Manager:
         CM = _CM()
         if current["state"] not in CM.ON or not current["runner_id"] or current["deleting"] or current["enroll_by"]:
             return current  # (HQ may still list a machine whose runner reports as starting)
-        from .performance import latest_disks
+        from . import performance
 
         with self.store.read() as c:
-            disk = CM.fresh_disk(current, latest_disks(c, [current["runner_id"]], at).get(current["runner_id"]))
+            disks: dict[str, Any] = cast(Any, performance).latest_disks(c, [current["runner_id"]], at)
+            disk = CM.fresh_disk(current, disks.get(current["runner_id"]))
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))
             target, why, full = (
                 CM.grow_plan(
@@ -1232,7 +1242,7 @@ class Manager:
         CM.save(c, key, start_asked_at=None, create_asked_at=at)
         return code
 
-    def never_enrolled(self, current: Any, c: Any = None):
+    def never_enrolled(self, current: Any, c: Any = None) -> Any:
         """Finish cleanup of an attempt already counted when its code expired, without spending another try."""
         CM = _CM()
         if c is None:
@@ -1479,6 +1489,6 @@ class Manager:
             from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
 
             try:
-                await asyncio.to_thread(SR.pass_of, self.store, "cloud_machines", self.tick)
+                await asyncio.to_thread(cast(Any, SR).pass_of, self.store, "cloud_machines", self.tick)
             except Exception:  # the next look tries again
                 CM.log.exception("Cloud machines look failed")
