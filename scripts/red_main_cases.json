@@ -837,7 +837,8 @@
       "pr 3469 (merge d79e90f53; ticoteam/tico/a5715c04-perf-i39-scope-needs-you-computation-and-reuse-coh | tip: Needs you per person: check every person after each test; name assigne)"
     ],
     "failing_tests": [
-      "backend/tests/test_task_privacy.py (two upgrade tests)"
+      "test_cloud_upgrade_classifies_legacy_identity_and_keeps_files_intact",
+      "test_native_hub_upgrade_from_23_is_atomic_and_preserves_tasks_messages"
     ],
     "changed_files": [
       "backend/migrations/20261112080000_needs_you_per_person.py",
