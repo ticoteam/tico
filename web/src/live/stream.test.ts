@@ -8,7 +8,7 @@ import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream'
 import { flushFrame } from './frame';
 import { follow, resetFollows } from './follow';
 import { onTopic, type TaskEvent, type TaskList } from './patch';
-import { liveStatus, startLive, stopLive } from './stream';
+import { liveStatus, restartLive, startLive, stopLive } from './stream';
 
 const offs: (() => void)[] = [];
 
@@ -277,6 +277,21 @@ describe('follows', () => {
     expect(FakeEventSource.last.params.get('topics')?.split(',')).not.toContain('tasks');
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('keeps one held restart timer when two opening frames without a change number each release one', () => {
+    // FV-9 (formal/LiveStream.tla, AtMostOneRetryTimer): a held restart armed while an earlier one waits replaces it,
+    // so stopLive leaves no timer behind to reconnect after it.
+    startLive();
+    const stream = FakeEventSource.last;
+    const bare = 'retry: 1000\n\n' + frame(null, 'ready', { topics: [] });
+    restartLive(); // before the stream says where it starts: held
+    stream.feed(bare);
+    restartLive(); // still no change number: held again
+    stream.feed(bare);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(2); // one reconnect
   });
 
   it('narrow the stream to what is on screen, and mark what they fed stale without reading it', () => {
