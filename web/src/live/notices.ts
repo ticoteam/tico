@@ -64,8 +64,9 @@ let seeded = false;
 let queue = Promise.resolve();
 let noticeGen = 0;
 
-async function onNeeds(batch: { changed?: string[] | null }[]): Promise<void> {
-  const g = noticeGen;
+/** `g` is the generation the batch came in under: a reset (sign-out) since then drops it, queued or running. */
+async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promise<void> {
+  if (g !== noticeGen) return;
   const who = myId();
   const changed = [...new Set(batch.flatMap((e) => e.changed ?? []))];
   if (!who || !changed.length) return;
@@ -132,7 +133,8 @@ export function installNotices(): void {
   if (installed) return;
   installed = true;
   onTopic<{ changed?: string[] | null }>('needs', (batch) => {
-    queue = queue.then(() => onNeeds(batch)).catch(() => undefined);
+    const g = noticeGen;
+    queue = queue.then(() => onNeeds(batch, g)).catch(() => undefined);
   });
   queryClient.getQueryCache().subscribe((e) => {
     if (e.type === 'updated' && e.action.type === 'success' && e.query.queryHash === RINGING) onRinging(e.query.state.data as CallRinging | undefined);

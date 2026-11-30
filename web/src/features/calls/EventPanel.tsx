@@ -601,13 +601,18 @@ function Notes({ m }: { m: Meeting }) {
   );
 }
 
+// One save at a time: an edit made while one is on its way (an undo back to the saved text included) is saved when
+// it lands, so the newest text is what the server keeps.
 function saveNote(meeting: string, latest: { current: string }, saved: { current: string }, inFlight: { current: string | null }) {
+  if (inFlight.current !== null) return;
   const v = latest.current.trim();
-  if (v === saved.current.trim() || v === inFlight.current) return;
+  if (v === saved.current.trim()) return;
   inFlight.current = v;
   void press('calls.editNote', { meeting, note: v }).then((ok) => {
-    if (inFlight.current === v) inFlight.current = null;
-    if (ok) saved.current = v;
+    inFlight.current = null;
+    if (!ok) return;
+    saved.current = v;
+    saveNote(meeting, latest, saved, inFlight);
   });
 }
 

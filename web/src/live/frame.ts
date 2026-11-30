@@ -23,6 +23,16 @@ function cancelScheduled(): void {
   }
 }
 
+// A frame asked for just before the tab was hidden may never fire: move it to the timer, or what comes in while
+// hidden (a call ring) waits behind it until the tab is shown.
+if (typeof document !== 'undefined')
+  document.addEventListener('visibilitychange', () => {
+    if (!isHidden() || rafHandle == null) return;
+    cancelAnimationFrame(rafHandle);
+    rafHandle = null;
+    timerHandle = setTimeout(flushFrame, 50);
+  });
+
 export function setSink(next: Sink): void {
   sink = next;
 }

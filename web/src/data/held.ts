@@ -129,8 +129,11 @@ export async function flushHeld(): Promise<void> {
       }
     }
   } finally {
-    flushing = false;
-    if (items.length && live && navigator.onLine !== false) scheduleRetry();
+    // clearHeld() released the barrier for this generation already; a newer flush may hold it now.
+    if (flushGen === gen) {
+      flushing = false;
+      if (items.length && live && navigator.onLine !== false) scheduleRetry();
+    }
   }
 }
 
@@ -149,6 +152,8 @@ export function useHeldCount(): HeldCount {
 /** Sign-out and tests: drop what is held. Each one's write() reverts. */
 export function clearHeld(): void {
   flushGen++;
+  // A send of the dropped generation may never answer: it no longer holds back new writes or a new flush.
+  flushing = false;
   offline = false;
   live = false;
   cancelRetry();

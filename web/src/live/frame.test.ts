@@ -33,6 +33,27 @@ describe('frame batching', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('moves a pending animation frame to the timer when the tab is hidden, so a later ring is not stuck behind it', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    // A hidden tab's animation frame never fires.
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(() => 7);
+    const caf = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => undefined);
+    const seen: [string, unknown[]][] = [];
+    setSink((ch, batch) => seen.push([ch, batch]));
+
+    push('tasks', { id: 't1' });
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    push('calls', { ringing: 'c1' });
+    expect(caf).toHaveBeenCalledWith(7);
+
+    vi.advanceTimersByTime(50);
+    expect(seen).toEqual([
+      ['tasks', [{ id: 't1' }]],
+      ['calls', [{ ringing: 'c1' }]],
+    ]);
+  });
+
   it('cancels hidden-tab timer cleanly on dropFrame() and flushFrame()', () => {
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     const seen: [string, unknown[]][] = [];

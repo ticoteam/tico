@@ -162,6 +162,52 @@ describe('call session state machine', () => {
     expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
   });
 
+  it('stops a microphone that was granted before the room was ready when sign-out or a failed LiveKit load ends the start', async () => {
+    // Sign-out: the microphone is granted while LiveKit still loads, then the session expires before join() reaches it.
+    const granted = makeStream();
+    getUserMedia.mockResolvedValueOnce(granted);
+    prime('c1');
+    await Promise.resolve();
+    await Promise.resolve();
+    connectionChanged('signed-out');
+    await vi.waitFor(() => expect(callState().phase).toBe('ended'));
+    expect(granted.track.stop).toHaveBeenCalled();
+
+    // Failed LiveKit load: join() gives up before it ever reads the microphone.
+    resetCall();
+    vi.resetModules();
+    vi.doMock('livekit-client', () => {
+      throw new Error('chunk load failed');
+    });
+    const fresh = await import('./session');
+    const granted2 = makeStream();
+    getUserMedia.mockResolvedValueOnce(granted2);
+    fresh.prime('c2');
+    await Promise.resolve();
+    await Promise.resolve();
+    await fresh.join('c2');
+    expect(granted2.track.stop).toHaveBeenCalled();
+    fresh.resetCall();
+    vi.doMock('livekit-client', () => fakeLiveKitModule);
+  });
+
+  it('does not tell the server to leave a call the person has already started joining again', async () => {
+    const pendingJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
+    mocks.joinCall.mockReturnValueOnce(pendingJoin.promise);
+    prime('c1');
+    const stale = join('c1');
+    await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
+    await leave();
+    // The person presses join again on the same call before the first answer comes back.
+    prime('c1');
+    const again = join('c1');
+    pendingJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
+    await stale;
+    await again;
+    expect(mocks.leaveCall).not.toHaveBeenCalled();
+    expect(callState().phase).toBe('live');
+  });
+
   it('stops microphone tracks if leave() or another prime() races with pending getUserMedia', async () => {
     const firstMic = deferred<ReturnType<typeof makeStream>>();
     getUserMedia.mockReturnValueOnce(firstMic.promise);

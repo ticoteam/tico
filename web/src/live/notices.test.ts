@@ -76,6 +76,24 @@ describe('asks', () => {
     expect(FakeNote.shown).toHaveLength(1);
   });
 
+  it('drops a batch that was queued before sign-out, so it never notifies after it', async () => {
+    list = [ask('a1'), ask('b1')];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const get = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      await gate;
+      return get(path);
+    });
+    dispatch('needs', [{ changed: ['a1'] }]);
+    dispatch('needs', [{ changed: ['b1'] }]);
+    const before = noticesSettled();
+    connectionChanged('signed-out');
+    release();
+    await before;
+    expect(FakeNote.shown).toHaveLength(0);
+  });
+
   it('stays quiet while the page is in front, and that item never notifies later', async () => {
     hidden = false;
     list = [ask('a1')];

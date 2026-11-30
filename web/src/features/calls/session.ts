@@ -147,9 +147,12 @@ export function prime(callId: string | null): void {
   const requested = md?.getUserMedia ? md.getUserMedia({ audio }) : Promise.reject(new DOMException('No microphone', 'NotFoundError'));
   mic = requested;
   // If leave() or a newer prime() overtakes getUserMedia before it resolves, stop its tracks so the mic never leaks.
+  // Granted while this start is still current, it is the call's stream at once: teardown() stops it even when the
+  // start ends (sign-out, a failed LiveKit load) before join() reads it.
   void requested.then(
     (s) => {
       if (g !== gen) s.getTracks().forEach((t) => t.stop());
+      else stream = s;
     },
     () => undefined,
   );
@@ -192,7 +195,8 @@ export async function join(callId: string): Promise<void> {
   try {
     const j = await joinCall(callId);
     if (g !== gen) {
-      void leaveCall(callId).catch(() => undefined);
+      // Overtaken after the server marked us joined: tell it, unless a newer start is joining this same call.
+      if (!(state.callId === callId && isActive(state))) void leaveCall(callId).catch(() => undefined);
       return;
     }
     joinedOnServer = callId;
