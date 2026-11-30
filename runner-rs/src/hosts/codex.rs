@@ -989,6 +989,7 @@ impl CodexHost {
             for (_, slot) in host.0.pending.lock().unwrap().drain() {
                 let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
             }
+            host.fail_compacting("codex app-server exited");
         });
         let host = self.clone();
         tokio::spawn(async move {
@@ -1009,6 +1010,7 @@ impl CodexHost {
                     let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
                 }
             }
+            host.fail_compacting("codex app-server exited");
             let code = super::return_code(&status);
             host.emit(json!({"kind": "error", "error": crate::run_diagnostics::process_reason(code, &_stderr.tail()), "exit_code": code, "process_exit": true}));
             gone.store(true, Ordering::SeqCst);
@@ -1071,10 +1073,15 @@ impl CodexHost {
             )
             .await;
         }
+        let revoked = self.revoke_token();
         tokio::time::timeout_at(deadline, async {
             let child = self.0.child.lock().unwrap().take();
             if let Some((stopper, _)) = child {
-                let grace = Duration::from_secs(5);
+                let grace = if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                };
                 if self.0.sweep.lock().unwrap().is_some() {
                     stopper.terminate_child(grace);
                 } else {
@@ -1083,6 +1090,7 @@ impl CodexHost {
             }
             drop(self.0.stdin.lock().await.take());
             self.0.alive.store(false, Ordering::SeqCst);
+            self.fail_compacting("codex app-server exited");
             if let Some(mut reaped) = reaped {
                 reaped
                     .wait_for(|gone| *gone)
@@ -2449,14 +2457,59 @@ impl CodexHost {
         }
     }
 
+    /// Fail every pending compaction wait (reader/reaper exit or stop) and wake waiters immediately.
+    fn fail_compacting(&self, message: &str) {
+        let mut changed = false;
+        for slot in self.0.compacting.lock().unwrap().values_mut() {
+            if slot.is_none() {
+                *slot = Some(Err(message.into()));
+                changed = true;
+            }
+        }
+        if changed {
+            self.0.compacted.notify_waiters();
+        }
+    }
+
+    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
+    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
+    fn revoke_token(&self) -> bool {
+        self.0.tokens.as_ref().is_none_or(|dir| {
+            let lease = dir.join("lease-token");
+            crate::warm::write_token_for(&lease, "", None) || {
+                let _ = std::fs::remove_file(&lease);
+                false
+            }
+        })
+    }
+
     /// Compacts a resumed thread (`thread/compact/start`) and returns once the app server says it is done, so the
     /// turn that follows runs on the shorter transcript. The thread's turn_completed ends the caller's wait.
     pub async fn compact(&self, thread_id: &str) -> Result<String, HostError> {
+        struct CompactGuard<'a> {
+            host: &'a CodexHost,
+            thread_id: &'a str,
+        }
+        impl Drop for CompactGuard<'_> {
+            fn drop(&mut self) {
+                self.host
+                    .0
+                    .compacting
+                    .lock()
+                    .unwrap()
+                    .remove(self.thread_id);
+            }
+        }
+
         self.0
             .compacting
             .lock()
             .unwrap()
             .insert(thread_id.into(), None);
+        let _guard = CompactGuard {
+            host: self,
+            thread_id,
+        };
         let waiting = self.0.compacted.notified();
         tokio::pin!(waiting);
         waiting.as_mut().enable();
@@ -2483,6 +2536,9 @@ impl CodexHost {
                     {
                         break result;
                     }
+                    if !self.alive() {
+                        break Err("codex app-server exited".into());
+                    }
                     if tokio::time::timeout_at(end, waiting.as_mut())
                         .await
                         .is_err()
@@ -2494,7 +2550,7 @@ impl CodexHost {
                 }
             }
         };
-        self.0.compacting.lock().unwrap().remove(thread_id);
+        drop(_guard);
         ended.map_err(failed)?;
         Ok(self.control_completed(thread_id))
     }
@@ -2672,6 +2728,7 @@ impl Session for Kept {
             let host = host.clone();
             Box::pin(async move {
                 let Some(host) = host else { return };
+                let _ = host.revoke_token();
                 let stopper = host
                     .0
                     .child
@@ -2697,8 +2754,13 @@ impl Drop for Kept {
     fn drop(&mut self) {
         let Some(host) = self.0.take() else { return };
         if host.alive() {
+            let revoked = host.revoke_token();
             if let Some((stopper, _)) = host.0.child.lock().unwrap().as_ref() {
-                stopper.terminate(Duration::from_secs(5));
+                stopper.terminate(if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                });
             }
         }
     }
@@ -5419,5 +5481,107 @@ for line in sys.stdin:
         kept.finish_turn().await;
         drop((first, next, kept));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn compact_fails_immediately_on_exit_cleans_on_drop_and_stop_blanks_lease_token() {
+        // 1. App-server exits mid-compaction: compact() fails immediately (never waits COMPACT_TIMEOUT).
+        let dir = std::env::temp_dir().join(format!(
+            "codex-compact-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(
+            &dir.join("codex"),
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys, time
+mode = os.environ.get("FAKE_COMPACT_MODE", "exit")
+tok_out = os.environ.get("TOKEN_AT_TERM", "")
+def on_term(*_):
+    if tok_out:
+        tok_path = os.environ.get("HUB_TOKEN", "").removeprefix("tico-file:")
+        val = open(tok_path).read() if tok_path and os.path.exists(tok_path) else "MISSING"
+        with open(tok_out, "w") as f:
+            f.write(val)
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"id": mid, "result": {"userAgent": "codex/0.172.0"}}), flush=True)
+    elif m == "thread/start":
+        print(json.dumps({"id": mid, "result": {"thread": {"id": "thr_1"}}}), flush=True)
+    elif m == "thread/compact/start":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+        if mode == "exit":
+            sys.exit(1)
+while True:
+    time.sleep(0.1)
+"#,
+        );
+        let mut env = Env::new();
+        env.insert(
+            "PATH".into(),
+            format!(
+                "{}:{}",
+                dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        env.insert("FAKE_COMPACT_MODE".into(), "exit".into());
+        let host = CodexHost::on_home(env.clone(), tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &turn_settings("tok", "gpt-5.5"))
+            .await
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(5), host.compact(&th))
+            .await
+            .expect("compact() must not hang when app-server exits");
+        assert!(res.is_err(), "{res:?}");
+        assert!(host.0.compacting.lock().unwrap().is_empty());
+
+        // 2. Dropping a pending compact() future cleans up `compacting` via Drop guard.
+        let mut env_hang = env.clone();
+        env_hang.insert("HUB_TOKEN".into(), "secret-codex-tok".into());
+        env_hang.insert("FAKE_COMPACT_MODE".into(), "hang".into());
+        env_hang.insert(
+            "TOKEN_AT_TERM".into(),
+            dir.join("at-term").display().to_string(),
+        );
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 4));
+        let host2 = CodexHost::on_home(env_hang, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        let settings = turn_settings("secret-codex-tok", "gpt-5.5");
+        host2.start().await.unwrap();
+        let lease_file = host2.0.tokens.as_ref().unwrap().join("lease-token");
+        assert_eq!(
+            std::fs::read_to_string(&lease_file).unwrap(),
+            "secret-codex-tok"
+        );
+        let th2 = host2.start_thread("ops", &settings).await.unwrap();
+        {
+            let fut = host2.compact(&th2);
+            let _ = tokio::time::timeout(Duration::from_millis(150), fut).await;
+        }
+        assert!(
+            host2.0.compacting.lock().unwrap().is_empty(),
+            "Drop guard must remove thread from compacting when compact() is cancelled"
+        );
+
+        // 3. stop_and_reap() blanks `lease-token` before sending SIGTERM.
+        host2.stop_and_reap().await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("at-term")).unwrap(),
+            "",
+            "codex stop_and_reap must blank lease-token before SIGTERM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -16,8 +16,10 @@ pub const KEEP: i32 = libc::SIGUSR1;
 
 static CHILD: AtomicI32 = AtomicI32::new(0);
 static KEEPING: AtomicBool = AtomicBool::new(false);
+static GOT_TERM: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn pass_on(signal: libc::c_int) {
+    let _ = GOT_TERM.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
     let child = CHILD.load(Ordering::SeqCst);
     if child > 0 {
         // SAFETY: kill is async-signal-safe.
@@ -112,6 +114,14 @@ pub fn main(args: &[String]) -> i32 {
     };
     let pid = child.id() as i32;
     CHILD.store(pid, Ordering::SeqCst);
+    let pending = GOT_TERM.swap(0, Ordering::SeqCst);
+    if KEEPING.load(Ordering::SeqCst) {
+        // SAFETY: kill to the child pid we just spawned (not yet reaped).
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    } else if pending != 0 {
+        // SAFETY: kill to the child pid we just spawned (not yet reaped).
+        unsafe { libc::kill(pid, pending) };
+    }
     // Who Claude is among this parent's children, which come to include what it leaves behind.
     let _ = writeln!(status, "claude {pid}");
     let _ = status.flush();
@@ -190,5 +200,15 @@ pub mod tests {
         };
         let args: Vec<String> = serde_json::from_str(&args).unwrap();
         std::process::exit(main(&args));
+    }
+
+    #[test]
+    fn signal_before_child_store_is_recorded_in_got_term() {
+        CHILD.store(0, Ordering::SeqCst);
+        GOT_TERM.store(0, Ordering::SeqCst);
+        KEEPING.store(false, Ordering::SeqCst);
+        pass_on(libc::SIGTERM);
+        assert_eq!(GOT_TERM.swap(0, Ordering::SeqCst), libc::SIGTERM);
+        assert_eq!(GOT_TERM.load(Ordering::SeqCst), 0);
     }
 }

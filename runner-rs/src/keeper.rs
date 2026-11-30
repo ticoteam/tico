@@ -246,7 +246,7 @@ impl Keeper {
     /// The session kept for `thread`, lent `token`, when it was started with `key`, is within its time and still runs;
     /// any other is stopped and None comes back.
     pub async fn take<S: Session>(&self, thread: &str, key: &Inputs, token: &str) -> Option<S> {
-        let mut kept = self.settled(thread).await?;
+        let (mut kept, _ending) = self.settled(thread).await?;
         let changed = kept.key.changed(key);
         let due = self.due(&mut kept, Instant::now());
         let by = tokio::time::Instant::now() + INTERRUPT_WAIT;
@@ -342,8 +342,10 @@ impl Keeper {
     }
 
     /// The session kept for `thread`, taken out once none of the thread's stops is still running: a new session for it
-    /// never runs beside an old one. The count is checked and the session taken out under one lock.
-    async fn settled(&self, thread: &str) -> Option<Kept> {
+    /// never runs beside an old one. The count is checked, the session taken out, and an `Ending` guard registered
+    /// under one lock so any stop performed by the caller (`release` or cold-fallback `take`) blocks concurrent
+    /// `take`/`release` until it finishes.
+    async fn settled(&self, thread: &str) -> Option<(Kept, Ending)> {
         loop {
             let mut ended = std::pin::pin!(self.ended.notified());
             // Registered before the check: a stop ending between the check and the wait still wakes it.
@@ -351,7 +353,14 @@ impl Keeper {
             {
                 let mut state = lock(&self.state);
                 if !state.ending.contains_key(thread) {
-                    return state.kept.remove(thread);
+                    let kept = state.kept.remove(thread)?;
+                    *state.ending.entry(thread.to_string()).or_default() += 1;
+                    let ending = Ending {
+                        thread: thread.to_string(),
+                        state: self.state.clone(),
+                        ended: self.ended.clone(),
+                    };
+                    return Some((kept, ending));
                 }
             }
             ended.await;
@@ -360,7 +369,7 @@ impl Keeper {
 
     /// Stop the session kept for `thread`, if any, once any stop set off for it has ended.
     pub async fn release(&self, thread: &str) {
-        if let Some(kept) = self.settled(thread).await {
+        if let Some((kept, _ending)) = self.settled(thread).await {
             kept.end().await;
         }
     }
@@ -819,5 +828,58 @@ mod tests {
         k.put("thread-e", key("a"), Fake::default(), None).await;
         k.prune(true).await;
         assert_eq!((k.count(), killed.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn release_and_cold_fallback_take_block_concurrent_take_until_stop_finishes() {
+        // 1. Concurrent `take()` must wait for `release()`'s `stop()` to finish before returning `None`.
+        let k = Arc::new(keeper());
+        let mut f = Fake::default();
+        f.stop_for = Duration::from_millis(250);
+        let stopped = f.stopped.clone();
+        k.put("thread-1", key("a"), f, None).await;
+
+        let k1 = k.clone();
+        let rel = tokio::spawn(async move { k1.release("thread-1").await });
+        // Give `release` time to enter `stop()`.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stopped.load(Ordering::SeqCst), "release still stopping");
+
+        let k2 = k.clone();
+        let waiter = tokio::spawn(async move {
+            let got: Option<Fake> = k2.take("thread-1", &key("a"), "t").await;
+            (got.is_none(), stopped.load(Ordering::SeqCst))
+        });
+        let (is_none, was_stopped) = waiter.await.unwrap();
+        rel.await.unwrap();
+        assert!(is_none);
+        assert!(
+            was_stopped,
+            "concurrent take() returned before release() finished stopping the old session"
+        );
+
+        // 2. Concurrent `take()` must also wait for cold-fallback `take()`'s `stop()` to finish.
+        let mut f2 = Fake::default();
+        f2.stop_for = Duration::from_millis(250);
+        let stopped2 = f2.stopped.clone();
+        k.put("thread-2", key("a"), f2, None).await;
+
+        let k1 = k.clone();
+        let cold = tokio::spawn(async move { k1.take::<Fake>("thread-2", &key("b"), "t").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stopped2.load(Ordering::SeqCst), "cold take still stopping");
+
+        let k2 = k.clone();
+        let waiter2 = tokio::spawn(async move {
+            let got: Option<Fake> = k2.take("thread-2", &key("b"), "t").await;
+            (got.is_none(), stopped2.load(Ordering::SeqCst))
+        });
+        let (is_none2, was_stopped2) = waiter2.await.unwrap();
+        assert!(cold.await.unwrap().is_none());
+        assert!(is_none2);
+        assert!(
+            was_stopped2,
+            "concurrent take() returned before cold-fallback take() finished stopping the old session"
+        );
     }
 }

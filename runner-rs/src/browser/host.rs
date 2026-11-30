@@ -135,13 +135,20 @@ pub fn start(config: Config) {
 }
 
 pub async fn shutdown() {
-    STOPPING.store(true, Ordering::SeqCst);
-    stop().notify_waiters();
-    let waiting: Vec<oneshot::Receiver<()>> = slots()
+    shutdown_in(slots(), &STOPPING, stop()).await;
+}
+
+async fn shutdown_in(
+    all: &Mutex<HashMap<String, Slot>>,
+    stopping: &AtomicBool,
+    stop_notify: &Notify,
+) {
+    stopping.store(true, Ordering::SeqCst);
+    stop_notify.notify_waiters();
+    let waiting: Vec<oneshot::Receiver<()>> = all
         .lock()
         .unwrap()
         .values()
-        .filter(|s| s.open)
         .filter_map(|s| {
             let (tx, rx) = oneshot::channel();
             s.tx.send(Msg::Close(tx)).ok().map(|_| rx)
@@ -214,6 +221,9 @@ async fn pause(d: Duration) {
 }
 
 fn dispatch(host: &Arc<Host>, v: &Value) {
+    if STOPPING.load(Ordering::SeqCst) {
+        return;
+    }
     let Some(cmd) = Command::from(v) else { return };
     if !super::valid_profile(&cmd.profile) {
         let host = host.clone();
@@ -225,6 +235,9 @@ fn dispatch(host: &Arc<Host>, v: &Value) {
         return;
     }
     let mut all = slots().lock().unwrap();
+    if STOPPING.load(Ordering::SeqCst) {
+        return;
+    }
     let slot = all.entry(cmd.profile.clone()).or_insert_with(|| {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(worker(host.clone(), cmd.profile.clone(), rx));
@@ -238,12 +251,34 @@ fn dispatch(host: &Arc<Host>, v: &Value) {
     let _ = slot.tx.send(Msg::Run(Box::new(cmd)));
 }
 
+fn drain_close(rx: &mut mpsc::UnboundedReceiver<Msg>) {
+    rx.close();
+    while let Ok(msg) = rx.try_recv() {
+        if let Msg::Close(done) = msg {
+            let _ = done.send(());
+        }
+    }
+}
+
 /// One account's commands, in order, and its Chrome.
 async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceiver<Msg>) {
     let mut session: Option<Session> = None;
     loop {
+        let stopped = stop().notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        if STOPPING.load(Ordering::SeqCst) {
+            close(&mut session, &profile).await;
+            drain_close(&mut rx);
+            return;
+        }
         let msg = tokio::select! {
             m = rx.recv() => m,
+            _ = &mut stopped => {
+                close(&mut session, &profile).await;
+                drain_close(&mut rx);
+                return;
+            }
             _ = tokio::time::sleep(IDLE), if session.is_some() => {
                 close(&mut session, &profile).await;
                 continue;
@@ -251,6 +286,11 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
         };
         match msg {
             Some(Msg::Run(cmd)) => {
+                if STOPPING.load(Ordering::SeqCst) {
+                    close(&mut session, &profile).await;
+                    drain_close(&mut rx);
+                    return;
+                }
                 let left = cmd.deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     report(
@@ -266,28 +306,71 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
                     continue;
                 }
 
-                let done = match tokio::time::timeout(left, run(&host, &mut session, &cmd)).await {
-                    Ok(done) => done,
-                    Err(_) => {
+                let stopped = stop().notified();
+                tokio::pin!(stopped);
+                stopped.as_mut().enable();
+                if STOPPING.load(Ordering::SeqCst) {
+                    close(&mut session, &profile).await;
+                    drain_close(&mut rx);
+                    return;
+                }
+                let done = tokio::select! {
+                    res = tokio::time::timeout(left, run(&host, &mut session, &cmd)) => match res {
+                        Ok(done) => Some(done),
+                        Err(_) => {
+                            close(&mut session, &profile).await;
+                            Some(Err(failed(
+                                "browser_timeout",
+                                "This browser command expired; read the page before trying again.",
+                            )))
+                        }
+                    },
+                    _ = &mut stopped => {
                         close(&mut session, &profile).await;
-                        Err(failed(
-                            "browser_timeout",
-                            "This browser command expired; read the page before trying again.",
-                        ))
+                        None
                     }
                 };
+                let Some(done) = done else {
+                    drain_close(&mut rx);
+                    return;
+                };
+
+                if STOPPING.load(Ordering::SeqCst) {
+                    close(&mut session, &profile).await;
+                    drain_close(&mut rx);
+                    return;
+                }
 
                 if let Some(s) = &session {
                     s.release().await;
                 }
 
-                report(&host, &cmd, done, session.as_mut()).await;
+                let stopped = stop().notified();
+                tokio::pin!(stopped);
+                stopped.as_mut().enable();
+                if STOPPING.load(Ordering::SeqCst) {
+                    close(&mut session, &profile).await;
+                    drain_close(&mut rx);
+                    return;
+                }
+                tokio::select! {
+                    _ = report(&host, &cmd, done, session.as_mut()) => {}
+                    _ = &mut stopped => {
+                        close(&mut session, &profile).await;
+                        drain_close(&mut rx);
+                        return;
+                    }
+                }
 
                 mark(&profile, session.is_some());
             }
             Some(Msg::Close(done)) => {
                 close(&mut session, &profile).await;
                 let _ = done.send(());
+                if STOPPING.load(Ordering::SeqCst) {
+                    drain_close(&mut rx);
+                    return;
+                }
             }
             None => {
                 close(&mut session, &profile).await;
@@ -316,7 +399,20 @@ async fn reserve(
     gate: &AsyncMutex<()>,
     profile: &str,
 ) -> Done<()> {
+    reserve_with(all, gate, profile, &STOPPING, stop()).await
+}
+
+async fn reserve_with(
+    all: &Mutex<HashMap<String, Slot>>,
+    gate: &AsyncMutex<()>,
+    profile: &str,
+    stopping: &AtomicBool,
+    stop_notify: &Notify,
+) -> Done<()> {
     let _guard = gate.lock().await;
+    if stopping.load(Ordering::SeqCst) {
+        return Err(failed("browser_failed", "The browser host is stopping."));
+    }
     let oldest = {
         let slots = all.lock().unwrap();
         if slots.values().filter(|s| s.open).count() < MOST_OPEN {
@@ -332,17 +428,31 @@ async fn reserve(
     if let Some(tx) = oldest {
         let (done, wait) = oneshot::channel();
         let sent = tx.send(Msg::Close(done)).is_ok();
-        if !sent
-            || !matches!(
-                tokio::time::timeout(Duration::from_secs(20), wait).await,
-                Ok(Ok(()))
-            )
-        {
+        let stopped = stop_notify.notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        if stopping.load(Ordering::SeqCst) {
+            return Err(failed("browser_failed", "The browser host is stopping."));
+        }
+        let closed = if !sent {
+            false
+        } else {
+            tokio::select! {
+                res = tokio::time::timeout(Duration::from_secs(20), wait) => matches!(res, Ok(Ok(()))),
+                _ = &mut stopped => {
+                    return Err(failed("browser_failed", "The browser host is stopping."));
+                }
+            }
+        };
+        if !closed {
             return Err(failed(
                 "browser_timeout",
                 "The oldest browser did not close; open this website again.",
             ));
         }
+    }
+    if stopping.load(Ordering::SeqCst) {
+        return Err(failed("browser_failed", "The browser host is stopping."));
     }
     let mut slots = all.lock().unwrap();
     if slots.values().filter(|s| s.open).count() >= MOST_OPEN {
@@ -368,6 +478,9 @@ async fn ready<'a>(
     session: &'a mut Option<Session>,
     cmd: &Command,
 ) -> Done<&'a mut Session> {
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err(failed("browser_failed", "The browser host is stopping."));
+    }
     let proxy = if cmd.place == "own" && !cmd.bot.is_empty() {
         crate::browser_exit::runner_proxy(&cmd.bot)
     } else {
@@ -391,19 +504,32 @@ async fn ready<'a>(
         }
     }
     if session.is_none() {
+        if STOPPING.load(Ordering::SeqCst) {
+            return Err(failed("browser_failed", "The browser host is stopping."));
+        }
         let exe = launch::chrome()
             .ok_or_else(|| failed("no_chrome", "Google Chrome is not on this computer."))?;
 
         reserve(slots(), starts(), &cmd.profile).await?;
+        if STOPPING.load(Ordering::SeqCst) {
+            mark(&cmd.profile, false);
+            return Err(failed("browser_failed", "The browser host is stopping."));
+        }
 
         let dir = host.state.join(&cmd.profile);
-        let launched = match launch::launch(&exe, &dir.join("profile"), proxy.as_deref()).await {
+        let mut launched = match launch::launch(&exe, &dir.join("profile"), proxy.as_deref()).await
+        {
             Ok(launched) => launched,
             Err(e) => {
                 mark(&cmd.profile, false);
                 return Err(failed("browser_failed", e));
             }
         };
+        if STOPPING.load(Ordering::SeqCst) {
+            launch::close(&mut launched).await;
+            mark(&cmd.profile, false);
+            return Err(failed("browser_failed", "The browser host is stopping."));
+        }
 
         log(&format!(
             "Tico runner: Chrome {} started for a website session",
@@ -412,6 +538,11 @@ async fn ready<'a>(
         let started = Session::start(launched, proxy, dir.join("files")).await;
         match started {
             Ok(mut s) => {
+                if STOPPING.load(Ordering::SeqCst) {
+                    s.close().await;
+                    mark(&cmd.profile, false);
+                    return Err(failed("browser_failed", "The browser host is stopping."));
+                }
                 if let Some(t) = typed {
                     s.typed = t;
                 }
@@ -703,5 +834,66 @@ mod tests {
         assert!(b.get("url").is_none());
         assert!(b["signed_in"].is_null() && b.get("signed_in").is_some());
         assert!(!b.to_string().contains("pw-canary-9"));
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_non_open_slots_and_reserve_aborts_when_stopping() {
+        let pool = Arc::new(Mutex::new(HashMap::<String, Slot>::new()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop_notify = Arc::new(Notify::new());
+
+        // Insert BOTH an open slot and a non-open slot (e.g. worker mid-launch before `open = true`).
+        let closed_profiles = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut workers = vec![];
+        for (name, open) in [("open-slot", true), ("launching-slot", false)] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            pool.lock().unwrap().insert(
+                name.into(),
+                Slot {
+                    tx,
+                    used: Instant::now(),
+                    open,
+                },
+            );
+            let closed = closed_profiles.clone();
+            let stop_n = stop_notify.clone();
+            let stop_b = stopping.clone();
+            let pname = name.to_string();
+            workers.push(tokio::spawn(async move {
+                // Simulate a worker running a long 30s command that selects on `stop_notify` alongside work.
+                let notified = stop_n.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !stop_b.load(Ordering::SeqCst) {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                        _ = &mut notified => {}
+                    }
+                }
+                closed.lock().unwrap().push(pname);
+                drain_close(&mut rx);
+            }));
+        }
+
+        // Shutdown must wake both workers immediately (not wait 30s) and send Msg::Close to non-open slots too.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            shutdown_in(&pool, &stopping, &stop_notify),
+        )
+        .await
+        .expect("shutdown must not hang behind active commands");
+        for w in workers {
+            w.await.unwrap();
+        }
+        let mut got = closed_profiles.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(got, vec!["launching-slot", "open-slot"]);
+
+        // reserve_with must fail immediately when stopping is true.
+        let gate = AsyncMutex::new(());
+        let err = reserve_with(&pool, &gate, "launching-slot", &stopping, &stop_notify)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "browser_failed");
     }
 }
