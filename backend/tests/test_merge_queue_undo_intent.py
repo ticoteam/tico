@@ -600,3 +600,32 @@ def test_a_deleted_tasks_pr_whose_undo_was_given_up_fails_its_merge_group(compan
         assert undo_states(c, task_id) == ["failed"]
     assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
     assert MQ.answer_merge_group(company, gh, gh.group(REPO, 1))["ok"] is False
+
+
+def test_a_queue_owed_again_whose_visit_closed_on_a_done_move_takes_the_success_back(company):
+    """FV-14 review. As above, but the open visit closes on a move on to Done (which owes no undo) before its queue
+    owed again runs. The re-check before the call moots that queue; its success still stands on the head Tico had
+    queued, so mooting it must owe its undo too, or Tico's green outlives the dequeue."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+    gh.fail_next("dequeue")
+    MQ.run(company, gh)
+    due_now(company)
+    MQ.run(company, gh)  # the undo takes the PR out: the open visit's queue is owed again
+    assert gh.merge_ok_on(REPO, new_head) is True
+    with company.transaction() as c:
+        c.execute("UPDATE visits SET left_at=?, how='met' WHERE task_id=? AND left_at IS NULL", (later(0), task_id))
+    due_now(company)
+    MQ.run(company, gh)
+    MQ.run(company, gh)
+    assert gh.merge_ok_on(REPO, new_head) is False
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"

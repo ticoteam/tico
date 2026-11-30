@@ -270,7 +270,8 @@ def run(store: Any, clients: dict[str, Any], now: str | None = None) -> int:
 def _still_owed(conn: "sqlite3.Connection", effect: Row) -> bool:
     """Whether the action is still owed right before its call: an earlier call of the same pass may have taken long
     enough for the task to leave the stage, which moots an `act` (and closes its visit) after `due` read it. An `act`
-    whose visit closed with no undo (a move on to Done) is settled moot here, so it never fills a later batch."""
+    whose visit closed with no undo (a move on to Done) is settled moot here, so it never fills a later batch, and owes
+    its undo when its source says an earlier run of it still stands (`carried_before`), as `undo` does."""
     found = conn.execute(
         "SELECT e.state, v.left_at FROM effects e LEFT JOIN visits v ON v.id = e.visit_id WHERE e.id=?",
         (effect["id"],),
@@ -279,6 +280,9 @@ def _still_owed(conn: "sqlite3.Connection", effect: Row) -> bool:
         return False
     if effect["kind"] == ACT and found[1] is not None:
         _moot(conn, effect)  # its visit closed without an undo (a move on to Done): settled, never read again
+        before = getattr(_source(str(effect["source"])), "carried_before", None)
+        if before is not None and before(conn, effect):
+            _owe_undo(conn, effect)
         return False
     return True
 
