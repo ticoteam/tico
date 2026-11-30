@@ -13,15 +13,21 @@ read from, with its keys, so its files keep opening.
 
 import hashlib
 import re
-from typing import Annotated
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import blob_s3
 from . import models as M
 from .blobs import Blobs, Location
+from .deps import Injected
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
@@ -296,40 +302,69 @@ def for_backup(store, blobs):
     return blobs
 
 
-def install(app, store, auth):
+@dataclass(frozen=True)
+class Services:
+    vault: Vault
+    blobs: Blobs
+
+
+def wire(app: Any) -> None:
+    """The vault and the blobs the routes below use: the app's own, as they are where the old install stood."""
     vault, blobs = app.state.vault, app.state.blobs
+    app.state.company_storage_services = Services(vault=vault, blobs=blobs)
 
-    @app.get("/api/v2/system/storage")
-    def storage_read(request: Request):
-        """Where the company's files are stored: the owner's bucket, earlier ones still read, and the server's own."""
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who)
-        with store.read() as c:
-            return view(c, store.settings, blobs)
 
-    @app.put("/api/v2/system/storage")
-    def storage_set(request: Request, body: StorageSet):
-        """Store the company's files in its own S3 bucket from now on. Checked by writing and reading back first."""
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who)
-        if store.settings.rehearsal or store.settings.demo:
-            raise Problem("rehearsal", "Storage can't be changed in a rehearsal or the demo", 409)
-        save(store, vault, who, body)
-        apply(store, vault, blobs, checked=True)
-        with store.read() as c:
-            return view(c, store.settings, blobs)
+def services(request: Request) -> Services:
+    return request.app.state.company_storage_services
 
-    @app.delete("/api/v2/system/storage")
-    def storage_off(request: Request):
-        """New files go back to the server's own storage; files already in the bucket are still read from it."""
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who, tap=True)
-        if store.settings.rehearsal or store.settings.demo:
-            raise Problem("rehearsal", "Storage can't be changed in a rehearsal or the demo", 409)
-        turn_off(store, who)
-        apply(store, vault, blobs)
-        with store.read() as c:
-            return view(c, store.settings, blobs)
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/system/storage")
+def storage_read(request: Request, deps: Injected):
+    """Where the company's files are stored: the owner's bucket, earlier ones still read, and the server's own."""
+    store = deps.store
+    auth = deps.auth
+    blobs = services(request).blobs
+    who = request.state.identity
+    auth.domain(who)
+    require_owner(who)
+    with store.read() as c:
+        return view(c, store.settings, blobs)
+
+
+@router.put("/api/v2/system/storage")
+def storage_set(request: Request, body: StorageSet, deps: Injected):
+    """Store the company's files in its own S3 bucket from now on. Checked by writing and reading back first."""
+    store = deps.store
+    auth = deps.auth
+    vault = services(request).vault
+    blobs = services(request).blobs
+    who = request.state.identity
+    auth.domain(who)
+    require_owner(who)
+    if store.settings.rehearsal or store.settings.demo:
+        raise Problem("rehearsal", "Storage can't be changed in a rehearsal or the demo", 409)
+    save(store, vault, who, body)
+    apply(store, vault, blobs, checked=True)
+    with store.read() as c:
+        return view(c, store.settings, blobs)
+
+
+@router.delete("/api/v2/system/storage")
+def storage_off(request: Request, deps: Injected):
+    """New files go back to the server's own storage; files already in the bucket are still read from it."""
+    store = deps.store
+    auth = deps.auth
+    vault = services(request).vault
+    blobs = services(request).blobs
+    who = request.state.identity
+    auth.domain(who)
+    require_owner(who, tap=True)
+    if store.settings.rehearsal or store.settings.demo:
+        raise Problem("rehearsal", "Storage can't be changed in a rehearsal or the demo", 409)
+    turn_off(store, who)
+    apply(store, vault, blobs)
+    with store.read() as c:
+        return view(c, store.settings, blobs)

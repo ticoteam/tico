@@ -340,16 +340,12 @@ def _configure_app(
 
     task_links_routes.register(app, auth, mover, mutate, person_only, settings, store, task_view)
 
-    bot_seats_routes.register_lifecycle(
+    bot_seats_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        onboarding,
-        settings,
-        settings_admin,
-        store,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        settings_admin=settings_admin,
     )
+    api_routing.include(app, bot_seats_routes.router)
 
     (
         act_for_requester,
@@ -377,7 +373,10 @@ def _configure_app(
         store,
         task_view,
     )
-    bot_status_routes.register(app, auth, delegated_identity, mutate, settings_admin, store, reset_bot_sessions)
+    bot_status_routes.wire(
+        app, delegated_identity=delegated_identity, settings_admin=settings_admin, reset_bot_sessions=reset_bot_sessions
+    )
+    api_routing.include(app, bot_status_routes.router)
 
     computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
 
@@ -2236,9 +2235,10 @@ def _install_features(
     from .chat_goals import install as install_chat_goals
 
     install_chat_goals(app, store, auth, mutate, send)
-    from .bot_task_tabs import install as install_bot_task_tabs
+    from . import bot_task_tabs
 
-    install_bot_task_tabs(app, store, auth, mutate, settings, task_views)
+    bot_task_tabs.wire(app, task_views)
+    api_routing.include(app, bot_task_tabs.router)
     from .cards import install as install_cards
 
     install_cards(app, store, auth, mutate, settings, task_view)
@@ -2283,9 +2283,9 @@ def _install_features(
     from .strategy import install as install_strategy
 
     install_strategy(app, store, auth, mutate)
-    from .brand import install as install_brand
+    from . import brand
 
-    install_brand(app, store, auth, mutate)
+    api_routing.include(app, brand.router)
     from .modules.growth import growth, growth_computed, growth_core, growth_customers
     from .modules.growth import growth_segments as SEG
 
@@ -2401,7 +2401,8 @@ def _install_features(
     install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
     from . import company_storage
 
-    company_storage.install(app, store, auth)
+    company_storage.wire(app)
+    api_routing.include(app, company_storage.router)
     from . import tico_storage
 
     tico_storage.install(app, store, auth)
@@ -2627,7 +2628,7 @@ def _install_features(
     from .usage import install as install_usage
 
     install_usage(app, store, auth, mutate, settings)
-    from .bot_tools import install as install_bot_tools
+    from . import bot_tools
 
     def as_requester(c, who):
         """Agent Ops with no `X-Tico-On-Behalf-Of` header is still doing a person's errand in a turn their chat message
@@ -2639,7 +2640,8 @@ def _install_features(
         except Problem:
             return who
 
-    install_bot_tools(app, store, auth, mutate, settings_admin, as_requester)
+    bot_tools.wire(app, as_requester)
+    api_routing.include(app, bot_tools.router)
     from . import tool_guides
 
     tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
@@ -2718,7 +2720,7 @@ def _install_features(
     from . import compute_pool
 
     compute_pool.install(app, store, auth, mutate)
-    company_server.install(app, store, settings, auth)
+    api_routing.include(app, company_server.router)
     from .modules.support import support_access
 
     support_access.wire(app)
