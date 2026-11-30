@@ -110,9 +110,9 @@ UPCOMING_FACES = 8
 # A scheduled call's id comes from its booking's idempotency key, so a retry names the same call and the same event.
 SCHEDULE_IDS = uuid.UUID("5d1f6b0e-2c47-4f0a-9a36-7c2b8e1d4f53")
 
-# The auth module, set by install_calls: an actor becomes the identity that the thread rules read.
+# The auth module, set by wire(): an actor becomes the identity that the thread rules read.
 AUTH = None
-CALLS = None  # the app's Calls, set by install_calls: the reply hook hands spoken replies to it
+CALLS = None  # the app's Calls, set by wire(): the reply hook hands spoken replies to it
 
 
 def readable(c, actor, thread_id):
