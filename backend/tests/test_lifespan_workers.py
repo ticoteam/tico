@@ -9,7 +9,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -310,6 +310,45 @@ def test_a_thread_call_of_a_cancelled_worker_is_still_waited_for_and_named(monke
         assert "still running after the way out" in said and "['scheduler']" in said
     finally:
         release.set()
+
+
+class HeldPool(ThreadPoolExecutor):
+    """A default pool that takes each call (the call can no longer be cancelled) and runs it only when the test says,
+    as a busy pool does between taking a call and its thread reaching it."""
+
+    def __init__(self):
+        super().__init__(max_workers=1)
+        self.held = []
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = Future()
+        assert future.set_running_or_notify_cancel()
+        self.held.append((future, lambda: fn(*args, **kwargs)))
+        return future
+
+
+def test_a_thread_call_cancelled_after_the_pool_took_it_but_before_it_started_never_runs():
+    # Else the way out, no longer tracking it, would run its cleanups while the call's work starts under them.
+    calls = []
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        pool = HeldPool()
+        loop.set_default_executor(pool)
+        workers = lifespan_workers.Workers(Gone(), Telemetry())
+        call = asyncio.ensure_future(workers.offload("directory", lambda: calls.append("work")))
+        while not pool.held:
+            await asyncio.sleep(0)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+        assert workers.threads == [], "a call that never started is not waited for"
+        await workers.shutdown()
+        ((future, job),) = pool.held
+        future.set_result(job())  # the pool's thread reaches the call at last
+        return calls
+
+    assert asyncio.run(main()) == [], "the cancelled call's work never ran"
 
 
 def test_a_start_that_fails_part_way_stops_what_it_started_and_closes_the_store(tmp_path, monkeypatch):

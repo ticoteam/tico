@@ -28,7 +28,6 @@ secret and shows it once; this server keeps only the address, who set it and whe
 (backend/sleep_idle.py), so this is for installs people run themselves.
 """
 
-import asyncio
 import base64
 import binascii
 import json
@@ -645,18 +644,18 @@ class HookRelay:
                 pending_at=now(),
             )
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+    def periodic(self):
+        """The pull loop (backend/loops.py): a pull at once, then after `interval`, which each pull sets (EVERY while a
+        relay or a deletion waits, else NOTICES_EVERY). A failed pull is dropped: the next one tries again, and the
+        error is in the state row."""
+        from .loops import Periodic
 
-            try:
-                await asyncio.to_thread(SR.pass_of, self.store, "gateway_webhooks", self.tick)
-            except Exception:
-                pass  # the next tick tries again; the error is in the state row
-            try:
-                await asyncio.wait_for(stop.wait(), self.interval)
-            except TimeoutError:
-                pass
+        return Periodic("hook_relay", self.one_pass, every=lambda: self.interval)
+
+    def one_pass(self):
+        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+
+        SR.pass_of(self.store, "gateway_webhooks", self.tick)
 
     # ------------------------------------------------------------------------- relays, for a person
     def gate(self, request, trigger_id, *, create=False):

@@ -761,18 +761,15 @@ class Sources:
                 '(SELECT 1 FROM external_snapshot_docs m WHERE m.version_id=v.id) LIMIT 50)'
             )
 
-    async def loop(self, stop):
-        import asyncio
+    def periodic(self):
+        """The indexing loop (backend/loops.py): a tick at once, then every 5 s; a failed tick is logged."""
+        from .loops import Periodic
 
-        while not stop.is_set():
-            try:
-                await asyncio.to_thread(self.tick)
-            except Exception:
-                log.exception('Doc source worker failed')
-            try:
-                await asyncio.wait_for(stop.wait(), 5)
-            except TimeoutError:
-                pass
+        return Periodic('docs', self.tick, every=5, on_error=_tick_failed)
+
+
+def _tick_failed(exc):
+    log.error('Doc source worker failed', exc_info=exc)
 
 
 def install(app, docs, mutate):

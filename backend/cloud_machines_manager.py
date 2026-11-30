@@ -7,7 +7,10 @@ docstring and `decide`.
 Split out of cloud_machines.py, which re-exports every name here, so `cloud_machines.Manager` and `from .cloud_machines import ...` callers are unchanged. This module imports nothing from cloud_machines at load, so cloud_machines can import it; it reaches cloud_machines' names (its own moved ones too) through `_CM()` when it runs, so a test that patches `cloud_machines.decide` patches every caller. Moved code logs on cloud_machines' logger (`CM.log`).
 """
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from .loops import Periodic
 
 
 # What cloud_machines re-exports: the private ones too, which cloud_machines itself and its callers use.
@@ -1485,20 +1488,20 @@ class Manager:
             refs={"cloud_machine": key},
         )
 
-    async def loop(self, stop: Any):
-        CM = _CM()
-        import asyncio
+    def periodic(self) -> "Periodic":
+        """The look (backend/loops.py): it rests TICK seconds first (read at each rest), then looks, and again. A failed
+        look is logged, and the next one tries again."""
+        from .loops import Periodic
 
-        while not stop.is_set():
-            try:
-                await asyncio.wait_for(stop.wait(), CM.TICK)
-            except TimeoutError:
-                pass
-            if stop.is_set():
-                return
-            from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
+        return Periodic(
+            "cloud_machines",
+            self.one_pass,
+            every=lambda: _CM().TICK,
+            wait_first=True,
+            on_error=lambda exc: _CM().log.error("Cloud machines look failed", exc_info=exc),
+        )
 
-            try:
-                await asyncio.to_thread(cast(Any, SR).pass_of, self.store, "cloud_machines", self.tick)
-            except Exception:  # the next look tries again
-                CM.log.exception("Cloud machines look failed")
+    def one_pass(self) -> None:
+        from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
+
+        cast(Any, SR).pass_of(self.store, "cloud_machines", self.tick)
