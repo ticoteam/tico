@@ -8,7 +8,8 @@ import check_formal  # noqa: E402
 
 # A stand-in for everystate: it answers like everystate -json, `ok` for a .cfg and an invariant break for a
 # .broken.cfg, unless LIE names the config it should answer the other way for or KEPT names the one invariant it checks.
-# A conform exits CONFORM_EXIT, or CONFORM_<trace stem>__<config stem> for that run and config (- and . read as _).
+# A conform exits CONFORM_EXIT, or CONFORM_<trace stem>__<config stem> for that run and config (- and . read as _); at exit
+# 12 it names CONFORM_BREAKS (default Promise) as the invariant the run breaks.
 FAKE = """#!{python}
 import json, os, sys
 args = sys.argv[1:]
@@ -17,7 +18,10 @@ cfg = os.path.basename(path)
 if args[0] == "conform":
     trace = os.path.basename(args[args.index("-trace") + 1])[: -len(".jsonl")]
     key = ("CONFORM_" + trace + "__" + cfg[: -len(".cfg")]).replace("-", "_").replace(".", "_")
-    sys.exit(int(os.environ.get(key, os.environ.get("CONFORM_EXIT", "0"))))
+    code = int(os.environ.get(key, os.environ.get("CONFORM_EXIT", "0")))
+    if code == 12:
+        print(json.dumps({{"status": "invariant", "name": os.environ.get("CONFORM_BREAKS", "Promise")}}))
+    sys.exit(code)
 checked = [line.split()[1:] for line in open(path) if line.startswith("INVARIANTS")][0]
 broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
 if checked[1:] == [os.environ.get("KEPT")]:
@@ -146,11 +150,46 @@ def test_a_model_that_answers_the_wrong_way_fails(tmp_path, fake, monkeypatch, l
 def test_a_trace_fixture_must_give_its_exit(tmp_path, fake, monkeypatch):
     formal = spec_dir(tmp_path)
     (formal / "run.jsonl").write_text("{}\n")
-    monkeypatch.setattr(check_formal, "FIXTURES", [("run.jsonl", "Queue", "Queue.cfg", 20)])
+    monkeypatch.setattr(check_formal, "FIXTURES", [("run.jsonl", "Queue", "Queue.cfg", 20, None)])
     monkeypatch.setenv("CONFORM_EXIT", "0")
     assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is False
     monkeypatch.setenv("CONFORM_EXIT", "20")
     assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is True
+
+
+def test_a_regression_fixture_must_break_the_invariant_it_is_for(tmp_path, fake, monkeypatch):
+    """One bug's trace must not stand in for another's: exit 12 for some other broken rule is a failure."""
+    formal = spec_dir(tmp_path)
+    for name in ("Queue.cfg", "Queue.broken.cfg"):
+        (formal / name).write_text((formal / name).read_text().replace("TypeOK Promise", "TypeOK Promise Order"))
+    (formal / "run.jsonl").write_text("{}\n")
+    monkeypatch.setattr(check_formal, "FIXTURES", [("run.jsonl", "Queue", "Queue.broken.cfg", 12, "Promise")])
+    monkeypatch.setenv("CONFORM_EXIT", "12")
+    monkeypatch.setenv("CONFORM_BREAKS", "Promise")
+    result = check_formal.check(fake, trace=False, formal=formal)[-1]
+    assert (result.ok, result.detail) == (True, "exit 12, breaks Promise, as expected")
+    monkeypatch.setenv("CONFORM_BREAKS", "Order")
+    result = check_formal.check(fake, trace=False, formal=formal)[-1]
+    assert (result.ok, result.detail) == (False, "wanted Promise broken (exit 12), got exit 12 breaking Order")
+
+
+@pytest.mark.parametrize(
+    ("fixture", "problem"),
+    [
+        (("run.jsonl", "Queue", "Queue.broken.cfg", 12, None), "run.jsonl under Queue.broken.cfg: exit 12 must name"),
+        (("run.jsonl", "Queue", "Queue.broken.cfg", 12, "TypeOK"), "run.jsonl under Queue.broken.cfg: TypeOK is not"),
+        (("run.jsonl", "Queue", "Queue.broken.cfg", 12, "Gone"), "run.jsonl under Queue.broken.cfg: Gone is not"),
+        (("run.jsonl", "Queue", "Queue.cfg", 20, "Promise"), "run.jsonl under Queue.cfg: only an exit 12 names"),
+    ],
+)
+def test_a_fixture_names_a_promise_of_its_config_exactly_when_it_must_break_one(
+    tmp_path, fixture, problem, monkeypatch
+):
+    formal = spec_dir(tmp_path)
+    (formal / "run.jsonl").write_text("{}\n")
+    monkeypatch.setattr(check_formal, "FIXTURES", [fixture])
+    problems = check_formal.lint(formal)
+    assert len(problems) == 1 and problems[0].startswith(f"trace fixture {problem}"), problems
 
 
 def live_runs(tmp_path):
@@ -166,10 +205,14 @@ def live_runs(tmp_path):
         (False, {"HeldWrites": "0", "HeldWrites_broken": "20"}, [True, False, False]),  # fixed, but the pin says not
         (True, {"HeldWrites": "0"}, [True, True]),
         (True, {"HeldWrites": "20"}, [True, False]),  # the fix was undone
+        # main's run breaks a promise, but not the one the dropped write breaks
+        (False, {"HeldWrites": "20", "HeldWrites_broken": "12", "BREAKS": "NoLostWrite"}, [True, True, False]),
     ],
 )
 def test_the_race_run_must_match_what_the_pin_says_held_ts_does(tmp_path, fake, monkeypatch, fixed, exits, ok):
     monkeypatch.setattr(check_formal, "HELD_DROP_FIXED", fixed)
+    exits = dict(exits)
+    monkeypatch.setenv("CONFORM_BREAKS", exits.pop("BREAKS", check_formal.HELD_DROP_BREAKS))
     for stem, code in exits.items():
         monkeypatch.setenv(f"CONFORM_clear_during_flush__{stem}", code)
     formal = spec_dir(tmp_path, ("HeldWrites",))

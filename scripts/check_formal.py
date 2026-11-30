@@ -47,24 +47,36 @@ VERSION = "0.4.3"
 # before the fix, which dropped it: the run was refused by the fixed model (20) and broke NoSilentDrop under the model
 # of main (12); the recorded fixture below keeps that run.
 HELD_DROP_FIXED = True
-# Recorded runs kept as files, with the exit `everystate conform` must give for each config. The clear-during-flush
-# run is what main's held.ts did before the fix (a write held while a send was in flight was dropped unsent): the fixed
-# model refuses it (20), and the model of main allows it and so breaks NoSilentDrop (12).
+# Recorded runs kept as files, with the exit `everystate conform` must give for each config and, for exit 12, the
+# invariant the run must break: one bug's trace must not stand in for another's, so a run that breaks some other promise
+# fails. The clear-during-flush run is what main's held.ts did before the fix (a write held while a send was in flight
+# was dropped unsent): the fixed model refuses it (20), and the model of main allows it and so breaks NoSilentDrop (12).
 # The LiveStream and TicoWebCallLifecycle runs are the harnesses' race runs recorded on main before FV-7's fixes
 # (stream.ts and session.ts at df2be63930^): each is refused by the fixed model and breaks its own promise under the
-# model of main (races: AtMostOneRetryTimer; call: NoGhostOnServer; races: NoLeakedMicTrack; sign-out:
-# NoCallAfterSignOut; sign-out-live: NoCallAfterSignOut; load-fail: NoPoisonedLoader).
+# model of main, named in CALL_BREAKS and on the LiveStream line.
+CALL_BREAKS = {
+    "call": "NoGhostOnServer",
+    "races": "NoLeakedMicTrack",
+    "sign-out": "NoCallAfterSignOut",
+    "sign-out-live": "NoCallAfterSignOut",
+    "load-fail": "NoPoisonedLoader",
+}
 FIXTURES = [
-    ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.cfg", 20),
-    ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.broken.cfg", 12),
-    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.cfg", 20),
-    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.broken.cfg", 12),
+    ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.cfg", 20, None),
+    ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.broken.cfg", 12, "NoSilentDrop"),
+    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.cfg", 20, None),
+    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.broken.cfg", 12, "AtMostOneRetryTimer"),
     *(
-        (f"traces/TicoWebCallLifecycle-{run}.jsonl", "TicoWebCallLifecycle", cfg, want)
-        for run in ("call", "races", "sign-out", "sign-out-live", "load-fail")
-        for cfg, want in (("TicoWebCallLifecycle.cfg", 20), ("TicoWebCallLifecycle.broken.cfg", 12))
+        (f"traces/TicoWebCallLifecycle-{run}.jsonl", "TicoWebCallLifecycle", cfg, want, breaks)
+        for run, invariant in CALL_BREAKS.items()
+        for cfg, want, breaks in (
+            ("TicoWebCallLifecycle.cfg", 20, None),
+            ("TicoWebCallLifecycle.broken.cfg", 12, invariant),
+        )
     ),
 ]
+# The invariant held.ts's clear-during-flush run breaks under the model of main while HELD_DROP_FIXED is False.
+HELD_DROP_BREAKS = "NoSilentDrop"
 TIMEOUT_S = 300
 
 
@@ -153,10 +165,19 @@ def lint(formal=FORMAL):
                 )
         if [x for x in g if x != "ApplyFixes = TRUE"] != [x for x in b if x != "ApplyFixes = FALSE"]:
             problems.append(f"{broken.name}: differs from {good.name} in more than ApplyFixes")
-    for path, spec, cfg, _ in FIXTURES:
-        for needed in (path, f"{spec}.tla", cfg):
-            if not (formal / needed).is_file():
-                problems.append(f"trace fixture: {needed} is missing")
+    for path, spec, cfg, want, breaks in FIXTURES:
+        missing = [needed for needed in (path, f"{spec}.tla", cfg) if not (formal / needed).is_file()]
+        problems += [f"trace fixture: {needed} is missing" for needed in missing]
+        if missing:
+            continue
+        where = f"trace fixture {path} under {cfg}"
+        if want != 12:
+            if breaks is not None:
+                problems.append(f"{where}: only an exit 12 names the invariant it breaks ({breaks}, exit {want})")
+        elif breaks is None:
+            problems.append(f"{where}: exit 12 must name the invariant the run breaks")
+        elif breaks not in promises((formal / cfg).read_text(encoding="utf-8")):
+            problems.append(f"{where}: {breaks} is not one of the promises {cfg} checks")
     return problems
 
 
@@ -224,16 +245,25 @@ def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
     return Result(label, ok, detail)
 
 
-def conform(everystate, trace, name, cfg, want, formal=FORMAL):
+def conform(everystate, trace, name, cfg, want, formal=FORMAL, breaks=None):
+    """Conform `trace` to `name` under `cfg`: everystate must exit `want`, and at exit 12 the invariant the run breaks
+    must be `breaks`."""
     label = f"conform {Path(trace).name} to {name} ({cfg})"
+    cmd = [*everystate, "conform", "-json", "-trace", str(trace), "-config", cfg, f"{name}.tla"]
     try:
-        code, out, err = run([*everystate, "conform", "-trace", str(trace), "-config", cfg, f"{name}.tla"], formal)
+        code, out, err = run(cmd, formal)
     except TimedOut as exc:
         return Result(label, None, f"not checked: {exc}")
+    if want == 12 and code == 12:
+        broke = last_json(out).get("name")
+        if broke == breaks:
+            return Result(label, True, f"exit 12, breaks {broke}, as expected")
+        return Result(label, False, f"wanted {breaks} broken (exit 12), got exit 12 breaking {broke or '?'}")
     if code == want:
         return Result(label, True, f"exit {code} as expected")
-    lines = (out + err).strip().splitlines()
-    return Result(label, False, f"wanted exit {want}, got {code}: " + " ".join(lines[:6]))
+    found = last_json(out)
+    why = found.get("message") or " ".join((out + err).strip().splitlines()[:6])
+    return Result(label, False, f"wanted exit {want}, got {code}: {why}")
 
 
 @dataclass(frozen=True)
@@ -325,7 +355,7 @@ def live_results(everystate, dest, formal=FORMAL):
         results.append(conform(everystate, race, "HeldWrites", "HeldWrites.cfg", 0, formal))
         return results
     for cfg, want in (("HeldWrites.cfg", 20), ("HeldWrites.broken.cfg", 12)):
-        result = conform(everystate, race, "HeldWrites", cfg, want, formal)
+        result = conform(everystate, race, "HeldWrites", cfg, want, formal, HELD_DROP_BREAKS if want == 12 else None)
         if result.ok:
             result.detail += (
                 ": held.ts still drops a write held while a send is out (known; the queue fix sets HELD_DROP_FIXED)"
@@ -346,9 +376,9 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
             kept = set(MAIN_KEEPS.findall(text))
             for promise in promises(text) or [None]:
                 results.append(check_spec(everystate, spec.stem, broken.name, promise in kept, formal, only=promise))
-    for path, name, cfg, want in FIXTURES:
+    for path, name, cfg, want, breaks in FIXTURES:
         if (formal / path).is_file():
-            results.append(conform(everystate, formal / path, name, cfg, want, formal))
+            results.append(conform(everystate, formal / path, name, cfg, want, formal, breaks))
     if trace:
         for harness in HARNESSES:
             with tempfile.TemporaryDirectory(prefix="web-trace-") as tmp:
