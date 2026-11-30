@@ -318,18 +318,23 @@ def test_a_loop_whose_name_is_no_worker_name_is_refused_by_the_workers():
 
 WAVE_1 = ["cloud_machines", "directory", "docs", "hook_relay", "sleep_idle"]
 WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retention"]
-LOOPS = sorted(WAVE_1 + WAVE_2)
+# Wave 3: screen_relay starts only with a relay URL, which a test server has none of (test_screen_relay_loop.py).
+WAVE_3 = ["granola", "inbound", "media", "timing"]
+LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3)
 
 
 def test_each_run_of_the_lifespan_starts_its_loops_in_its_own_registry_and_the_way_out_ends_them(tmp_path):
     app = create_app(dataclasses.replace(api_settings(tmp_path), scheduler_enabled=True))
     runs = []
-    for _ in range(2):
+    for run_number in range(2):
         with TestClient(app):
             registry = app.state.loops
             runs.append(registry)
             assert registry.names() == LOOPS and not registry.stop.is_set()
-            assert not any(entry["ended"] for entry in registry.snapshot()), "every loop is running"
+            # The previews' own stop, set by the first way out, is never cleared (as on main): in a second run of the
+            # same app its loop starts, then ends by itself at its first rest, so only the first run can pin it running.
+            ended = [e["name"] for e in registry.snapshot() if e["ended"] and not (run_number and e["name"] == "media")]
+            assert ended == [], "every loop is running"
         assert app.state.loops is None and registry.stop.is_set()
         assert [(entry["name"], entry["ended"]) for entry in registry.snapshot()] == [(name, True) for name in LOOPS]
     assert runs[0] is not runs[1]
@@ -874,3 +879,158 @@ def test_the_way_out_drops_a_library_pass_still_waiting_for_a_thread_and_stops_w
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM blob_purges").fetchone()[0] == 1, "no purge after the stop"
     assert (blobs.directory / blobs.key(digest)).is_file()
+
+
+# ------------------------------------------------------------------------ wave 3: what a Periodic gained for them
+def test_an_on_loop_pass_runs_on_the_event_loop_and_its_async_work_is_awaited():
+    # Granola's pass is async work (its syncs are tasks on the loop); the timing probe measures the loop itself.
+    log, threads = [], []
+
+    async def sync_starts():
+        threads.append(threading.get_ident())
+        await asyncio.sleep(0)  # an async pass may await: the pass ends when its work does
+        log.append(("pass",))
+
+    periodic = Periodic("granola", sync_starts, every=30, on_loop=True, rest=Script(log, stop_at=2))
+
+    async def go():
+        here = threading.get_ident()
+        await asyncio.wait_for(periodic.run(asyncio.Event(), offload_never), HANG)
+        return here
+
+    here = asyncio.run(go())
+    assert log == [("pass",), ("rest", 30), ("pass",), ("rest", 30)]
+    assert threads == [here, here], "each pass ran on the event loop's own thread"
+    assert periodic.passes == 2 and not periodic.in_thread and not periodic.running
+
+
+async def offload_never(name, work, *args, unless=None):
+    raise AssertionError(f"{name}: an on_loop pass is never handed to a thread")
+
+
+def test_an_on_loop_pass_that_fails_goes_to_on_error_and_the_next_pass_runs():
+    log, errors = [], []
+
+    def tick():
+        log.append(("pass",))
+        if len(log) == 1:
+            raise OSError("the first pass fails")
+
+    periodic = Periodic("granola", tick, every=30, on_loop=True, on_error=errors.append, rest=Script(log, stop_at=2))
+    asyncio.run(asyncio.wait_for(periodic.run(asyncio.Event(), offload_never), HANG))
+    assert log == [("pass",), ("rest", 30), ("pass",), ("rest", 30)]
+    assert [type(e) for e in errors] == [OSError]
+    assert (periodic.passes, periodic.failures, periodic.last_error) == (2, 1, "OSError")
+
+
+def test_finish_runs_once_when_the_stop_ends_the_loop_and_an_async_finish_is_awaited():
+    log = []
+
+    async def finish():
+        await asyncio.sleep(0)
+        log.append(("finish",))
+
+    periodic = Periodic("screen_relay", lambda: log.append(("pass",)), every=2, finish=finish)
+    periodic.rest = Script(log, stop_at=2)
+    run(periodic)
+    assert log == [("pass",), ("rest", 2), ("pass",), ("rest", 2), ("finish",)]
+
+
+def test_finish_runs_when_a_failure_the_loop_does_not_catch_ends_it_and_the_failure_still_ends_the_loop():
+    log = []
+
+    def tick():
+        raise KeyError("not caught")
+
+    periodic = Periodic(
+        "timing", tick, every=0.5, catches=(), on_loop=True, finish=lambda: log.append("finish"), rest=Script([], 9)
+    )
+    with pytest.raises(KeyError):
+        asyncio.run(periodic.run(asyncio.Event(), offload_never))
+    assert log == ["finish"] and periodic.passes == 1 and periodic.failures == 0
+
+
+def test_finish_runs_when_the_way_out_cancels_the_loop_mid_rest():
+    log = []
+
+    async def go():
+        resting = asyncio.Event()
+
+        async def rest(stop, seconds):
+            resting.set()
+            await asyncio.Event().wait()  # a rest the stop never ends: only the cancel does
+            return True
+
+        periodic = Periodic(
+            "screen_relay", lambda: log.append("pass"), every=2, rest=rest, finish=lambda: log.append("finish")
+        )
+        task = asyncio.ensure_future(periodic.run(asyncio.Event(), offload))
+        await asyncio.wait_for(resting.wait(), HANG)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert log == ["pass", "finish"]
+
+
+def test_a_bell_rung_from_another_thread_ends_a_rest_at_once_and_the_ring_is_taken():
+    bell = loops_module.Bell()
+
+    async def go():
+        stop = asyncio.Event()
+        rest = asyncio.ensure_future(bell.wait(stop, HANG))
+        while not bell._waiters:  # the rest has begun to wait: rung now, the ring must reach it
+            await asyncio.sleep(0)
+        ringer = threading.Thread(target=bell.set)
+        ringer.start()
+        stopped = await asyncio.wait_for(rest, HANG)
+        ringer.join()
+        return stopped
+
+    assert asyncio.run(go()) is False, "a ring is not the stop"
+    assert not bell.is_set() and not bell._waiters, "the rest took the ring and left no waiter behind"
+
+
+def test_a_ring_while_no_rest_waits_is_kept_for_the_next_rest():
+    bell = loops_module.Bell()
+    bell.set()  # a file queued while the pass ran
+
+    async def go():
+        stop = asyncio.Event()
+        return await asyncio.wait_for(bell.wait(stop, HANG), HANG)
+
+    assert asyncio.run(go()) is False
+    assert not bell.is_set(), "taken by the rest it ended"
+
+
+def test_the_stop_ends_a_bell_rest_at_once():
+    bell = loops_module.Bell()
+
+    async def go():
+        stop = asyncio.Event()
+        rest = asyncio.ensure_future(bell.wait(stop, HANG))
+        while not bell._waiters:
+            await asyncio.sleep(0)
+        stop.set()
+        return await asyncio.wait_for(rest, HANG)
+
+    assert asyncio.run(go()) is True
+    assert not bell._waiters
+
+
+def test_a_bell_rest_with_no_ring_lasts_its_seconds_and_a_cancelled_one_leaves_no_waiter():
+    bell = loops_module.Bell()
+
+    async def go():
+        stop = asyncio.Event()
+        assert await bell.wait(stop, 0) is False, "no ring and no stop: the rest just ends"
+        rest = asyncio.ensure_future(bell.wait(stop, HANG))
+        while not bell._waiters:
+            await asyncio.sleep(0)
+        rest.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await rest
+
+    asyncio.run(go())
+    assert not bell._waiters and not bell.is_set()

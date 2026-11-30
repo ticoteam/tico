@@ -24,7 +24,6 @@ Retention: minutes for two days, then hours; requests, browser timings, slow req
 database and events 90 days (`sweep`, run by the scheduler's hourly sweep).
 """
 
-import asyncio
 import bisect
 import collections
 import contextlib
@@ -388,19 +387,32 @@ class Timing:
             }
 
 
-async def watch_loop(timing, stop, every=0.5):
-    """How late the event loop wakes from a short sleep: anything blocking it shows here."""
-    try:
-        while not stop.is_set():
-            started = time.perf_counter()
-            await asyncio.sleep(every)
-            lag = (time.perf_counter() - started - every) * 1000
-            timing.lag.append(lag)
-            if timing.recorder is not None:
-                timing.recorder.tick(lag)
-    finally:
+def watch(timing, every=0.5):
+    """The lag probe's loop (backend/loops.py): how late the event loop wakes from a short rest, anything blocking it
+    shows here. It rests first, then records that rest's lag, on the event loop itself, never a thread; the stop ends a
+    rest at once. A failure ends it, as before. As it ends, the recorder stops calling the loop stalled."""
+    from . import loops
+
+    late = [0.0]
+
+    async def rest(stop, seconds):
+        started = time.perf_counter()
+        stopped = await loops.rest(stop, seconds)
+        late[0] = (time.perf_counter() - started - seconds) * 1000
+        return stopped
+
+    def record():
+        timing.lag.append(late[0])
+        if timing.recorder is not None:
+            timing.recorder.tick(late[0])
+
+    def finish():
         if timing.recorder is not None:
             timing.recorder.beat = None  # a probe that stopped is not a stalled loop
+
+    return loops.Periodic(
+        "timing", record, every=every, wait_first=True, rest=rest, catches=(), on_loop=True, finish=finish
+    )
 
 
 def install_middleware(app, recorder):
@@ -566,7 +578,7 @@ class Recorder:
         self.samples.append(("e", int(time.time()), kind, detail))
 
     def tick(self, lag_ms):
-        """The event loop woke `lag_ms` late (`watch_loop`)."""
+        """The event loop woke `lag_ms` late (`watch`)."""
         self.beat = time.monotonic()
         if self.loop_thread is None:
             self.loop_thread = threading.get_ident()

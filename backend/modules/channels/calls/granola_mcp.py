@@ -100,6 +100,7 @@ class GranolaMCP:
         self.next_oauth_call = 0
         self.starts = {}
         self.revocations = set()
+        self.closing = None  # the one cleanup `close` runs, shared by every caller while it lasts
 
     async def pace(self, meeting_meta=None):
         async with self.pace_lock:
@@ -1520,19 +1521,23 @@ class GranolaMCP:
             words.append(SR.count_words(failed, "connection could not be read", "connections could not be read"))
         SR.write(self.store, run.did(", ".join(words) or "Nothing due", quiet=not words))
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            try:
-                await self.tick()
-            except Exception:
-                pass
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=30)
-            except TimeoutError:
-                pass
-        await self.close()
+    def periodic(self):
+        """Meeting notes sync's loop (backend/loops.py): a pass at once, then one every 30 s, on the event loop (its
+        syncs are tasks there). A failed pass is dropped and the next tries again. As the loop ends, the syncs still
+        running are cancelled (`close`)."""
+        from backend import loops
+
+        return loops.Periodic("granola", self.tick, every=30, on_loop=True, finish=self.close)
 
     async def close(self):
+        """Cancel the syncs and revocations still running, and wait for them. Called twice on the way out (the loop's
+        finish, then the lifespan's exit), the second call waits for the first cleanup instead of cancelling again: a
+        second cancel would cut a sync's wait for a write still on its thread, and release the person's lock under it."""
+        if self.closing is None or self.closing.done():
+            self.closing = asyncio.ensure_future(self._cancel_running())
+        await asyncio.shield(self.closing)
+
+    async def _cancel_running(self):
         for task in list(self.jobs.values()) + list(self.revocations):
             task.cancel()
         await asyncio.gather(*list(self.jobs.values()), *list(self.revocations), return_exceptions=True)

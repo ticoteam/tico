@@ -2,6 +2,8 @@
 
 import asyncio
 
+from backend.loops import Periodic
+
 HANG = 30  # seconds before a test calls a wait hung; never a pace the code is held to
 
 
@@ -37,3 +39,14 @@ def run(periodic, offload=offload):
         await asyncio.wait_for(periodic.run(stop, offload), HANG)
 
     asyncio.run(go())
+
+
+def worker(name, body):
+    """A loop whose whole life is `body(stop)`: a test's stand-in for a lifespan worker that dies, ignores its stop, or
+    waits for it. Started where the real loop is (its `periodic()`), so it is that loop's worker by name."""
+
+    async def rest(stop, _seconds):
+        await body(stop)
+        return True
+
+    return Periodic(name, lambda: None, every=0, wait_first=True, rest=rest)

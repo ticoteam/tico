@@ -467,24 +467,24 @@ class RemoteRegistry:
             self._model_exit_reconcile(live, epoch)
         self._exit_reconcile()
 
-    async def run(self, stop):
+    def periodic(self):
+        """The relay's control loop (backend/loops.py): a tick at once, then one every 2 s. A failed tick marks the relay
+        unhealthy and logs a warning; the next tick tries again. As the loop ends, also on the way out's cancel, the relay
+        is stopped and drained, then its client closed (`wind_down`)."""
+        from . import loops
+
+        return loops.Periodic("screen_relay", self.tick, every=2, on_error=self.unavailable, finish=self.wind_down)
+
+    def unavailable(self, _exc):
+        self.healthy = False
+        log.warning("screen relay control unavailable; sockets are fenced by the permission lease")
+
+    async def wind_down(self):
         try:
-            while not stop.is_set():
-                try:
-                    await asyncio.to_thread(self.tick)
-                except Exception:
-                    self.healthy = False
-                    log.warning("screen relay control unavailable; sockets are fenced by the permission lease")
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=2)
-                except TimeoutError:
-                    pass
-        finally:
-            try:
-                await asyncio.to_thread(self.stop_and_drain)
-            except Problem:
-                pass
-            self.http.close()
+            await asyncio.to_thread(self.stop_and_drain)
+        except Problem:
+            pass
+        self.http.close()
 
     def stop_and_drain(self, deadline=5.0):
         """Stop: the relay closes every socket, which counts the open tunnels' last bytes, and keeps the lease for

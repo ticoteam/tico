@@ -12,6 +12,7 @@ from backend.store import Problem
 from backend.tests.helpers.api import headers, setup_attempt  # noqa: F401
 from clients import hubcli, hubtools, remotecli
 from backend.tests.helpers.inbound import page, seed, no_live_inbound
+from backend.tests.helpers.loops import worker
 
 
 CONNECTION_CODE = 'synthetic_' + 'x' * 33
@@ -228,10 +229,10 @@ def test_connection_bounds_upstream_response_and_refuses_redirects_and_false_suc
 def retention_api(monkeypatch, request):
     # This test drives real ticks explicitly; the app's autonomous worker must
     # not race those ticks or observe its temporary clock and remote fake.
-    async def manual_ticks_only(self, stop):
+    async def manual_ticks_only(stop):
         await stop.wait()
 
-    monkeypatch.setattr(inbound.Inbound, 'loop', manual_ticks_only)
+    monkeypatch.setattr(inbound.Inbound, 'periodic', lambda self: worker('inbound', manual_ticks_only))
     return request.getfixturevalue('api')
 
 

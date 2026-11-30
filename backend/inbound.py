@@ -807,27 +807,20 @@ class Inbound:
 
         area_hooks.finance().bills_drain(self, self.store, self.blobs(), self.files())
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with
-            # them off (a rehearsal, the tests) still keeps its retention, unrecorded.
-            from . import system_routines as SR
+    def periodic(self):
+        """Inbound mail's loop (backend/loops.py): a pass at once, then one every 15 s. A failed pass is dropped: its
+        stable error code is in Settings, never message content or a supplier traceback, and the next pass tries again."""
+        from . import loops
 
-            timers = getattr(self.settings, 'scheduler_enabled', False) and not getattr(
-                self.settings, 'rehearsal', False
-            )
-            try:
-                await (
-                    asyncio.to_thread(SR.pass_of, self.store, 'inbound_mail', self.tick)
-                    if timers
-                    else asyncio.to_thread(self.tick)
-                )
-            except Exception:
-                pass  # stable error code in Settings, never message content or a supplier traceback
-            try:
-                await asyncio.wait_for(stop.wait(), 15)
-            except TimeoutError:
-                pass
+        return loops.Periodic('inbound', self.one_pass, every=15)
+
+    def one_pass(self):
+        # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with them off
+        # (a rehearsal, the tests) still keeps its retention, unrecorded.
+        from . import system_routines as SR
+
+        timers = getattr(self.settings, 'scheduler_enabled', False) and not getattr(self.settings, 'rehearsal', False)
+        return SR.pass_of(self.store, 'inbound_mail', self.tick) if timers else self.tick()
 
 
 COMPANY_CONNECTION_BODY = {
