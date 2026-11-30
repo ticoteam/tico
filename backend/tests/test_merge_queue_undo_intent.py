@@ -335,10 +335,13 @@ def test_an_owed_queue_whose_visit_closed_without_an_undo_is_settled_not_left_ow
         c.execute("UPDATE visits SET left_at=entered_at, how='met' WHERE task_id=? AND left_at IS NULL", (task_id,))
     MQ.run(company, gh)
     with company.read() as c:
-        states = [r[0] for r in c.execute(
-            "SELECT e.state FROM effects e JOIN visits v ON v.id = e.visit_id WHERE v.task_id=? AND e.kind='act'",
-            (task_id,),
-        )]
+        states = [
+            r[0]
+            for r in c.execute(
+                "SELECT e.state FROM effects e JOIN visits v ON v.id = e.visit_id WHERE v.task_id=? AND e.kind='act'",
+                (task_id,),
+            )
+        ]
     assert states == ["moot"]
     assert queue_calls(gh) == []
 
@@ -483,6 +486,70 @@ def test_an_undo_given_up_after_its_dequeue_landed_still_queues_what_the_open_vi
     MQ.run(company, gh)
     assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
     assert gh.merge_ok_on(REPO, new_head) is True
+
+
+def test_an_undo_whose_dequeue_landed_and_whose_later_tries_fail_first_still_queues_what_the_open_visit_wants(company):
+    """Found by formal/MergeQueueSourceActions.tla (NoStrandedActiveVisit). The undo's dequeue lands and its answer is
+    lost; its two later tries fail at the failure post, before any dequeue. That the dequeue was called stays on the
+    undo's error, so giving it up still owes the open visit's queue again."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+    gh.fail_next("dequeue")
+    MQ.run(company, gh)  # the undo's first try fails before GitHub acts; the new visit's queue runs
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    lost_dequeue(gh)
+    due_now(company)
+    MQ.run(company, gh)  # GitHub takes the PR out, then the answer is lost
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+    gh.fail_next("post_check")
+    due_now(company)
+    MQ.run(company, gh)  # the last try fails at the post: given up
+    with company.read() as c:
+        assert undo_states(c, task_id) == ["failed"]
+    due_now(company)
+    MQ.run(company, gh)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    assert gh.merge_ok_on(REPO, new_head) is True
+
+
+def test_an_undo_given_up_before_any_dequeue_never_queues_a_pr_a_person_took_out(company):
+    """FV-14 review. The old visit's undo fails at its first call, the failure post, every time. Meanwhile the open
+    visit queues the new head and a person takes the PR out of the queue. When the undo is given up, Tico never called
+    the dequeue, so the PR is out by the person's hand: it stays out until someone queues it (`removed`)."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+    gh.fail_next("post_check")
+    MQ.run(company, gh)  # the undo's post fails; the new visit's queue runs
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    gh.prs[(REPO, 1)]["queue_state"] = "none"  # a person takes it out on GitHub
+    for _ in range(2):
+        gh.fail_next("post_check")
+        due_now(company)
+        MQ.run(company, gh)
+    with company.read() as c:
+        assert undo_states(c, task_id) == ["failed"]
+    due_now(company)
+    MQ.run(company, gh)
+    assert [call[0] for call in gh.calls].count("enqueue") == 2  # the first head, then the new one: never again
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
 
 
 def test_a_deleted_tasks_pr_whose_undo_was_given_up_fails_its_merge_group(company):

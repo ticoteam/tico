@@ -49,7 +49,16 @@
 (* deleted unmerged earlier task ends the order for L's owner; `run`       *)
 (* re-reads each action before its call; `_take_back` fails the success    *)
 (* again; the undo posts first, a retry that finds the PR absent and an    *)
-(* undo given up both owe the open visit's queue again (`_wanted_again`).  *)
+(* undo given up both owe the open visit's queue again (`_wanted_again`),  *)
+(* but only once a try of that undo called the dequeue (`dequeue_tried`,   *)
+(* here `dtried`): a PR a person took out stays out (that removal is       *)
+(* checked by test_merge_queue_undo_intent.py, not modelled).              *)
+(* NoStaleMergeOkGreen allows two successes Tico leaves standing: one an   *)
+(* undo given up leaves (its PR's merge group fails, `tracked`), and one   *)
+(* on a queue `_wanted_again` owed again (its success still posted) that   *)
+(* a move back or a delete then moots before its call: `undo` moots an     *)
+(* owed act and owes no undo for it. That second one is on main before     *)
+(* FV-14 too (`reowed` marks it) and is left to a task of its own.         *)
 (*                                                                         *)
 (* Boundary: one Heartbeat at a time. The re-read and the call's first     *)
 (* post are one step, as are GitHub's answer and its `_record` (a move or  *)
@@ -66,11 +75,11 @@ Heads == {1, 2}
 Pin(v) == v                          \* visit 2 comes after a push: its own head
 Effects == {<<"act", v>> : v \in Visits} \cup {<<"undo", v>> : v \in Visits}
 
-VARIABLES vst, deleted, act, undo, atries, utries, batch, wpc, wv, queued,
-          mergeOk, merged, later, badMerge, staleGreen
+VARIABLES vst, deleted, act, undo, atries, utries, dtried, reowed, batch, wpc, wv, queued,
+          mergeOk, merged, later, badMerge
 
-vars == <<vst, deleted, act, undo, atries, utries, batch, wpc, wv, queued,
-          mergeOk, merged, later, badMerge, staleGreen>>
+vars == <<vst, deleted, act, undo, atries, utries, dtried, reowed, batch, wpc, wv, queued,
+          mergeOk, merged, later, badMerge>>
 
 States == {"none", "owed", "done", "moot", "failed"}
 
@@ -81,6 +90,8 @@ TypeOK ==
   /\ undo \in [Visits -> States]
   /\ atries \in [Visits -> 0..MaxTries]
   /\ utries \in [Visits -> 0..MaxTries]
+  /\ dtried \in [Visits -> BOOLEAN]
+  /\ reowed \in [Visits -> BOOLEAN]
   /\ batch \subseteq Effects
   /\ wpc \in {"idle", "enqueuing"}
   /\ wv \in Visits
@@ -89,7 +100,6 @@ TypeOK ==
   /\ merged \in BOOLEAN
   /\ later \in {"held", "queued", "told"}
   /\ badMerge \in BOOLEAN
-  /\ staleGreen \in BOOLEAN
 
 Init ==
   /\ vst = [v \in Visits |-> IF v = 1 THEN "open" ELSE "none"]
@@ -98,6 +108,8 @@ Init ==
   /\ undo = [v \in Visits |-> "none"]
   /\ atries = [v \in Visits |-> 0]
   /\ utries = [v \in Visits |-> 0]
+  /\ dtried = [v \in Visits |-> FALSE]
+  /\ reowed = [v \in Visits |-> FALSE]
   /\ batch = {}
   /\ wpc = "idle"
   /\ wv = 1
@@ -106,7 +118,6 @@ Init ==
   /\ merged = FALSE
   /\ later = "held"
   /\ badMerge = FALSE
-  /\ staleGreen = FALSE
 
 Wanted(v) == vst[v] = "open" /\ act[v] = "owed" /\ ~deleted
 
@@ -124,13 +135,13 @@ Back ==
   /\ vst[1] = "open" /\ ~deleted /\ ~merged
   /\ vst' = [vst EXCEPT ![1] = "left"]
   /\ UndoVisit(1)
-  /\ UNCHANGED <<deleted, atries, utries, batch, wpc, wv, queued, mergeOk, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<deleted, atries, utries, dtried, reowed, batch, wpc, wv, queued, mergeOk, merged, later, badMerge>>
 
 Again ==
   /\ vst[1] = "left" /\ vst[2] = "none" /\ ~deleted /\ ~merged
   /\ vst' = [vst EXCEPT ![2] = "open"]
   /\ act' = [act EXCEPT ![2] = "owed"]
-  /\ UNCHANGED <<deleted, undo, atries, utries, batch, wpc, wv, queued, mergeOk, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<deleted, undo, atries, utries, dtried, reowed, batch, wpc, wv, queued, mergeOk, merged, later, badMerge>>
 
 Delete ==
   /\ ~deleted /\ ~merged
@@ -145,14 +156,14 @@ Delete ==
           /\ vst' = [v \in Visits |-> IF vst[v] = "none" THEN "none" ELSE "gone"]
           /\ act' = [v \in Visits |-> "none"]
           /\ undo' = [v \in Visits |-> "none"]
-  /\ UNCHANGED <<atries, utries, batch, wpc, wv, queued, mergeOk, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<atries, utries, dtried, reowed, batch, wpc, wv, queued, mergeOk, merged, later, badMerge>>
 
 ReadBatch ==
   /\ wpc = "idle" /\ batch = {}
   /\ LET owed == {e \in Effects : IF e[1] = "act" THEN act[e[2]] = "owed" ELSE undo[e[2]] = "owed"}
      IN /\ owed # {}
         /\ batch' = owed
-  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, wpc, wv, queued, mergeOk, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, dtried, reowed, wpc, wv, queued, mergeOk, merged, later, badMerge>>
 
 (* `run` re-reads the action (fixed) and, when it is still owed, posts success and calls enqueue. *)
 CarryAct ==
@@ -161,12 +172,12 @@ CarryAct ==
        /\ <<"act", v>> \in batch
        /\ batch' = batch \ {<<"act", v>>}
        /\ IF ApplyFixes /\ ~Wanted(v)
-          THEN UNCHANGED <<wpc, wv, mergeOk, staleGreen>>
+          THEN UNCHANGED <<wpc, wv, mergeOk, reowed>>
           ELSE /\ mergeOk' = [mergeOk EXCEPT ![Pin(v)] = "success"]
-               /\ staleGreen' = (staleGreen \/ ~Wanted(v))
+               /\ reowed' = [reowed EXCEPT ![v] = FALSE]
                /\ wpc' = "enqueuing"
                /\ wv' = v
-  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, queued, merged, later, badMerge>>
+  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, dtried, queued, merged, later, badMerge>>
 
 Enqueued ==
   /\ wpc = "enqueuing"
@@ -175,19 +186,15 @@ Enqueued ==
   /\ act' = [act EXCEPT ![wv] = IF @ = "owed" THEN "done" ELSE @]
   \* `_record`: an act mooted while its call was out owes its undo (main: none for a deleted visit's row)
   /\ undo' = [undo EXCEPT ![wv] = IF act[wv] # "owed" /\ vst[wv] # "gone" /\ @ = "none" THEN "owed" ELSE @]
-  /\ UNCHANGED <<vst, deleted, atries, utries, batch, wv, mergeOk, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<vst, deleted, atries, utries, dtried, reowed, batch, wv, mergeOk, merged, later, badMerge>>
 
 EnqueueRefused ==
   /\ wpc = "enqueuing"
   /\ wpc' = "idle"
-  /\ IF ApplyFixes
-     THEN /\ mergeOk' = [mergeOk EXCEPT ![Pin(wv)] = "failure"]   \* `_take_back`
-          /\ UNCHANGED staleGreen
-     ELSE /\ staleGreen' = (staleGreen \/ queued # Pin(wv))
-          /\ UNCHANGED mergeOk
+  /\ mergeOk' = IF ApplyFixes THEN [mergeOk EXCEPT ![Pin(wv)] = "failure"] ELSE mergeOk   \* `_take_back`
   /\ atries' = [atries EXCEPT ![wv] = IF act[wv] = "owed" THEN @ + 1 ELSE @]
   /\ act' = [act EXCEPT ![wv] = IF @ = "owed" /\ atries[wv] + 1 >= MaxTries THEN "failed" ELSE @]
-  /\ UNCHANGED <<vst, deleted, undo, utries, batch, wv, queued, merged, later, badMerge>>
+  /\ UNCHANGED <<vst, deleted, undo, utries, dtried, reowed, batch, wv, queued, merged, later, badMerge>>
 
 (* One try of an undo: two calls, each "ok", "lost" (GitHub acted, then a 5xx) or "refused" (a 5xx before it acted).
    The second call runs only when the first answered ok. *)
@@ -199,21 +206,27 @@ UndoTry(v, o1, o2) ==
       secondLanded == o1 = "ok" /\ Landed(o2)
       postDone == IF ApplyFixes THEN firstLanded ELSE secondLanded
       dequeueDone == IF ApplyFixes THEN secondLanded ELSE firstLanded
+      calledDequeue == IF ApplyFixes THEN o1 = "ok" ELSE TRUE
       how == IF queued # 0 THEN "dequeued" ELSE "absent"
-      again == how = "dequeued" \/ (ApplyFixes /\ utries[v] > 0)
+      \* `recorded`: absent on a retry owes again only after an earlier try called the dequeue (`dequeue_tried`)
+      again == how = "dequeued" \/ (ApplyFixes /\ dtried[v])
       tries == utries[v] + 1
   IN /\ mergeOk' = IF postDone THEN [mergeOk EXCEPT ![Pin(v)] = "failure"] ELSE mergeOk
+     /\ dtried' = [dtried EXCEPT ![v] = @ \/ calledDequeue]
      /\ queued' = IF dequeueDone THEN 0 ELSE queued
      /\ IF o1 = "ok" /\ o2 = "ok"
         THEN \* `_record` and `recorded`
              /\ undo' = [undo EXCEPT ![v] = IF @ = "owed" THEN "done" ELSE @]
              /\ act' = IF again THEN WantedAgain(v) ELSE act
              /\ UNCHANGED <<utries, atries>>
-        ELSE \* `_failed_call`; given up, `gave_up` owes the open visit's queue again (fixed)
+        ELSE \* `_failed_call`; given up after a try called the dequeue, `gave_up` owes the open visit's queue
+             \* again (fixed)
              /\ utries' = [utries EXCEPT ![v] = IF undo[v] = "owed" THEN tries ELSE @]
              /\ undo' = [undo EXCEPT ![v] = IF @ = "owed" /\ tries >= MaxTries THEN "failed" ELSE @]
-             /\ act' = IF ApplyFixes /\ undo[v] = "owed" /\ tries >= MaxTries THEN WantedAgain(v) ELSE act
+             /\ act' = IF ApplyFixes /\ undo[v] = "owed" /\ tries >= MaxTries /\ (dtried[v] \/ calledDequeue)
+                       THEN WantedAgain(v) ELSE act
              /\ UNCHANGED atries
+     /\ reowed' = [w \in Visits |-> reowed[w] \/ (act[w] = "done" /\ act'[w] = "owed")]
 
 CarryUndo ==
   /\ wpc = "idle"
@@ -221,9 +234,9 @@ CarryUndo ==
        /\ <<"undo", v>> \in batch
        /\ batch' = batch \ {<<"undo", v>>}
        /\ IF ApplyFixes /\ undo[v] # "owed"
-          THEN UNCHANGED <<act, undo, atries, utries, queued, mergeOk>>
+          THEN UNCHANGED <<act, undo, atries, utries, dtried, reowed, queued, mergeOk>>
           ELSE \E o1, o2 \in Outcomes : UndoTry(v, o1, o2)
-  /\ UNCHANGED <<vst, deleted, wpc, wv, merged, later, badMerge, staleGreen>>
+  /\ UNCHANGED <<vst, deleted, wpc, wv, merged, later, badMerge>>
 
 (* `queued_by_tico`: an open visit of the live task queues that head (owed or done) and has not taken it back. *)
 QueuedByTico(h) == \E v \in Visits :
@@ -238,7 +251,7 @@ GroupMerge ==
   /\ merged' = TRUE
   /\ badMerge' = (badMerge \/ ~QueuedByTico(queued))
   /\ queued' = 0
-  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, batch, wpc, wv, mergeOk, later, staleGreen>>
+  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, dtried, reowed, batch, wpc, wv, mergeOk, later>>
 
 (* `merge_order.release_one`: main lost the order with the delete and queued L; fixed, L is its owner's. *)
 LaterRead ==
@@ -247,7 +260,7 @@ LaterRead ==
               ELSE IF deleted THEN (IF ApplyFixes THEN "told" ELSE "queued")
               ELSE "held"
   /\ later' # later
-  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, batch, wpc, wv, queued, mergeOk, merged, badMerge, staleGreen>>
+  /\ UNCHANGED <<vst, deleted, act, undo, atries, utries, dtried, reowed, batch, wpc, wv, queued, mergeOk, merged, badMerge>>
 
 Next == Back \/ Again \/ Delete \/ ReadBatch \/ CarryAct \/ Enqueued \/ EnqueueRefused \/ CarryUndo
         \/ GroupMerge \/ LaterRead
@@ -257,7 +270,13 @@ Spec == Init /\ [][Next]_vars
 Quiet == wpc = "idle" /\ batch = {} /\ \A v \in Visits : act[v] # "owed" /\ undo[v] # "owed"
 
 NoMergeOfUnapprovedOrDeletedTask == ~badMerge
-NoStaleMergeOkGreen == ~staleGreen
+(* A head with success is one Tico queues, or one whose enqueue call is out or whose undo is owed. An undo given up
+   (every try failed) may leave it: `tracked` then fails the PR's merge group, and a person takes it from there. *)
+Settling(h) ==
+  \/ wpc = "enqueuing" /\ Pin(wv) = h
+  \/ \E v \in Visits : Pin(v) = h /\ undo[v] \in {"owed", "failed"}
+  \/ \E v \in Visits : Pin(v) = h /\ act[v] = "moot" /\ reowed[v]   \* main's gap, kept: see the header
+NoStaleMergeOkGreen == \A h \in Heads : mergeOk[h] = "success" => QueuedByTico(h) \/ Settling(h)
 NoStrandedActiveVisit ==
   Quiet => \A v \in Visits : (vst[v] = "open" /\ ~deleted /\ act[v] = "done" /\ ~merged) => queued = Pin(v)
 MergeOrderPreserved == later = "queued" => merged

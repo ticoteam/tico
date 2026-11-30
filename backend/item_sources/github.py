@@ -2060,11 +2060,41 @@ def carry_out(github: "GitHub", effect: Row) -> Row:
     else:
         # The failure first: a post that fails then leaves the PR as it was, and the retry carries out both. After the
         # dequeue, a failed post made the retry's dequeue find it `absent`, and `recorded` never owed again what an
-        # open visit still wants (FV-14).
-        if head:
-            github.post_check(repo, head, False, merge_ok_line(effect, False))
-        said = github.dequeue(repo, number)
+        # open visit still wants (FV-14). Once a try has called the dequeue, every later failure says so
+        # (`DEQUEUE_TRIED`): only then may Tico's own dequeue have taken the PR out.
+        tried = dequeue_tried(effect)
+        try:
+            if head:
+                github.post_check(repo, head, False, merge_ok_line(effect, False))
+        except Exception as exc:
+            if tried:
+                raise DequeueTried(str(exc) or type(exc).__name__) from exc
+            raise
+        try:
+            said = github.dequeue(repo, number)
+        except Exception as exc:
+            raise DequeueTried(str(exc) or type(exc).__name__) from exc
+        if not said.get("ok"):
+            reason = str(said.get("reason") or "GitHub said no")
+            return {**said, "reason": DEQUEUE_TRIED + reason if tried else reason}
     return said if said.get("ok") or said.get("reason") else {**said, "reason": "GitHub said no"}
+
+
+DEQUEUE_TRIED = "dequeue tried: "  # the start of an undo's error once a try of it has called the dequeue
+
+
+class DequeueTried(Exception):
+    """An undo's call failed after a try of it called the dequeue: GitHub may have taken the PR out."""
+
+    def __str__(self) -> str:
+        return DEQUEUE_TRIED + super().__str__()
+
+
+def dequeue_tried(effect: Row) -> bool:
+    """Whether an earlier try of this undo called the dequeue (its saved error says so): only then can a PR found out
+    of the queue, or an undo given up, be Tico's own doing, and only then is an open visit's queue owed again. A PR a
+    person or GitHub took out stays out until someone queues it (`removed`)."""
+    return str(effect.get("last_error") or "").startswith(DEQUEUE_TRIED)
 
 
 def _take_back(github: "GitHub", repo: str, head: str, effect: Row) -> None:
@@ -2080,14 +2110,17 @@ def _take_back(github: "GitHub", repo: str, head: str, effect: Row) -> None:
 
 def gave_up(conn: "sqlite3.Connection", effect: Row, reason: str) -> None:
     """A `queue` failed for good: "PR merged" says GitHub refused, on the stage owner, told once. An `undo` failed for
-    good owes an open visit's queue again (`_wanted_again`). A release refused: github_release.gave_up."""
+    good after a try called the dequeue owes an open visit's queue again (`_wanted_again`). A release refused:
+    github_release.gave_up."""
     if effect["action"] == RELEASE:
         GR.gave_up(conn, effect, reason)
         return
     if effect["kind"] != SA.ACT:
-        # An undo given up may have taken the PR out before its last call failed: what an open visit still wants is
-        # owed again (`enqueue` answers ok for a PR already queued). formal/MergeQueueSourceActions.tla
-        _wanted_again(conn, effect)
+        # An undo given up after a try called the dequeue may have taken the PR out: what an open visit still wants is
+        # owed again (`enqueue` answers ok for a PR already queued). One that never reached the dequeue took nothing
+        # out, so a PR out of the queue was taken out by someone else and stays out. formal/MergeQueueSourceActions.tla
+        if reason.startswith(DEQUEUE_TRIED):
+            _wanted_again(conn, effect)
         return
     E = _engine()
     row: Row | None = E.task(conn, str(effect["task_id"]))
@@ -2140,9 +2173,9 @@ def recorded(conn: "sqlite3.Connection", effect: Row, said: Row, state: str, ver
         save_and_settle(conn, repo, number, {"queue_state": "none"}, version)
         E._event(conn, task_id, E.SYSTEM, "pr_dequeued", ref, None, None, {"ref": ref})
         _wanted_again(conn, effect)
-    elif how == "absent" and int(effect.get("tries") or 0) > 0:
-        # A retry: an earlier try of this undo may have dequeued the PR before its call failed, so what an open visit
-        # still wants is owed again, as after a dequeue. A first try that finds it absent was taken out by GitHub.
+    elif how == "absent" and dequeue_tried(effect):
+        # A retry after a try that called the dequeue: that try may have taken the PR out before its call failed, so
+        # what an open visit still wants is owed again, as after a dequeue. Otherwise someone else took it out.
         _wanted_again(conn, effect)
     return False
 

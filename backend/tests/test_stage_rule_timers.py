@@ -746,14 +746,16 @@ def test_a_comment_before_the_wake_leaves_an_in_stage_tell_standing(c, time_mach
     T.sweep(c)
     time_machine.shift(timedelta(minutes=30))
     T.sweep(c)  # slow matched and waits for the next wake
-    assert c.execute(
-        "SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)
-    ).fetchone()[0] == "pending"
+    assert (
+        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()[0]
+        == "pending"
+    )
     time_machine.shift(timedelta(minutes=5))
     E.person_spoke(c, slow, ANA)
     time_machine.shift(timedelta(minutes=26))
     T.flush(c)
     assert any(_title(c, slow) in body for _, body in _told(c))
-    assert c.execute(
-        "SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)
-    ).fetchone()[0] == "told"
+    assert (
+        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id='in-build'", (slow,)).fetchone()[0]
+        == "told"
+    )
