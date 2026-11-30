@@ -521,17 +521,28 @@ def register(
             raise Problem("task_why", "Say why you move them", 422)
         batch = H.new_id()
         said = [("Why", body.why or "")]
+
+        def readable(c: Any, who: Any) -> list[str]:
+            """The named tasks `who` reads: one they don't is skipped by the move, so it names no rule audience and
+            gets no refusal record."""
+            ids, _ = many_ids(c, who, body)
+            out: list[str] = []
+            for task_id in ids:
+                try:
+                    auth.task(c, who, task_id)
+                except Problem:
+                    continue
+                out.append(task_id)
+            return out
+
         if body.why and task_text_keys.found(body.why):
             with store.read() as c:
-                who = acting(c, caller, body)
-                selected, _ = many_ids(c, who, body)
+                selected = readable(c, acting(c, caller, body))
             task_text_keys.refuse_text(store, str(caller.actor), selected, {"why": body.why})
 
         def reached(c: Any) -> list[tuple[Any, list[str]]]:
-            who = acting(c, caller, body)
-            ids, _ = many_ids(c, who, body)
             out: list[tuple[Any, list[str]]] = []
-            for task_id in ids:
+            for task_id in readable(c, acting(c, caller, body)):
                 row: Any = H.task(c, task_id)
                 if row:
                     out.append((row, [a for a in (row["owner_id"], row["requester_id"]) if a]))

@@ -6,18 +6,21 @@ build without the lock passes). `parked(name, path)` counts the threads whose in
 the lock has moved past it into its body. A test waits for its contenders to be parked, or for the work the lock
 should have kept out (which only a build without the lock reaches), and only then releases the holder."""
 
+import linecache
 import sys
 
 from backend.tests.helpers.call_media import wait_until
 
 
-def parked(name, path):
-    """How many threads are blocked inside `name` (defined in a file ending with `path`) right now."""
+def parked(name, path, at="with entry[0]"):
+    """How many threads are blocked inside `name` (defined in a file ending with `path`) on its line starting `at`
+    (the keyed lock, not the registry mutex taken a line before) right now."""
     count = 0
     for frame in sys._current_frames().values():  # the only way to see where another thread waits
         code = frame.f_code
         if code.co_name == name and code.co_filename.endswith(path):
-            count += 1
+            line = linecache.getline(code.co_filename, frame.f_lineno).strip()
+            count += line.startswith(at)
     return count
 
 

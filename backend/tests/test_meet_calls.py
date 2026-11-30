@@ -416,6 +416,7 @@ def test_a_live_end_holds_the_call_against_a_join_and_a_second_end(google, meet,
         t.join(10)
         assert not t.is_alive()
     assert out["end"].status_code == 200, out["end"].text
+    assert out["end_again"].status_code == 200 and out["end_again"].json()["state"] == "ended", out["end_again"].text
     assert ended_conferences == [call_id], "a second end reached Google while the first was still ending the call"
     assert out["join"].status_code == 409, "a join went through while the call was being ended"
     assert out["join"].json()["error"]["code"] == "call_ended"

@@ -12,6 +12,7 @@ from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.call_media import CONFIG, decode, fake_rtc, wait_until  # noqa: F401
+from backend.tests.helpers.parked import until_parked
 from backend.tests.helpers.live_meetings import live, settle  # noqa: F401
 from backend.tests.helpers.visuals import task_with_file
 from clients import gateway
@@ -895,8 +896,8 @@ def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at
     # Ben rejoins while the removal of his departure is still out: his join waits for it, so LiveKit drops only the
     # old connection, and the rejoined row is left active.
     svc = meet.app.state.calls
-    order, removing, release, join_waiting = [], threading.Event(), threading.Event(), threading.Event()
-    real_lock, real_join = svc.call_lock, svc.join
+    order, removing, release = [], threading.Event(), threading.Event()
+    real_join = svc.join
 
     def slow_remove(r, actor):
         removing.set()
@@ -904,31 +905,23 @@ def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at
         order.append("remove")
         real_remove(r, actor)
 
-    def spy_lock(lock_call, actor=None):
-        if actor is not None and threading.current_thread() is not remover:
-            join_waiting.set()  # the join asks for Ben's lock while the removal holds it
-        return real_lock(lock_call) if actor is None else real_lock(lock_call, actor)
-
     def recorded_join(c, who, joined):
-        join_waiting.set()  # reached only before the fix, when nothing makes the join wait
-        order.append("join")
+        order.append("join")  # reached while the removal is out only before the fix, when nothing makes it wait
         return real_join(c, who, joined)
 
     monkeypatch.setattr(media, "remove", slow_remove)
-    monkeypatch.setattr(svc, "call_lock", spy_lock)
     monkeypatch.setattr(svc, "join", recorded_join)
     remover = threading.Thread(target=lambda: svc._remove_from_room(call_id, room, "human:ben"))
     remover.start()
     assert removing.wait(10)
     joiner = threading.Thread(target=lambda: join(meet, call_id, "ben-test"))
     joiner.start()
-    assert join_waiting.wait(10)
+    until_parked("call_lock", "calls/calls.py", 1, or_else=lambda: bool(order))  # blocked on Ben's lock, or past it
     release.set()
     remover.join(10)
     joiner.join(10)
     assert not remover.is_alive() and not joiner.is_alive()
     monkeypatch.setattr(media, "remove", real_remove)
-    monkeypatch.setattr(svc, "call_lock", real_lock)
     monkeypatch.setattr(svc, "join", real_join)
     assert order == ["remove", "join"], "a rejoin committed while the removal of the old connection was still out"
     with meet.app.state.store.read() as c:
@@ -961,6 +954,7 @@ def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at
             (call_id,),
         ).fetchone()
     assert row["removed_at"] is not None and row["media_removed_at"] is None
+    assert meet.app.state.calls._remove_from_room(call_id, room, "human:ben") is False  # refused: still pending
 
     monkeypatch.setattr(media, "remove", real_remove)
     meet.app.state.calls.sweep()
@@ -1001,7 +995,8 @@ def test_replayed_start_call_and_concurrent_end_do_not_spawn_zombie_recorder(mee
     assert replayed.status_code == 200 and replayed.json()["id"] == call_id
     assert start_calls == [] and call_id not in media.recorders
 
-    # A start whose process stopped before its recorder (the call live, its media never seen): the retry starts it.
+    # A start whose process stopped before its recorder (the call live, its room already seen by the sweep, no recorder
+    # running): the retry starts it, and a retry while it runs starts nothing.
     lost_key = "start-replay-lost-recorder"
     lost = meet.post(
         f"/api/v2/threads/{cid}/calls",
@@ -1012,7 +1007,7 @@ def test_replayed_start_call_and_concurrent_end_do_not_spawn_zombie_recorder(mee
     lost_id = lost.json()["id"]
     media.stop_recorder(lost_id)
     with meet.app.state.store.transaction() as c:
-        c.execute("UPDATE calls SET media_seen_at=NULL WHERE id=?", (lost_id,))
+        c.execute("UPDATE calls SET media_seen_at=? WHERE id=?", (H.now(), lost_id))
     start_calls.clear()
     again = meet.post(
         f"/api/v2/threads/{cid}/calls",
@@ -1021,6 +1016,12 @@ def test_replayed_start_call_and_concurrent_end_do_not_spawn_zombie_recorder(mee
     )
     assert again.status_code == 200 and again.json()["id"] == lost_id
     assert [a[0] for a in start_calls] == [lost_id] and lost_id in media.recorders
+    running = meet.post(
+        f"/api/v2/threads/{cid}/calls",
+        json={"title": "Acme lost recorder", "speak_replies": False},
+        headers={**headers("ana-test"), "Idempotency-Key": lost_key},
+    )
+    assert running.status_code == 200 and [a[0] for a in start_calls] == [lost_id]
     post(meet, f"calls/{lost_id}/end", {})
     assert meet.app.state.calls.settle()
 

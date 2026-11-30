@@ -1209,8 +1209,8 @@ class Calls:
     @contextmanager
     def call_lock(self, call_id, actor=None):
         """One lock per call serializing its join, end, cancel and change transitions; with `actor`, one per participant
-        serializing their join with a LiveKit removal still out for them (taken inside the call's lock, never around
-        it), so a late removal cannot drop the connection a rejoin makes."""
+        serializing their join with a LiveKit removal still out for them, so a late removal cannot drop the connection
+        a rejoin makes. A join takes the participant's lock before the call's; a removal takes only the participant's."""
         token = call_id if actor is None else (call_id, actor)
         with self.lock:
             entry = self.call_locks.setdefault(token, [threading.Lock(), 0])
@@ -1521,11 +1521,14 @@ class Calls:
                 log.warning("A call ended while its media started, and its room could not be closed")
 
     def media_pending(self, call_id):
-        """A live Tico Meet call whose media never started: a start whose process stopped between its write and its
-        recorder. Its retry starts the media (begin_media checks again that the call is live)."""
+        """A live Tico Meet call with no recorder running: a start whose process stopped between its write and its
+        recorder, or a recorder that failed to start. Its retry starts the media (begin_media checks again that the
+        call is live). The room being seen (`media_seen_at`) is not enough: the sweep sees it before it starts one."""
         with self.store.read() as c:
             row = _call(c, call_id)
-        return not _google(row) and row["state"] == "live" and not row["ending_at"] and row["media_seen_at"] is None
+        if _google(row) or row["state"] != "live" or row["ending_at"] or self.media is None:
+            return False
+        return not self.media.running(call_id)
 
     def _audio_for(self, call_id):
         def on_audio(identity, pcm, start_ms):
@@ -2919,19 +2922,17 @@ def install_calls(app, store, auth, write):
         """Join a call. The first join of a scheduled call reads its event live first (call_prep.Prep.at_join): one
         cancelled on its calendar is refused, one moved starts with its new times."""
         who = request.state.identity
-        with calls.call_lock(call_id):
+        # The person's lock first (it waits out a LiveKit removal still out for them), then the call's, so a slow
+        # removal holds up only this person's rejoin, never the call's other joins or its end.
+        with calls.call_lock(call_id, who.actor), calls.call_lock(call_id):
             if not calls.replayed(request, who):
                 with store.read() as c:
                     row = calls.check_join(c, who, call_id)
                 if row["state"] == "scheduled":
                     prep.at_join(call_id)
-            with calls.call_lock(call_id, who.actor):  # waits out a LiveKit removal still out for this person
-                result = write(
-                    request,
-                    body,
-                    lambda c: calls.join(c, who, call_id),
-                    check=lambda c: calls.check_join(c, who, call_id),
-                )
+            result = write(
+                request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
+            )
         if calls.take_went_live(call_id):
             # This join started a scheduled call: its media and its ringing start here, as a start's do.
             calls.begin_media(call_id)

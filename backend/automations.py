@@ -870,7 +870,9 @@ def replay_audience(c, bot, replay):
 
 
 class ClaimLapsed(BaseException):
-    """This worker's claim on the run lapsed (reclaimed, dropped, or superseded); stop without writing effects."""
+    """This worker's claim on the run lapsed (the tick took it back, and another claim may hold it): stop without
+    writing effects. A run dropped, turned off or held under this claim is not lapsed: its step finishes and the
+    settlement in Hub.go keeps what it did (`on_hold` stops the next step)."""
 
 
 class HubServices:
@@ -906,8 +908,7 @@ class HubServices:
 
         def work(c):
             if not c.execute(
-                "SELECT 1 FROM automation_runs WHERE id=? AND status='running' AND claim_token=?",
-                (self.run_id, self.token),
+                "SELECT 1 FROM automation_runs WHERE id=? AND claim_token=?", (self.run_id, self.token)
             ).fetchone():
                 raise ClaimLapsed(self.run_id)
             done = c.execute("SELECT result FROM automation_effects WHERE key=?", (key,)).fetchone()

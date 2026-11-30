@@ -775,6 +775,22 @@ def test_an_agents_review_of_new_commits_on_a_shared_page_is_held_and_sent_anywa
     assert [r["by_id"] for r in sql(api, "SELECT by_id FROM answers WHERE requirement_id=?", (rid,))] == ["bot:ops"]
 
 
+def test_a_bulk_move_naming_a_task_its_mover_cannot_read_leaves_that_task_out_of_the_rule_check(ruled):
+    api, _ = ruled
+    color_rule(api)
+    own = task_for_ops(api)
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "human:ana", "Palette plan", "Secret.", "bot:finance", lint=False, private=True)
+    assert api.get(f"/api/v2/tasks/{hidden['id']}", headers=headers("ops-test")).status_code == 404
+    ids = [own["id"], hidden["id"]]
+
+    got = ops(api, "tasks/move", {"ids": ids, "to": "closed", "why": "Our favorite color is red."})
+    assert got["held"], got
+    assert "bot:finance" not in json.loads(hold_row(api, got["held"]["id"])["destinations"])  # no audience of its own
+
+    assert [row(api, t)["status"] for t in ids] == ["open", "open"]
+
+
 def test_bulk_task_move_checks_org_rules_and_keys_for_bots(ruled):
     api, _ = ruled
     color_rule(api)
