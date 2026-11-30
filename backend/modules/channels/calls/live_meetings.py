@@ -2680,7 +2680,8 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
 
 
 @router.get("/api/v2/live-meetings/{rid}/events")
-async def events(request: Request, rid: str, deps: Injected, after: int = 0):
+async def events(request: Request, rid: str, after: int = 0):
+    deps = deps_of(request)  # tests call this handler directly with (request, rid[, after])
     store = deps.store
     auth = deps.auth
     who = request.state.identity

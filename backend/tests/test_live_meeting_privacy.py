@@ -93,6 +93,7 @@ def test_team_to_private_retains_explicit_people_not_joiners_or_open_stream(live
     request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "method": "GET",
             "path": f"/api/v2/live-meetings/{mid}/events",
             "headers": [(b"authorization", b"Bearer ben-test")],
