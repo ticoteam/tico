@@ -2266,7 +2266,7 @@ def _install_features(
     install_context_search(app, store, auth)
     from . import task_context
 
-    task_context.install(app, store, auth)
+    api_routing.include(app, task_context.router)
     from .market import install as install_market
 
     install_market(app, store, auth, mutate)
@@ -2325,7 +2325,7 @@ def _install_features(
     stage_rules.install(store)
     from . import presence
 
-    presence.install(app, store, mutate, auth)
+    api_routing.include(app, presence.router)
     from . import screen_actions
 
     screen_actions.install(app, store)
@@ -2410,10 +2410,10 @@ def _install_features(
     flow_opinions.install(app, store, auth)
     from . import flow_ping
 
-    flow_ping.install(app, store, auth, mutate)  # Flow's "Ping your bots": bots ask the person their questions
+    api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
     from . import setup_gaps
 
-    setup_gaps.install(app, store, auth)  # what of the setup still waits on a person, and which bot asks for it
+    api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
     from . import ask_snoozes, needs_order, stage_order
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
@@ -2435,7 +2435,7 @@ def _install_features(
     automations.install(app, store, auth, mutate)
     from . import audit_log
 
-    audit_log.install(app, store, auth)
+    api_routing.include(app, audit_log.router)
     task_caps.install(app, store, auth, mutate)
     from . import ci_runs
 
@@ -2466,12 +2466,12 @@ def _install_features(
     stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
     from . import pipeline_notes_api
 
-    pipeline_notes_api.install(app, store, auth, mutate)  # pipeline and stage notes, served to a bot's first turn
+    api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
     why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
     assistant_changes.install(app, store, auth, mutate, settings_admin)  # the Assistant's changes, and undoing one
     from . import page_history
 
-    page_history.install(app, store, mutate)  # the pages a person opened, kept for Tico (backend/page_history.py)
+    api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
@@ -2495,7 +2495,7 @@ def _install_features(
     from . import bills_address
 
     bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
-    outcome_stats.install(app, store, auth)
+    api_routing.include(app, outcome_stats.router)
     from .modules.channels.calls.live_meetings import install_live_meetings
 
     install_live_meetings(app, store, auth, mutate)
@@ -2521,7 +2521,7 @@ def _install_features(
     install_memory_history(app, store, auth, mutate)
     from . import template_refresh
 
-    template_refresh.install(app, store, auth, mutate)  # a bot follows its template (docs/updates.md)
+    api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
     from . import dream
 
     dream.install(app, store, auth, mutate, task_create, cap_before_preflight)  # a bot's Dream (docs/learnings.md)
