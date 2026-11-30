@@ -107,6 +107,51 @@ def test_a_visual_is_refused_once_the_stored_access_list_takes_the_readers_admin
     assert view(api, fid, "ben").status_code == 404
 
 
+def test_a_visual_is_refused_when_the_access_list_changes_between_adopting_it_and_the_read(api, monkeypatch):
+    """Ben's admin is taken away after the route adopts the access list and before its snapshot begins: the snapshot
+    reads the newer list, so the policy in force is not the one it reads, and nothing is served on the old one."""
+    from backend import access as Access
+
+    data = PNG
+    with api.app.state.store.transaction() as c:
+        digest = api.app.state.blobs.put(data, "image/png")
+        item = register(c, Identity("bot:finance", "bot"), digest, len(data), "chart.png", "image/png")
+        row, _, _ = api.app.state.files.add_version(
+            c,
+            bot="finance",
+            actor="bot:finance",
+            scope="bot",
+            task=None,
+            conversation=None,
+            attempt="",
+            identity="upload:chart",
+            title="Chart",
+            name="chart.png",
+            mime="image/png",
+            blob_id=item["id"],
+            digest=digest,
+            size=len(data),
+        )
+        restrict(c, "finance", people=["cara"])
+    fid = row["id"]
+    assert view(api, fid, "ben").status_code == 200  # Ben reads it as an Admin
+    auth, adopt = api.app.state.auth, api.app.state.auth.sync_access
+
+    def adopt_then_demote(c):
+        adopt(c)
+        monkeypatch.setattr(auth, "sync_access", adopt)  # once
+        with api.app.state.store.transaction() as w:
+            stored = Access._load_json(w, Access.ACCESS) or {}
+            admins = [
+                e for e in Access.load_access(w, api.app.state.store.settings)["admins"] if e != "ben@acme.example"
+            ]
+            Access._store(w, Access.ACCESS, {**stored, "admins": admins})
+
+    monkeypatch.setattr(auth, "sync_access", adopt_then_demote)
+    assert view(api, fid, "ben").status_code == 404
+    assert view(api, fid, "ben").status_code == 404  # the next request adopts the list: still not an Admin
+
+
 def test_access_taken_away_between_the_first_read_and_the_live_fill_is_honoured(api, monkeypatch):
     """The task is made private (Cara no longer reads it) after the route's first read and before it fills the live
     tags in a read of its own: the second read checks Cara again and refuses."""

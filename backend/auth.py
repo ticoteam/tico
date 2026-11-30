@@ -444,6 +444,13 @@ class Auth:
 
         return read_cache.value(c, ("native_read_policy",), build, shared=True)
 
+    def adopted(self, c):
+        """Whether the owner and access list in force are the ones `c` reads: a read snapshot begun after sync_access
+        may already see a newer transfer or list (visuals._snapshot)."""
+        from . import row_clock
+
+        return row_clock.access_rows(c) == self._access_seen
+
     def sync_access(self, c):
         """Adopt the stored owner and access list. One indexed read per request keeps a transfer
         or a list change effective at once, with no restart."""

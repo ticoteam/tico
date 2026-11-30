@@ -969,9 +969,13 @@ def readable(c, auth, files, actor, task_actor, fid, number):
     """(reader, file row, stored version, page row or None) when the token's reader may read version `number` of the
     file now, else None. The checks the file's own download makes (files.version_refusal: a page's audience, its blob
     on every page that holds it, a postal scan's grant, the file's visibility), on the owner and access list as stored
-    now (_snapshot adopts them first), and never an archived file or page."""
+    now (_snapshot adopts them first), and never an archived file or page. When the snapshot already reads a newer
+    owner or list than the one in force (a change landed between the two), nothing is served: the next request adopts
+    it."""
     from .files import stored_version, version_refusal
 
+    if not auth.adopted(c):
+        return None
     who = token_reader(c, auth, actor)
     if task_actor:
         from dataclasses import replace
