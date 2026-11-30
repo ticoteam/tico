@@ -48,10 +48,11 @@ describe('opening a call in the small window', () => {
 
   it('goes back to what was shown when the app refuses the open', async () => {
     let refuse = false;
-    bridge(async (_id, send) => {
+    const t = bridge(async (_id, send) => {
       if (refuse) throw new Error('Refused: this page may not call the app.');
       send('open');
     });
+    vi.mocked(t.callWindow.current!).mockResolvedValue('call-1'); // the app still shows the first call
     const { result } = renderHook(() => useCallWindow());
     const stop = watchCallWindow(vi.fn());
     await act(() => openCallWindow('call-1'));
@@ -60,6 +61,25 @@ describe('opening a call in the small window', () => {
       await expect(openCallWindow('call-2')).rejects.toThrow('Refused');
     });
     expect(result.current).toEqual({ id: 'call-1', open: true });
+    stop();
+  });
+
+  it('shows no call out when the open fails after the app already ended the old window', async () => {
+    // The app ends the old window first, then could not make the new one: nothing is out any more.
+    let fail = false;
+    const t = bridge(async (_id, send) => {
+      if (fail) throw new Error('could not create the window');
+      send('open');
+    });
+    const { result } = renderHook(() => useCallWindow());
+    const stop = watchCallWindow(vi.fn());
+    await act(() => openCallWindow('call-1'));
+    fail = true;
+    vi.mocked(t.callWindow.current!).mockResolvedValue(null);
+    await act(async () => {
+      await expect(openCallWindow('call-2')).rejects.toThrow('could not create');
+    });
+    expect(result.current).toEqual({ id: null, open: false });
     stop();
   });
 });

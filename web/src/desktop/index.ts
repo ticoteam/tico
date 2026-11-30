@@ -211,7 +211,10 @@ export async function openCallWindow(id: string): Promise<void> {
   try {
     await t.callWindow.open(id);
   } catch (error) {
-    setCallWin(before);
+    // The app may have ended the old window before this open failed: ask it which call is out. An older app
+    // without that answer leaves what was shown.
+    const out = await t.callWindow.current?.().catch(() => undefined);
+    setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
     throw error;
   }
   // What the main process sent while it opened (an older app replacing a window here says 'closed' first, which

@@ -162,7 +162,31 @@ const mocks = vi.hoisted(() => {
     static getFocusedWindow = () => null;
   }
 
+  /** The small call window: a BrowserWindow with its own page, ended by close() or destroy(). */
+  class FakeBrowserWindow extends FakeBaseWindow {
+    readonly webContents: FakeWebContents;
+    private ended = false;
+    constructor(opts?: { webPreferences?: { partition?: string } }) {
+      super();
+      this.webContents = new FakeWebContents(opts?.webPreferences?.partition ?? 'default');
+    }
+    override isDestroyed = () => this.ended;
+    setAlwaysOnTop = vi.fn();
+    loadURL = vi.fn(async (url: string) => this.webContents.setURL(url));
+    destroy(): void {
+      if (this.ended) return;
+      this.ended = true;
+      this.emit('closed');
+    }
+    close(): void {
+      let prevented = false;
+      this.emit('close', { preventDefault: () => (prevented = true) });
+      if (!prevented) this.destroy();
+    }
+  }
+
   return {
+    FakeBrowserWindow,
     EventEmitter,
     FakeSession,
     FakeWebContents,
@@ -195,7 +219,7 @@ vi.mock('electron', () => ({
     setBadgeCount: vi.fn(),
   },
   BaseWindow: mocks.FakeBaseWindow,
-  BrowserWindow: mocks.FakeBaseWindow,
+  BrowserWindow: mocks.FakeBrowserWindow,
   WebContentsView: mocks.FakeWebContentsView,
   dialog: {
     showMessageBox: vi.fn(async () => ({ response: mocks.getDialogResponse() })),
@@ -456,19 +480,24 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
 
   it('removing or signing out a company destroys its call window before its session is cleared', async () => {
     const shell = makeShell(two());
-    vi.spyOn(shell.call, 'belongsTo').mockImplementation((id) => id === 'cbeta');
-    const destroy = vi.spyOn(shell.call, 'destroy');
     const close = vi.spyOn(shell.call, 'close');
+    const told = () => wcOf(shell, 'cbeta').sent.filter(([ch]) => ch === 'call:state').map(([, v]) => v);
+    wcOf(shell, 'cbeta').setURL('https://beta.example/next/');
 
+    shell.openCall('cbeta', 'call-1');
+    expect(shell.call.live).toBe(true);
     shell.signingOut('cbeta');
-    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(shell.call.live).toBe(false);
+    expect(shell.call.belongsTo('cbeta')).toBe(false);
+    expect(told()).toEqual(['open', 'closed']);
 
-    let destroyedFirst = false;
+    shell.openCall('cbeta', 'call-2');
+    let endedFirst: boolean | null = null;
     mocks.setClearStorageGate(async () => {
-      destroyedFirst = destroy.mock.calls.length === 2;
+      endedFirst = !shell.call.live && !shell.call.belongsTo('cbeta');
     });
     await shell.remove('cbeta');
-    expect(destroyedFirst).toBe(true);
+    expect(endedFirst).toBe(true);
     expect(close).not.toHaveBeenCalled();
   });
 
