@@ -339,6 +339,34 @@ def workspace_mailboxes(c):
     ]
 
 
+def ensure_mailboxes(c, people=None):
+    """Each person on the team whose own email the active Workspace key covers gets their own mailbox row, so the server
+    watches it (backend/gmail_watch.py `due`) with no message bot. `people` narrows it to those roster people. People
+    who left are skipped; a mailbox awaiting its person, or one stopped, is left as it is. Returns the rows."""
+    from . import channel_hooks
+
+    row = active(c)
+    if not row:
+        return []
+    listed = people if people is not None else routines._roster(c).get("people") or []
+    wanted = [
+        (p["id"], str(p.get("email") or "").strip().lower())
+        for p in listed
+        if not p.get("hidden") and not p.get("directory_left") and _domain(p.get("email")) == row["domain"]
+    ]
+    return channel_hooks.mail().ensure_own_mailboxes(c, wanted, connection="workspace", created_by="google_workspace")
+
+
+def backfill_mailboxes(c):
+    """Each person a live Connect Google grant or the active Workspace key covers has their own mailbox row: a start job
+    for mailboxes connected before connecting made one (backend/start_jobs.py). Idempotent: an existing row is kept."""
+    from . import channel_hooks
+
+    granted = [(box["person_id"], box["address"]) for box in personal_mailboxes(c)]
+    made = channel_hooks.mail().ensure_own_mailboxes(c, granted, connection="personal", created_by="google_connect")
+    return made + ensure_mailboxes(c)
+
+
 def _fail(status, body):
     """The kind of a token refusal: Google's own words when they name one, else 'other'. Never Google's text."""
     if not status:
@@ -676,19 +704,36 @@ def _store_pending(c, fields, domain, generation, actor):
 
 
 def _mailboxes_on(c, domain):
-    return sorted(
-        {str(box["address"]).lower() for box in routines.message_bot_mailboxes(c) if _domain(box["address"]) == domain}
-    )
+    """The mailboxes on `domain` a check may ask Google about: each active one Tico knows (a team member's own or a
+    shared inbox; one awaiting its person stays private), each message bot's, and each team member's own email, since
+    the key watches every one of those once it works. A mailbox stopped in Tico is never asked about."""
+    from . import channel_hooks
+
+    roster = routines._roster(c)
+    found = {str(box["address"]).lower() for box in channel_hooks.mail().person_mailboxes(c, roster)}
+    found |= {
+        str(box["address"]).lower()
+        for box in c.execute(
+            "SELECT address FROM mailboxes WHERE status='active' AND (kind='shared' OR person_id IS NOT NULL)"
+        )
+    }
+    found |= {
+        str(p.get("email") or "").strip().lower()
+        for p in roster.get("people") or []
+        if not p.get("hidden") and not p.get("directory_left")
+    }
+    found -= {str(r[0]).lower() for r in c.execute("SELECT address FROM mailboxes WHERE status='stopped'")}
+    return sorted(box for box in found if "@" in box and _domain(box) == domain)
 
 
 def _probe_mailbox(c, who, row, requested):
-    """The mailbox a check asks Google about: the admin's pick (validated: a message bot mailbox on the domain), else
+    """The mailbox a check asks Google about: the admin's pick (validated: a mailbox on the domain Tico knows), else
     the one the last check used, the admin's own when it is covered, else the first covered one."""
     covered = _mailboxes_on(c, row["domain"])
     if requested:
         box = _address(requested)
         if box not in covered:
-            raise Problem("mailbox", "Pick a message bot mailbox on " + row["domain"], 422)
+            raise Problem("mailbox", "Pick a team mailbox on " + row["domain"], 422)
         return box
     if row.get("probe_mailbox") in covered:
         return row["probe_mailbox"]
@@ -704,7 +749,7 @@ def _probe_mailbox(c, who, row, requested):
         return own
     if covered:
         return covered[0]
-    raise Problem("mailbox", "No message bot mailbox is on " + row["domain"] + " yet", 422)
+    raise Problem("mailbox", "No mailbox on " + row["domain"] + " is connected yet", 422)
 
 
 MESSAGES = {
@@ -807,6 +852,8 @@ def _settle(c, row, mailbox, ok, kind, message, actor, scopes=None):
             (message, now, mailbox, now, row["id"], row["revision"]),
         )
     H.event(c, actor, "google.workspace.check", mailbox, {"ok": bool(ok), "kind": kind or ""})
+    if ok:
+        ensure_mailboxes(c)  # the key works: each team member's mailbox it covers is watched from now on
     return True
 
 
@@ -1251,7 +1298,7 @@ def keep_key(request: Request, deps: Injected):
 
 @router.post(CHECK_PATH)
 def check_key(request: Request, deps: Injected, body: CheckBody | None = None):
-    """Asks Google whether the pending key (or the active one) works for one message bot mailbox: Gmail's profile
+    """Asks Google whether the pending key (or the active one) works for one team mailbox: Gmail's profile
     and Calendar's list, read only. A passing pending key becomes the active one."""
     store = deps.store
     settings = store.settings

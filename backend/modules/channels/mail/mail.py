@@ -213,7 +213,7 @@ CONNECTIONS = {"workspace": "workspace", "personal": "personal"}  # google_works
 
 def mailbox_view(c, address, people, who, auth, box=None):
     row = c.execute("SELECT person_id,checked_at,check_error FROM mailboxes WHERE address=?", (address,)).fetchone()
-    person = routines.person_for_mailbox(address, routines.message_bot_mailboxes(c, people), people)
+    person = routines.person_for_mailbox(address, mailbox_access.person_mailboxes(c, people), people)
     bot = (person or {}).get("inbox_bot") or ""
     bot_row = H.bot(c, bot) if bot and who.role != "bot" else None
     bot = bot if bot_row and bot_row["state"] != "archived" and auth.bot_access(c, who, bot)["read"] else ""

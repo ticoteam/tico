@@ -671,6 +671,52 @@ def ensure_mailbox(
     return _row(c, address)
 
 
+def ensure_own_mailboxes(c, wanted, *, connection="workspace", created_by="system"):
+    """Each (person id, address) pair's own mailbox row, made active and linked to that person when missing: a Connect
+    Google grant or the Workspace key covers the address, so the server watches it (backend/gmail_watch.py `due`) with
+    no message bot. Only a person on the team, and only their own email: another address is a message bot's to declare
+    (`message_bot_changed`). An existing row is left as it is: a stopped one stays stopped, and one awaiting its person
+    waits for `link_person`. Returns the rows."""
+    facts, out = _Facts(c), []
+    for person_id, address in wanted:
+        person = facts.person(H.actor_id(person_id))
+        address = _addr(address)
+        if not person or "@" not in address or _addr(person.get("email")) != address:
+            continue
+        out.append(ensure_mailbox(c, address, person_id=person["id"], connection=connection, created_by=created_by))
+    return out
+
+
+def person_mailboxes(c, roster=None):
+    """The mailboxes that stand for people: [{"address", "person_id", "bot", "declared"}]. Each person's message bot's
+    mailbox comes first (backend/routines.py `message_bot_mailboxes`, read while a person may still have one), then each
+    active personal mailbox linked to someone on the team, their own email before any other (`bot` empty). People who
+    left are skipped, and each address is listed once."""
+    from backend import routines
+
+    roster = roster if roster is not None else routines._roster(c)
+    out = list(routines.message_bot_mailboxes(c, roster))
+    seen = {box["address"] for box in out}
+    people = {p["id"]: p for p in roster.get("people") or [] if not p.get("hidden")}
+    try:
+        rows = c.execute(
+            "SELECT address, person_id FROM mailboxes WHERE status='active' AND kind='personal' "
+            "AND person_id IS NOT NULL ORDER BY address"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = []  # a database without the table yet: the message bots' mailboxes alone
+    own = [
+        (row["address"] != _addr(people[row["person_id"]].get("email")), row["address"], row["person_id"])
+        for row in rows
+        if row["person_id"] in people
+    ]
+    for _, address, pid in sorted(own):
+        if address not in seen:
+            seen.add(address)
+            out.append({"address": address, "person_id": pid, "bot": "", "declared": False})
+    return out
+
+
 def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
     """Record an access the system itself decides (a message bot assigned to its person's mailbox, the migration),
     never lowering a level already held. No check: callers are the code that already decided."""

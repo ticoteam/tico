@@ -187,6 +187,17 @@ class Mail(Protocol):
         """A person's message bot was set: the new bot gets its grant, a bot that stopped loses the one it had."""
         ...
 
+    def person_mailboxes(self, c: Any, roster: Any = None) -> list[dict[str, Any]]:
+        """The mailboxes that stand for people, [{address, person_id, bot, declared}]: each message bot's mailbox, then
+        each active personal mailbox of someone on the team (`bot` empty)."""
+        ...
+
+    def ensure_own_mailboxes(
+        self, c: Any, wanted: Iterable[tuple[str, str]], *, connection: str, created_by: str
+    ) -> list[dict[str, Any]]:
+        """Each (person id, address) pair's own mailbox row, made active when missing, for a team member's own email."""
+        ...
+
     # Reading mail (mail.py, mailboxes.py, mail_facts.py, mail_lib/gmail.py)
 
     def visible_addresses(self, c: Any, who: Any) -> list[str]:

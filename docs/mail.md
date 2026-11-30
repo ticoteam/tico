@@ -22,7 +22,9 @@ keeps no copy of mail. Opening a message or thread checks access and records `ma
 ## How Tico hears new mail
 
 The server watches every active mailbox its Workspace key or a person's own Connect Google grant covers
-(`backend/gmail_watch.py`, a drain worker): about
+(`backend/gmail_watch.py`, a drain worker), with no message bot needed: connecting Google makes the person's mailbox,
+and so does a working Workspace key for each team member on its domain (someone who joins later included). A mailbox
+awaiting its person, or one stopped in Tico, is never watched. About
 every 90 seconds it asks Gmail for the history since the mailbox's last check, reads each new message once, runs the
 mailbox's message automations, notes bounces and feeds the Directory, then saves its cursor. Drafts are not
 heard. A mailbox's first check starts its watch a day back. Catch-up lists at most 20,000 messages and processes those
@@ -505,7 +507,7 @@ bot cannot work around them.
 
 1. **Run one command in Cloud Shell.** Click **New command**, click **Open Cloud Shell**, and paste the command there (or click **Make prompt** to hand the same command to your agent, with what to do after it). If you belong to more than one organization, Cloud Shell asks which one to use. The command makes a service account in a Google Cloud project for Tico, turns on Gmail and Calendar for it, and sends its key to Tico. It never shows the key. If an organization policy blocks service account keys, the command turns that rule off for that project only. A setup command works once and expires after 30 minutes; each New command or Make prompt makes a new one, and an older one stops working. **Or upload a key file** takes a key you made yourself.
 2. **Authorize in Google Admin.** Back in Tico, click **Open Google Admin**. Add the client ID and scopes shown in Tico, then click **Authorize**. An admin clicks this themselves; an agent can't.
-3. **Check.** Under **Mailbox to check**, enter one covered mailbox and click **Check**. When Google accepts the key, Tico shows the mailbox as connected. If Google hasn't accepted it yet, Tico lists what to check and keeps checking every 20 seconds for 10 minutes.
+3. **Check.** Under **Mailbox to check**, enter one covered mailbox (a team member's on the domain, or a shared inbox) and click **Check**. When Google accepts the key, Tico shows the mailbox as connected. If Google hasn't accepted it yet, Tico lists what to check and keeps checking every 20 seconds for 10 minutes.
 
 To change the key later, click **Replace key**. **Disconnect** stops Tico reading every covered mailbox.
 

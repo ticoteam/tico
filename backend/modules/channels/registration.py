@@ -201,6 +201,14 @@ class Mail:
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         _mailbox_access.message_bot_changed(c, person, old_bot, old_address, bot)
 
+    def person_mailboxes(self, c: Any, roster: Any = None) -> list[dict[str, Any]]:
+        return list(_mailbox_access.person_mailboxes(c, roster))
+
+    def ensure_own_mailboxes(
+        self, c: Any, wanted: Iterable[tuple[str, str]], *, connection: str, created_by: str
+    ) -> list[dict[str, Any]]:
+        return list(_mailbox_access.ensure_own_mailboxes(c, wanted, connection=connection, created_by=created_by))
+
     def visible_addresses(self, c: Any, who: Any) -> list[str]:
         return list(_mail.visible_addresses(c, who))
 
