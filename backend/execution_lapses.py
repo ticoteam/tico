@@ -41,7 +41,7 @@ def expire(
     from . import execution as E
 
     now = E.H.now()
-    overdue = set(E.start_places.overdue(c)) if not lost_runner else set()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    overdue = set(E.start_places.overdue(c)) if not lost_runner else set()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped start_places.overdue
     # The existing indexed event is committed atomically with its extension, so rollback
     # cannot consume grace and a later contact cohort cannot extend the same attempt twice.
     from .run_diagnostics import CAP_EVENT
@@ -55,7 +55,7 @@ def expire(
         + (
             "runner_id=?"
             if lost_runner
-            else "(lease_until<=?" + (" OR id IN (" + ",".join("?" * len(overdue)) + ")" if overdue else "") + ")"  # pyright: ignore[reportUnknownArgumentType]
+            else "(lease_until<=?" + (" OR id IN (" + ",".join("?" * len(overdue)) + ")" if overdue else "") + ")"  # pyright: ignore[reportUnknownArgumentType] - untyped start_places.overdue result
         )
         + (" AND id IN (" + ','.join('?' * len(attempt_ids)) + ")" if attempt_ids else "")
         + " ORDER BY lease_until,id"
@@ -64,8 +64,8 @@ def expire(
     ).fetchall()
     # Contact alone does not enroll future work in a grace cohort: expiration must
     # first observe overdue leases, as it did before maintenance was chunked.
-    graces = (  # pyright: ignore[reportUnknownVariableType]
-        self.stall_recovery(now)  # pyright: ignore[reportUnknownMemberType]
+    graces = (  # pyright: ignore[reportUnknownVariableType] - untyped Execution.stall_recovery
+        self.stall_recovery(now)  # pyright: ignore[reportUnknownMemberType] - untyped start_places.overdue result
         if not lost_runner
         and not paused
         and not forced
@@ -73,17 +73,17 @@ def expire(
         else ()
     )
     for row in rows:
-        with E.isolated(c, "expire", row["id"]):  # pyright: ignore[reportUnknownMemberType]
+        with E.isolated(c, "expire", row["id"]):  # pyright: ignore[reportUnknownMemberType] - untyped batch_work.isolated
             row_paused = bool(paused or row["bot_paused"])
             # Its runner's call arrived and waits for the lock: the lease lapsed on our side, not the runner's.
             # A run the server capped or a paused bot is not extended by a call in flight or by stall grace.
-            heard = (  # pyright: ignore[reportUnknownVariableType]
+            heard = (  # pyright: ignore[reportUnknownVariableType] - untyped Execution.still_calling
                 None
                 if lost_runner or forced or row_paused or row["id"] in overdue or row["capped"]
-                else self.still_calling(row, now)  # pyright: ignore[reportUnknownMemberType]
+                else self.still_calling(row, now)  # pyright: ignore[reportUnknownMemberType] - untyped Execution.still_calling
             )
             if heard:
-                until = E.H.shift(heard, seconds=self.store.settings.lease_seconds)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                until = E.H.shift(heard, seconds=self.store.settings.lease_seconds)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped hubdb.shift and Store.settings.lease_seconds
                 c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (until, row["id"]))
                 E.H.event(
                     c,
@@ -93,7 +93,7 @@ def expire(
                     {"bot": row["bot_id"], "lapsed": row["lease_until"], "heard_at": heard, "lease_until": until},
                 )
                 continue
-            grace = next((g for g in graces if row["lease_until"] <= g[1]), None)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+            grace = next((g for g in graces if row["lease_until"] <= g[1]), None)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType] - untyped attempt row from Execution.attempt
             if (
                 grace
                 and not row["already_graced"]
@@ -102,7 +102,7 @@ def expire(
                 and row["id"] not in overdue
                 and not row["capped"]
             ):
-                served_at, _, until = grace  # pyright: ignore[reportUnknownVariableType]
+                served_at, _, until = grace  # pyright: ignore[reportUnknownVariableType] - untyped Execution.stall_recovery result
                 c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (until, row["id"]))
                 E.H.event(
                     c,
@@ -140,12 +140,12 @@ def expire(
             # A quarantine's Stop is not the person's choice to drop the request: the run goes back in the queue to run
             # when the quarantine lifts, as it does when the runner hears that Stop (Dev 573), unless a consumed
             # approval, a fallback's unknown work or a named outside action holds it for review (`requeues`).
-            benched = (  # pyright: ignore[reportUnknownVariableType]
+            benched = (  # pyright: ignore[reportUnknownVariableType] - untyped quarantine_stops.stopped_by
                 None
                 if row["stop_requested_at"] and E.CH.calls().closed_attempt(c, row["id"])
-                else E.quarantine_stops.stopped_by(c, row)  # pyright: ignore[reportUnknownMemberType]
+                else E.quarantine_stops.stopped_by(c, row)  # pyright: ignore[reportUnknownMemberType] - untyped quarantine_stops.stopped_by
             )
-            held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeues
             if benched:
                 retry_state = state = "uncertain" if held_back else "queued"
             canceled = {
@@ -175,10 +175,10 @@ def expire(
                 )
             c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id=?", (E.H.now(), row["id"]))
             E.task_reads.run_moved(c, row["id"])
-            from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType]
+            from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
             stamp_attempt(c, row["id"], row["runner_id"], "end")
-            E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType]
+            E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
             agent_ops, reason = False, ""
             lapsed = row["state"] == "leased" and state == "queued" and not benched
             # Pausing the bot ends its leases itself (bot_settings_routes): Tico took the run, not the computer.
@@ -197,14 +197,14 @@ def expire(
             if lapsed and not lost_runner:
                 tries = E.failed_starts(c, row["job_id"])
                 # SAME silent lapses in a row are as stuck as SAME hand-backs for one reason (RD.stuck).
-                lapses = E.RD.lapsed_in_a_row(c, row["job_id"]) if silent else 0  # pyright: ignore[reportUnknownMemberType]
+                lapses = E.RD.lapsed_in_a_row(c, row["job_id"]) if silent else 0  # pyright: ignore[reportUnknownMemberType] - untyped run_diagnostics.lapsed_in_a_row
                 if tries >= E.PRE_START_TRIES or lapses >= E.RD.SAME:
                     computer = c.execute("SELECT label FROM runners WHERE id=?", (row["runner_id"],)).fetchone()
                     label = (computer["label"] if computer else None) or "its Computer"
                     bot = E.H.bot(c, row["bot_id"])
-                    name = (  # pyright: ignore[reportUnknownVariableType]
-                        self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType]
-                        if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType]
+                    name = (  # pyright: ignore[reportUnknownVariableType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+                        self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+                        if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_bot
                         else (bot["display_name"] if bot else None)
                     ) or row["bot_id"]
                     version = c.execute(
@@ -212,7 +212,7 @@ def expire(
                     ).fetchone()
                     remedy = (
                         "update its Tico"
-                        if version and E.runner_versions.incompatible(version["release"])  # pyright: ignore[reportUnknownMemberType]
+                        if version and E.runner_versions.incompatible(version["release"])  # pyright: ignore[reportUnknownMemberType] - untyped runner_versions.incompatible
                         else "check that Computer"
                     )
                     reason = f"Your {name} couldn't start on {label}; {remedy}"
@@ -223,7 +223,7 @@ def expire(
                         reason = f"Your {name} couldn't start on {label}: {why}; {remedy}"
                     # Its last tries never started: no wait clears that, and the next wake would loop again.
                     # Agent Ops gets it and the task waits on it, as for hand-backs (bot_stops.cant_start).
-                    agent_ops = bool(E.bot_stops.cant_start(c, row, why, label, lapses=lapses if silence else tries))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                    agent_ops = bool(E.bot_stops.cant_start(c, row, why, label, lapses=lapses if silence else tries))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped bot_stops.cant_start
                     if agent_ops:
                         reason = f"Your {name} couldn't start on {label}: {why}. {E.RD.AGENT_OPS_HAS_IT}"
                     state = "failed"
@@ -251,7 +251,7 @@ def expire(
                 if silent and job_state == "queued":
                     E.wait_unstarted(c, job["id"], row["bot_id"], row["id"])
                 if benched and job_state == "queued":
-                    E.quarantine_stops.requeue(c, {"id": row["id"], "job_id": job["id"]}, E.H.now()[11:16])  # pyright: ignore[reportUnknownMemberType]
+                    E.quarantine_stops.requeue(c, {"id": row["id"], "job_id": job["id"]}, E.H.now()[11:16])  # pyright: ignore[reportUnknownMemberType] - untyped quarantine_stops.requeue
             E.H.turn_finish(
                 c,
                 E.H.TICO_ACTOR,
@@ -261,7 +261,7 @@ def expire(
                 usage_reason="no_result",
             )
             if not completing:
-                E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType]
+                E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended
             facts = (
                 E.retry_facts(
                     c,
@@ -283,7 +283,7 @@ def expire(
                     (row["job_id"],),
                 ).fetchone()
                 if job:
-                    self.stopped(c, row, job["conversation_id"], held=held_back)  # pyright: ignore[reportUnknownMemberType]
+                    self.stopped(c, row, job["conversation_id"], held=held_back)  # pyright: ignore[reportUnknownMemberType] - untyped Execution.stopped
             elif state == "canceled":
                 E.settle_status(c, row["bot_id"], "idle", "", claimed=row["created_at"])
             elif voice_restart:
@@ -341,15 +341,15 @@ def tell_held(self: "Execution", c: Any, row: Any, facts: Any):
         return
     job = c.execute("SELECT message_id FROM jobs WHERE id=? AND attempt_id=?", (row["job_id"], row["id"])).fetchone()
     msg = E.H.message(c, job["message_id"]) if job else None
-    if not msg or E.run_triggers.of_message(msg)[0] != "person_message":  # pyright: ignore[reportUnknownMemberType]
+    if not msg or E.run_triggers.of_message(msg)[0] != "person_message":  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.of_message and hubdb.message result
         return
     bot = E.H.bot(c, row["bot_id"])
-    name = (  # pyright: ignore[reportUnknownVariableType]
-        self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType]
-        if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType]
+    name = (  # pyright: ignore[reportUnknownVariableType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+        self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+        if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_bot
         else (bot["display_name"] if bot else None)
     ) or row["bot_id"]
-    by = E.H.shift(E.H.now(), hours=E.HELD_REVIEW_HOURS)[11:16]  # pyright: ignore[reportUnknownMemberType]
+    by = E.H.shift(E.H.now(), hours=E.HELD_REVIEW_HOURS)[11:16]  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
     # A refused notice (the chat closed, a rule) must not undo the expiry itself, which would retry every tick.
     # It names no in_reply_to: a bot message in reply to the request reads as its answer, and the late result or
     # the resumed turn's real answer would then not be posted.
@@ -386,23 +386,23 @@ def settle_unstarted(
     state, reason, agent_ops = "queued", "", False
     tries = E.failed_starts(c, row["job_id"])
     bot = E.H.bot(c, row["bot_id"])
-    stuck = E.RD.stuck(c, row) if event == "attempt.returned" else ""  # pyright: ignore[reportUnknownMemberType]
+    stuck = E.RD.stuck(c, row) if event == "attempt.returned" else ""  # pyright: ignore[reportUnknownMemberType] - untyped run_diagnostics.stuck
     if not excused and (tries >= E.PRE_START_TRIES or stuck):
         computer = c.execute("SELECT label FROM runners WHERE id=?", (row["runner_id"],)).fetchone()
         label = (computer["label"] if computer else None) or "its Computer"
-        name = (  # pyright: ignore[reportUnknownVariableType]
-            self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType]
-            if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType]
+        name = (  # pyright: ignore[reportUnknownVariableType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+            self.store.settings.assistant_name  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_name and Store.settings.assistant_bot
+            if row["bot_id"] == self.store.settings.assistant_bot  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings.assistant_bot
             else (bot["display_name"] if bot else None)
         ) or row["bot_id"]
         version = c.execute("SELECT release FROM runner_versions WHERE runner_id=?", (row["runner_id"],)).fetchone()
         remedy = (
             "update its Tico"
-            if version and E.runner_versions.incompatible(version["release"])  # pyright: ignore[reportUnknownMemberType]
+            if version and E.runner_versions.incompatible(version["release"])  # pyright: ignore[reportUnknownMemberType] - untyped runner_versions.incompatible
             else "check that Computer"
         )
         reason = f"Your {name} couldn't start on {label}; {remedy}"
-        agent_ops = bool(stuck) and bool(E.bot_stops.cant_start(c, row, stuck, label))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        agent_ops = bool(stuck) and bool(E.bot_stops.cant_start(c, row, stuck, label))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped bot_stops.cant_start and run_diagnostics.stuck result
         if agent_ops:
             reason = f"Your {name} couldn't start on {label}: {stuck}. {E.RD.AGENT_OPS_HAS_IT}"
         state = "failed"
@@ -463,7 +463,7 @@ def return_payer_claim(self: "Execution", c: Any, runner_id: Any, aid: Any, *, c
     ).fetchone()
     if not row:
         return False
-    if row["stop_requested_at"] and not E.quarantine_stops.stopped_by(c, row):  # pyright: ignore[reportUnknownMemberType]
+    if row["stop_requested_at"] and not E.quarantine_stops.stopped_by(c, row):  # pyright: ignore[reportUnknownMemberType] - untyped quarantine_stops.stopped_by
         c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (E.H.now(), row["id"]))
         self.expire(c, attempt_ids=[row["id"]], forced=True)
         E.compute_pool.settle(c, row)
@@ -504,7 +504,7 @@ def hand_back(
         ),
     )
     E.task_reads.run_moved(c, row["id"])
-    E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType]
+    E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     if payer:
         c.execute("UPDATE attempts SET result=? WHERE id=?", ('{"yielded":true}', row["id"]))
     state = self.settle_unstarted(
@@ -514,7 +514,7 @@ def hand_back(
         event="attempt.payer_unavailable" if payer else "attempt.returned",
         excused=payer or burst_return,
     )
-    E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType]
+    E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended
     return {
         "attempt_id": row["id"],
         "outcome": body.outcome,
@@ -540,7 +540,7 @@ def restore(self: "Execution", c: Any, row: Any):
     ).fetchone()
     if (
         not row["finished_at"]
-        or row["finished_at"] <= E.H.shift(now, seconds=-E.STALL_MAX)  # pyright: ignore[reportUnknownMemberType]
+        or row["finished_at"] <= E.H.shift(now, seconds=-E.STALL_MAX)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
         or not job
         or job["state"] != "uncertain"
         # A Stop recorded after the lease lapsed stands over whatever the turn reports next: nothing brings
@@ -557,16 +557,16 @@ def restore(self: "Execution", c: Any, row: Any):
         ).fetchone()
     ):
         return None
-    until = E.H.shift(now, seconds=self.store.settings.lease_seconds)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    until = E.H.shift(now, seconds=self.store.settings.lease_seconds)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped hubdb.shift and Store.settings.lease_seconds
     c.execute("UPDATE attempts SET state='running',finished_at=NULL,lease_until=? WHERE id=?", (until, row["id"]))
     E.task_reads.run_moved(c, row["id"])
     from . import run_diagnostics
 
-    run_diagnostics.restored(c, row["id"])  # pyright: ignore[reportUnknownMemberType]
+    run_diagnostics.restored(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped run_diagnostics.restored
     c.execute("UPDATE jobs SET state='running' WHERE id=?", (row["job_id"],))
     # Its lapse released the run's Finance hold (expire): hold it again. A refusal at a budget's cutoff is ignored,
     # as capacity is: the turn on the Mac runs on either way.
-    E.finance_run_hold(c, row["bot_id"], row["job_id"])  # pyright: ignore[reportUnknownMemberType]
+    E.finance_run_hold(c, row["bot_id"], row["job_id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_hold
     c.execute(
         "UPDATE jobs SET state='input' WHERE attempt_id=? AND state='uncertain' AND id<>?",
         (row["id"], row["job_id"]),
@@ -579,7 +579,7 @@ def restore(self: "Execution", c: Any, row: Any):
         "running",
         "Responding to queued work",
         claimed=row["created_at"],
-        task_id=E.work_task_id(current) or "",  # pyright: ignore[reportUnknownMemberType]
+        task_id=E.work_task_id(current) or "",  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
     )
     E.H.event(
         c,

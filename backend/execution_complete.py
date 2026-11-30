@@ -44,12 +44,12 @@ def stamp_reply(self: "Execution", c: Any, reply: Any, row: Any, aid: Any, msg: 
             (aid, msg["conversation_id"]),
         )
     ]
-    refs = {  # pyright: ignore[reportUnknownVariableType]
+    refs = {  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.message
         **(E.H.message(c, reply["id"]).get("refs") or {}),
         "run": {"job_id": row["job_id"], "attempt_id": aid},
         "answers": handled,
     }
-    c.execute("UPDATE messages SET refs=? WHERE id=?", (E.encode(refs), reply["id"]))  # pyright: ignore[reportUnknownArgumentType]
+    c.execute("UPDATE messages SET refs=? WHERE id=?", (E.encode(refs), reply["id"]))  # pyright: ignore[reportUnknownArgumentType] - untyped hubdb.message result
     E.H.held_queue_recheck(c, reply["id"])
 
 
@@ -80,13 +80,13 @@ def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = Fals
     if prior.get('source_continuation') and (prior.get('source_running') or prior.get('source_continue')):
         result['source_continuation'] = prior['source_continuation']
     c.execute("UPDATE attempts SET final_text=?,result=? WHERE id=?", (body.text, E.encode(result), row["id"]))
-    from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType]
+    from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
     stamp_attempt(c, row["id"], row["runner_id"], "end", body.load_snapshot)
-    E.run_triggers.pushed(c, row["id"], row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownMemberType]
-    E.run_triggers.rotation(c, row["id"], body.rotated)  # pyright: ignore[reportUnknownMemberType]
-    E.run_triggers.session(c, row["id"], body.session)  # pyright: ignore[reportUnknownMemberType]
-    E.run_triggers.notes(c, row["id"], body.notes)  # pyright: ignore[reportUnknownMemberType]
+    E.run_triggers.pushed(c, row["id"], row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.pushed
+    E.run_triggers.rotation(c, row["id"], body.rotated)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.rotation
+    E.run_triggers.session(c, row["id"], body.session)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.session
+    E.run_triggers.notes(c, row["id"], body.notes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.notes
     E.H.turn_finish(
         c,
         E.H.TICO_ACTOR,
@@ -96,7 +96,7 @@ def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = Fals
         usage=self.run_usage(c, row, body),
         usage_reason=self.no_usage_reason(body),
     )
-    E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType]
+    E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended
     E.H.event(
         c,
         E.H.TICO_ACTOR,
@@ -147,12 +147,12 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
 
     def part(item: Any) -> dict[str, Any]:
         model, runtime = item.model, item.runtime
-        catalog = E.providers.MODEL_BY_ID.get(model) or {}  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        provider = catalog.get("provider") or E.providers.runtime_provider(runtime or catalog.get("runtime"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        catalog = E.providers.MODEL_BY_ID.get(model) or {}  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped providers.MODEL_BY_ID.get
+        provider = catalog.get("provider") or E.providers.runtime_provider(runtime or catalog.get("runtime"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped providers.runtime_provider and providers.MODEL_BY_ID.get result
         # Cache writes are input (the requests count them so too), plus Anthropic's write premium on a Claude
         # model, by how long each entry lives (cache_write_split).
         writes = item.cache_write_tokens or 0
-        cost, low = E.providers.estimate(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        cost, low = E.providers.estimate(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped providers.estimate
             model,
             item.input_tokens + writes,
             item.cached_tokens,
@@ -174,13 +174,13 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
             "harness": item.harness or None,
             "effort": item.effort or None,
             "profile": item.profile_used or None,
-            **(gateway(model) if E.gateway_connection.is_tico(model) else {}),  # pyright: ignore[reportUnknownMemberType]
+            **(gateway(model) if E.gateway_connection.is_tico(model) else {}),  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.is_tico
         }
 
     def gateway(model: Any) -> dict[str, Any]:
         # Ledger-ready: which gateway key and install a Gateway segment was spent under; never the key itself. The
         # key is the one its runner was handed (gateway_connection.run_credentials_for), not the one saved now.
-        from .census import install_id_in  # pyright: ignore[reportUnknownVariableType]
+        from .census import install_id_in  # pyright: ignore[reportUnknownVariableType] - untyped census.install_id_in
 
         return {"gateway_key_id": row["gateway_key_id"] or None, "install_id": install_id_in(c)}
 
@@ -216,16 +216,16 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
     return result
 
 
-def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None):  # pyright: ignore[reportUnknownParameterType]
+def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
     """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write."""
     from . import execution as E
 
-    row = self.attempt(c, who, aid, final=True, voice_control=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    row = self.attempt(c, who, aid, final=True, voice_control=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped Execution.attempt
     burst = E.compute_pool.borrowed(row)
     checkout = body.burst_checkout if burst else None
-    burst_readiness = (E.H._json(row["wake"], {}) or {}).get("burst_readiness") if burst else None  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
-    stored_source = (  # pyright: ignore[reportUnknownVariableType]
-        (E.H._json(row["result"], {}) or {}).get("source_continuation")  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]
+    burst_readiness = (E.H._json(row["wake"], {}) or {}).get("burst_readiness") if burst else None  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - private, untyped hubdb._json, called as before the move
+    stored_source = (  # pyright: ignore[reportUnknownVariableType] - untyped hubdb._json result
+        (E.H._json(row["result"], {}) or {}).get("source_continuation")  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType] - private, untyped hubdb._json, called as before the move
         if burst and (checkout or body.outcome != "completed")
         else None
     )
@@ -233,14 +233,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         body = body.model_copy(update={"outcome": "interrupted"})
     from . import counsel
 
-    voice_closed = row["stop_requested_at"] and E.CH.calls().closed_attempt(c, aid)  # pyright: ignore[reportUnknownVariableType]
+    voice_closed = row["stop_requested_at"] and E.CH.calls().closed_attempt(c, aid)  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if voice_closed:
         from .models import Completion
 
         if row["state"] in ("interrupted", "failed", "completed") or (
-            row["state"] == "expired" and json.loads(row["result"] or "{}").get("outcome") == "interrupted"  # pyright: ignore[reportUnknownArgumentType]
+            row["state"] == "expired" and json.loads(row["result"] or "{}").get("outcome") == "interrupted"  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
         ):
-            E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
             return E.CH.CLOSED_COMPLETION.copy()
         used = body.usage
         usage = (
@@ -259,8 +259,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             if used
             else None
         )
-        body = Completion(outcome="interrupted", last_seq=row["last_seq"], usage=usage)  # pyright: ignore[reportUnknownArgumentType]
-    if row["bot_id"] == E.H.RULES_OWNER and counsel.revoked_page_run(c, aid):  # pyright: ignore[reportUnknownMemberType]
+        body = Completion(outcome="interrupted", last_seq=row["last_seq"], usage=usage)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+    if row["bot_id"] == E.H.RULES_OWNER and counsel.revoked_page_run(c, aid):  # pyright: ignore[reportUnknownMemberType] - untyped counsel.revoked_page_run
         body = body.model_copy(update={"text": counsel.REMOVED_PAGE})
     if body.limited and body.outcome != "completed" and E.outage_only(c, aid):
         # A Cloudflare 5xx page is the service down, not a limit, whatever an older runner matched in its
@@ -272,16 +272,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # rest of the turn's work, to run when the quarantine lifts, unless `quarantine_stops.requeues` holds it for review
     # (a used OK, a fallback's unknown work or a named outside action); the kept answer
     # shows what the run already finished (Dev 573).
-    benched = None if voice_closed else E.quarantine_stops.stopped_by(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+    benched = None if voice_closed else E.quarantine_stops.stopped_by(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped quarantine_stops.stopped_by
     # A turn that finished before its runner heard a restart's Stop (its computer's subscription changed) stays a
     # finished turn: nothing to run again.
-    if benched and body.outcome == "completed" and not E.quarantine_stops.restarted(c, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    if benched and body.outcome == "completed" and not E.quarantine_stops.restarted(c, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.restarted
         body = body.model_copy(update={"outcome": "interrupted"})
     # `attempt` has already given `restore` its chance. What is left is a finished turn whose
     # lease lapsed under it: settle the job with it when the job is still waiting, and file it
     # against the attempt when it is not. Refusing it was how a run that opened three pull
     # requests came back as a phantom interruption.
-    late = row["state"] == "expired"  # pyright: ignore[reportUnknownVariableType]
+    late = row["state"] == "expired"  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     planned = not row["started_at"] and body.yielded and bool(E.reported_planned_drain(c, aid))
     if (
         burst
@@ -294,8 +294,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     ):
         if row["last_seq"] != body.last_seq:
             raise E.Problem("event_gap", "Upload all events before completing the attempt", 409)
-        if checkout == "mismatch" and self.current_owner(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-            E.compute_pool.record_mismatch(c, row, burst_readiness)  # pyright: ignore[reportUnknownArgumentType]
+        if checkout == "mismatch" and self.current_owner(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.current_owner and attempt row
+            E.compute_pool.record_mismatch(c, row, burst_readiness)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
         if late:
             # Expiry already requeued the job. A late report must not overwrite a newer attempt's state.
             c.execute(
@@ -303,7 +303,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 (aid,),
             )
             E.compute_pool.settle(c, row)
-            E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
             return {"attempt_id": aid, "outcome": "interrupted", "message": None, "burst_complete": True}
         return self.hand_back(c, row, body, burst_return=True)
     if planned and (row["stop_requested_at"] or not E.planned_yield_available(c, row)):
@@ -315,13 +315,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # And a turn stopped while it waited before it started, failed or interrupted: either settles the Stop.
     # A task done or closed meanwhile (`skipped`) also ends its waiting turn.
     skipped = body.outcome == "interrupted" and not row["stop_requested_at"] and E.held_before_start(c, row)
-    no_copy = (  # pyright: ignore[reportUnknownVariableType]
-        (row["lane"] or "").startswith(E.sessions.LEGACY_MEETING_LANE)  # pyright: ignore[reportUnknownMemberType]
+    no_copy = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
+        (row["lane"] or "").startswith(E.sessions.LEGACY_MEETING_LANE)  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
         and body.outcome != "completed"
         and not row["stop_requested_at"]
         and E.private_copy_failed(c, aid)
     )
-    unstarted = (  # pyright: ignore[reportUnknownVariableType]
+    unstarted = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         row["state"] == "leased"
         and checkout
         or row["state"] == "leased"
@@ -329,14 +329,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         or row["state"] == "leased"
         and body.outcome == "failed"
         and (
-            any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType]
+            any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             or body.primary_held
             and body.limited
             and not body.fallback
         )
         or row["state"] == "leased"
         and body.outcome in ("failed", "interrupted")
-        and bool(row["stop_requested_at"])  # pyright: ignore[reportUnknownArgumentType]
+        and bool(row["stop_requested_at"])  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
         or row["state"] == "leased"
         and skipped
         or row["state"] == "leased"
@@ -346,7 +346,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # The runner reports a pre-start bailout as interrupted. A failed completion still requires
     # a start or one of the explicit exceptions above; it is not an unused lease being returned.
     # A planned yield within the job's budget settles below without counting as a failed start.
-    returned = (  # pyright: ignore[reportUnknownVariableType]
+    returned = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         row["state"] == "leased"
         and not unstarted
         and body.outcome == "interrupted"
@@ -361,14 +361,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         return self.hand_back(c, row, body, planned=planned)
     if (
         late
-        and not self.settleable(c, who, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-        and not self.settles_late(c, who, row, body.model_copy(update={"outcome": "completed"}) if checkout else body)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        and not self.settleable(c, who, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.settleable and attempt row
+        and not self.settles_late(c, who, row, body.model_copy(update={"outcome": "completed"}) if checkout else body)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.settles_late and attempt row
     ):
-        held_late = self.forget_late_reply(c, row, rule_check)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        held_late = self.forget_late_reply(c, row, rule_check)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.forget_late_reply and attempt row
         if held_late:
             body = body.model_copy(update={"text": held_late})
         filed = self.file_result(c, row, body, held=bool(held_late))
-        if row["stop_requested_at"] and not benched and self.holds(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        if row["stop_requested_at"] and not benched and self.holds(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row from Execution.attempt
             # The Stop stands over the answer, and over a second run of the request too: the job ends as a
             # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it. Inputs the runtime
             # never received go back in the queue, as they do for a Stop the runner heard.
@@ -379,7 +379,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0],
                 include_deleted=True,
             )
-            self.stopped(c, row, msg["conversation_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            self.stopped(c, row, msg["conversation_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.stopped, attempt row and hubdb.message result
         return E.CH.CLOSED_COMPLETION.copy() if voice_closed else filed
     if late:
         E.H.event(
@@ -395,29 +395,29 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0], include_deleted=True
     )
     conv = E.H.conversation(c, msg["conversation_id"])
-    actor = "bot:" + row["bot_id"]  # pyright: ignore[reportUnknownVariableType]
+    actor = "bot:" + row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     # A turn on a check subtask ran on the check's model, not the bot's (backend/check_models.py).
     # Decided by what the claim handed out: a check handed to another bot mid-turn still ran on the check's model.
-    check_task, check = E.check_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    check_task, check = E.check_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out
     reply, held = None, False
     # Nothing is posted under a comment taken back mid-turn: the reply would stand where it was and could
     # restate it. The turn's own result is still recorded below.
     # A turn a carrier started answers the message it carries (reply_source): its sender, in its thread.
-    source = E.reply_source(c, msg)  # pyright: ignore[reportUnknownMemberType]
+    source = E.reply_source(c, msg)  # pyright: ignore[reportUnknownMemberType] - untyped execution.reply_source
     carried = source is not None and source["id"] != msg["id"]
     # A turn's reply goes past the request guard: a certain-tier key in it that no grant scrubbed (scrub_attempt
     # takes out only values granted in the attempt) is kept as a mark, in the post and on the run alike, with one
     # audit row; the rest of the reply stays as written (backend/task_text_keys.py).
     if body.text:
-        work = E.work_task_id(source, conv) if source is not None else None  # pyright: ignore[reportUnknownMemberType]
-        on = (E.H.task(c, work) or {}).get("id") if work else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        on = on or (E.task_text_keys.task_of_thread(c, conv["id"]) if conv else None)  # pyright: ignore[reportUnknownVariableType]
-        kept = E.task_text_keys.mask_on_task(c, on, actor, body.text)  # pyright: ignore[reportUnknownArgumentType]
+        work = E.work_task_id(source, conv) if source is not None else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
+        on = (E.H.task(c, work) or {}).get("id") if work else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.task and execution.work_task_id results
+        on = on or (E.task_text_keys.task_of_thread(c, conv["id"]) if conv else None)  # pyright: ignore[reportUnknownVariableType] - on holds the untyped hubdb.task result
+        kept = E.task_text_keys.mask_on_task(c, on, actor, body.text)  # pyright: ignore[reportUnknownArgumentType] - on and actor come from untyped hubdb.task and the attempt row
         if kept != body.text:
             body = body.model_copy(update={"text": kept})
     # Keep-warm turns are gone. One still out on a computer at the upgrade answers its hidden notice ("ok"): nothing
     # is posted for it, and its text stays on the run.
-    kept_warm = row["purpose"] == "keep warm"  # pyright: ignore[reportUnknownVariableType]
+    kept_warm = row["purpose"] == "keep warm"  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if (
         body.text
         and not kept_warm
@@ -447,7 +447,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 text,
             ),
         ).fetchone()
-        task = E.H.task(c, E.work_task_id(source, conv)) if E.work_task_id(source, conv) else None  # pyright: ignore[reportUnknownMemberType]
+        task = E.H.task(c, E.work_task_id(source, conv)) if E.work_task_id(source, conv) else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
         # A reply the turn already sent (a tool message) is not posted again; the rule check's verdict on the final
         # text still applies (held, the run keeps only the note), so `posting` decides only the post.
         posting = not already and not same
@@ -459,38 +459,38 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # needs-action comment on a task only wakes the owner: the work on the task answers it, and posting
             # the run's text back would wake the commenter (bot_to_bot WAKES) on every nudge, a scheduled-only
             # lead included (Dev 606). Bots ask bots in a DM.
-            source_refs = E.H._json(source.get("refs"), {})  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
-            source_refs = source_refs if isinstance(source_refs, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+            source_refs = E.H._json(source.get("refs"), {})  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - private, untyped hubdb._json, called as before the move
+            source_refs = source_refs if isinstance(source_refs, dict) else {}  # pyright: ignore[reportUnknownVariableType] - untyped hubdb._json result
             replyable = (
                 not str(target).startswith("bot:")
                 or source["kind"] == "ask"
                 or carried
-                or (bool(source_refs.get("needs_action")) and not source_refs.get("comment"))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                or (bool(source_refs.get("needs_action")) and not source_refs.get("comment"))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped hubdb._json result
             )
             own_check = False
             if target == E.H.TICO_ACTOR and task:
-                target = E.reply_target(source, conv, task)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                target = E.reply_target(source, conv, task)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped execution.reply_target
                 # A check the bot filed for itself (check_models) answers into its own room: its requester is the
                 # bot, so the reply had nobody to go to and was dropped, yet it is the review the parent's turn
                 # reads (Nov 18: a codex check finished its task and its findings were only on the run).
-                own_check = bool(check and check_task == task["id"] and target == actor)  # pyright: ignore[reportUnknownArgumentType]
+                own_check = bool(check and check_task == task["id"] and target == actor)  # pyright: ignore[reportUnknownArgumentType] - untyped check_models.handed_out and hubdb.task results
                 # A task in the bot's chat room always delivers, and so does one filed from a chat into
                 # its own room (H.task_from_chat). Any other dedicated task thread hears its owner's turn: on
                 # the open task; once the owner marked the work done; or, for a finished turn that came in after
                 # its lease lapsed, once the task was closed under it: no later turn will answer that room. On
                 # its own open task, a turn that already reached someone from that room (a ❓, a mention, a Reply)
                 # posts nothing more, wherever the room is; a plain comment reached nobody, so it answers nobody.
-                wrote = (  # pyright: ignore[reportUnknownVariableType]
+                wrote = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_retry_facts.turn_wrote
                     actor == task["owner_id"]
                     and task["status"] == "open"
-                    and E.turn_wrote(c, aid, (conv or {}).get("id"), actor, reached=True)  # pyright: ignore[reportUnknownMemberType]
+                    and E.turn_wrote(c, aid, (conv or {}).get("id"), actor, reached=True)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation result and attempt row
                 )
                 if conv.get("kind") == "chat" or (
                     conv.get("task_id") == task["id"] and E.H.task_from_chat(c, task["id"])
                 ):
                     replyable = (target not in (E.H.TICO_ACTOR, actor) or own_check) and not wrote
                 else:
-                    replyable = actor == task["owner_id"] and (  # pyright: ignore[reportUnknownVariableType]
+                    replyable = actor == task["owner_id"] and (  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.task result and attempt row
                         task["status"] == "done"
                         or (late and task["status"] == "closed")
                         or (task["status"] == "open" and not wrote)
@@ -520,7 +520,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 replyable
                 and task
                 and task["status"] == "open"
-                and (conv or {}).get("task_id") == task["id"]  # pyright: ignore[reportUnknownMemberType]
+                and (conv or {}).get("task_id") == task["id"]  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation and hubdb.task results
                 and E.turn_wrote(c, aid, conv["id"], actor, reached=True)
             ):
                 # Any turn on an open task that already reached someone from its room (a ❓, a mention, a Reply)
@@ -532,8 +532,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             if task and task["status"] == "closed" and row["stop_requested_at"]:
                 replyable = False
             # A reply the turn already sent is not posted again, but the person waiting still hears of a hold.
-            reaches = replyable  # pyright: ignore[reportUnknownVariableType]
-            replyable = replyable and posting  # pyright: ignore[reportUnknownVariableType]
+            reaches = replyable  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
+            replyable = replyable and posting  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             if target not in (E.H.TICO_ACTOR, actor) or own_check:
                 refs = {
                     "turn_id": aid,
@@ -542,14 +542,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 }
                 refused = False
                 try:
-                    if replyable and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                        E.privacy.require_destination(  # pyright: ignore[reportUnknownMemberType]
+                    if replyable and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
+                        E.privacy.require_destination(  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.require_destination
                             c,
-                            E.Identity(actor, "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType]
+                            E.Identity(actor, "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                             target,
                             conv["id"],
                             refs,
-                            source,  # pyright: ignore[reportUnknownArgumentType]
+                            source,
                         )
                 except E.Problem as refusal:
                     if refusal.code != "privacy":
@@ -559,11 +559,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     # run, which only the private task's own parties can read, and the person
                     # who expected the reply is told, with nothing from the task named.
                     if E.H.is_human(target):
-                        E.H._write_message(  # pyright: ignore[reportPrivateUsage]
+                        E.H._write_message(  # pyright: ignore[reportPrivateUsage] - hubdb's private _write_message, called as before the move
                             c,
                             E.H.TICO_ACTOR,
                             target,
-                            f"{(E.H.bot(c, row['bot_id']) or {}).get('slug', row['bot_id'])} finished, but its reply drew on "  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                            f"{(E.H.bot(c, row['bot_id']) or {}).get('slug', row['bot_id'])} finished, but its reply drew on "  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row from Execution.attempt
                             "a private task you can't read, so it was not posted here.",
                             conv,
                             "notice",
@@ -582,14 +582,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         if target in rule_check["recipients"]
                         else {**rule_check, "outcome": "unchecked", "error": "target_changed"}
                     )
-                    rule_gate = org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                    rule_gate = org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.apply
                         c, checked, text, {"attempt": aid, "message": msg["id"], "text": body.text}, tell=True
                     )
-                    if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType]
+                    if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         held = True
-                        note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                        note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.held_note
                         if E.H.is_human(target) and reaches:
-                            E.H._write_message(  # pyright: ignore[reportPrivateUsage]
+                            E.H._write_message(  # pyright: ignore[reportPrivateUsage] - hubdb's private _write_message, called as before the move
                                 c,
                                 E.H.TICO_ACTOR,
                                 target,
@@ -604,19 +604,19 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 None,
                             )
                         body = body.model_copy(update={"text": note})
-                        self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                        self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row and org_rule_check.held_note result
                         replyable = False
-                    elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType]
-                        text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
-                        body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                    elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
+                        text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
+                        body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
                 if replyable and not refused:
 
-                    def post_reply():  # pyright: ignore[reportUnknownParameterType]
+                    def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
                         # On a task's own thread the reply is the agent's session message (hubdb.session_stamp).
                         with E.H.session_of(actor, actor):
-                            sent = self._say_reply(  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]
+                            sent = self._say_reply(  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType] - private, untyped Execution._say_reply, called as before the move
                                 c,
-                                actor,  # pyright: ignore[reportUnknownArgumentType]
+                                actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                                 target,
                                 text,
                                 conv,
@@ -624,21 +624,21 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 refs,
                                 body.parent_message_id,
                                 aid,
-                                carried,  # pyright: ignore[reportUnknownArgumentType]
+                                carried,
                             )
                         if sent:
                             self.stamp_reply(c, sent, row, aid, source)
-                            if rule_gate and rule_gate.get("breaks"):  # pyright: ignore[reportUnknownMemberType]
+                            if rule_gate and rule_gate.get("breaks"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                                 from . import rule_breaks
 
                                 # A Warn rule's break is asked on the reply it was about, on its task or chat.
                                 rule_breaks.link(
                                     c,
-                                    rule_gate,  # pyright: ignore[reportUnknownArgumentType]
-                                    message=str(sent.get("id") or ""),  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                                    task=task["id"] if task else "",  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                                    rule_gate,  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
+                                    message=str(sent.get("id") or ""),  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution._say_reply result
+                                    task=task["id"] if task else "",
                                 )
-                        return sent  # pyright: ignore[reportUnknownVariableType]
+                        return sent  # pyright: ignore[reportUnknownVariableType] - untyped Execution._say_reply result
 
                     # A paused or quarantined bot's full held queue withholds only this answer: the run is
                     # still done, its text kept on the attempt, so the runner's completion is not refused.
@@ -656,18 +656,18 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 **({"task": task["id"]} if task else {}),
                             },
                         )
-                if rule_gate and rule_gate.get("breaks"):  # pyright: ignore[reportUnknownMemberType]
+                if rule_gate and rule_gate.get("breaks"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                     from . import rule_breaks
 
                     # A reply not posted (already sent, refused, a full queue) keeps no break: its first line
                     # would outlive the only message whose readers may read it.
-                    rule_breaks.unposted(c, rule_gate)  # pyright: ignore[reportUnknownArgumentType]
+                    rule_breaks.unposted(c, rule_gate)  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
         # A reply that opens with ❓ was meant as a question, but typed words mark nothing: kept on the run or
         # posted plain, nobody's Needs you shows it. Its bot is woken once to ask with a real ❓.
         if task and not held:
             from . import question_marks
 
-            question_marks.unasked_reply(c, aid, actor, task["id"], text, posted=reply is not None, woken_by=msg)  # pyright: ignore[reportUnknownArgumentType]
+            question_marks.unasked_reply(c, aid, actor, task["id"], text, posted=reply is not None, woken_by=msg)  # pyright: ignore[reportUnknownArgumentType] - untyped hubdb.task result and attempt row
     if check and body.outcome == "completed" and not held and not kept_warm:
         E.check_unanswered(c, aid, actor, check_task, check, body, reply)
     # Quota is a terminal provider pause even when it happens halfway through fallback work. Reuse the
@@ -678,16 +678,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     quota_acted = False
     notice_only = False
     if body.outcome in ('failed', 'interrupted') and not row['stop_requested_at']:
-        failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType]
+        failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
         errors = E.limit_errors(c, aid)
         notice_only = E.only_a_notice(c, aid, row, body)
-        if notice_only and body.continues and errors and all(E.login_holds.capacity(e) for e in errors):  # pyright: ignore[reportUnknownMemberType]
+        if notice_only and body.continues and errors and all(E.login_holds.capacity(e) for e in errors):  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
             # The runner took the busy notice for work and kept the thread; the turn never ran, so it just waits.
             body = body.model_copy(update={'limited': True, 'continues': False})
         if (
             body.limited
-            and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType]
-            and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType]
+            and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
+            and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
         ):
             job = c.execute('SELECT * FROM jobs WHERE id=?', (row['job_id'],)).fetchone()
             facts = E.retry_facts(c, job, row['started_at'], E.H.now())
@@ -720,7 +720,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.now(),
             body.text,
             E.encode(
-                {  # pyright: ignore[reportUnknownArgumentType]
+                {  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                     **body.model_dump(exclude={"load_snapshot"}),
                     **(
                         {"source_continuation": stored_source} if stored_source and not body.source_continuation else {}
@@ -736,7 +736,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     # own, so this is what tells Runs and Health that it ran on something else.
                     **(
                         {"waiting_for_sign_in": unsigned}
-                        if (unsigned := E.gateway_connection.handed(c, aid).get("waiting_for_sign_in"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                        if (unsigned := E.gateway_connection.handed(c, aid).get("waiting_for_sign_in"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
                         else {}
                     ),
                 }
@@ -745,22 +745,22 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         ),
     )
     E.task_reads.run_moved(c, aid)
-    quota_continue = bool(source_pause and not body.fallback and row['thread_id'] and worked)  # pyright: ignore[reportUnknownArgumentType]
+    quota_continue = bool(source_pause and not body.fallback and row['thread_id'] and worked)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     if quota_continue:
         c.execute("UPDATE attempts SET result=json_set(result,'$.quota_continue',json('true')) WHERE id=?", (aid,))
     if body.outcome == "completed":
         E.H.notes_settle(c, aid)  # read for good; a failed or interrupted run gives its notes back
-    from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType]
+    from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
-    stamp_attempt(c, aid, row["runner_id"], "end", body.load_snapshot)  # pyright: ignore[reportUnknownArgumentType]
+    stamp_attempt(c, aid, row["runner_id"], "end", body.load_snapshot)  # pyright: ignore[reportUnknownArgumentType] - untyped performance.stamp_attempt
     # A usage-limited turn did nothing and had no effects, so the job goes back in the
     # queue however often it happens; the bot cools off (claim() honours the window) and
     # a third limit in a row waits longer and tells a person in Needs attention. Only
     # interrupted or failed work, which may have acted, is held for review.
     # A turn a person stopped is over by their choice: nothing to retry and nothing to review.
-    stopped = bool(row["stop_requested_at"]) and body.outcome != "completed" or skipped  # pyright: ignore[reportUnknownArgumentType]
+    stopped = bool(row["stop_requested_at"]) and body.outcome != "completed" or skipped  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     # A quarantine's Stop is no choice to drop the work: what it held back waits for review, not canceled.
-    held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeues
     # A provider limit inside any error is the usage limit's, whatever the runner flagged; a prompt too large to
     # send starts the next run in a fresh session (backend/run_failures.py).
     if body.outcome == "failed" and not stopped:
@@ -768,7 +768,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             c,
             "bot.run_failed",
             row["bot_id"],
-            lambda: {  # pyright: ignore[reportUnknownLambdaType]
+            lambda: {  # pyright: ignore[reportUnknownLambdaType] - untyped attempt row from Execution.attempt
                 "bot": row["bot_id"],
                 "run_id": aid,
                 "error_class": failure if isinstance(failure, str) else None,
@@ -786,7 +786,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         body.outcome != "completed"
         and not stopped
         and bool(errors)
-        and all(E.login_holds.capacity(error) for error in errors)  # pyright: ignore[reportUnknownMemberType]
+        and all(E.login_holds.capacity(error) for error in errors)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
     )
     busy_acted = (
         busy
@@ -801,7 +801,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # capacity stops again is held for review, even before it acts (capacity_continuation).
     continuing = E.continuation_thread(c, row["job_id"])
     repeated_capacity = busy and bool(continuing)
-    continues = busy_acted and body.continues and bool(row["thread_id"]) and not continuing  # pyright: ignore[reportUnknownArgumentType]
+    continues = busy_acted and body.continues and bool(row["thread_id"]) and not continuing  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     if busy and (body.limited or continues):
         c.execute(
             "UPDATE attempts SET result=json_set(result,'$.limit_source',json(?)) WHERE id=?",
@@ -864,28 +864,28 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # unavailable model is worth a retry.
     tico_code, tico_error = "", ""
     if body.outcome == "failed" and not stopped and body.auth_rejected is None:
-        tico_error = next((error for error in E.limit_errors(c, aid) if E.gateway.run_code(error)), "")  # pyright: ignore[reportUnknownMemberType]
-        if tico_error and E.gateway_connection.ran_tico(E.gateway_connection.handed(c, aid), body):  # pyright: ignore[reportUnknownMemberType]
-            tico_code = E.gateway.run_code(tico_error)  # pyright: ignore[reportUnknownMemberType]
+        tico_error = next((error for error in E.limit_errors(c, aid) if E.gateway.run_code(error)), "")  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
+        if tico_error and E.gateway_connection.ran_tico(E.gateway_connection.handed(c, aid), body):  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.ran_tico and gateway_connection.handed
+            tico_code = E.gateway.run_code(tico_error)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
     # What the claim handed the turn, not what the bot is set to now: whether it started on a Tico model, and
     # whether a Tico model ended it. Its limit, or its success, is the Gateway login's (login_holds.after_turn).
-    gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    started_gateway = E.gateway_connection.is_tico(gateway_handed.get("model"))  # pyright: ignore[reportUnknownMemberType]
-    ran_gateway = E.gateway_connection.ran_tico(gateway_handed, body)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType]
+    gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
+    started_gateway = E.gateway_connection.is_tico(gateway_handed.get("model"))  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.is_tico and gateway_connection.handed result
+    ran_gateway = E.gateway_connection.ran_tico(gateway_handed, body)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.ran_tico and gateway_connection.handed result
+    E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     silent = False
     # A continuation already acted in its earlier turn: a quiet missing-session failure is held, never retried.
     if body.outcome == "failed" and not limited and not retryable and not stopped and not continuing:
         kinds = {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
         tries = E.retry_attempts(c, row["job_id"])
-        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        silent = (  # pyright: ignore[reportUnknownVariableType]
+        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
+        silent = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row and clients.gateway.run_code
             (kinds <= E.SILENT_KINDS or notice_only)
             and (quick or tico_code == E.gateway.UNAVAILABLE)
             and tries < E.NO_EFFECT_TRIES
             and tico_code not in E.gateway.FINAL
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
-            and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType]
+            and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
         if silent and not notice_only and E.positive_effect(c, aid, body):
             silent = False
@@ -894,11 +894,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     rejection = body.auth_rejected if body.outcome == "failed" and not stopped else None
     rejected = rejection is not None
     if retryable and body.subscription_unavailable:
-        from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType]
+        from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType] - untyped repositories.save_metadata
 
         config = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
-        config = json.loads(config[0]) if config else {}  # pyright: ignore[reportUnknownVariableType]
-        primary_runtime = E.providers.bot_choice(c, self.store.settings, config)[0]  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+        config = json.loads(config[0]) if config else {}  # pyright: ignore[reportUnknownVariableType] - json.loads or a bare {} literal, no declared key type
+        primary_runtime = E.providers.bot_choice(c, self.store.settings, config)[0]  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
         save_metadata(
             c,
             f"subscription-unavailable:{row['bot_id']}",
@@ -906,7 +906,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 **body.subscription_unavailable.model_dump(),
                 "runner_id": row["runner_id"],
                 "primary_runtime": primary_runtime,
-                "primary_harness": config.get("harness"),  # pyright: ignore[reportUnknownMemberType]
+                "primary_harness": config.get("harness"),  # pyright: ignore[reportUnknownMemberType] - json.loads or a bare {} literal, no declared key type
             },
         )
     # A refused sign-in invalidates readiness even mid-turn. Model output or tools
@@ -923,21 +923,21 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         silent = False
     # What the bot says about a run the Gateway refused, in its words rather than as a crash.
     refused = (
-        E.gateway.run_status(tico_code, tico_error) if tico_code and not (limited or retryable or rejected) else ""  # pyright: ignore[reportUnknownMemberType]
+        E.gateway.run_status(tico_code, tico_error) if tico_code and not (limited or retryable or rejected) else ""  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_status
     )
-    reset_wait = not stopped and not check and E.empty_fallback_interruption(c, self.store.settings, row, body)  # pyright: ignore[reportUnknownMemberType]
+    reset_wait = not stopped and not check and E.empty_fallback_interruption(c, self.store.settings, row, body)  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
     hold: dict[str, Any] = {}
     if reset_wait:
         # Do not try this empty fallback again in the same primary hold window.
-        hold = E.own_login_hold(c, self.store.settings, row['bot_id'])  # pyright: ignore[reportUnknownMemberType]
+        hold = E.own_login_hold(c, self.store.settings, row['bot_id'])  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
         config_row = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
         hold.setdefault('failed_fallback', {})[row['bot_id']] = E.fallback_mark(json.loads(config_row[0] or '{}'))
-        E.login_holds._save(c, hold)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+        E.login_holds._save(c, hold)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - private, untyped login_holds._save, called as before the move
     timeout_cut = E.run_limit_minutes(c, aid)
-    requeue = (  # pyright: ignore[reportUnknownVariableType]
+    requeue = (  # pyright: ignore[reportUnknownVariableType] - reads silent and limits built from the untyped attempt row
         not rejected_acted if rejected else limited or retryable or silent or yielded or reset_wait or voice_restart
     )
-    keep_session = burst and (  # pyright: ignore[reportUnknownVariableType]
+    keep_session = burst and (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         stored_source
         or saved_source
         or continues
@@ -947,7 +947,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and row["started_at"]
     )
     recovery = (
-        E.compute_pool.hold_for_recovery(c, row, checkout=checkout, session=bool(keep_session))  # pyright: ignore[reportUnknownArgumentType]
+        E.compute_pool.hold_for_recovery(c, row, checkout=checkout, session=bool(keep_session))  # pyright: ignore[reportUnknownArgumentType] - keep_session reads untyped hubdb._json result and attempt row
         if checkout or (not stopped and keep_session)
         else False
     )
@@ -961,9 +961,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         requeue = False  # a yield or limit flag cannot turn unknown fallback effects into a safe retry
     if repeated_capacity:
         requeue = False
-    no_copy = (  # pyright: ignore[reportUnknownVariableType]
+    no_copy = (  # pyright: ignore[reportUnknownVariableType] - no_copy reads the untyped attempt row
         no_copy and not stopped
-    )  # (above) ended, not queued again nor left for auto_reconcile to resume  # pyright: ignore[reportUnknownVariableType]
+    )  # (above) ended, not queued again nor left for auto_reconcile to resume
     if no_copy:
         requeue = False
     c.execute(
@@ -984,25 +984,25 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         ),
     )
     if benched and not (held_back or recovery) and body.outcome != "completed":
-        E.quarantine_stops.requeue(c, row, E.H.now()[11:16])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        E.quarantine_stops.requeue(c, row, E.H.now()[11:16])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeue
     if tico_code == E.gateway.NOT_ISOLATED and not requeue:
         # Held as it is: never started, so `auto_reconcile` would resume it onto the same runner each sweep. It
         # waits for a person to move the bot or change its model, then retry or dismiss it.
         E.H.event(c, E.H.TICO_ACTOR, "job.held", aid, {"job_id": row["job_id"], "tools": [], "reason": tico_code})
-    live_ref = (msg.get("refs") or {}).get("live_meeting")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    live_ref = (msg.get("refs") or {}).get("live_meeting")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.message result
     if (
         isinstance(live_ref, dict)
         and msg.get("sender_id") == E.H.TICO_ACTOR
         and msg.get("recipient_id") == "bot:" + row["bot_id"]
     ):
-        if live_ref.get("voice_call"):  # pyright: ignore[reportUnknownMemberType]
-            E.CH.calls().finish_voice(c, live_ref["meeting_id"], aid)  # pyright: ignore[reportUnknownArgumentType]
+        if live_ref.get("voice_call"):  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.message result
+            E.CH.calls().finish_voice(c, live_ref["meeting_id"], aid)  # pyright: ignore[reportUnknownArgumentType] - untyped hubdb.message result
         else:
             E.CH.calls().complete_turn(
                 c,
-                live_ref.get("meeting_id"),  # pyright: ignore[reportUnknownMemberType]
-                live_ref.get("turn_id"),  # pyright: ignore[reportUnknownMemberType]
-                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+                live_ref.get("meeting_id"),  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
+                live_ref.get("turn_id"),  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
+                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 body.text if body.outcome == "completed" else "",
                 body.outcome,
                 requeued=requeue,
@@ -1018,7 +1018,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 failure=E.PRIVATE_COPY_FAILURE if no_copy else None,
                 runner_id=row["runner_id"],
             )
-    turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType]
+    turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
     for incoming in c.execute(
         "SELECT i.message_id,m.kind FROM attempt_inputs i JOIN messages m ON m.id=i.message_id WHERE i.attempt_id=?",
         (aid,),
@@ -1032,7 +1032,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 ("completed" if body.outcome == "completed" else "canceled", incoming["message_id"], aid),
             )
             continue
-        task_id = E.work_task_id(message, E.H.conversation(c, message["conversation_id"]))  # pyright: ignore[reportUnknownMemberType]
+        task_id = E.work_task_id(message, E.H.conversation(c, message["conversation_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id and hubdb.message result
         deferred = False
         if task_id and task_id != turn_task:
             task = E.H.task(c, task_id)
@@ -1071,9 +1071,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # dozens of Slack digests and hourly occurrences stacked this way. A bot's chat
         # room carries notices for many tasks, so only the ones about this turn's own task
         # (or, for a turn with no task, the ones about none) count as read.
-        turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType]
+        turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
         # A task's turn is more than news: unless this run was one, it keeps its own run (inputs).
-        works = E.stage_wake(msg.get("refs"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        works = E.stage_wake(msg.get("refs"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped execution.stage_wake
         for extra in c.execute(
             "SELECT j.id,j.message_id FROM jobs j JOIN messages m ON m.id=j.message_id "
             "WHERE j.bot_id=? AND j.state='queued' AND m.kind='notice' AND j.slot IS NULL "
@@ -1081,16 +1081,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             (row["bot_id"], conv["id"], row["created_at"], row["job_id"]),
         ).fetchall():
             queued = E.H.message(c, extra["message_id"])
-            if E.work_task_id(queued, conv) != turn_task or (E.stage_wake(queued.get("refs")) and not works):  # pyright: ignore[reportUnknownMemberType]
+            if E.work_task_id(queued, conv) != turn_task or (E.stage_wake(queued.get("refs")) and not works):  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id result and execution.work_task_id
                 continue
             c.execute("UPDATE jobs SET state='completed',attempt_id=? WHERE id=?", (aid, extra["id"]))
             E.H.mark_delivered(c, E.H.TICO_ACTOR, extra["message_id"])
             E.H.event(c, E.H.TICO_ACTOR, "job.coalesce", extra["id"], {"attempt_id": aid, "job_id": row["job_id"]})
     # A push from the task's worktrees is the run acting too, though only its runner saw it.
-    E.run_triggers.pushed(c, aid, row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-    E.run_triggers.rotation(c, aid, body.rotated)  # pyright: ignore[reportUnknownMemberType]
-    E.run_triggers.session(c, aid, body.session)  # pyright: ignore[reportUnknownMemberType]
-    E.run_triggers.notes(c, aid, body.notes)  # pyright: ignore[reportUnknownMemberType]
+    E.run_triggers.pushed(c, aid, row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped run_triggers.pushed
+    E.run_triggers.rotation(c, aid, body.rotated)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.rotation
+    E.run_triggers.session(c, aid, body.session)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.session
+    E.run_triggers.notes(c, aid, body.notes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.notes
     # The runner's notices (a file left out of the commit) are shown beside the reply, not as the turn's summary.
     E.H.turn_finish(
         c,
@@ -1107,12 +1107,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     from . import counsel
 
     # The Rules Owner's completed turn on a document's read task finishes that task.
-    counsel.turn_done(c, row, "stopped" if stopped else body.outcome, E.work_task_id(msg, conv), body.text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    counsel.turn_done(c, row, "stopped" if stopped else body.outcome, E.work_task_id(msg, conv), body.text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped counsel.turn_done and execution.work_task_id
     # The checkpoint goes on the task whose session the turn ran in: a subtask's turn runs in its session
     # root's lane (`task:<root>`, set at claim), so it checkpoints that root, never the subtask, even if
     # the subtask moved during the turn. A lane naming a task this bot does not own checkpoints nothing.
-    turn_task_id = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType]
-    lane_task = row["lane"][len("task:") :] if turn_task_id and str(row["lane"] or "").startswith("task:") else ""  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+    turn_task_id = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
+    lane_task = row["lane"][len("task:") :] if turn_task_id and str(row["lane"] or "").startswith("task:") else ""  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if lane_task and lane_task != turn_task_id:
         root = E.H.task(c, lane_task)
         checkpoint_task = root if root and root["owner_id"] == "bot:" + row["bot_id"] else None
@@ -1121,13 +1121,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if checkpoint_task:
         bot_config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
         # The followed config, as the turn's runner keyed it (a branch's session keys come from its original).
-        from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType]
+        from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped shared_bots.follow
 
-        followed_config = follow(c, row["bot_id"], json.loads(bot_config[0]) if bot_config else {})  # pyright: ignore[reportUnknownArgumentType]
-        own = (  # pyright: ignore[reportUnknownVariableType]
-            E.sessions.session_key(  # pyright: ignore[reportUnknownMemberType]
+        followed_config = follow(c, row["bot_id"], json.loads(bot_config[0]) if bot_config else {})  # pyright: ignore[reportUnknownArgumentType] - untyped shared_bots.follow
+        own = (  # pyright: ignore[reportUnknownVariableType] - untyped sessions.session_key
+            E.sessions.session_key(  # pyright: ignore[reportUnknownMemberType] - untyped clients.sessions.session_key and shared_bots.follow result
                 followed_config,
-                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 checkpoint_task["id"],
                 conv["id"],
                 task_private=E.H.task_private(c, checkpoint_task),
@@ -1140,7 +1140,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # subtask worked in its root's session counts as another task here).
         if not own or checkpoint_task.get("checkpoint_blocked"):
             checkpoint_task = None
-        elif not E.checkpoint_safe(c, aid, checkpoint_task):  # pyright: ignore[reportUnknownMemberType]
+        elif not E.checkpoint_safe(c, aid, checkpoint_task):  # pyright: ignore[reportUnknownMemberType] - untyped execution.checkpoint_safe
             c.execute("UPDATE tasks SET checkpoint_blocked=1 WHERE id=?", (checkpoint_task["id"],))
             checkpoint_task = None
     # A turn that only said why it stopped leaves the task where it stood: its line is no place to pick the work up
@@ -1160,25 +1160,25 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 E.split_runner_notices(body.text)[0].strip()[: E.CHECKPOINT_CHARS],
                 E.H.now(),
                 actor,
-                E.wake_rules.settled_state(c, checkpoint_task, row["bot_id"], started, aid) if started else None,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                E.wake_rules.settled_state(c, checkpoint_task, row["bot_id"], started, aid) if started else None,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped wake_rules.settled_state
                 checkpoint_task["id"],
             ),
         )
-    E.usage_limits.after_run(c, row["bot_id"], self.store.settings.owner_email)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-    E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    E.usage_limits.after_run(c, row["bot_id"], self.store.settings.owner_email)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped usage_limits.after_run and Store.settings.owner_email
+    E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
     config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
-    runtime, model = E.providers.bot_choice(c, self.store.settings, json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+    runtime, model = E.providers.bot_choice(c, self.store.settings, json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
     # A turn on the bot's task model ran on that model (backend/task_models.py): its usage and limit are that login's.
-    ran = None if check else E.task_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    ran = None if check else E.task_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out result and task_models.handed_out
     if check:
-        runtime, model = check["runtime"], check["model"]  # pyright: ignore[reportUnknownVariableType]
+        runtime, model = check["runtime"], check["model"]  # pyright: ignore[reportUnknownVariableType] - untyped check_models.handed_out result
     elif ran:
-        runtime, model = ran["runtime"], ran["model"]  # pyright: ignore[reportUnknownVariableType]
+        runtime, model = ran["runtime"], ran["model"]  # pyright: ignore[reportUnknownVariableType] - untyped task_models.handed_out result
     # The bot was moved to another model while this turn ran on the old one: its limit is not the new model's login.
     # A move to another model on the same runtime keeps the login, so the turn's limit is the login's either way.
     # A task-model turn did not run on the bot's own model, so a move of that model says nothing about it.
-    superseded = (  # pyright: ignore[reportUnknownVariableType]
-        not check and not ran and E.ran_another_model(c, self.store.settings, row) and row["handed_runtime"] != runtime  # pyright: ignore[reportUnknownMemberType]
+    superseded = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_limits.ran_another_model
+        not check and not ran and E.ran_another_model(c, self.store.settings, row) and row["handed_runtime"] != runtime  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
     )
     if row["thread_id"] and body.tokens_in is not None:
         c.execute(
@@ -1189,10 +1189,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if not check and not superseded and not stopped and (limited or body.outcome == "completed"):
         # The Tico AI Gateway's cap, rate limit and pause for want of credit hold the Gateway's one login, for its
         # own wait (login_holds.gateway_until), never the computer's.
-        login_hold = E.login_holds.after_turn(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        login_hold = E.login_holds.after_turn(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped login_holds.after_turn
             c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
-            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             "",
             runtime,
             body,
@@ -1200,16 +1200,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.now(),
             hopped=E.fallback_mark(json.loads(config[0] or "{}") if config else {}) if hopped else None,
             primary_gateway=started_gateway,
-            ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType]
+            ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
         )
     elif check and not stopped and (limited or body.outcome == "completed"):
         # A check's own schedule stays its own (check_models.hold below), but a company subscription it signed in
         # with is one login on every computer given it: its limit holds it there too, and a check that worked on it
         # clears it.
-        E.login_holds.after_turn(  # pyright: ignore[reportUnknownMemberType]
+        E.login_holds.after_turn(  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.after_turn
             c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
-            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             "",
             runtime,
             body,
@@ -1217,15 +1217,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.now(),
             subscriptions_only=True,
             primary_gateway=started_gateway,
-            ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType]
+            ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
         )
     if reset_wait or unstarted and body.primary_held and body.limited and not body.fallback:
         # The primary's hold keeps the bot off that fallback until it ends (`failed_fallback`, `stuck`).
-        login_hold = (  # pyright: ignore[reportUnknownVariableType]
+        login_hold = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_limits.note_reset_wait
             E.note_reset_wait(
                 c,
                 row,
-                E.own_login_hold(c, self.store.settings, row['bot_id']),  # pyright: ignore[reportUnknownMemberType]
+                E.own_login_hold(c, self.store.settings, row['bot_id']),  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
                 'No fallback could take this claim; waiting for the primary login reset.',
             )
             or login_hold
@@ -1239,7 +1239,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             or body.fallback
             or not E.fallback_choice(
                 c,
-                self.store.settings,  # pyright: ignore[reportUnknownMemberType]
+                self.store.settings,  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
                 row['runner_id'],
                 row['bot_id'],
                 json.loads(config[0] or '{}') if config else {},
@@ -1249,11 +1249,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         E.note_reset_wait(c, row, login_hold, 'Provider quota paused this turn; continue its saved session at reset.')
     # A turn signed in with a company subscription: a refusal is that subscription's, never the computer's login.
     subscription = (
-        E.model_subscriptions.turn_rejected(  # pyright: ignore[reportUnknownMemberType]
+        E.model_subscriptions.turn_rejected(  # pyright: ignore[reportUnknownMemberType] - untyped model_subscriptions.turn_rejected
             c,
-            self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Store.settings
             aid,
-            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+            row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             rejection.runtime,
             rejection.reason,
             turn_task_id,
@@ -1263,13 +1263,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if rejected:
         if not subscription:
-            self.mark_rejected(  # pyright: ignore[reportUnknownMemberType]
+            self.mark_rejected(  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
                 c,
-                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
+                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 rejection.runtime,
                 rejection.reason,
                 body.profile_used,
-                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             )
         E.H.event(
             c,
@@ -1288,11 +1288,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if link is not None:
             # The account the login (or the company subscription it was handed) signs in with needs a person to
             # verify it: a card with the provider's link, and the task waits for them.
-            E.reconnects.verify_needed(  # pyright: ignore[reportUnknownMemberType]
+            E.reconnects.verify_needed(  # pyright: ignore[reportUnknownMemberType] - untyped reconnects.verify_needed and Store.settings
                 c,
-                self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
-                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
+                self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Store.settings
+                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 refused_by,
                 turn_task_id,
                 body.profile_used or "",
@@ -1301,11 +1301,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             )
         elif not subscription:
             # The task it ran for waits on a card for whoever signs the computer in (backend/reconnects.py).
-            E.reconnects.login_refused(  # pyright: ignore[reportUnknownMemberType]
+            E.reconnects.login_refused(  # pyright: ignore[reportUnknownMemberType] - untyped reconnects.login_refused and Store.settings
                 c,
-                self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
-                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
+                self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Store.settings
+                row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 rejection.runtime,
                 turn_task_id,
                 body.profile_used or "",
@@ -1313,22 +1313,22 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif body.outcome == "completed" and not check and not body.fallback:
         # A run that completed on the bot's own login (not a fallback's) shows that profile's login works, or
         # the subscription it was handed.
-        if given := E.model_subscriptions.handed(c, aid, runtime):  # pyright: ignore[reportUnknownMemberType]
-            E.model_subscriptions.turn_worked(c, aid, runtime)  # pyright: ignore[reportUnknownMemberType]
-            E.reconnects.turn_worked(c, row["runner_id"], runtime, subscription=given["subscription_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        if given := E.model_subscriptions.handed(c, aid, runtime):  # pyright: ignore[reportUnknownMemberType] - untyped model_subscriptions.handed
+            E.model_subscriptions.turn_worked(c, aid, runtime)  # pyright: ignore[reportUnknownMemberType] - untyped model_subscriptions.turn_worked
+            E.reconnects.turn_worked(c, row["runner_id"], runtime, subscription=given["subscription_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped reconnects.turn_worked
         else:
             # A turn handed out before the bot was moved ran on the runtime it was handed (`superseded`).
-            ran_on = (row["handed_runtime"] or runtime) if superseded else runtime  # pyright: ignore[reportUnknownVariableType]
-            E.reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            ran_on = (row["handed_runtime"] or runtime) if superseded else runtime  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
+            E.reconnects.run_works(c, row["runner_id"], ran_on, body.profile_used or "")  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped reconnects.run_works
     elif body.outcome == "completed":
         # A check, or the fallback, worked on its login (or subscription): a card asking to verify its account
         # ends. Their sign-in state is left as it was: a check's is not the bot's, a fallback's is the primary's.
         fell = (body.usage.segments or [body.usage])[-1] if body.usage and body.fallback else None
-        fell_to = ((fell.runtime if fell else "") or body.fallback) if body.fallback else runtime  # pyright: ignore[reportUnknownVariableType]
-        given = E.model_subscriptions.handed(c, aid, fell_to)  # pyright: ignore[reportUnknownMemberType]
-        E.reconnects.turn_worked(  # pyright: ignore[reportUnknownMemberType]
+        fell_to = ((fell.runtime if fell else "") or body.fallback) if body.fallback else runtime  # pyright: ignore[reportUnknownVariableType] - runtime from untyped check_models and task_models handed_out results
+        given = E.model_subscriptions.handed(c, aid, fell_to)  # pyright: ignore[reportUnknownMemberType] - untyped model_subscriptions.handed
+        E.reconnects.turn_worked(  # pyright: ignore[reportUnknownMemberType] - untyped reconnects.turn_worked
             c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
+            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             fell_to,
             body.profile_used or "",
             given["subscription_id"] if given else "",
@@ -1358,14 +1358,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         E.settle_status(c, row["bot_id"], "idle", "", claimed=row["created_at"])
         E.H.event(c, E.H.TICO_ACTOR, "attempt.skipped", aid, {"bot": row["bot_id"], "job_id": row["job_id"]})
     elif stopped:
-        self.stopped(c, row, conv["id"], held=held_back)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        self.stopped(c, row, conv["id"], held=held_back)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.stopped
     elif (
         limited
         and check
-        and not E.model_subscriptions.handed(c, aid, check["runtime"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        and not E.model_subscriptions.handed(c, aid, check["runtime"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped model_subscriptions.handed
         and not body.profile_used
         and (
-            moved := E.check_models.move_on(c, self.store.settings, row["bot_id"], check_task, check, row["runner_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+            moved := E.check_models.move_on(c, self.store.settings, row["bot_id"], check_task, check, row["runner_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.move_on and Store.settings
         )
     ):
         # The computer's default login for the check's model is already out of quota (Health's
@@ -1398,8 +1398,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # A check has no fallback, and its model's limit is not the bot's: hold the check alone, and leave
         # the bot's own work, its status and its Health finding to its own provider.
         hit = E.H.now()
-        retry = E.H.shift(hit, seconds=E.reset_cooldown(c, aid, hit, E.LIMIT_COOLDOWN, body.limit_resets_at))  # pyright: ignore[reportUnknownMemberType]
-        E.check_models.hold(c, check_task, runtime, retry)  # pyright: ignore[reportUnknownMemberType]
+        retry = E.H.shift(hit, seconds=E.reset_cooldown(c, aid, hit, E.LIMIT_COOLDOWN, body.limit_resets_at))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
+        E.check_models.hold(c, check_task, runtime, retry)  # pyright: ignore[reportUnknownMemberType] - untyped check_models.hold
         E.settle_status(
             c,
             row["bot_id"],
@@ -1424,7 +1424,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # The task model's limit is not the bot's: its login is held (after_turn above), the bot's chat, routines
         # and other work go on on its own model, and its next task turns run there until the hold ends.
         hit = E.H.now()
-        retry = login_hold.get("until") or E.H.shift(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        retry = login_hold.get("until") or E.H.shift(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
             hit, seconds=E.reset_cooldown(c, aid, hit, E.LIMIT_COOLDOWN, body.limit_resets_at)
         )
         E.settle_status(
@@ -1445,7 +1445,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif limited and superseded:
         # Its work goes back in the queue and runs on the model the bot was moved to. When that model waits on
         # the same spent login or key, the bot stays Rate limited as the move left it (lift_after_model_change).
-        if not E.model_change_hold(c, self.store.settings, row["bot_id"]):  # pyright: ignore[reportUnknownMemberType]
+        if not E.model_change_hold(c, self.store.settings, row["bot_id"]):  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
             E.settle_status(
                 c,
                 row["bot_id"],
@@ -1468,9 +1468,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif limited:
         streak = E.limit_streak(c, row["bot_id"])
         hit = E.H.now()
-        retry = login_hold.get("until") or E.H.shift(hit, seconds=E.limit_cooldown(c, row["bot_id"]))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        retry = login_hold.get("until") or E.H.shift(hit, seconds=E.limit_cooldown(c, row["bot_id"]))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
         src = {}
-        if any(E.gateway.cap_reached(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType]
+        if any(E.gateway.cap_reached(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.cap_reached
             # The Tico AI Gateway's monthly cap for the company's key (clients/gateway.py): said as it is.
             focus = (
                 f"{E.gateway.CAP_MESSAGE} at {hit[11:16]}: the gateway key has used this month's cap; "
@@ -1479,9 +1479,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         elif tico_code == E.gateway.RATE_LIMITED:
             focus = f"Tico AI Gateway rate limited at {hit[11:16]}; retrying after {retry[:10]} {retry[11:16]} UTC"
         elif (
-            E.gateway.out_of_credit(login_hold.get("error"))  # pyright: ignore[reportUnknownMemberType]
+            E.gateway.out_of_credit(login_hold.get("error"))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
             if login_hold
-            else any(E.gateway.out_of_credit(error) for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType]
+            else any(E.gateway.out_of_credit(error) for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
         ):
             # The turn ended on the company's credit, not a login's limit (login_holds.after_turn): its minute.
             focus = (
@@ -1493,49 +1493,49 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # which provider and login, and an API key's quota told apart from a plan's usage window. A fallback's
             # quota is never reported as the bot's own runtime's (Dev 279).
             profile = ""
-            own = E.login_holds.get(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            own = E.login_holds.get(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped login_holds.get
                 c,
-                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
-                E.login_holds.canonical(c, row["runner_id"], profile, runtime),  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                runtime,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+                E.login_holds.canonical(c, row["runner_id"], profile, runtime),  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped login_holds.canonical
+                runtime,
             )
-            src = E.login_holds.source(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            src = E.login_holds.source(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped login_holds.source
                 c,
                 aid,
                 runtime,
                 body,
                 profile,
-                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
-                held=own if body.primary_held else None,  # pyright: ignore[reportUnknownArgumentType]
+                row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+                held=own if body.primary_held else None,
             )
-            parts = body.usage.segments if body.usage else []  # pyright: ignore[reportUnknownVariableType]
-            ran = (parts or [body.usage])[-1]  # pyright: ignore[reportUnknownVariableType]
+            parts = body.usage.segments if body.usage else []  # pyright: ignore[reportUnknownVariableType] - a bare [] fallback, no declared element type
+            ran = (parts or [body.usage])[-1]  # pyright: ignore[reportUnknownVariableType] - a bare [] fallback, no declared element type
             if ran is not None:
                 # The model that returned the limit, for the run list (login_holds.failure_line).
                 # Only a segment of the source that returned it: a fallback that fails at once leaves the primary's
                 # segment last, and its model is not the fallback's.
-                if ran.model and (not parts or ran.runtime == src.get("runtime")):  # pyright: ignore[reportUnknownMemberType]
-                    src["model"] = ran.model  # pyright: ignore[reportUnknownMemberType]
+                if ran.model and (not parts or ran.runtime == src.get("runtime")):  # pyright: ignore[reportUnknownMemberType] - a bare [] fallback and untyped login_holds.source result
+                    src["model"] = ran.model  # pyright: ignore[reportUnknownMemberType] - a bare [] fallback, no declared element type
             # Kept with the run: its log and Health name this source after the bot's settings or the login's hold
             # change.
             c.execute(
                 "UPDATE attempts SET result=json_set(result,'$.limit_source',json(?)) WHERE id=?",
-                (E.encode(src), aid),  # pyright: ignore[reportUnknownArgumentType]
+                (E.encode(src), aid),  # pyright: ignore[reportUnknownArgumentType] - untyped login_holds.source result
             )
             primary_until = ""
-            if src["role"] == "fallback" and src.get("primary") in ("limited", "held"):  # pyright: ignore[reportUnknownMemberType]
-                if (own.get("until") or "") > hit:  # pyright: ignore[reportUnknownMemberType]
+            if src["role"] == "fallback" and src.get("primary") in ("limited", "held"):  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.source result
+                if (own.get("until") or "") > hit:  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.get result
                     # Its own hold and its own retry time: the fallback's never moves it.
                     primary_until = f"{own['until'][11:16]} UTC" + (
                         "" if own["until"][:10] == hit[:10] else f" on {own['until'][:10]}"
                     )
-            said = E.login_holds.label(src, at=hit[11:16], primary_until=primary_until)  # pyright: ignore[reportUnknownMemberType]
-            if src.get("kind") == E.login_holds.PAYMENT_KIND:  # pyright: ignore[reportUnknownMemberType]
-                focus = E.login_holds.payment_words(c, src, retry)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-            elif login_hold.get("reset") or (  # pyright: ignore[reportUnknownMemberType]
+            said = E.login_holds.label(src, at=hit[11:16], primary_until=primary_until)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.label
+            if src.get("kind") == E.login_holds.PAYMENT_KIND:  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.source result
+                focus = E.login_holds.payment_words(c, src, retry)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped login_holds.payment_words
+            elif login_hold.get("reset") or (  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.after_turn and execution_limits.note_reset_wait results
                 not login_hold
                 and body.limit_resets_at
-                and E.provider_reset(E.last_limit(c, row["bot_id"]), E.H.parse_ts(hit))  # pyright: ignore[reportUnknownMemberType]
+                and E.provider_reset(E.last_limit(c, row["bot_id"]), E.H.parse_ts(hit))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.parse_ts
             ):
                 focus = (
                     f"{said}; resumes at {retry[11:16]} UTC"
@@ -1543,7 +1543,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     + " when it resets"
                 )
             else:
-                third = (login_hold["streak"] if login_hold else streak) >= E.LIMIT_STRIKES  # pyright: ignore[reportUnknownVariableType]
+                third = (login_hold["streak"] if login_hold else streak) >= E.LIMIT_STRIKES  # pyright: ignore[reportUnknownVariableType] - untyped login_holds.after_turn and execution_limits.note_reset_wait results
                 focus = (
                     said + (", third in a row" if third else "") + f"; retrying after {retry[:10]} {retry[11:16]} UTC"
                 )
@@ -1563,7 +1563,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 "retry_after": retry,
                 "provider_reset": bool(body.limit_resets_at),
                 **({"fallback_failed": body.fallback} if hopped else {}),
-                **({"source": {k: v for k, v in src.items() if k != "notice"}} if src else {}),  # pyright: ignore[reportUnknownVariableType]
+                **({"source": {k: v for k, v in src.items() if k != "notice"}} if src else {}),  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
             },
         )
     elif busy_acted or repeated_capacity:
@@ -1576,7 +1576,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             claimed=row["created_at"],
             stop=aid,
         )
-    elif rejected and any(E.gateway.key_refused(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType]
+    elif rejected and any(E.gateway.key_refused(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.key_refused
         E.settle_status(
             c,
             row["bot_id"],
@@ -1604,16 +1604,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif silent and tico_code == E.gateway.UNAVAILABLE:
         hit = E.H.now()
         tries = E.retry_attempts(c, row["job_id"])
-        retry = E.H.shift(hit, seconds=E.GATEWAY_BACKOFF * 2 ** max(tries - 1, 0))  # pyright: ignore[reportUnknownMemberType]
+        retry = E.H.shift(hit, seconds=E.GATEWAY_BACKOFF * 2 ** max(tries - 1, 0))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
         # The Gateway is down for every Tico turn, not this bot's alone: its one login waits, then one probe.
-        E.login_holds.record(  # pyright: ignore[reportUnknownMemberType]
+        E.login_holds.record(  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.record
             c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType]
+            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             E.login_holds.GATEWAY,
             E.login_holds.GATEWAY_RUNTIME,
             hit,
             attempt_id=aid,
-            bot=row["bot_id"],  # pyright: ignore[reportUnknownArgumentType]
+            bot=row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
             error=tico_error,
             until=retry,
         )
@@ -1662,13 +1662,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif yielded:
         # Paused for an update: it is back in the queue and continues next, so the bot is idle with the pause
         # line, not crashed until the continuation starts.
-        from .run_diagnostics import paused  # pyright: ignore[reportUnknownVariableType]
+        from .run_diagnostics import paused  # pyright: ignore[reportUnknownVariableType] - untyped run_diagnostics.paused
 
         E.settle_status(
             c,
             row["bot_id"],
             "idle",
-            paused(c, aid, "interrupted", '{"yielded": true}', row["stop_requested_at"]),  # pyright: ignore[reportUnknownArgumentType]
+            paused(c, aid, "interrupted", '{"yielded": true}', row["stop_requested_at"]),  # pyright: ignore[reportUnknownArgumentType] - untyped run_diagnostics.paused
             claimed=row["created_at"],
         )
     elif retryable:
@@ -1706,7 +1706,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             stop=aid if not healthy else None,
         )
     # A Gateway outage holds the Gateway's login for its doubling wait and is Tico's, not the bot's: no run backoff.
-    outage = silent and tico_code == E.gateway.UNAVAILABLE  # pyright: ignore[reportUnknownVariableType]
+    outage = silent and tico_code == E.gateway.UNAVAILABLE  # pyright: ignore[reportUnknownVariableType] - silent reads the untyped attempt row
     self.account_failure(
         c,
         row,
@@ -1721,16 +1721,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     E.compute_pool.settle(c, row)
     if voice_closed:
         return E.CH.CLOSED_COMPLETION.copy()
-    return {  # pyright: ignore[reportUnknownVariableType]
+    return {  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         **({"burst_complete": True} if burst else {}),
         "attempt_id": aid,
         "outcome": body.outcome,
-        "message": E.runner_wire.message(  # pyright: ignore[reportUnknownMemberType]
+        "message": E.runner_wire.message(  # pyright: ignore[reportUnknownMemberType] - untyped runner_wire.message
             c,
             reply,
             as_read=True,
-            who=E.Identity("bot:" + row["bot_id"], "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType]
-            auth=self.auth,  # pyright: ignore[reportUnknownArgumentType]
+            who=E.Identity("bot:" + row["bot_id"], "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+            auth=self.auth,  # pyright: ignore[reportUnknownArgumentType] - untyped Execution.auth
         ),
     }
 
@@ -1745,12 +1745,12 @@ def account_failure(self: "Execution", c: Any, row: Any, body: Any, aid: Any, co
 
     too_long = body.outcome == "failed" and counts and failure == E.run_failures.PROMPT_TOO_LONG
     if not too_long:
-        E.run_failures.compact_settle(c, aid, body.outcome == "completed")  # pyright: ignore[reportUnknownMemberType]
+        E.run_failures.compact_settle(c, aid, body.outcome == "completed")  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.compact_settle
     if body.outcome == "completed":
-        E.run_failures.reset(c, row["bot_id"])  # pyright: ignore[reportUnknownMemberType]
+        E.run_failures.reset(c, row["bot_id"])  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.reset
         return
     if body.outcome != "failed" or not counts:
         return
     if too_long:
-        E.run_failures.too_long(c, self.store.settings, row, conv["id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-    E.run_failures.failed(c, self.store.settings, row, body, aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        E.run_failures.too_long(c, self.store.settings, row, conv["id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped run_failures.too_long and Store.settings
+    E.run_failures.failed(c, self.store.settings, row, body, aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped run_failures.failed and Store.settings

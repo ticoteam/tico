@@ -572,8 +572,10 @@ def test_a_typed_domain_skips_only_the_unknown_type_rules(module):
     for token in comments:
         assert "type: ignore" not in token.string, token.start
         # A trailing comment can come first (`x = y  # why  # pyright: ignore[...]`), as basedpyright reads it.
-        for m in re.finditer(r"pyright:\s*ignore(\[([\w, ]*)\])?", token.string):
+        for m in re.finditer(r"pyright:\s*ignore(\[([\w, ]*)\])?(\s+-\s+\S)?", token.string):
             assert m.group(2), f"line {token.start[0]}: an ignore must name its rules: {token.string}"
+            # AGENTS.md: a suppression says why on the same line (`- untyped hubdb.message result`).
+            assert m.group(3), f"line {token.start[0]}: an ignore must say why after ` - `: {token.string}"
             rules += [r.strip() for r in m.group(2).split(",")]
     assert set(rules) <= SKIPPABLE, sorted(set(rules) - SKIPPABLE)
 
