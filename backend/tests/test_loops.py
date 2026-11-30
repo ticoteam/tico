@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import cloud_machines, file_library, hubdb_audit, lifespan_workers, read_deps, sleep_idle, wake_rules
+from backend import app as app_module
 from backend.app import create_app
 from backend import loops as loops_module
 from backend.loops import Loops, Periodic, request_guard
@@ -819,9 +820,11 @@ class HeldPool(concurrent.futures.ThreadPoolExecutor):
         later = concurrent.futures.Future()
 
         def when_free():
-            if self.armed.wait(HANG) and self.release.wait(HANG):
-                inner = concurrent.futures.ThreadPoolExecutor.submit(self, fn, *args, **kwargs)
-                inner.add_done_callback(lambda done: copy(done, later))
+            if not (self.armed.wait(HANG) and self.release.wait(HANG)):
+                later.set_exception(TimeoutError(f"the held {self.name} pass was never released"))
+                return
+            inner = concurrent.futures.ThreadPoolExecutor.submit(self, fn, *args, **kwargs)
+            inner.add_done_callback(lambda done: copy(done, later))
 
         threading.Thread(target=when_free, name="held-pass").start()
         return later
@@ -856,12 +859,8 @@ def test_the_way_out_drops_a_library_pass_still_waiting_for_a_thread_and_stops_w
     blobs._fresh.clear()  # minutes later: a purge would remove them (blobs.FRESH_SECONDS)
     with store.transaction() as c:
         c.execute("INSERT INTO blob_purges(digest,kind,queued_at) VALUES(?,'',?)", (digest, H.now()))
-    pool, install = HeldPool("file_library"), asyncio.BaseEventLoop.set_default_executor
-
-    def set_default_executor(loop, executor):  # the pool the lifespan makes its loop's default is this one
-        install(loop, pool if executor._thread_name_prefix.startswith("tico") else executor)
-
-    monkeypatch.setattr(asyncio.BaseEventLoop, "set_default_executor", set_default_executor)
+    pool = HeldPool("file_library")
+    monkeypatch.setattr(app_module, "default_pool", lambda: pool)  # the lifespan's pool seam
     with TestClient(app):
         registry = app.state.loops
         assert pool.held.wait(HANG), "Library files' first pass waits for a thread"

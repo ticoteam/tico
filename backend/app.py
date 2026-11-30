@@ -442,6 +442,14 @@ def _configure_app(
     return screen_sessions
 
 
+def default_pool():
+    """The event loop's default pool for one run of the lifespan (64 threads, see the lifespan). The seam a test uses to
+    hold one call on it, as a busy pool would."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+
+
 def _forget_loops(app, loops):
     """The way out of the run that made `loops`: app.state stops naming them, unless a later run's are there."""
     if getattr(app.state, "loops", None) is loops:
@@ -793,8 +801,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
     async def lifespan(app):
         # The way out (backend/lifespan_workers.py): every stop first, then every worker under one deadline, then the
         # cleanups. It runs over whatever had started, also when the start fails part way or a worker raised.
-        from concurrent.futures import ThreadPoolExecutor
-
         from . import lifespan_workers
         from .maintenance_steps import check_health
 
@@ -802,7 +808,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         # open chat stream's polls, uploads) filled it, and
         # every request's sign-in queued behind them for seconds. Give the loop a
         # roomier pool, and sign-in its own (app.state.auth_pool, made in the start and shut down on the way out).
-        pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+        pool = default_pool()
         asyncio.get_running_loop().set_default_executor(pool)
         # A worker's death files its own Agent Ops alert at once: the Maintenance run that files the others runs on the
         # scheduler, which may be the worker that died.
