@@ -46,15 +46,17 @@ describe("Tico's Dot", () => {
 describe("Tico's head", () => {
   afterEach(() => closeSearch());
 
-  it('has a dot for each open task the person handed off right after its name, and no row of its own over the chat', async () => {
+  it('has an amber dot right after its name for each handed-off task that waits on the person, none for the rest, and no row of its own over the chat', async () => {
+    const open = (id: string, title: string) => ({ id, number: Number(id.slice(1)), title, status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() });
     vi.stubGlobal('fetch', async (url: string) => {
       const u = new URL(String(url), 'http://x');
       const status = u.searchParams.get('status');
       const body =
         u.pathname === '/api/v2/tasks'
-          ? { tasks: status === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
+          ? { tasks: status === 'open' ? [open('k1', 'Fix the login bug'), open('k2', 'Ship the report')] : [], next_after: null }
           : u.pathname === '/api/v2/needs-you'
-            ? { items: [], next: null }
+            ? // only k1 waits on the person; k2 is the agent's turn
+              { items: [{ id: 'v1:k1', kind: 'ask', task_id: 'k1', task: { id: 'k1', number: 1, title: 'Fix the login bug' } }], next: null }
             : u.pathname.endsWith('/timeline')
               ? { messages: [], next_cursor: null }
               : {};
@@ -64,7 +66,7 @@ describe("Tico's head", () => {
       vi.unstubAllGlobals();
     });
     const page = await show(() => <TicoSheet />, false, 'room1');
-    await waitFor(() => expect(page.querySelectorAll('.tico-head > .head-status .sd-dot')).toHaveLength(1));
+    await waitFor(() => expect([...page.querySelectorAll<HTMLElement>('.tico-head > .head-status .sd-dot')].map((d) => d.dataset.id)).toEqual(['k1']));
     expect(page.querySelector('.tracker')).toBeNull();
   });
 
