@@ -669,7 +669,7 @@ def new_hubdb_defs(root, base):
 # by message_id alone also rewrites the job a newer attempt now runs: a late completion of attempt 1 marked attempt 2's
 # running job completed (ExecutionSteerAndClaim.tla, NoLiveJobClobber). Read in SQL text: a Python string (an f-string's
 # holes read as ?) in shipped backend code, or a .sql file under backend/.
-JOBS_UPDATE = re.compile(r"\bUPDATE\s+jobs\b", re.I)
+JOBS_UPDATE = re.compile(r'\bUPDATE\s+(?:jobs\b|"jobs")', re.I)
 JOBS_WHERE = re.compile(r"\bWHERE\b(.*)", re.I | re.S)
 # The key, bare or qualified (jobs.message_id, j.message_id); a trigger's NEW.message_id or OLD.message_id is a value.
 JOBS_KEY = re.compile(r'(?<![.\w"])(?:"?(\w+)"?\.)?"?message_id\b', re.I)
@@ -677,7 +677,7 @@ JOBS_KEY = re.compile(r'(?<![.\w"])(?:"?(\w+)"?\.)?"?message_id\b', re.I)
 # state='queued' (a queued job belongs to no attempt yet: a requeue clears attempt_id). One inside an OR, a
 # parenthesised OR, or a comment guards nothing.
 JOBS_GUARD = re.compile(
-    r"""(?:"?\w+"?\.)?"?attempt_id"?\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)"""
+    r"""(?:"?\w+"?\.)?"?attempt_id"?\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)(?!\s*(?:"?\w+"?\.)?"?attempt_id\b)"""
     r"""|(?:"?\w+"?\.)?"?state"?\s*=\s*'queued'\s*(?:$|\b(?:RETURNING|ORDER|LIMIT)\b)""",
     re.I | re.S,
 )
@@ -759,13 +759,20 @@ def _without_subqueries(clause):
 
 
 def _blank_sql_comments(sql):
-    """`sql` with each comment outside quoted text turned to spaces (line breaks kept): a `--` inside a literal is
-    text."""
+    """`sql` as code alone, line breaks kept: each comment outside quoted text turned to spaces, and the text of each
+    '...' literal too (its quotes kept), so a `--`, `;`, `(` or WHERE in a literal is text. 'queued' stays: the guard
+    reads it."""
     out, i, quote = list(sql), 0, None
     while i < len(sql):
         ch = sql[i]
         if quote:
-            quote = None if ch == quote else quote
+            if ch == quote:
+                quote = None
+            elif quote == "'" and ch != "\n":
+                out[i] = " "
+        elif ch == "'" and sql.startswith("'queued'", i):
+            i += len("'queued'")
+            continue
         elif ch in "'\"":
             quote = ch
         elif sql.startswith("--", i) or sql.startswith("/*", i):
@@ -835,13 +842,17 @@ RELAY_SINGLE_GET = re.compile(
 )
 
 
+# A JS/TS or Rust block comment: blanked, line breaks kept, before a scan for calls it may hold as text.
+JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
 def relay_source(path):
     return path.startswith("relay-rs/src/") and path.endswith(".rs")
 
 
 def relay_gets(path, text):
     """The line each single-value read starts on, read across line breaks (rustfmt wraps long calls)."""
-    joined = "\n".join(script_lines(text))
+    joined = "\n".join(script_lines(JS_BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)))
     return sorted({joined.count("\n", 0, m.start()) + 1 for m in RELAY_SINGLE_GET.finditer(joined)})
 
 
@@ -865,9 +876,6 @@ def _indent(line):
     return len(line) - len(line.lstrip())
 
 
-JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
-
-
 def live_timers(path, text):
     # A clear inside a block comment never runs: blank whole block comments first, keeping the line count.
     lines = script_lines(JS_BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text))
@@ -887,7 +895,8 @@ def live_timers(path, text):
             if clear.match(above) and _indent(above) == own:
                 cleared = True
                 break
-            if reassigned.search(above):
+            # An await between them lets another call of the function clear and set the handle in the gap.
+            if reassigned.search(above) or re.search(r"\bawait\b", above):
                 break
             if above.strip() and _indent(above) < own:
                 break

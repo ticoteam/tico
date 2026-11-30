@@ -184,6 +184,23 @@ def test_a_fixed_queue_under_the_old_pin_says_what_to_change(tmp_path, fake, mon
     assert results[1].detail == "held.ts now keeps the write: set HELD_DROP_FIXED = True in scripts/check_formal.py"
 
 
+def test_a_run_past_the_time_limit_is_not_checked_and_the_rest_still_run(tmp_path, fake, monkeypatch):
+    real = check_formal.subprocess.run
+
+    def slow_broken(cmd, **kw):
+        if any(str(part).endswith(".broken.cfg") for part in cmd):
+            raise check_formal.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(check_formal.subprocess, "run", slow_broken)
+    results = check_formal.check(fake, trace=False, formal=spec_dir(tmp_path))
+    assert [(r.name, r.ok) for r in results] == [
+        ("Queue (Queue.cfg)", True),
+        ("Queue (Queue.broken.cfg, Promise alone)", None),
+    ]
+    assert "ran past" in results[1].detail
+
+
 def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake):
     results = check_formal.check(fake, trace=True, formal=spec_dir(tmp_path), root=tmp_path)
     assert (results[-1].name, results[-1].ok) == ("held.ts trace", None)

@@ -1348,6 +1348,42 @@ def test_jobs_update_rule_counts_each_statement_of_a_multi_statement_string():
             "  /*\n  clearTimeout(retryTimer);\n  */\n  retryTimer = setTimeout(connect, wait);\n",
             "  /* the old timer goes first */\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
         ),
+        (  # the quoted table is the same table; a parenthesis inside a literal opens no subquery
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE "jobs" SET state=? WHERE message_id=?\', (s, m))\n',
+            'c.execute(\'UPDATE "jobs_archive" SET state=? WHERE message_id=?\', (s, m))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (  # a row compared with itself checks no caller's attempt; a WHERE inside a literal is text
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=attempt_id", (s, m))\n',
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND jobs.attempt_id = ?", (s, m, a))\n',
+        ),
+        (  # an await between the clear and the assignment lets another call set its own timer in the gap
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  await prepare();\n  retryTimer = setTimeout(connect, wait);\n",
+            "  await prepare();\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (  # a Rust block comment is documentation, not a header read
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(header::CONNECTION);\n",
+            "    /*\n    headers.get(header::CONNECTION)\n    */\n    let connection = headers.get_all(header::CONNECTION);\n",
+        ),
         (  # a clear covers the next assignment only
             "live-timer-reassigned-uncleared",
             LIVE,

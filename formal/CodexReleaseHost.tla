@@ -23,8 +23,10 @@
 (*               in one step: release has no await between the read and   *)
 (*               the keeper's insert, so attempt 2 could only fall between *)
 (*               them by starting, running and parking a whole turn in     *)
-(*               that synchronous gap. The later read of `lost` is what    *)
-(*               covers a loss after the insert (release_if).              *)
+(*               that synchronous gap.                                     *)
+(*   LoseKept    the fix: the lease is lost after the insert               *)
+(*   ReleaseIf   the fix's second read of `lost`: keeper.release_if stops  *)
+(*               the kept entry only while it is still attempt 1's own     *)
 (*   Check1      main: `if lost { keeper.release(thread); return false }`  *)
 (*   Stop1       release returned false: the caller's stop_host(self)      *)
 (*   Take2       attempt 2 takes the kept process for the thread           *)
@@ -46,7 +48,7 @@ VARIABLES pc1, lost, parked, parkedBy, a2, killed, foreignEvicted
 vars == <<pc1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
 
 TypeOK ==
-  /\ pc1 \in {"running", "parked", "stopping", "done"}
+  /\ pc1 \in {"running", "parked", "stopping", "releasing", "done"}
   /\ lost \in BOOLEAN
   /\ parked \in {None, "s1", "s2"}
   /\ parkedBy \in {None, "a1", "a2"}
@@ -78,7 +80,7 @@ Park1 ==
           /\ parked' = "s1"
           /\ parkedBy' = "a1"
           /\ foreignEvicted' = (foreignEvicted \/ parkedBy = "a2")
-          /\ pc1' = IF ApplyFixes THEN "done" ELSE "parked"
+          /\ pc1' = IF ApplyFixes THEN "releasing" ELSE "parked"
   /\ UNCHANGED <<lost, a2, killed>>
 
 (* main only: keeper.release(thread) takes out whatever is kept for the thread, then returns false. *)
@@ -92,6 +94,24 @@ Check1 ==
      ELSE /\ pc1' = "done"
           /\ UNCHANGED <<parked, parkedBy, foreignEvicted>>
   /\ UNCHANGED <<lost, a2, killed>>
+
+(* The fix, after put_tracked: a loss in time for the second read. *)
+LoseKept ==
+  /\ pc1 = "releasing" /\ ~lost
+  /\ lost' = TRUE
+  /\ UNCHANGED <<pc1, parked, parkedBy, a2, killed, foreignEvicted>>
+
+(* `if lost { keeper.release_if(thread, id) }; true`: only attempt 1's own entry is stopped, and the caller stops
+   nothing more. *)
+ReleaseIf ==
+  /\ pc1 = "releasing"
+  /\ pc1' = "done"
+  /\ IF lost /\ parked = "s1" /\ parkedBy = "a1"
+     THEN /\ parked' = None
+          /\ parkedBy' = None
+          /\ killed' = killed \cup {"s1"}
+     ELSE UNCHANGED <<parked, parkedBy, killed>>
+  /\ UNCHANGED <<lost, a2, foreignEvicted>>
 
 Stop1 ==
   /\ pc1 = "stopping"
@@ -121,7 +141,7 @@ Park2 ==
   /\ a2' = "released"
   /\ UNCHANGED <<pc1, lost, killed, foreignEvicted>>
 
-Next == Lose \/ Park1 \/ Check1 \/ Stop1 \/ Take2 \/ Fresh2 \/ Park2
+Next == Lose \/ Park1 \/ LoseKept \/ ReleaseIf \/ Check1 \/ Stop1 \/ Take2 \/ Fresh2 \/ Park2
 
 Spec == Init /\ [][Next]_vars
 

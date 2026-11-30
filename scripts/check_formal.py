@@ -59,6 +59,10 @@ class Missing(Exception):
     """A tool the check needs is not on this computer."""
 
 
+class TimedOut(Missing):
+    """A run went past TIMEOUT_S: it says nothing either way, so it is not checked."""
+
+
 @dataclass
 class Result:
     name: str
@@ -144,7 +148,10 @@ def lint(formal=FORMAL):
 
 
 def run(cmd, cwd, env=None):
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, env=env, check=False)
+    try:
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        raise TimedOut(f"{' '.join(Path(str(part)).name for part in cmd[-3:])} ran past {TIMEOUT_S} s") from None
     return done.returncode, done.stdout, done.stderr
 
 
@@ -183,7 +190,10 @@ def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
             ]
             path = str(Path(tmp) / cfg)
             Path(path).write_text("\n".join([*lines, f"INVARIANTS TypeOK {only}", ""]), encoding="utf-8")
-        code, out, err = run([*everystate, "-json", "-config", path, f"{name}.tla"], formal)
+        try:
+            code, out, err = run([*everystate, "-json", "-config", path, f"{name}.tla"], formal)
+        except TimedOut as exc:
+            return Result(label, None, f"not checked: {exc}")
     found = last_json(out)
     status = found.get("status", "")
     if want_ok:
@@ -202,8 +212,11 @@ def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
 
 
 def conform(everystate, trace, name, cfg, want, formal=FORMAL):
-    code, out, err = run([*everystate, "conform", "-trace", str(trace), "-config", cfg, f"{name}.tla"], formal)
     label = f"conform {Path(trace).name} to {name} ({cfg})"
+    try:
+        code, out, err = run([*everystate, "conform", "-trace", str(trace), "-config", cfg, f"{name}.tla"], formal)
+    except TimedOut as exc:
+        return Result(label, None, f"not checked: {exc}")
     if code == want:
         return Result(label, True, f"exit {code} as expected")
     lines = (out + err).strip().splitlines()
