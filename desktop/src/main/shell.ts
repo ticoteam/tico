@@ -213,8 +213,10 @@ export class Shell {
       context: () => ({ origin: company.url, others: this.others(company.id), filesOrigin: entry.filesOrigin }),
       switchTo: (id, url) => void this.switchTo(id, url),
       committed: (url) => {
+        if (this.entries.get(company.id) !== entry) return;
         entry.failed = false;
         this.file = C.setLastUrl(this.file, company.id, url);
+        entry.company = this.file.companies.find((x) => x.id === company.id) ?? entry.company;
         this.persistSoon();
       },
     });
@@ -335,13 +337,21 @@ export class Shell {
    * `at` is that first page (a local copy's sign-in link), shown in place of the app's.
    */
   async addOrigin(origin: string, beforeLoad?: (company: C.Company) => Promise<void>, show = true, at?: string): Promise<C.Company> {
-    const added = C.addCompany(this.file, origin, C.companyId(randomBytes(8).toString('hex')));
+    const existing = C.findByOrigin(this.file, origin);
+    if (existing) {
+      if (show) this.switchTo(existing.id, at);
+      return existing;
+    }
+    const candidate = C.addCompany(this.file, origin, C.companyId(randomBytes(8).toString('hex'))).company;
+    if (beforeLoad) await beforeLoad(candidate);
+    const added = C.addCompany(this.file, origin, candidate.id);
     if (!added.existed) {
       this.file = { ...added.file, active: show ? added.file.active : this.file.active };
-      this.persist();
-      if (beforeLoad) await beforeLoad(added.company);
       this.createEntry(added.company, !(show && at));
+      this.persist();
       log('info', `added ${origin}`);
+    } else if (beforeLoad) {
+      void session.fromPartition(candidate.partition).clearStorageData().catch(() => undefined);
     }
     if (show) this.switchTo(added.company.id, at);
     return added.company;
@@ -396,7 +406,8 @@ export class Shell {
         ));
       first ??= company.id;
     }
-    if (first) this.switchTo(first);
+    if (first && this.entries.has(first)) this.switchTo(first);
+    else if (picks.servers.length) this.changed();
   }
 
   async remove(id: string): Promise<void> {
@@ -411,21 +422,21 @@ export class Shell {
       defaultId: 1,
       cancelId: 1,
     });
-    if (response !== 0 || !this.entries.has(id)) return;
+    if (response !== 0 || this.entries.get(id) !== entry) return;
     if (this.call.belongsTo(id)) this.call.close('closed');
     this.win.contentView.removeChildView(entry.view);
     entry.view.webContents.close();
     this.entries.delete(id);
-    await session
-      .fromPartition(entry.company.partition)
-      .clearStorageData()
-      .catch(() => log('warn', `could not clear the data of ${entry.company.url}`));
     this.file = C.removeCompany(this.file, id);
     this.persist();
     log('info', `removed ${entry.company.url}`);
     if (this.file.active) this.switchTo(this.file.active);
     else this.showLocal({ page: 'add' });
     this.changed();
+    await session
+      .fromPartition(entry.company.partition)
+      .clearStorageData()
+      .catch(() => log('warn', `could not clear the data of ${entry.company.url}`));
   }
 
   reportSelf(id: string, info: { name: string; email: string; signedOut: boolean }): void {
