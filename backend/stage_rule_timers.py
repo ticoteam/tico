@@ -563,7 +563,8 @@ def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> bo
         return True
     if not matched_at:
         return False
-    if (rule.get("timer") or {}).get("kind") == "in_stage":
+    timer: Row = rule.get("timer") or {}
+    if timer.get("kind") == "in_stage":
         # The in-stage clock starts again only at a person's answer (`_started`): a comment that moves
         # `last_change_at` leaves it running, so the tell still holds.
         answered = last_answers(conn, [(str(visit[0]), task_id, str(visit[2]))]).get(str(visit[0]))
