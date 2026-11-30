@@ -218,7 +218,7 @@ def deliver(store, vault, claimed, *, transport=None):
     with store.read() as c:
         send = c.execute(
             "SELECT s.*, w.url, w.allow_http, w.secret, w.secret_prev, w.secret_prev_until, w.deleted_at, "
-            "w.headers "
+            "w.headers, w.created_by "
             "FROM webhook_sends s JOIN webhooks w ON w.id=s.webhook_id WHERE s.id=? AND s.state=? AND s.claim_token=?",
             (send_id, TABLE.flight, token),
         ).fetchone()
@@ -234,6 +234,22 @@ def deliver(store, vault, claimed, *, transport=None):
 
         stored = webhooks.headers_of(send)
         custom = webhooks.open_headers(c, vault, send["webhook_id"], stored)
+        # The body was built under the owner's read view when it was queued. Checked again now: a person who left or
+        # lost sign-in, or can no longer read the subject, is sent nothing more.
+        readable = webhooks.readable_send(c, send["created_by"], send)
+    if not readable:
+        with store.transaction() as c:
+            O.finish(
+                c,
+                TABLE,
+                send_id,
+                "canceled",
+                attempts=send["attempts"],
+                error=webhooks.GONE,
+                due_at=H.now(),
+                token=token,
+            )
+        return
     if webhooks.needs_value(stored):
         # A secret header whose value was cleared when the address changed: never sent without it. The send waits for
         # the value (the endpoint is paused until then, so it is not claimed again).
