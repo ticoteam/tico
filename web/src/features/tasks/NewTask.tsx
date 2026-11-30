@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAction } from '@/actions';
 import { useActors } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Select } from '@/kit/Select';
+import { toast } from '@/kit/Toast';
 import type { Pipeline } from './queries';
 
-/** New task: title, pipeline and owner, then Create (list.js newTask). The row shows at once, in `stage` when one is given. */
+/** New task: title, pipeline and owner, then Create (list.js newTask). The row shows at once, in `stage` when one is
+    given; the dialog stays open, busy, until the server has the task, and keeps the title when it refuses. */
 export function NewTask({
   open,
   onOpenChange,
@@ -16,6 +18,7 @@ export function NewTask({
   stage = null,
   owner,
   tag,
+  initialTitle = '',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -26,19 +29,38 @@ export function NewTask({
   owner: string | null;
   /** From a tag's page: the task is filed with the tag on it (`tags.newTask`). */
   tag?: { id: string; key: string };
+  /** The title it opens with (search's Add: the words searched for). Read as it opens: each caller mounts it to open. */
+  initialTitle?: string;
 }) {
   const create = useAction(tag ? 'tags.newTask' : 'tasks.create');
   const actors = useActors();
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(initialTitle);
   const [into, setInto] = useState(pipeline);
   const [who, setWho] = useState<string>(owner ?? '');
+  const [busy, setBusy] = useState(false);
+  // Enter and a press in the same tick: the state above is not read again until the next render
+  const sending = useRef(false);
   const ready = title.trim().length > 0;
-  const submit = () => {
-    if (!ready) return;
-    if (tag) void create.run({ tag: tag.id, key: tag.key, title: title.trim(), pipeline: into, owner: who || null });
-    else void create.run({ title: title.trim(), pipeline: into, owner: who || null, stage: into === pipeline ? stage : null });
-    setTitle('');
-    onOpenChange(false);
+  const submit = async () => {
+    if (!ready || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      const r = tag
+        ? await create.run({ tag: tag.id, key: tag.key, title: title.trim(), pipeline: into, owner: who || null })
+        : await create.run({ title: title.trim(), pipeline: into, owner: who || null, stage: into === pipeline ? stage : null });
+      // Refused: the draft stays to send again. Filed but not moved to `stage` is filed (the action says why it stayed
+      // in the first stage), so it closes: Create again would file a second task.
+      if (!r.ok) {
+        if (!r.told) toast({ text: "Couldn't create the task", ...(r.why && { name: r.why }), kind: 'failed' });
+        return;
+      }
+      setTitle('');
+      onOpenChange(false);
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
   };
   return (
     <Dialog
@@ -48,7 +70,7 @@ export function NewTask({
       actions={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" disabled={!ready} onClick={submit}>
+          <Button variant="primary" disabled={!ready} busy={busy} onClick={submit}>
             Create
           </Button>
         </>
@@ -57,7 +79,7 @@ export function NewTask({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          submit();
+          void submit();
         }}
       >
         <Field label="Title" value={title} onValueChange={setTitle} autoFocus />

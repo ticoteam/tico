@@ -1,5 +1,5 @@
 import type { AnyRouter } from '@tanstack/react-router';
-import { OVER_PAGE } from './places';
+import { FROM_NEEDS_YOU, OVER_PAGE } from './places';
 import { coldOf, openOf, withOpen, type TaskWords } from './taskAddress';
 
 /* A task opens over the page you are on (plan: the task modal). Every way in goes through `router.navigate` (a link, a
@@ -56,7 +56,11 @@ export function openTasksOver(r: AnyRouter): void {
       return go(opts);
     }
     const open = openOf(here.search as Record<string, unknown>);
-    const over = (): boolean => !!(here.state as unknown as Record<string, unknown> | undefined)?.[OVER_PAGE];
+    const was = here.state as unknown as Record<string, unknown> | undefined;
+    const over = (): boolean => !!was?.[OVER_PAGE];
+    // From Needs you: pressed in its list, or a step on from a task opened from it (an answer's next row, a tab) while
+    // Needs you stays its list. A board's list, a search's or a teammate's names one, and drops it.
+    const fromNeedsYou = (list: string | undefined): boolean => !list && (clickedList === '' || (clickedList === undefined && !!open && !!was?.[FROM_NEEDS_YOU]));
     if (!coldOf(to.pathname)) {
       // a task over this page, by its words in this page's address (a list switched, a file closed, a search hit):
       // the one history path an opened task takes, its step's mark and the page's hash kept, another task in its place
@@ -68,7 +72,7 @@ export function openTasksOver(r: AnyRouter): void {
         // the page stays where it was scrolled, its anchor too
         hashScrollIntoView: false,
         replace: !!open || !!opts.replace,
-        state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace },
+        state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(next.list) },
         resetScroll: false,
       } as never);
     }
@@ -85,7 +89,7 @@ export function openTasksOver(r: AnyRouter): void {
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
       // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it
-      state: { [OVER_PAGE]: open ? over() : !opts.replace },
+      state: { [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(list) },
       resetScroll: false,
     } as never);
   }) as Navigate;

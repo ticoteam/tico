@@ -16,7 +16,7 @@ import { Document, faultHides, type PageState, type PageTab, ReadFault } from '@
 import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
-import { changeWords, closeTask, NEEDS_YOU, nextInList, openOf, type TaskWords } from '@/lib';
+import { changeWords, closeTask, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
 import { onAnswered } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
@@ -251,9 +251,10 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
     void navigate({ to: router.latestLocation.pathname, search: changeWords(words) as never, replace: true });
   }, [known, chatCard, unresolved, first, opened, t, navigate, router, video]);
   /* Answered: while another ask on this task waits on the person, its page opens; while only a question to them does,
-     the task stays as it is; once nothing does, the task below it in the list it was opened from opens (in its place:
-     one Back still closes it); at the list's end it closes, back to the page under it. An answer that lands once the
-     task has closed or another is open does none of this. */
+     the task stays as it is; once nothing does, a task opened from Needs you goes on: the task below it there opens (in
+     its place: one Back still closes it), and at the list's end it closes, back to the page under it. One opened from a
+     board, a search or a link stays open. An answer that lands once the task has closed or another is open does none
+     of this. */
   const client = useQueryClient();
   const list = search.list ?? NEEDS_YOU;
   const close = useCallback(() => {
@@ -271,12 +272,13 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
         if (waits) return;
         // Needs you, as read when the person answered, has them do more here (paid shots to reconcile, say): it stays
         if (given?.task === t.id && given.more) return;
+        if (!openedFromNeedsYou(router)) return;
         const next = nextInList(t.id, list);
         if (!next) return close();
         leaving.current = true;
         void navigate({ to: '/task/$task', params: { task: next } });
       }),
-    [t, me, client, close, navigate, list, stillOpen],
+    [t, me, client, close, navigate, list, stillOpen, router],
   );
   const asks = tabs.find((x) => x.mark === 'ask')?.slug;
   useEffect(() => {

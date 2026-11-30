@@ -1,5 +1,5 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation, type AnyRouter } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,7 @@ import { sendMessage } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { matterWhen } from '@/features/company/exports';
 import { Toasts } from '@/kit/Toast';
-import { coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openOf, openTasksOver, pageSearch, type ListRow } from '@/lib';
+import { coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openOf, openTasksOver, pageSearch, withOpen, type ListRow } from '@/lib';
 import { useFollow } from '@/live/follow';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
@@ -144,6 +144,9 @@ function was(r: { state: { location: { pathname: string; search: unknown; search
   const searchStr = query ? `?${query}` : '';
   return { pathname, search, searchStr, href: pathname + searchStr };
 }
+
+/** A press on a row of Needs you (its list's empty `data-list`), as Needs you draws it. */
+const pressRow = (router: { navigate: (o: { href: string }) => Promise<void> }, href: string) => pressCard(router, href, '');
 
 /** A press on a task's card on its board (in the board's `data-list`), as the board draws it. */
 function pressCard(router: { navigate: (o: { href: string }) => Promise<void> }, href: string, list: string): Promise<void> {
@@ -774,7 +777,7 @@ describe('the decision', () => {
   it('opened from Needs you, Approve closes the task once nothing on it waits on the person: back to the list as it was, Undo offered @approvals', async () => {
     approved();
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
     expect(was(router).search).toEqual({ view: 'all' });
@@ -786,7 +789,7 @@ describe('the decision', () => {
   it('Approve stays on the task while a question on it still waits on the person @approvals', async () => {
     approved({ waits: [question] } as Partial<TaskData>);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await act(async () => {});
@@ -798,7 +801,7 @@ describe('the decision', () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Order' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], waits: { t1: ['r1', 'reconcile:render-1'] } } as never);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await act(async () => {});
@@ -868,7 +871,7 @@ describe('the decision', () => {
         '/needs-you?view=all',
       );
       await waitFor(() => expect([ids(), count()]).toEqual([only ? undefined : ['t1', 't9'], 2]));
-      await act(() => router.navigate({ href: '/tasks/p1/12' }));
+      await act(() => pressRow(router, '/tasks/p1/12'));
       fireEvent.click(await ready(await decision()));
       await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/asks/r1/ok'));
       expect([ids(), count()]).toEqual([only ? undefined : ['t9'], 1]); // out at once
@@ -934,9 +937,24 @@ describe('the decision', () => {
   it('a question for someone else does not hold the task open @approvals', async () => {
     approved({ waits: [{ ...question, who: 'human:ana' }] } as Partial<TaskData>);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
+  });
+
+  it.each([
+    ['a search hit', (router: AnyRouter) => router.navigate({ to: '.', search: ((s: Record<string, unknown>) => withOpen(s, { task: '12', list: 'search:order' })) as never })],
+    ['a link elsewhere on the page', (router: AnyRouter) => router.navigate({ href: '/tasks/p1/12' })],
+  ])('opened from %s, Approve leaves the task open with nothing on it waiting: Needs you’s next row does not open @approvals', async (_from, opening) => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() => opening(router));
+    // Needs you beside it, with a task below it
+    noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
   });
 
   it('the last ❓ answered in the chat goes on as Approve does, to the next task in the list @approvals', async () => {
@@ -956,7 +974,7 @@ describe('the decision', () => {
       </>,
       '/needs-you?view=all',
     );
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     const card = await screen.findByRole('region', { name: 'Question' });
     await waitFor(() => expect((queryClient.getQueryData(['flow']) as { task_ids?: string[] } | undefined)?.task_ids).toEqual(['t1', 't9']));
     // as the list beside the task draws it
@@ -996,7 +1014,7 @@ describe('the decision', () => {
     shown = task({ to_leave: [req({ shows: [], line: 'Ship it?' })] });
     approved({ waits: [question] } as Partial<TaskData>);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/details'));
@@ -1682,23 +1700,22 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/ok`, body: { shown_hash: 'h-mail' } }]));
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    // nothing else on it waits on the person: the task closes (opened from nowhere here, so to its board)
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
+    // nothing else on it waits on the person, but it was opened from a link, not Needs you: it stays open
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 
-  it('opened from a board, Approve closes the task once nothing on it waits: back to the board as it was, Undo offered @approvals', async () => {
+  it('opened from a board, Approve leaves the task open once nothing on it waits, Undo offered @approvals', async () => {
     const answered = send(req({ requirement_id: rid, met: true, may: ['undo'], answer: { id: 'a7', value: 'ok', by: 'human:me', at: '2026-11-19T10:00:00Z', note: null } } as Partial<TaskRequirement>));
     serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? { body: { task: answered } } : null));
     const router = show(<TaskPage task="36461" tab="email" />, '/tasks/legal-responses?owner=bot%3Alo');
     await act(() => router.navigate({ href: '/tasks/legal-responses/36461/email' }));
     fireEvent.click(await ready(await decision()));
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
-    expect(was(router).search).toEqual({ owner: 'bot:lo' });
-    // stepped back, not pushed: the board is where it was in the history
-    expect(router.history.canGoBack()).toBe(false);
     // the email's own toast follows it through its undo window
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 
   it('when something else on the task still waits, Approve stays on it and opens that ask @approvals', async () => {
@@ -1737,41 +1754,18 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       return router;
     };
 
-    it('Approve on its last ask opens the task below it, as its row does; moved on by the answer, it is still the one that was below @approvals', async () => {
+    it('Approve on its last ask stays on the task: neither the row below it nor the board opens @approvals', async () => {
       const router = await approveBeside(
         [row('a1', 36450), row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)],
         [row('a1', 36450), row('a2', 36470), row('a3', 36480), row('19ca7418', 36461)],
       );
-      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
-      expect(was(router).search).toEqual({ owner: 'bot:lo' });
       await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
+      await act(async () => {});
+      expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
     });
 
-    it('moved in the list before it was answered, Approve opens the row below it now @approvals', async () => {
-      const router = await approveBeside(
-        [row('a1', 36450), row('a2', 36470), row('19ca7418', 36461), row('a3', 36480)],
-        [row('a1', 36450), row('a2', 36470), row('a3', 36480)],
-        [row('a1', 36450), row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)],
-      );
-      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36480'));
-    });
-
-    it('at the last row of its stage goes on into the next stage; at the list’s last row, back to the board @approvals', async () => {
-      const on = await approveBeside([row('19ca7418', 36461), row('a3', 36480)]);
-      await waitFor(() => expect(was(on).pathname).toBe('/tasks/legal-responses/36480'));
-      cleanup();
-      const people = [queryClient.getQueryData(['me']), queryClient.getQueryData(['directory'])];
-      queryClient.clear();
-      forgetPlaces();
-      queryClient.setQueryData(['me'], people[0]);
-      queryClient.setQueryData(['directory'], people[1]);
-      // the row below it left the list before the answer was heard: nothing is below it now
-      const back = await approveBeside([row('a1', 36450), row('19ca7418', 36461), row('a2', 36470)], [row('a1', 36450), row('19ca7418', 36461)]);
-      await waitFor(() => expect(was(back).pathname).toBe('/tasks/legal-responses'));
-      expect(was(back).search).toEqual({ owner: 'bot:lo' });
-    });
-
-    it('stays on the task while another ask on it waits, and its last answer goes on to the task below @approvals', async () => {
+    it('stays on the task while another ask on it waits, and after its last answer too @approvals', async () => {
       const ship = req({ requirement_id: 'rship', line: 'Ship it?', shows: [] });
       const asking = { ...matter, documents: [], to_leave: [...(matter.to_leave ?? []), ship] } as TaskData;
       const done = { ...asking, to_leave: [...(matter.to_leave ?? []), { ...ship, met: true, may: ['undo'], answer: { id: 'a9', value: 'ok', by: 'human:me', at: '2026-11-19T10:05:00Z', note: null } }] } as TaskData;
@@ -1800,7 +1794,10 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       await act(async () => {});
       expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
       fireEvent.click(await ready(last));
-      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      await waitFor(() => expect(sent.some((x) => x.url.endsWith('/asks/rship/answer'))).toBe(true));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Approved'));
+      await act(async () => {});
+      expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
     });
   });
 
@@ -1830,8 +1827,9 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/answer`, body: { value: 'no', note: 'Shorter' } }]));
     expect(await screen.findByText(/^Changes asked/)).toBeTruthy();
-    // nothing else on it waits on the person: the task closes too, to its board
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
+    // nothing else on it waits on the person, but it was opened from a link, not Needs you: it stays open
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 });
 

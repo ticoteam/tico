@@ -8,6 +8,7 @@ import type * as conversations from '@/conversation';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { forgetPlaces, notePlace, openOf, openTasksOver } from '@/lib';
+import { pressRow } from '@/test/pressRow';
 import { holdName } from './Held';
 import type { Hold } from './holds';
 import type { TaskData } from './queries';
@@ -183,7 +184,7 @@ describe('a held message on its review task', () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Held by: Never name a customer to another customer' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], order: ['t1'], waits: { t1: ['h1'] } } as never);
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(() => router.navigate({ href: '/tasks/p1/12' })));
     const box = await loaded();
     holds = [summary({ state: 'kept' })];
     fireEvent.click(within(box).getByRole('button', { name: 'Keep blocked' }));
