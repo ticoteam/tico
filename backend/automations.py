@@ -2628,9 +2628,7 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
             c,
             merged,
             store.settings,
-            access=any(
-                merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations", "sweep")
-            ),
+            access=any(merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations", "sweep")),
             saved=before,
             aid=aid,
         )
