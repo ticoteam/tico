@@ -23,7 +23,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import quote, urlencode, urlparse
 import sqlite3
 from contextlib import AbstractContextManager
@@ -50,7 +50,7 @@ from .api_contract import KEYLESS, api_v2, error, ref
 from .deps import Injected
 
 if TYPE_CHECKING:
-    from .auth import Auth
+    from .auth import Auth, Identity
     from .execution import Execution
     from .github_reviews import ReviewerApp
 
@@ -2251,7 +2251,7 @@ def _run_scope(c, attempt_id, app: FastAPI):
     from . import agent_ops_act, team_rules
 
     auth: Auth = app.state.auth
-    agent_ops_run_identity: Callable[..., Any] = app.state.agent_ops_run_identity
+    agent_ops_run_identity: Callable[[sqlite3.Connection, str], Identity | None] = app.state.agent_ops_run_identity
     acting = agent_ops_run_identity(c, attempt_id)
     run = {"attempt": attempt_id, "rights": acting.actor if acting else None}
     if acting is None:

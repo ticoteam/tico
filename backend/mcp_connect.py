@@ -37,7 +37,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import SplitResult, quote, urlencode, urlsplit
 import sqlite3
 from contextlib import AbstractContextManager
@@ -54,6 +54,9 @@ from . import tool_services as _tool_services
 from .deps import Injected
 from .models import Contract
 from .store import Problem, Store, encode
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 Json = dict[str, Any]
 # Untyped helpers, held as Any so this strict module's own types stay checked.
@@ -1021,7 +1024,7 @@ def finish(store: Any, vault: Any, settings: Any, code: str, state: str, error: 
     return tool["id"]
 
 
-def _vault(request: Request) -> Any:  # read at each call: a test swaps its cipher after start
+def _vault(request: Request) -> "Vault":  # read at each call: a test swaps its cipher after start
     return request.app.state.vault
 
 
@@ -1031,7 +1034,15 @@ def _admin(request: Request, store: Store) -> Any:
     who = request.state.identity
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         validate_identity(c, who)
-        TA.require(c, who, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=_vault(request).auth)
+        vault = _vault(request)
+        TA.require(
+            c,
+            who,
+            TA.tool(),
+            action=TA.EDIT,
+            admins=vault.admins,  # pyright: ignore[reportUnknownMemberType] - Vault (credentials.py) is untyped
+            auth=vault.auth,  # pyright: ignore[reportUnknownMemberType] - Vault (credentials.py) is untyped
+        )
     return who
 
 
@@ -1075,7 +1086,7 @@ def create_mcp_tool(request: Request, body: McpCreate, deps: Injected) -> Json:
     def made_by(c: Any) -> Json:
         return create(c, who, _vault(request), body, found, meta)
 
-    made = _vault(request).change(
+    made = _vault(request).change(  # pyright: ignore[reportUnknownMemberType] - Vault.change is untyped
         who,
         request.url.path,
         request.headers.get("idempotency-key"),
