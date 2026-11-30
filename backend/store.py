@@ -1267,6 +1267,8 @@ class Store:
 
     def _give(self, c):
         c.read_cache.clear()
+        # The vault holds its store: an idle connection still carrying it would keep a freed store, and its pool, alive.
+        c.credential_vault = None  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         getattr(
             c, "relay_pending", []
         ).clear()  # no relay a rolled-back write owed outlives it on the pooled connection

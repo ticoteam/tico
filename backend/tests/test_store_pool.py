@@ -1,12 +1,15 @@
 """Pooled reads (backend/store.py Store.read): reused, rolled back, and never carrying a caller's state."""
 
+import gc
 import os
 import sqlite3
+import weakref
 from contextlib import closing
 
 import pytest
 
 from backend.config import Settings
+from backend.credentials import Vault
 from backend.store import Store
 from backend import read_cache
 from backend.sql import schema_columns
@@ -470,6 +473,21 @@ def test_closing_a_store_closes_its_idle_connections_and_a_later_read_does_not_p
     assert later not in s.pool
     with pytest.raises(sqlite3.ProgrammingError):
         later.execute("SELECT 1")
+
+
+def test_a_freed_store_with_a_vault_is_collected_and_its_idle_connections_closed(tmp_path):
+    """A pooled connection carries its store's vault while handed out (Finance seals with it), and the vault holds the
+    store: one still carrying it while idle would keep a store nobody holds alive, its connections open."""
+    s = store(tmp_path)
+    s.credential_vault = Vault(s)  # as install_credentials binds it
+    with s.read() as idle:
+        assert idle.credential_vault is s.credential_vault
+    freed = weakref.ref(s)
+    del s
+    gc.collect()
+    assert freed() is None, "the idle connection kept the store alive through its vault"
+    with pytest.raises(sqlite3.ProgrammingError):
+        idle.execute("SELECT 1")
 
 
 def test_app_shutdown_closes_the_store_pool(tmp_path):
