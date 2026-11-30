@@ -264,6 +264,25 @@ it('records a sign-out during a call that is switching to another', async () => 
   expect(t.lines).toHaveLength(10);
 });
 
+it('records a sign-out during a live call with its room connected and its microphone on', async () => {
+  const t = recorder('sign-out-live', real);
+  t.observe(null);
+  await t.primed('c1');
+  await t.grant(1);
+  await t.serverJoined(1);
+  await t.connected(1);
+  expect(callState().phase).toBe('live');
+  mocks.gen += 1; // the sign-out hangs up the live call
+  connectionChanged('signed-out');
+  await settled();
+  t.observe('SignOut');
+  // The room it left speaks afterwards: nothing of it reaches the session.
+  FakeRoom.all[0]?.emit('Reconnected');
+  t.unseen();
+  t.print();
+  expect(t.lines).toHaveLength(7);
+});
+
 // A failed LiveKit load must not be kept: loading is "rejected" when loadLiveKit() hands back a promise that has
 // already failed, and "none" when it starts a new load.
 it('records a start whose LiveKit load fails', async () => {

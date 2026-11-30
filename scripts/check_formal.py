@@ -53,7 +53,7 @@ HELD_DROP_FIXED = True
 # The LiveStream and TicoWebCallLifecycle runs are the harnesses' race runs recorded on main before FV-7's fixes
 # (stream.ts and session.ts at df2be63930^): each is refused by the fixed model and breaks its own promise under the
 # model of main (races: AtMostOneRetryTimer; call: NoGhostOnServer; races: NoLeakedMicTrack; sign-out:
-# NoCallAfterSignOut; load-fail: NoPoisonedLoader).
+# NoCallAfterSignOut; sign-out-live: NoCallAfterSignOut; load-fail: NoPoisonedLoader).
 FIXTURES = [
     ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.cfg", 20),
     ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.broken.cfg", 12),
@@ -61,7 +61,7 @@ FIXTURES = [
     ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.broken.cfg", 12),
     *(
         (f"traces/TicoWebCallLifecycle-{run}.jsonl", "TicoWebCallLifecycle", cfg, want)
-        for run in ("call", "races", "sign-out", "load-fail")
+        for run in ("call", "races", "sign-out", "sign-out-live", "load-fail")
         for cfg, want in (("TicoWebCallLifecycle.cfg", 20), ("TicoWebCallLifecycle.broken.cfg", 12))
     ),
 ]
@@ -273,7 +273,7 @@ HARNESSES = (
         "VITE_CALL_TRACE",
         "CALL_TRACE",
         "TicoWebCallLifecycle",
-        ("call", "races", "sign-out", "load-fail"),
+        ("call", "races", "sign-out", "sign-out-live", "load-fail"),
     ),
 )
 LIVE_RUNS = HELD.runs

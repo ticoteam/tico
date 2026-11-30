@@ -179,7 +179,7 @@ fi
 # its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts and web/src/features/calls/session.ts
 # conform to their models. Offline: it uses an everystate already installed and never downloads one, and leaves out
 # the web runs without web/node_modules. A few seconds.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$'
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$'
 if ! touched "$formal_inputs"; then
   skip "formal models (everystate)" "no file under formal/ or a traced web module (held.ts, stream.ts, session.ts) changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then

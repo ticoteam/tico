@@ -96,7 +96,8 @@ Two more harnesses do the same for the other web models, and every run of each m
 - `web/src/features/calls/session.trace.test.ts` (`VITE_CALL_TRACE=1`, `CALL_TRACE <run> {json}`) drives the real
   `session.ts` against `TicoWebCallLifecycle.tla`, with the microphone, the server's join and the room's connect
   each answered by hand. `call`: join, leave, join again and leave while the room connects. `races`: a start overtaken
-  at the microphone and a join overtaken at the server. `sign-out`: a sign-out while a call switches to another.
+  at the microphone and a join overtaken at the server. `sign-out`: a sign-out while a call switches to another. `sign-out-live`: a sign-out in a live call, room connected
+  and microphone on.
   `load-fail`: a failed LiveKit load, which must not be kept.
 
 A step the model has no action for (a topic event, `restartLive()`, an event from a replaced stream or room) is not
@@ -106,7 +107,7 @@ handle, the join's step, the held stream) is left to the model.
 `formal/traces/LiveStream-races.jsonl` and `formal/traces/TicoWebCallLifecycle-<run>.jsonl` are the same harnesses'
 runs recorded on the code before FV-7's fixes (`df2be63930^`). Each must not conform to the fixed model (exit 20) and
 must break its own promise under the model of main (exit 12): AtMostOneRetryTimer, NoGhostOnServer (`call`),
-NoLeakedMicTrack (`races`), NoCallAfterSignOut (`sign-out`) and NoPoisonedLoader (`load-fail`).
+NoLeakedMicTrack (`races`), NoCallAfterSignOut (`sign-out`, `sign-out-live`) and NoPoisonedLoader (`load-fail`).
 
 Only these schedules are checked against the code: a change to `held.ts` that alters what happens in either one stops
 it conforming, so the model and the test change in the same pull request. A change that shows only in another order
