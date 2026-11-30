@@ -315,22 +315,19 @@ def placement(
     )
     api_routing.include(app, go_live_routes.router)
     api_routing.include(app, after_go_live_router)
-    bot_settings_routes.register(
+    bot_settings_routes.wire(
         app,
-        admin_only,
-        auth,
-        closed_computer,
-        delegated_identity,
-        execution,
-        mutate,
-        placement_summary,
-        propose_card,
-        risky,
-        settings,
-        settings_admin,
-        store,
-        reset_bot_sessions,
+        admin_only=admin_only,
+        closed_computer=closed_computer,
+        delegated_identity=delegated_identity,
+        execution=execution,
+        placement_summary=placement_summary,
+        propose_card=propose_card,
+        risky=risky,
+        settings_admin=settings_admin,
+        reset_bot_sessions=reset_bot_sessions,
     )
+    api_routing.include(app, bot_settings_routes.router)
     api_routing.include(app, runner_router)
     return computer_rows, place_now
 

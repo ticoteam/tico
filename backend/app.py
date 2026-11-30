@@ -2550,7 +2550,7 @@ def _install_features(
     finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
     from .entities import routes as entity_routes
 
-    entity_routes.install(app, store, auth, mutate)  # Contacts: `tico contacts` (backend/entities/routes.py)
+    api_routing.include(app, entity_routes.router)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
     api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
