@@ -2079,12 +2079,15 @@ def _take_back(github: "GitHub", repo: str, head: str, effect: Row) -> None:
 
 
 def gave_up(conn: "sqlite3.Connection", effect: Row, reason: str) -> None:
-    """A `queue` failed for good: "PR merged" says GitHub refused, on the stage owner, told once. A release refused:
-    github_release.gave_up."""
+    """A `queue` failed for good: "PR merged" says GitHub refused, on the stage owner, told once. An `undo` failed for
+    good owes an open visit's queue again (`_wanted_again`). A release refused: github_release.gave_up."""
     if effect["action"] == RELEASE:
         GR.gave_up(conn, effect, reason)
         return
     if effect["kind"] != SA.ACT:
+        # An undo given up may have taken the PR out before its last call failed: what an open visit still wants is
+        # owed again (`enqueue` answers ok for a PR already queued). formal/MergeQueueSourceActions.tla
+        _wanted_again(conn, effect)
         return
     E = _engine()
     row: Row | None = E.task(conn, str(effect["task_id"]))
@@ -2200,13 +2203,15 @@ GROUP_READ_WAITS = (1.0, 2.0)  # seconds between reads of a group GitHub does no
 
 
 def tracked(conn: "sqlite3.Connection", repo: str, number: int) -> bool:
-    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`), or Tico still owes taking
-    it out of the queue (an `undo` owed: its task left Merge, or was deleted, and the Heartbeat has not run it yet)."""
+    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`), or Tico owes taking it out
+    of the queue or gave up on that (an `undo` owed or failed: its task left Merge, or was deleted). Such a PR in a merge
+    group fails it rather than passing as nobody's (formal/MergeQueueSourceActions.tla)."""
     if linked_tasks(conn, repo, number):
         return True
     return (
         conn.execute(
-            "SELECT 1 FROM effects WHERE source=? AND action=? AND kind=? AND state='owed' AND lower(item_key)=lower(?)",
+            "SELECT 1 FROM effects WHERE source=? AND action=? AND kind=? AND state IN ('owed', 'failed') "
+            "AND lower(item_key)=lower(?)",
             (SOURCE, QUEUE, SA.UNDO, pr_key(repo, number)),
         ).fetchone()
         is not None

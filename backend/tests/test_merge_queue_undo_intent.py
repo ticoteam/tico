@@ -12,7 +12,7 @@ from backend import task_engine as E
 from backend.task_delete import delete_tasks
 from backend.item_sources import github as MQ
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.fake_github import FakeGitHub
+from backend.tests.helpers.fake_github import FakeGitHub, GitHubError
 from backend.tests.helpers.github_facts_merge_queue import REPO, RM, in_merge, later, new, seen, stage
 
 
@@ -422,3 +422,66 @@ def test_a_task_deleted_on_merge_and_restored_has_one_open_visit_and_its_pr_leav
         assert opened[0] == 1
     MQ.run(company, gh)
     assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+
+
+def lost_dequeue(gh):
+    """The next dequeue reaches GitHub, which takes the PR out, and then fails (a 5xx after it acted)."""
+    real = gh.dequeue
+
+    def lost(*args):
+        gh.dequeue = real
+        real(*args)
+        raise GitHubError("Bad gateway")
+
+    gh.dequeue = lost
+
+
+def test_an_undo_given_up_after_its_dequeue_landed_still_queues_what_the_open_visit_wants(company):
+    """Found by formal/MergeQueueSourceActions.tla (NoStrandedActiveVisit). The old visit's undo fails three times;
+    the last time GitHub took the PR out before the 5xx. The undo is given up, and `gave_up` owes the open visit's
+    queue again, so the PR does not stay out of the queue with the task on Merge."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+    gh.fail_next("dequeue")
+    MQ.run(company, gh)  # the undo's first try fails; the new visit's queue runs
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    gh.fail_next("dequeue")
+    due_now(company)
+    MQ.run(company, gh)
+    lost_dequeue(gh)
+    due_now(company)
+    MQ.run(company, gh)
+    with company.read() as c:
+        assert undo_states(c, task_id) == ["failed"]
+    MQ.run(company, gh)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    assert gh.merge_ok_on(REPO, new_head) is True
+
+
+def test_a_deleted_tasks_pr_whose_undo_was_given_up_fails_its_merge_group(company):
+    """Found by formal/MergeQueueSourceActions.tla (NoMergeOfUnapprovedOrDeletedTask). The deleted task's undo fails
+    for good and the PR stays queued. No open task links it any more, but Tico gave up taking it out: its merge group
+    fails, rather than passing as nobody's PR."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        delete_tasks(c, [task_id], apply=True, actor=X.ANA, keep_work=True)
+    for _ in range(3):
+        gh.fail_next("post_check")
+        due_now(company)
+        MQ.run(company, gh)
+    with company.read() as c:
+        assert undo_states(c, task_id) == ["failed"]
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    assert MQ.answer_merge_group(company, gh, gh.group(REPO, 1))["ok"] is False
