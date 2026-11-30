@@ -45,8 +45,8 @@ clock: Callable[[], float] = time.monotonic
 # computers, presence and the like (most of the log) never move it.
 MARK_TOPICS = ("needs", "tasks", "messages", "threads", "bots", "people", "setup")
 # The whole mark in one statement: each topic's newest change, the roster clock (a bot paused or resumed), every
-# pipeline's settings (a stage's OK whose words change asks something else, which ends its snoozes) and the team's
-# access settings.
+# pipeline's settings (a stage's OK whose words change asks something else, which ends its snoozes), the team's
+# access settings and each teammate's access.
 MARK_SQL = (
     "SELECT "
     + ", ".join(f"(SELECT MAX(seq) FROM changes WHERE topic='{topic}')" for topic in MARK_TOPICS)
@@ -56,6 +56,9 @@ MARK_SQL = (
     # (backend/access.py). A person made a plain member reads no more as an Admin from a list kept before.
     + ", (SELECT group_concat(key || '=' || value, char(10)) FROM registry_metadata"
     + " WHERE key IN ('owner', 'access', 'bot_access', 'people'))"
+    # Each teammate's own access (backend/teammate_access.py), which no change topic carries: a row narrowed bumps its
+    # revision and time, and a row deleted lowers the count.
+    + ", (SELECT COUNT(*) || ':' || TOTAL(revision) || ':' || IFNULL(MAX(updated_at), '') FROM teammate_accesses)"
 )
 
 Items = list[dict[str, Any]]

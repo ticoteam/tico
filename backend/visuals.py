@@ -964,6 +964,33 @@ def token_reader(c, auth, actor):
         return None
 
 
+def readable(c, auth, files, actor, task_actor, fid, number):
+    """(reader, file row, stored version, page row or None) when the token's reader may read version `number` of the
+    file now, else None. The checks the file's own download makes (files.version_refusal: a page's audience, its blob
+    on every page that holds it, a postal scan's grant, the file's visibility), on the owner and access list as stored
+    now (auth.sync_access: this route has no sign-in to adopt them), and never an archived file or page."""
+    from .files import stored_version, version_refusal
+
+    auth.sync_access(c)
+    who = token_reader(c, auth, actor)
+    if task_actor:
+        from dataclasses import replace
+
+        if not token_reader(c, auth, task_actor):
+            return None
+        who = replace(who, task_actor=task_actor) if who else None
+    row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+    if not who or not row or row["archived"] or row["locator"] != "tico_blob" or not files.visible(c, who, row, {}):
+        return None
+    page = c.execute("SELECT audience,archived FROM pages WHERE file_id=?", (fid,)).fetchone()
+    if page and page["archived"]:
+        return None
+    v = stored_version(c, fid, number)
+    if not v or version_refusal(c, auth, who, row, number, v):
+        return None
+    return who, row, v, page
+
+
 def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, visual_origin=""):
     """GET /visuals/<token>: one visual for the reader the token names, checked again on every request. The route
     answers on every host the server does, the app's own included, so a page or SVG is served only to a request that
@@ -981,21 +1008,11 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
         return gone
     actor, fid, number, part, task_actor = found
     with store.read() as c:
-        who = token_reader(c, auth, actor)
-        if task_actor:
-            from dataclasses import replace
-
-            if not token_reader(c, auth, task_actor):
-                return gone
-            who = replace(who, task_actor=task_actor) if who else None
-        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-        if not who or not row or row["archived"] or row["locator"] != "tico_blob" or not files.visible(c, who, row, {}):
+        checked = readable(c, auth, files, actor, task_actor, fid, number)
+        if not checked:
             return gone
-        v = c.execute("SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone()
-        if not v:
-            return gone
+        who, row, v, page = checked
         kit = v["page_kit"]
-        page = c.execute("SELECT audience FROM pages WHERE file_id=?", (fid,)).fetchone()
         restricted = bool(page and page["audience"] is not None)
         mime = (v["mime"] or "").split(";", 1)[0].strip().lower()
         kind = kind_of(mime, v["size"])
@@ -1035,9 +1052,13 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
         data = blobs.get(blob["digest"])
         # An app's live tags stay unfilled: it reads only through its bridge, cut to its writer's reach (page_apps).
         if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
-            # Filled in for this reader alone, with what they may see now.
+            # Filled in for this reader alone, with what they may see now: checked again in this read, so access
+            # taken away since the read above is honoured before any live tag is filled.
             with store.read() as c:
-                data = fill_live(text, c, who, auth, files).encode("utf-8")
+                checked = readable(c, auth, files, actor, task_actor, fid, number)
+                if not checked:
+                    return gone
+                data = fill_live(text, c, checked[0], auth, files).encode("utf-8")
         if bridge:
             from .page_apps import nonce, with_bridge
 
