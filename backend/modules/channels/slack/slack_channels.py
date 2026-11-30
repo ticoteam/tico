@@ -14,7 +14,9 @@ import re
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import api_routing
 from backend import hubdb as H
+from backend.deps import Injected
 from backend.store import Problem
 
 ID_RE = re.compile(r"^[CG][A-Z0-9]{8,}$")
@@ -318,45 +320,51 @@ class ChannelRemove(BaseModel):
     operation_id: str | None = None
 
 
-def install(app, settings, store, auth):
-    def person(request, manage=False):
-        who = request.state.identity
-        auth.domain(who)
-        if manage and not auth.bot_admin(who):
-            raise Problem(
-                "forbidden", "Only an owner or an admin changes which Slack channels bots may read and post in", 403
-            )
-        return who
+def _person(request, auth, manage=False):
+    who = request.state.identity
+    auth.domain(who)
+    if manage and not auth.bot_admin(who):
+        raise Problem(
+            "forbidden", "Only an owner or an admin changes which Slack channels bots may read and post in", 403
+        )
+    return who
 
-    @app.get("/api/v2/slack/channels")
-    def channels(request: Request):
-        """The list bots' Slack reads and posts follow, and whether the gateway they go through is connected. Anyone
-        signed in may read it (a bot's `connectors/slack.py channels` and `doctor`)."""
-        from .slack_app import status
 
-        who = person(request)
-        with store.read() as c:
-            return {
-                "channels": listing(c, settings),
-                "gateway": status(c)["state"],
-                "can_manage": auth.bot_admin(who),
-                "bots": [
-                    {"id": b["id"], "name": b.get("name") or b["slug"]}
-                    for b in H.bots(c)
-                    if b.get("state") != "archived"
-                ]
-                if auth.bot_admin(who)
-                else [],
-            }
+router = api_routing.router()
 
-    @app.post("/api/v2/slack/channels")
-    def channel_add(request: Request, body: ChannelAdd):
-        who = person(request, manage=True)
-        with store.transaction() as c:
-            return add(c, settings, who, body.channel, body.readers, body.post, body.note, body.name)
 
-    @app.post("/api/v2/slack/channels/remove")
-    def channel_remove(request: Request, body: ChannelRemove):
-        who = person(request, manage=True)
-        with store.transaction() as c:
-            return remove(c, settings, who, body.channel, body.reader)
+@router.get("/api/v2/slack/channels")
+def channels(request: Request, deps: Injected):
+    """The list bots' Slack reads and posts follow, and whether the gateway they go through is connected. Anyone
+    signed in may read it (a bot's `connectors/slack.py channels` and `doctor`)."""
+    from .slack_app import status
+
+    store, auth, settings = deps.store, deps.auth, deps.settings
+    who = _person(request, auth)
+    with store.read() as c:
+        return {
+            "channels": listing(c, settings),
+            "gateway": status(c)["state"],
+            "can_manage": auth.bot_admin(who),
+            "bots": [
+                {"id": b["id"], "name": b.get("name") or b["slug"]} for b in H.bots(c) if b.get("state") != "archived"
+            ]
+            if auth.bot_admin(who)
+            else [],
+        }
+
+
+@router.post("/api/v2/slack/channels")
+def channel_add(request: Request, body: ChannelAdd, deps: Injected):
+    store, settings = deps.store, deps.settings
+    who = _person(request, deps.auth, manage=True)
+    with store.transaction() as c:
+        return add(c, settings, who, body.channel, body.readers, body.post, body.note, body.name)
+
+
+@router.post("/api/v2/slack/channels/remove")
+def channel_remove(request: Request, body: ChannelRemove, deps: Injected):
+    store, settings = deps.store, deps.settings
+    who = _person(request, deps.auth, manage=True)
+    with store.transaction() as c:
+        return remove(c, settings, who, body.channel, body.reader)

@@ -27,6 +27,7 @@ from pydantic import Field, field_validator, model_validator
 from clients.transcript import raw_transcript
 from clients import transcript_formats as TF
 
+from . import api_routing
 from . import models as M
 from . import people as P
 from .auth import Identity
@@ -850,4 +851,4 @@ def install_imports(app, store, auth, execution, mutate):
 
         return mutate(request, body, work)
 
-    calls().install_importers(app, store, auth, execution, mutate, importer)
+    api_routing.include(app, calls().importer_routes(app, importer))

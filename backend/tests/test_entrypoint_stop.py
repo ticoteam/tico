@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from backend.config import ROOT
+from backend.tests.helpers.wait import wait_for
 
 ENTRYPOINT = ROOT / "docker/entrypoint.sh"
 
@@ -139,10 +140,7 @@ def held_stop(p, log, release, grace):
 
 
 def until(check, timeout=60.0):
-    deadline = time.monotonic() + timeout
-    while not check():
-        assert time.monotonic() < deadline, "timed out"
-        time.sleep(0.05)
+    wait_for(check, "the stub log showed it", seconds=timeout, every=0.05)
 
 
 def test_a_stop_kills_a_slow_server_after_the_grace_then_lets_litestream_sync(tmp_path):

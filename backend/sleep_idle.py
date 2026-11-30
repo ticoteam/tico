@@ -26,7 +26,6 @@ asked again after 15 minutes; anything else backs off up to six hours and reache
 and a server that is not hosted never does either.
 """
 
-import asyncio
 import json
 import threading
 import time
@@ -508,20 +507,17 @@ class SleepIdle:
             "blocker": blocker,
         }
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            try:
-                await asyncio.wait_for(stop.wait(), every())
-            except TimeoutError:
-                pass
-            if stop.is_set():
-                return
-            from . import system_routines as SR  # each look is one run of Sleep when idle (Settings > Routines)
+    def periodic(self):
+        """The quiet look (backend/loops.py): it rests `every()` first, then looks, and again. A failed look is dropped:
+        the next one tries again, and the failure is in the state row."""
+        from .loops import Periodic
 
-            try:
-                await asyncio.to_thread(SR.pass_of, self.store, "sleep_idle", self.tick)
-            except Exception:
-                pass  # the next look tries again; the failure is in the state row
+        return Periodic("sleep_idle", self.one_pass, every=every, wait_first=True)
+
+    def one_pass(self):
+        from . import system_routines as SR  # each look is one run of Sleep when idle (Settings > Routines)
+
+        SR.pass_of(self.store, "sleep_idle", self.tick)
 
     # ------------------------------------------------------------------------- what people see and change
     def view(self, c, minutes, source):

@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_caddy_assets.py": {
-    "no-fixed-sleep-py": 1
-  }
-}

@@ -7,13 +7,20 @@ between checks is this helper's alone, and the wait fails naming what never happ
 import time
 
 
-def wait_for(check, what, seconds=10.0):
-    """Polls until check() is truthy, and returns its value. Fails naming `what` when it never is."""
+def wait_for(check, what, seconds=10.0, every=0.01, ignoring=()):
+    """Polls until check() is truthy, and returns its value. Fails naming `what` when it never is.
+
+    `every` spaces checks that cost something (a `docker exec`, a request to a server that is starting). `ignoring`
+    names the errors a check raises while what it waits on is not up yet (a refused connection): those count as
+    not yet, and any other error fails at once."""
     deadline = time.monotonic() + seconds
     while True:
-        value = check()
+        try:
+            value = check()
+        except ignoring:
+            value = None
         if value:
             return value
         if time.monotonic() > deadline:
             raise AssertionError("never happened: " + what)
-        time.sleep(0.01)
+        time.sleep(every)

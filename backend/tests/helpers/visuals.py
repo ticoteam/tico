@@ -1,6 +1,5 @@
 """Helpers that other tests share, moved out of test_visuals.py so they import no test file."""
 
-import time
 from backend.tests.helpers.api import headers, post
 
 
@@ -59,10 +58,10 @@ def media_settled(api):
     """Wait until the media worker (backend/file_metadata.py) has nothing pending, deferred retries included: its
     save rewrites a version's poster and preview, so one landing after a test sets them would clear them."""
     from backend.file_metadata import PENDING
+    from backend.tests.helpers.wait import wait_for
 
-    for _ in range(200):
+    def settled():
         with api.app.state.store.read() as c:
-            if not c.execute(PENDING, (float("inf"),)).fetchone():
-                return
-        time.sleep(0.05)
-    raise AssertionError("the media worker never settled")
+            return not c.execute(PENDING, (float("inf"),)).fetchone()
+
+    wait_for(settled, "the media worker settled", seconds=10, every=0.05)

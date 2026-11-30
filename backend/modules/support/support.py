@@ -33,9 +33,10 @@ from typing import Annotated, Any, Literal, cast
 import httpx
 
 from clients import gateway
+from fastapi import Request
 from pydantic import Field
 
-from backend import diagnostics, rule_links, task_asks, team_rules
+from backend import api_routing, diagnostics, rule_links, task_asks, team_rules
 from . import support_asks
 from backend.census import hq_url
 from backend.hubdb_text import CONTROL_CHARS, SUPPORT_MAX_MESSAGE
@@ -45,6 +46,7 @@ from backend.replication import rehearsal_on
 from backend.credentials import SEALED
 from backend.store import H, Problem, encode, refusal_problem
 from backend.api_contract import api_v2
+from backend.deps import Injected
 
 log = logging.getLogger("tico.support")
 REPORT_SAID = "A support request to Tico support"  # what the support link's check reads of a report (names only)
@@ -1151,9 +1153,11 @@ class Support:
         return self.one(who, ticket_id)
 
 
-def install(app, store, settings, census):
-    from fastapi import Request
-
+def wire(app, census):
+    """The app's Support, made once per app where the old install stood: the Health Monitor and the Check health step
+    file through it, and the routes below read it from `app.state.support`."""
+    store = app.state.deps.store
+    settings = app.state.deps.settings
     vault = app.state.vault
     support = Support(store, settings, census, vault)
     support.app = app  # its judge, for the support link's check (`_link_check`)
@@ -1167,143 +1171,194 @@ def install(app, store, settings, census):
         )
     diagnostics.watch_logs()
 
-    def person(request):
-        who = request.state.identity
-        require_person(who)
-        return who
 
-    @app.get("/api/v2/support/tickets")
-    def support_list(request: Request):
-        who = person(request)
-        if off_reason(settings):
-            return {"enabled": False, "tickets": [], "unread": 0}
-        return support.listing(who)
+def _person(request):
+    who = request.state.identity
+    require_person(who)
+    return who
 
-    @app.get("/api/v2/support/compose")
-    def support_compose(request: Request):
-        who = person(request)
-        require_on(settings)
-        return support.compose(who)
 
-    @app.get("/api/v2/support/diagnostics")
-    def support_diagnostics(request: Request, performance_hours: int = 24):
-        who = person(request)
-        require_on(settings)
-        return support.preview(who, request.app, performance_hours=max(0, min(performance_hours, 336)))
+router = api_routing.router()
 
-    @app.post("/api/v2/support/diagnostics/capture")
-    def support_capture_diagnostics(request: Request, body: DiagnosticsCapture):
-        who = person(request)
-        require_on(settings)
-        return support.preview(who, request.app, body.browser, body.performance_hours, body.app, body.report)
 
-    @app.post("/api/v2/support/setup-check")
-    def support_setup_check(request: Request):
-        """Help's Setup check: doctor's checks from this server plus Health's failing lines (backend/setup_check.py).
-        It works with support turned off too; only attaching the result needs support."""
-        from backend import onboarding, setup_check
+@router.get("/api/v2/support/tickets")
+def support_list(request: Request, deps: Injected):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    if off_reason(settings):
+        return {"enabled": False, "tickets": [], "unread": 0}
+    return support.listing(who)
 
-        who = person(request)
-        return setup_check.run(
-            store,
-            who,
-            settings,
-            request.app.state.auth,
-            getattr(request.app.state, "github_app", None),
-            lambda c: onboarding.config_view(c, settings, who),
+
+@router.get("/api/v2/support/compose")
+def support_compose(request: Request, deps: Injected):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.compose(who)
+
+
+@router.get("/api/v2/support/diagnostics")
+def support_diagnostics(request: Request, deps: Injected, performance_hours: int = 24):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.preview(who, request.app, performance_hours=max(0, min(performance_hours, 336)))
+
+
+@router.post("/api/v2/support/diagnostics/capture")
+def support_capture_diagnostics(request: Request, deps: Injected, body: DiagnosticsCapture):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.preview(who, request.app, body.browser, body.performance_hours, body.app, body.report)
+
+
+@router.post("/api/v2/support/setup-check")
+def support_setup_check(request: Request, deps: Injected):
+    """Help's Setup check: doctor's checks from this server plus Health's failing lines (backend/setup_check.py).
+    It works with support turned off too; only attaching the result needs support."""
+    store = deps.store
+    settings = deps.settings
+    from backend import onboarding, setup_check
+
+    who = _person(request)
+    return setup_check.run(
+        store,
+        who,
+        settings,
+        request.app.state.auth,
+        getattr(request.app.state, "github_app", None),
+        lambda c: onboarding.config_view(c, settings, who),
+    )
+
+
+@router.post("/api/v2/support/diagnostics")
+def support_edit_diagnostics(request: Request, deps: Injected, body: DiagnosticsEdit):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.edit_preview(who, body)
+
+
+@router.post("/api/v2/support/tickets")
+def support_file(request: Request, deps: Injected, body: SupportTicket):
+    store = deps.store
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    # The person's own key, kept apart from the keys bots' tickets keep (approval:, health:): see OWN.
+    key = (request.headers.get("idempotency-key") or "")[:200]
+    return support.file(who, body, "idem:" + key if key else "", asker=rule_links.agent_of(store, who))
+
+
+@router.get("/api/v2/support/setup-snapshot")
+def support_setup_snapshot(request: Request, deps: Injected, asked_from: Literal["wizard", "health", "bot"] = "health"):
+    """The text a "Want help setting up?" request starts with; the person reads and edits it before sending."""
+    store = deps.store
+    settings = deps.settings
+    who = _person(request)
+    require_on(settings)
+    github = getattr(request.app.state, "github_app", None)
+    with store.read() as c:
+        return support_asks.setup_snapshot(
+            c, who, settings, request.app.state.auth, github.row(c) if github else None, asked_from
         )
 
-    @app.post("/api/v2/support/diagnostics")
-    def support_edit_diagnostics(request: Request, body: DiagnosticsEdit):
-        who = person(request)
-        require_on(settings)
-        return support.edit_preview(who, body)
 
-    @app.post("/api/v2/support/tickets")
-    def support_file(request: Request, body: SupportTicket):
-        who = person(request)
-        require_on(settings)
-        # The person's own key, kept apart from the keys bots' tickets keep (approval:, health:): see OWN.
-        key = (request.headers.get("idempotency-key") or "")[:200]
-        return support.file(who, body, "idem:" + key if key else "", asker=rule_links.agent_of(store, who))
+@router.post("/api/v2/support/feedback")
+def support_feedback(request: Request, deps: Injected, body: FeedbackAnswer):
+    """The answer to "How is Tico working for you?", sent as a feedback request, or the person skipping it."""
+    store = deps.store
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support_asks.answer_feedback(store, support, who, body)
 
-    @app.get("/api/v2/support/setup-snapshot")
-    def support_setup_snapshot(request: Request, asked_from: Literal["wizard", "health", "bot"] = "health"):
-        """The text a "Want help setting up?" request starts with; the person reads and edits it before sending."""
-        who = person(request)
-        require_on(settings)
-        github = getattr(request.app.state, "github_app", None)
-        with store.read() as c:
-            return support_asks.setup_snapshot(
-                c, who, settings, request.app.state.auth, github.row(c) if github else None, asked_from
-            )
 
-    @app.post("/api/v2/support/feedback")
-    def support_feedback(request: Request, body: FeedbackAnswer):
-        """The answer to "How is Tico working for you?", sent as a feedback request, or the person skipping it."""
-        who = person(request)
-        require_on(settings)
-        return support_asks.answer_feedback(store, support, who, body)
+@router.post(
+    "/api/v2/support/reports",
+    **api_v2(
+        "Support",
+        "draftSupportReport",
+        "Draft a report to Tico support, optionally on a task: filed at once when the team allows it, otherwise a person OKs its preview first",
+        "SupportReportResult",
+    ),
+)
+def support_report(request: Request, deps: Injected, body: SupportReport):
+    """A bot, a person's token or the Assistant drafts a report to Tico support: filed at once under the team rule
+    `bot_reports_direct`, otherwise a person OKs it from its preview first (docs/support.md)."""
+    settings = deps.settings
+    support = request.app.state.support
+    require_on(settings)
+    who = request.state.identity
+    auth = request.app.state.auth
+    auth.domain(who)
+    if who.role not in ("bot", "owner", "human"):
+        raise Problem("forbidden", "Only a bot or a person drafts a report.", 403)
 
-    @app.post(
-        "/api/v2/support/reports",
-        **api_v2(
-            "Support",
-            "draftSupportReport",
-            "Draft a report to Tico support, optionally on a task: filed at once when the team allows it, otherwise a person OKs its preview first",
-            "SupportReportResult",
-        ),
-    )
-    def support_report(request: Request, body: SupportReport):
-        """A bot, a person's token or the Assistant drafts a report to Tico support: filed at once under the team rule
-        `bot_reports_direct`, otherwise a person OKs it from its preview first (docs/support.md)."""
-        require_on(settings)
-        who = request.state.identity
-        auth = request.app.state.auth
-        auth.domain(who)
-        if who.role not in ("bot", "owner", "human"):
-            raise Problem("forbidden", "Only a bot or a person drafts a report.", 403)
+    def privacy_now(c):
+        from backend import task_privacy
 
-        def privacy_now(c):
-            from backend import task_privacy
+        task_privacy.guard_write(c, getattr(request.state, "privacy_source", who), request.url.path, auth)
 
-            task_privacy.guard_write(c, getattr(request.state, "privacy_source", who), request.url.path, auth)
+    try:
+        return support.report(who, body.payload, body.task_id, check=privacy_now)
+    except H.Refused as exc:
+        raise refusal_problem(exc) from None
 
-        try:
-            return support.report(who, body.payload, body.task_id, check=privacy_now)
-        except H.Refused as exc:
-            raise refusal_problem(exc) from None
 
-    @app.post("/api/v2/support/tickets/from-approval")
-    def support_file_approved(request: Request, body: SupportFromApproval):
-        """A bot, a person's token or the Assistant sends the report a person OK'd (docs/support.md)."""
-        require_on(settings)
-        try:
-            return support.file_approved(request.state.identity, body.approval)
-        except H.Refused as exc:
-            raise refusal_problem(exc) from None
+@router.post("/api/v2/support/tickets/from-approval")
+def support_file_approved(request: Request, deps: Injected, body: SupportFromApproval):
+    """A bot, a person's token or the Assistant sends the report a person OK'd (docs/support.md)."""
+    settings = deps.settings
+    support = request.app.state.support
+    require_on(settings)
+    try:
+        return support.file_approved(request.state.identity, body.approval)
+    except H.Refused as exc:
+        raise refusal_problem(exc) from None
 
-    @app.post("/api/v2/support/tickets/refresh")
-    def support_refresh(request: Request, body: SupportRefresh | None = None):
-        who = person(request)
-        require_on(settings)
-        return support.refresh(who, body.ticket if body else "")
 
-    @app.post("/api/v2/support/tickets/{ticket_id}/messages")
-    def support_write(request: Request, ticket_id: str, body: SupportMessage):
-        who = person(request)
-        require_on(settings)
-        return support.write(who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who))
+@router.post("/api/v2/support/tickets/refresh")
+def support_refresh(request: Request, deps: Injected, body: SupportRefresh | None = None):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.refresh(who, body.ticket if body else "")
 
-    @app.post("/api/v2/support/tickets/{ticket_id}/read")
-    def support_read(request: Request, ticket_id: str):
-        return support.read(person(request), ticket_id)
 
-    @app.delete("/api/v2/support/tickets/{ticket_id}")
-    def support_delete(request: Request, ticket_id: str):
-        who = person(request)
-        require_on(settings)
-        return support.remove(who, ticket_id)
+@router.post("/api/v2/support/tickets/{ticket_id}/messages")
+def support_write(request: Request, deps: Injected, ticket_id: str, body: SupportMessage):
+    store = deps.store
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.write(who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who))
+
+
+@router.post("/api/v2/support/tickets/{ticket_id}/read")
+def support_read(request: Request, ticket_id: str):
+    support = request.app.state.support
+    return support.read(_person(request), ticket_id)
+
+
+@router.delete("/api/v2/support/tickets/{ticket_id}")
+def support_delete(request: Request, deps: Injected, ticket_id: str):
+    settings = deps.settings
+    support = request.app.state.support
+    who = _person(request)
+    require_on(settings)
+    return support.remove(who, ticket_id)
 
 
 def build_files(web_dir):

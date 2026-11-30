@@ -1,5 +1,0 @@
-{
-  "backend/modules/channels/calls/live_meetings.py": {
-    "no-install-closure": 1
-  }
-}

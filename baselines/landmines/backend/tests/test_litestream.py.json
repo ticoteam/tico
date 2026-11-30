@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_litestream.py": {
-    "no-fixed-sleep-py": 5
-  }
-}

@@ -24,9 +24,11 @@ from pydantic import Field
 from . import call_ring as _call_ring
 from . import call_follow_ups as _follow_ups
 from . import calls as _calls
+from backend import api_routing
 from backend import live_privacy as _live_privacy
 from backend import task_privacy as _privacy
 from backend.api_contract import api_v2
+from backend.deps import Injected
 from backend.models import Contract
 from backend.store import H as _H
 from backend.store import Problem as _Problem
@@ -211,70 +213,81 @@ def ring(c: Any, auth: Any, who: Any, call_id: str, actor: str) -> tuple[Row, Ro
     return {"actor": target, "added": added}, payload
 
 
-def install_call_notes(app: Any, store: Any, auth: Any, write: Any) -> None:
-    @app.get(
-        "/api/v2/calls/{call_id}/bot-notes",
-        **api_v2("Calls", "getCallBotNotes", "Read a bot's brief for a call", "CallBotNotes"),
-    )
-    def read_bot_notes(request: Request, call_id: str, bot: str | None = None) -> Row:
-        with store.read() as c:
-            bot_id = _bot_for_notes(c, auth, request.state.identity, call_id, bot)
-            return {"text": text(c, call_id, bot_id)}
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/calls/{call_id}/bot-notes",
-        **api_v2(
-            "Calls", "appendCallBotNote", "Add to your own brief as a bot attached to a call", "CallBotNoteWritten"
-        ),
-    )
-    def write_bot_note(request: Request, call_id: str, body: BotNote) -> Row:
-        who = request.state.identity
 
-        def check(c: Any) -> None:
-            if who.role != "bot":
-                raise Problem("identity", "A bot writes its own call notes", 403)
-            _bot_for_notes(c, auth, who, call_id)
+@router.get(
+    "/api/v2/calls/{call_id}/bot-notes",
+    **api_v2("Calls", "getCallBotNotes", "Read a bot's brief for a call", "CallBotNotes"),
+)
+def read_bot_notes(request: Request, call_id: str, deps: Injected, bot: str | None = None) -> Row:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        bot_id = _bot_for_notes(c, auth, request.state.identity, call_id, bot)
+        return {"text": text(c, call_id, bot_id)}
 
-        def work(c: Any) -> Row:
-            H._writer(c, who.actor)
-            append(c, call_id, H.actor_id(who.actor), body.text)
-            return {"ok": True}
 
-        result: Row = write(request, body, work, check=check)
-        return result
+@router.post(
+    "/api/v2/calls/{call_id}/bot-notes",
+    **api_v2("Calls", "appendCallBotNote", "Add to your own brief as a bot attached to a call", "CallBotNoteWritten"),
+)
+def write_bot_note(request: Request, call_id: str, body: BotNote, deps: Injected) -> Row:
+    auth: Any = deps.auth
+    write: Any = deps.mutate
+    who = request.state.identity
 
-    @app.get(
-        "/api/v2/calls/{call_id}/notes",
-        **api_v2(
-            "Calls",
-            "getCallNotes",
-            "An ended call's summary and action items, each with who took it on; pending while they are still owed",
-            "CallNotes",
-        ),
-    )
-    def call_notes(request: Request, call_id: str) -> Row:  # pyright: ignore[reportUnusedFunction]
-        with store.read() as c:
-            return notes(c, auth, request.state.identity, call_id)
+    def check(c: Any) -> None:
+        if who.role != "bot":
+            raise Problem("identity", "A bot writes its own call notes", 403)
+        _bot_for_notes(c, auth, who, call_id)
 
-    @app.post(
-        "/api/v2/calls/{call_id}/ring",
-        **api_v2(
-            "Calls",
-            "ringCallPerson",
-            "Ring a person into a live call: someone who reads its thread keeps their place in it; anyone else is added "
-            "to the thread first",
-            "CallRing",
-        ),
-    )
-    def ring_person(request: Request, call_id: str, body: RingPerson) -> Row:  # pyright: ignore[reportUnusedFunction]
-        who = request.state.identity
-        rung: Row = {}
+    def work(c: Any) -> Row:
+        H._writer(c, who.actor)
+        append(c, call_id, H.actor_id(who.actor), body.text)
+        return {"ok": True}
 
-        def work(c: Any) -> Row:
-            answer, rung["payload"] = ring(c, auth, who, call_id, body.actor)
-            return answer
+    result: Row = write(request, body, work, check=check)
+    return result
 
-        result: Row = write(request, body, work)
-        if rung.get("payload"):
-            call_ring.ring(app, call_id, [result["actor"]], rung["payload"])
-        return result
+
+@router.get(
+    "/api/v2/calls/{call_id}/notes",
+    **api_v2(
+        "Calls",
+        "getCallNotes",
+        "An ended call's summary and action items, each with who took it on; pending while they are still owed",
+        "CallNotes",
+    ),
+)
+def call_notes(request: Request, call_id: str, deps: Injected) -> Row:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    with store.read() as c:
+        return notes(c, auth, request.state.identity, call_id)
+
+
+@router.post(
+    "/api/v2/calls/{call_id}/ring",
+    **api_v2(
+        "Calls",
+        "ringCallPerson",
+        "Ring a person into a live call: someone who reads its thread keeps their place in it; anyone else is added "
+        "to the thread first",
+        "CallRing",
+    ),
+)
+def ring_person(request: Request, call_id: str, body: RingPerson, deps: Injected) -> Row:
+    auth: Any = deps.auth
+    write: Any = deps.mutate
+    who = request.state.identity
+    rung: Row = {}
+
+    def work(c: Any) -> Row:
+        answer, rung["payload"] = ring(c, auth, who, call_id, body.actor)
+        return answer
+
+    result: Row = write(request, body, work)
+    if rung.get("payload"):
+        call_ring.ring(request.app, call_id, [result["actor"]], rung["payload"])
+    return result

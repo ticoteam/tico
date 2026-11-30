@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_lease_held.py": {
-    "no-fixed-sleep-py": 1
-  }
-}

@@ -16,9 +16,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict
 
+from backend import api_routing
 from backend import hubdb as H
 from backend.config import ROOT
 from backend.credentials import SERVICE, Vault, legacy_key
+from backend.deps import Injected
 from backend.store import Problem
 
 HEALTH = "slack:gateway"
@@ -224,43 +226,53 @@ def with_hosts(manifest, settings):
     return manifest
 
 
-def install_slack_app(app, settings, store):
-    def owner(request):
-        who = request.state.identity
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner connects Slack", 403)
-        return who
+def _owner(request):
+    who = request.state.identity
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner connects Slack", 403)
+    return who
 
-    @app.get("/api/v2/slack/app")
-    def read(request: Request):
-        owner(request)
-        with store.read() as c:
-            return status(c)
 
-    @app.get("/api/v2/slack/manifest")
-    def manifest(request: Request):
-        owner(request)
-        return with_hosts(json.loads(MANIFEST.read_text()), settings)
+router = api_routing.router()
 
-    @app.put("/api/v2/slack/tokens")
-    def tokens(request: Request, body: Tokens):
-        who = owner(request)
-        bot, app_token = body.bot_token.strip(), body.app_token.strip()
-        if not BOT_TOKEN.match(bot):
-            raise Problem("slack_bot_token", "The bot token starts with xoxb-. Copy it from Install App.", 422)
-        if not APP_TOKEN.match(app_token):
-            raise Problem(
-                "slack_app_token", "The app-level token starts with xapp-. Create it under Basic Information.", 422
-            )
-        save(store, who.actor, bot, app_token, getattr(app.state, "vault", None))
-        with store.transaction() as c:
-            H.event(c, who.actor, "slack.tokens_saved", "", {})
-        return {"ok": True}
 
-    @app.post("/api/v2/slack/disconnect")
-    def disconnect(request: Request):
-        who = owner(request)
-        forget(store)
-        with store.transaction() as c:
-            H.event(c, who.actor, "slack.disconnected", "", {})
-        return {"ok": True, "note": "Forgotten here. Delete or reinstall the app on Slack to revoke its tokens there."}
+@router.get("/api/v2/slack/app")
+def read(request: Request, deps: Injected):
+    store = deps.store
+    _owner(request)
+    with store.read() as c:
+        return status(c)
+
+
+@router.get("/api/v2/slack/manifest")
+def manifest(request: Request, deps: Injected):
+    settings = deps.settings
+    _owner(request)
+    return with_hosts(json.loads(MANIFEST.read_text()), settings)
+
+
+@router.put("/api/v2/slack/tokens")
+def tokens(request: Request, body: Tokens, deps: Injected):
+    store = deps.store
+    who = _owner(request)
+    bot, app_token = body.bot_token.strip(), body.app_token.strip()
+    if not BOT_TOKEN.match(bot):
+        raise Problem("slack_bot_token", "The bot token starts with xoxb-. Copy it from Install App.", 422)
+    if not APP_TOKEN.match(app_token):
+        raise Problem(
+            "slack_app_token", "The app-level token starts with xapp-. Create it under Basic Information.", 422
+        )
+    save(store, who.actor, bot, app_token, getattr(request.app.state, "vault", None))
+    with store.transaction() as c:
+        H.event(c, who.actor, "slack.tokens_saved", "", {})
+    return {"ok": True}
+
+
+@router.post("/api/v2/slack/disconnect")
+def disconnect(request: Request, deps: Injected):
+    store = deps.store
+    who = _owner(request)
+    forget(store)
+    with store.transaction() as c:
+        H.event(c, who.actor, "slack.disconnected", "", {})
+    return {"ok": True, "note": "Forgotten here. Delete or reinstall the app on Slack to revoke its tokens there."}

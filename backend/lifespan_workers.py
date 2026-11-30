@@ -96,12 +96,18 @@ class Workers:
 
     async def offload(self, name: str, work: Callable[..., Any], *args: object) -> Any:
         """`await asyncio.to_thread(work, *args)` for worker `name`, fenced on the way out: a thread still running when
-        its await was cancelled gets the grace and the log line a `thread` worker's does."""
+        its await was cancelled gets the grace and the log line a `thread` worker's does. A cancel and the thread's start
+        are decided under one lock: a call the executor took but had not started when its await was cancelled never
+        runs `work`, and one that had started stays tracked until it ends, so the way out never cleans up under it."""
         started, finished = threading.Event(), threading.Event()
+        gate, dropped = threading.Lock(), threading.Event()
         entry = (name, started, finished)
 
         def run() -> Any:
-            started.set()
+            with gate:
+                if dropped.is_set():
+                    return None  # its await was cancelled before it started: the way out no longer waits for it
+                started.set()
             try:
                 return work(*args)
             finally:
@@ -111,6 +117,9 @@ class Workers:
         try:
             return await asyncio.to_thread(run)
         finally:
+            with gate:
+                if not started.is_set():
+                    dropped.set()
             if finished.is_set() or not started.is_set():
                 self.threads.remove(entry)  # nothing of it runs on; a loop's calls must not pile up here
 

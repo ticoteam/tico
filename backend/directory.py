@@ -621,6 +621,15 @@ class Directory:
             if record:  # the server's own timer, not a test's direct call
                 system_routines.write(self.store, run)
 
+    def periodic(self, telemetry):
+        """The server's sync timer (backend/loops.py): a tick at once, then every minute; a sync is due only after its
+        own interval (`due`). A failed tick goes to telemetry as `directory`."""
+        from .loops import Periodic
+
+        return Periodic(
+            "directory", lambda: self.tick(True), every=60, on_error=lambda exc: telemetry.capture("directory", exc)
+        )
+
 
 # A failed sync's words on the System routines row, which every member can read: fixed words by the refusal's code and
 # at most the vendor's HTTP status, never the refusal's text (a vendor's error body names the app, tenant and scope;

@@ -442,6 +442,12 @@ def _configure_app(
     return screen_sessions
 
 
+def _forget_loops(app, loops):
+    """The way out of the run that made `loops`: app.state stops naming them, unless a later run's are there."""
+    if getattr(app.state, "loops", None) is loops:
+        app.state.loops = None
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -549,6 +555,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             workers.job("start_jobs", start_jobs.run, store, onboarding, telemetry, app.state.vault)
         stop = asyncio.Event()
         workers.on_stop("loops", stop.set)
+        # This run's periodic loops (backend/loops.py): each a worker on `workers`, all ended by `stop`.
+        from . import loops as loops_registry
+
+        loops = loops_registry.Loops(workers, stop)
+        app.state.loops = loops
+        workers.on_exit("loops_state", lambda: _forget_loops(app, loops))
         # Always runs: local 90-day retention must not depend on the inbound key or HQ (sync itself stays off).
         workers.task("inbound", app.state.inbound.loop(stop))
         # Before the relay starts, so a start that fails after it still closes the client (closing twice is harmless: the
@@ -659,17 +671,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 except TimeoutError:
                     pass
 
-        async def directory_loop():
-            while not stop.is_set():
-                try:
-                    await workers.offload("directory", app.state.directory.tick, True)
-                except Exception as exc:
-                    telemetry.capture("directory", exc)
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=60)
-                except TimeoutError:
-                    pass
-
         # A rehearsal never runs them, whatever else says so (docs/install.md, "Rehearse a migration").
         timers = settings.scheduler_enabled and not settings.rehearsal
         webhooks_on = timers or settings.rehearsal
@@ -712,21 +713,21 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             ad_import.start(store, app.state.vault, rehearsal=settings.rehearsal)
         if timers:
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
-            workers.task("hook_relay", app.state.hook_relay.loop(stop))
+            loops.start(app.state.hook_relay.periodic())
             # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
             workers.task("postal_mail", app.state.postal_mail.loop(stop))
             workers.task("letters", app.state.letters.loop(stop))
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
-            workers.task("sleep_idle", app.state.sleep_idle.loop(stop))
+            loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
-            workers.task("cloud_machines", app.state.cloud_machines.loop(stop))
+            loops.start(app.state.cloud_machines.periodic())
             workers.task("scheduler", schedule_loop())
-            workers.task("directory", directory_loop())
+            loops.start(app.state.directory.periodic(telemetry))
             workers.task("granola", app.state.granola.loop(stop))
         # Its loop closes it too, but not when the loop is cancelled at the deadline (closing twice is harmless).
         workers.on_exit("granola", app.state.granola.close)
         if timers and not settings.demo:
-            workers.task("docs", app.state.doc_sources.loop(stop))
+            loops.start(app.state.doc_sources.periodic())
         workers.on_stop("docs", app.state.doc_sources.stop.set)
         # A demo runs no scheduler: nothing fires, and nothing waits for a bot that will never run.
         import threading
@@ -980,6 +981,7 @@ def _install_request_guard(
 
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
+    app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
     app.state.timing = Timing()
     app.state.timing.recorder = recorder
     app.state.flight = recorder
@@ -2284,15 +2286,22 @@ def _install_features(
     from .brand import install as install_brand
 
     install_brand(app, store, auth, mutate)
-    from .modules.growth.growth import install as install_growth
+    from .modules.growth import growth, growth_computed, growth_core, growth_customers
+    from .modules.growth import growth_segments as SEG
 
-    install_growth(app, store, auth, mutate)  # channels, sources, cohorts, unit economics, KPIs
-    from .modules.growth.growth_numbers import install as install_growth_numbers
+    # channels, sources, cohorts, unit economics, KPIs; first the routes Growth's own build on
+    api_routing.include(app, growth_customers.router)  # customer facts in: load, delete
+    api_routing.include(app, SEG.router)  # who the team sells to
+    api_routing.include(app, growth_computed.router)  # cohorts computed from them
+    api_routing.include(app, growth_core.router)  # cohort rows, costs and the one read
+    api_routing.include(app, growth.router)
+    from .modules.growth import growth_numbers
 
-    install_growth_numbers(app, store, auth, mutate)  # the Growth page's numbers and the Growth line
-    from .modules.growth.growth_finance import install as install_growth_finance
+    api_routing.include(app, growth_numbers.router)  # the Growth page's numbers and the Growth line
+    from .modules.growth import growth_finance
 
-    install_growth_finance(app, store, auth)  # Finance ad spend source: the campaign mapping step
+    growth_finance.wire(app)
+    api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
     from .strategy_setup import install as install_strategy_setup
 
     install_strategy_setup(app, store, auth, mutate)
@@ -2314,9 +2323,10 @@ def _install_features(
     from . import team_icon
 
     api_routing.include(app, team_icon.router)
-    from .modules.channels.calls.meeting_items import install_meeting_items
+    from .modules.channels.calls import meeting_items
 
-    install_meeting_items(app, store, mutate, task_create, auth)
+    meeting_items.wire(app, task_create)
+    api_routing.include(app, meeting_items.router)
     pipeline_judges.install(app, store, mutate, auth)
     from . import stage_rules
 
@@ -2327,25 +2337,27 @@ def _install_features(
     from . import screen_actions
 
     screen_actions.install(app, store)
-    from .modules.channels.calls.meeting_task_links import install as install_meeting_task_links
+    from .modules.channels.calls import meeting_task_links
 
-    install_meeting_task_links(app, store, auth, mutate)
+    api_routing.include(app, meeting_task_links.router)
     from . import connectors, google_connect
 
     google_connect.install(app, store, mutate)
     connectors.install(app, store, execution, mutate)
-    from .modules.channels.calendar.calendar_api import install_calendar
+    from .modules.channels.calendar import calendar_api
 
-    install_calendar(app, store, mutate)
+    calendar_api.wire(app)
+    api_routing.include(app, calendar_api.router)
     from .imports import install_imports
 
     install_imports(app, store, auth, execution, mutate)
-    from .modules.channels.calls.granola_mcp import install_granola
+    from .modules.channels.calls import granola_mcp
 
-    install_granola(app)
-    from .modules.channels.calls.meeting_review import install_meeting_review
+    granola_mcp.wire(app)
+    api_routing.include(app, granola_mcp.router)
+    from .modules.channels.calls import meeting_review
 
-    install_meeting_review(app, store, auth, mutate)
+    api_routing.include(app, meeting_review.router)
     from .credentials import install_credentials
 
     install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
@@ -2383,9 +2395,9 @@ def _install_features(
     from . import web_push
 
     web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
-    from .modules.channels.mail.mailboxes import install as install_mailboxes
+    from .modules.channels.mail import mailboxes
 
-    install_mailboxes(app, store)
+    api_routing.include(app, mailboxes.router)
     install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
     from . import company_storage
 
@@ -2472,7 +2484,7 @@ def _install_features(
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
-    feedback.install(app, store, auth, mutate)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
+    api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
     profiles.install(app, store, auth, mutate, settings_admin)
     from . import screening
 
@@ -2493,20 +2505,23 @@ def _install_features(
 
     bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
     api_routing.include(app, outcome_stats.router)
-    from .modules.channels.calls.live_meetings import install_live_meetings
+    from .modules.channels.calls import live_meetings
 
-    install_live_meetings(app, store, auth, mutate)
-    from .modules.channels.calls.calls import install_calls
+    live_meetings.wire(app)
+    api_routing.include(app, live_meetings.router)
+    from .modules.channels.calls import call_follow_ups, calls
 
-    install_calls(app, store, auth, mutate)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
-    from .modules.channels.calls.call_notes import install_call_notes
+    calls.wire(app)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
+    api_routing.include(app, call_follow_ups.router)
+    api_routing.include(app, calls.router)
+    from .modules.channels.calls import call_notes
 
-    install_call_notes(
-        app, store, auth, mutate
+    api_routing.include(
+        app, call_notes.router
     )  # the meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py)
-    from .modules.channels.mail.mail import install_mail
+    from .modules.channels.mail import mail
 
-    install_mail(app, store, auth)
+    api_routing.include(app, mail.router)
     from .messaging import install_messaging
 
     install_messaging(app, store, auth)
@@ -2559,19 +2574,20 @@ def _install_features(
 
     worktrees.install(app, store, auth, mutate)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
-    from .modules.channels.slack.slack_app import install_slack_app
+    from .modules.channels.slack import slack_app
 
-    install_slack_app(app, settings, store)
-    from .modules.channels.slack.slack_channels import install as install_slack_channels
+    api_routing.include(app, slack_app.router)
+    from .modules.channels.slack import slack_channels
 
-    install_slack_channels(app, settings, store, auth)
+    api_routing.include(app, slack_channels.router)
     # Bots read and post in Slack through the gateway, never with a token of their own (connectors/slack.py).
-    from .modules.channels.slack.slack_bots import install as install_slack_bots
+    from .modules.channels.slack import slack_bots
 
-    install_slack_bots(app, settings, store, auth, checked_write, say)
-    from .modules.channels.slack.slack_threads import install as install_slack_threads
+    slack_bots.wire(app, checked_write, say)
+    api_routing.include(app, slack_bots.router)
+    from .modules.channels.slack import slack_threads
 
-    install_slack_threads(app, settings, store, auth)
+    api_routing.include(app, slack_threads.router)
     from .directory import install_directory
 
     install_directory(app, settings, store, mutate)
@@ -2627,12 +2643,13 @@ def _install_features(
     from . import tool_guides
 
     tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
-    from .modules.channels.mail.mail_settings import install as install_mail_settings
+    from .modules.channels.mail import mail_settings
 
-    install_mail_settings(app, store, auth, mutate)
-    from .modules.channels.mail.email_sending import install as install_email_sending
+    api_routing.include(app, mail_settings.router)
+    from .modules.channels.mail import email_sending
 
-    install_email_sending(app, store, auth, mutate)
+    email_sending.wire(app)
+    api_routing.include(app, email_sending.router)
     from . import personal_alerts
 
     personal_alerts.install(app, store, settings, auth, mutate)
@@ -2671,9 +2688,10 @@ def _install_features(
     from .settings_catalog import install as install_settings_catalog
 
     install_settings_catalog(app, store, auth, settings)
-    from .modules.support.support import install as install_support
+    from .modules.support import support
 
-    install_support(app, store, settings, census)
+    support.wire(app, census)
+    api_routing.include(app, support.router)
     from .cloud_agents import install as install_cloud_agents
 
     install_cloud_agents(app, store, auth, settings, mutate, settings_admin, onboarding)
@@ -2683,12 +2701,14 @@ def _install_features(
     from .hook_relay import install as install_hook_relay
 
     install_hook_relay(app, settings, store, auth)
-    from .modules.channels.mail.postal_mail import install as install_postal_mail
+    from .modules.channels.mail import postal_mail
 
-    install_postal_mail(app, settings, store, auth)
-    from .modules.channels.mail.letters import install as install_letters
+    postal_mail.wire(app)
+    api_routing.include(app, postal_mail.router)
+    from .modules.channels.mail import letters
 
-    install_letters(app, settings, store, auth, mutate)
+    letters.wire(app)
+    api_routing.include(app, letters.router)
     from .sleep_idle import install as install_sleep_idle
 
     install_sleep_idle(app, settings, store, auth)
@@ -2699,9 +2719,10 @@ def _install_features(
 
     compute_pool.install(app, store, auth, mutate)
     company_server.install(app, store, settings, auth)
-    from .modules.support.support_access import install as install_support_access
+    from .modules.support import support_access
 
-    install_support_access(app, store, settings, auth)
+    support_access.wire(app)
+    api_routing.include(app, support_access.router)
     from .watchers import install as install_watchers
 
     install_watchers(app, store, auth, execution, mutate)

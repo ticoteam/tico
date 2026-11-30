@@ -23,10 +23,12 @@ from typing import Literal
 from fastapi import Request
 from pydantic import Field
 
+from backend import api_routing
 from backend import hubdb as H
 from backend import market as MK
 from backend import market_spend as MS
 from backend import models as M
+from backend.deps import Injected
 from backend.store import Problem
 
 EVIDENCE = "strategy.page"
@@ -281,59 +283,78 @@ class CompetitorRemove(M.Contract):
     id: str = Field(min_length=1, max_length=200)
 
 
-def install(app, store, auth, mutate):
-    company = lambda: str(getattr(store.settings, "company_name", "") or "").strip()
+def _company(store):
+    return str(getattr(store.settings, "company_name", "") or "").strip()
 
-    def writer(who):
-        auth.domain(who)
-        MK.require_writer(who)
 
-    @app.post("/api/v2/market/segments/target")
-    def segment_target(request: Request, body: SegmentTarget):
-        who = request.state.identity
+def _writer(auth, who):
+    auth.domain(who)
+    MK.require_writer(who)
 
-        def work(c):
-            writer(who)
-            if who.role == "bot":
-                raise Problem(
-                    "forbidden", "Only a person marks a segment Us or Next; propose it to the owner instead", 403
-                )
-            return target(c, who.actor, body.id, body.target, company())
 
-        return mutate(request, body, work)
+router = api_routing.router()
 
-    @app.post("/api/v2/market/segments/remove")
-    def segment_remove(request: Request, body: SegmentRemove):
-        who = request.state.identity
 
-        def work(c):
-            writer(who)
-            return remove_segment(c, who.actor, body.id)
+@router.post("/api/v2/market/segments/target")
+def segment_target(request: Request, body: SegmentTarget, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        _writer(auth, who)
+        if who.role == "bot":
+            raise Problem("forbidden", "Only a person marks a segment Us or Next; propose it to the owner instead", 403)
+        return target(c, who.actor, body.id, body.target, _company(store))
 
-    @app.get("/api/v2/market/competitors")
-    def competitor_list(request: Request):
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return {"competitors": competitors(c)}
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/market/competitors")
-    def competitor_add(request: Request, body: CompetitorAdd):
-        who = request.state.identity
 
-        def work(c):
-            writer(who)
-            return {"competitor": add_competitor(c, who.actor, body.name, company())}
+@router.post("/api/v2/market/segments/remove")
+def segment_remove(request: Request, body: SegmentRemove, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        _writer(auth, who)
+        return remove_segment(c, who.actor, body.id)
 
-    @app.post("/api/v2/market/competitors/remove")
-    def competitor_remove(request: Request, body: CompetitorRemove):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            writer(who)
-            return remove_competitor(c, who.actor, body.id)
 
-        return mutate(request, body, work)
+@router.get("/api/v2/market/competitors")
+def competitor_list(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return {"competitors": competitors(c)}
+
+
+@router.post("/api/v2/market/competitors")
+def competitor_add(request: Request, body: CompetitorAdd, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _writer(auth, who)
+        return {"competitor": add_competitor(c, who.actor, body.name, _company(store))}
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/competitors/remove")
+def competitor_remove(request: Request, body: CompetitorRemove, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _writer(auth, who)
+        return remove_competitor(c, who.actor, body.id)
+
+    return mutate(request, body, work)

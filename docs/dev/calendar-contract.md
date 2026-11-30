@@ -156,7 +156,7 @@ version is news. A listing saves its page each write and goes on from it in the 
 same chain as `mode` (bot, its team, teams above, Everyone, default 'anyone'). 'nearby' = the same neighbors as the
 `nearby` reach mode. A person's own Assistant and people are never limited. The reason names the setting.
 
-## HTTP (track routes; `backend/modules/channels/calendar/calendar_api.py`, `install_calendar(app, store, mutate)` from app.py)
+## HTTP (track routes; `backend/modules/channels/calendar/calendar_api.py`, `router`, wired with `wire(app)` and added by `api_routing.include` in app.py)
 
 All under `/api/v2/calendar`. Callers: people, owner, bots. Reads use `store.read()`; writes use `mutate`.
 
