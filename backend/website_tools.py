@@ -92,6 +92,12 @@ class Picked(TypedDict):
     holder: str | None
 
 
+class TurnWebsite(TypedDict):
+    id: str
+    name: str
+    sites: list[str]
+
+
 # ---- sites
 
 
@@ -380,6 +386,20 @@ def can_use(c: Any, actor: str, account: Any) -> bool:
     if account["holder"]:
         return account["holder"] == actor
     return _grant(c, account, actor) is not None
+
+
+def for_turn(c: Any, actor: str) -> list[TurnWebsite]:
+    """Website tools where the bot has a usable account, with only tool metadata."""
+    tools: dict[str, TurnWebsite] = {}
+    for row in c.execute(
+        "SELECT t.id AS tool_id,t.name,t.sites,k.id,k.holder FROM tools t "
+        "JOIN credentials k ON k.tool_id=t.id AND k.kind=? "
+        "WHERE t.kind=? AND (k.holder IS NULL OR k.holder=?) ORDER BY t.id,k.id",
+        (LOGIN, KIND, actor),
+    ):
+        if row["tool_id"] not in tools and can_use(c, actor, row):
+            tools[row["tool_id"]] = {"id": row["tool_id"], "name": row["name"], "sites": sites_of(row)}
+    return list(tools.values())
 
 
 def _users(c: Any, account: Any) -> list[str]:

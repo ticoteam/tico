@@ -454,6 +454,48 @@ pub fn proxied_tools(tools: &Value) -> String {
     }).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
 
+fn website_tools(tools: &Value) -> Option<String> {
+    let tools: Vec<_> = tools
+        .as_array()?
+        .iter()
+        .filter_map(|tool| {
+            let name = tool["name"].as_str()?;
+            let sites: Vec<_> = tool["sites"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            (!sites.is_empty()).then(|| format!("{name} ({})", sites.join(", ")))
+        })
+        .collect();
+    (!tools.is_empty()).then(|| {
+        format!(
+            "Website tools you can drive with `tico browser open <site>`: {}",
+            tools.join(", ")
+        )
+    })
+}
+
+fn tool_learnings(notes: &Value) -> Option<String> {
+    let notes: Vec<_> = notes
+        .as_array()?
+        .iter()
+        .filter_map(|note| {
+            Some(format!(
+                "- {}: {}",
+                note["service"].as_str()?,
+                note["text"].as_str()?
+            ))
+        })
+        .collect();
+    (!notes.is_empty()).then(|| {
+        format!(
+            "What the team learned about your tools (save new gotchas with `tico tool learn <tool> \"...\"`):\n{}",
+            notes.join("\n")
+        )
+    })
+}
+
 /// Every line of the prompt in order, each marked with what it is, and the run id it names.
 fn parts(
     attempt: &Value,
@@ -519,6 +561,12 @@ fn parts(
     let tools = proxied_tools(&attempt["_proxied_tools"]);
     if !tools.is_empty() {
         lines.push((Part::Standing, tools));
+    }
+    if let Some(websites) = website_tools(&attempt["website_tools"]) {
+        lines.push((Part::Standing, websites));
+    }
+    if let Some(notes) = tool_learnings(&attempt["tool_learnings"]) {
+        lines.push((Part::Standing, notes));
     }
     crate::sessions::prompt_head(attempt, &mut lines);
     // The Assistant's room: every person's one chat, the owner's included. Its rulebook (templates/catalog/assistant/
@@ -1552,6 +1600,40 @@ mod tests {
             pipeline_notes: b.pipeline_notes.clone(),
             stage_notes: b.stage_notes.clone(),
         }
+    }
+
+    #[test]
+    fn website_tools_and_learnings_are_sent_once_per_standing_version() {
+        let names = Names::from_config(None);
+        let (mut first, mut next) = task_turns();
+        first["website_tools"] =
+            json!([{"id": "acme-search", "name": "Acme Search", "sites": ["search.acme.example"]}]);
+        first["tool_learnings"] =
+            json!([{"service": "acme-search", "text": "Filter by property first."}]);
+        next["website_tools"] = first["website_tools"].clone();
+        next["tool_learnings"] = first["tool_learnings"].clone();
+        let website = "Acme Search (search.acme.example)";
+        let learning = "- acme-search: Filter by property first.";
+        let given = build(&first, &names, None, false, "", &Seen::default(), "");
+        assert!(given.text.contains(website));
+        assert!(given.text.contains(learning));
+        let resumed = build(&next, &names, Some("m1"), true, "", &seen(&given), "");
+        assert_eq!(given.standing, resumed.standing);
+        assert!(!resumed.text.contains(website));
+        assert!(!resumed.text.contains(learning));
+        assert!(resumed.restore.contains(website) && resumed.restore.contains(learning));
+
+        next["tool_learnings"][0]["text"] = json!("Filter by date first.");
+        let changed = build(&next, &names, Some("m1"), true, "", &seen(&resumed), "");
+        assert_ne!(resumed.standing, changed.standing);
+        assert!(changed
+            .text
+            .contains("- acme-search: Filter by date first."));
+        assert!(!changed.text.contains(learning));
+        let again = build(&next, &names, Some("m1"), true, "", &seen(&changed), "");
+        assert!(!again.text.contains("Filter by date first."));
+        let fresh = build(&next, &names, None, false, "", &Seen::default(), "");
+        assert!(fresh.text.contains(website) && fresh.text.contains("Filter by date first."));
     }
 
     const ENG_NOTES: &str = "Notes for Engineering (what we learned; follow them):\n- Heavy checks run one at a time per machine. Why: a type check took the shared machine offline. Since 2026-11-18 (#4232).";
