@@ -209,7 +209,8 @@ def test_a_lapsed_claim_cannot_execute_side_effects_in_once(api):
         services._once({"key": "spawn:0"}, lambda c: (ran_fn.append(True), {"ok": True})[1])
         return {**state, "status": "ok", "threads": [], "steps": []}
 
-    with patch.object(A.E, "advance", advance):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
         worker = threading.Thread(target=lambda: result.update(won=hub.go(old)))
         worker.start()
         assert entered.wait(10)
