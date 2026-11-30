@@ -79,6 +79,11 @@ MOVED = {
         "_github_merge_ok",
         "_github_workflow_edits",
         "note_github_token",
+        "DENIES_WARNING",
+        "GITHUB_WRITES",
+        "WRITE_VERBS",
+        "harness_denies",
+        "_harness_denies_check",
     ),
     health_server: (
         "BACKUP_UNSENT_FILES",

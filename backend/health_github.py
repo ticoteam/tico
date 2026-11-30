@@ -1,5 +1,5 @@
 # pyright: strict
-"""Health's GitHub and repository checks: the token, the App's permissions (repository creation, workflows, release cuts, merge statuses, workflow edits), bot history that is not published or not backed up, and repositories a computer is missing or could not copy, with the fix for each.
+"""Health's GitHub and repository checks: the token, the App's permissions (repository creation, workflows, release cuts, merge statuses, workflow edits), the GitHub writes a bot's access allows but its Claude Code settings deny, bot history that is not published or not backed up, and repositories a computer is missing or could not copy, with the fix for each.
 
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
@@ -28,6 +28,11 @@ __all__ = [
     "_github_merge_ok",
     "_github_workflow_edits",
     "note_github_token",
+    "DENIES_WARNING",
+    "GITHUB_WRITES",
+    "WRITE_VERBS",
+    "harness_denies",
+    "_harness_denies_check",
 ]
 
 
@@ -534,3 +539,123 @@ def note_github_token(store: Any, error: Any = None, action: Any = ""):
                 "AND (last_error IS NOT NULL OR detail<>'{}')",
                 (now, HE.GITHUB_HEALTH),
             )
+
+
+DENIES_WARNING = "Claude Code settings deny: "  # runner-rs/src/readiness_extra.rs
+
+
+# GitHub writes a bot's access may allow: the command, and the `can` verbs (backend/bot_tools.py) that allow it.
+# Only a push: write access to a repository is given for pushing, and says nothing about whether the bot's work opens,
+# edits or comments on pull requests or issues. A Release Owner given write to push fixes in Merge denies `gh pr create`
+# on purpose, because Tico queues and merges the pull request itself. Whether a bot needs a `gh` command is what its
+# AGENTS.md asks for, which the computer compares with the same denies (Health "Claude Code permissions").
+GITHUB_WRITES = (("git push", ("write",)),)
+
+
+WRITE_VERBS = {"write", "pull_requests", "issues"}
+
+
+def harness_denies(c: Any, settings: Any) -> Any:
+    """(bot, command, repositories) for each GitHub write in GITHUB_WRITES (a push) a bot's access allows on a
+    repository other than its own but its Claude Code settings deny. Its own repository is left out, so a bot that
+    only reads keeps its denies."""
+    HE = _HE()
+    from .bot_tools import listing, prime_state  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .github_app import repo_of  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .repositories import Reads
+
+    reported = HE._reported(c, HE.DENIES_WARNING, limit=500)
+    bots = sorted({bot for bot, _ in reported})
+    # Every bot's configuration, computer, pending requests and tool access, read once for all of them. A failure
+    # here falls back to the per-bot path, where each bot's own failure is skipped as it was before.
+    try:
+        cast(Any, prime_state)(c, bots)
+        reads = Reads(c, bots)
+    except Exception:
+        reads = None
+    configs: dict[Any, Any] = {}
+    for part in HE.H.chunks(bots):
+        configs.update(
+            (r["bot"], r)
+            for r in c.execute(
+                f"SELECT bot,repo,{HE.BS.CONFIG} AS config FROM bot_config bc {HE.BS.JOIN} WHERE bot IN ({','.join('?' * len(part))})",
+                part,
+            )
+        )
+    out: list[Any] = []
+    for bot, rest in reported:
+        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
+        try:
+            tools = cast(Any, listing)(c, settings, bot, reads=reads)["tools"]
+        except Exception:
+            continue
+        row = configs.get(bot)
+        own = (
+            str(
+                cast(Any, repo_of)(
+                    (row["repo"] if row else "")
+                    or "bot-" + (HE.H.bot(c, bot) or cast("dict[Any, Any]", {})).get("slug", bot),
+                    "owner",
+                )
+                or ""
+            )
+            .split("/")[-1]
+            .lower()
+        )
+        mode = HE.H._json(row["config"] if row else None, {}).get("repo_access_mode", "own")
+        github = [
+            t
+            for t in tools
+            if str(t.get("service") or "").lower() in ("github", "github-app")
+            and t.get("id") != "repo"
+            and "own repository" not in str(t.get("detail") or "")
+            and str((t.get("scope") or cast("dict[Any, Any]", {})).get("repo") or t.get("identity") or "")
+            .split("/")[-1]
+            .lower()
+            != own
+        ]
+        declared = [t for t in github if not str(t.get("id") or "").startswith("github-extra-")]
+        reads_only = not any(HE.WRITE_VERBS & set(t.get("can") or cast("list[Any]", [])) for t in declared)
+        # Write on every repository ('all', write by default) says nothing about this bot; a repository a person
+        # chose for it with write does. A bot.yaml declaring no GitHub write means its denies are intended.
+        granted = [t for t in github if t in declared or mode == "chosen" or not reads_only]
+        for command, verbs in HE.GITHUB_WRITES:
+            if not any(command == p or command.startswith(p + " ") for p in prefixes):
+                continue
+            repos = sorted(
+                {
+                    str((t.get("scope") or cast("dict[Any, Any]", {})).get("repo") or t.get("identity") or "")
+                    for t in granted
+                    if set(verbs) & set(t.get("can") or cast("list[Any]", []))
+                }
+                - {""}
+            )
+            if repos:
+                out.append((bot, command, repos))
+    return out
+
+
+def _harness_denies_check(c: Any, settings: Any):
+    HE = _HE()
+    rows = HE.harness_denies(c, settings)
+    if not rows:
+        return None
+    by_bot: dict[Any, Any] = {}
+    for bot, command, repos in rows:
+        by_bot.setdefault(bot, (cast("list[Any]", []), cast("set[Any]", set())))[0].append(command)
+        by_bot[bot][1].update(repos)
+    lines = [
+        f"{HE._bot_name(c, bot)} may write to {', '.join(sorted(repos)[:2])}{' and more' if len(repos) > 2 else ''}, "
+        f"but its Claude Code settings deny {', '.join(commands)}"
+        for bot, (commands, repos) in sorted(by_bot.items())
+    ]
+    return HE._check(
+        "harness_denies",
+        "Harness permissions",
+        "warn",
+        "; ".join(lines[:3])
+        + ("" if len(lines) <= 3 else f"; and {len(lines) - 3} more")
+        + ". Its work stops there. Remove the deny from .claude/settings.json in its repository, "
+        "or take away the access.",
+        [HE._fix("Open bots", "#/settings", "bots")],
+    )
