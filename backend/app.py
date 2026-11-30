@@ -262,7 +262,7 @@ def _configure_app(
     api_routing.include(app, owner_link.router)
     setup_handoff.wire(app)
     api_routing.include(app, setup_handoff.router)
-    mcp_oauth.register(app, auth, store)
+    api_routing.include(app, mcp_oauth.router)
     api_routing.include(app, account_routes.session_router)
     org_routes.wire(app, settings_admin=settings_admin)
     api_routing.include(app, org_routes.router)
@@ -2369,7 +2369,8 @@ def _install_features(
     api_routing.include(app, meeting_task_links.router)
     from . import connectors, connectors_floor, google_connect
 
-    google_connect.install(app, store, mutate)
+    google_connect.wire(app)
+    api_routing.include(app, google_connect.router)
     api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
     api_routing.include(app, connectors.router)
     from .modules.channels.calendar import calendar_api
@@ -2410,16 +2411,17 @@ def _install_features(
     api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
     from . import mcp_connect
 
-    mcp_connect.install(app, store)  # Tools: remote MCP servers, by token or OAuth sign-in
+    api_routing.include(app, mcp_connect.router)  # Tools: remote MCP servers, by token or OAuth sign-in
     from . import browser_commands
 
     browser_commands.install(app, store, auth, mutate)  # website tools' browser: bots' verbs, computers, live view
     from .finance import actions as finance_vault
 
     finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
-    from .google_workspace import install as install_google_workspace
+    from . import google_workspace
 
-    install_google_workspace(app, store)
+    google_workspace.wire(app)
+    api_routing.include(app, google_workspace.router)
     from . import web_push
 
     web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
@@ -2587,9 +2589,10 @@ def _install_features(
     from . import assistant_oks
 
     api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
-    from .mcp import install_mcp
+    from . import mcp
 
-    install_mcp(app, settings)
+    mcp.wire(app)
+    api_routing.include(app, mcp.router)
     from . import github
 
     api_routing.include(app, github.router)
@@ -2719,9 +2722,12 @@ def _install_features(
     api_routing.include(app, subscription_identity.router)
     subscriptions.wire(app, computer_rows=computer_rows)
     api_routing.include(app, subscriptions.router)
-    from .model_subscriptions import install as install_model_subscriptions
+    from . import claude_login, model_subscriptions, plan_exits
 
-    install_model_subscriptions(app, store, auth, mutate, settings)
+    model_subscriptions.wire(app)
+    api_routing.include(app, plan_exits.router)
+    api_routing.include(app, model_subscriptions.router)
+    claude_login.install(app, store)
     from .groups import install as install_groups
 
     install_groups(app, store, auth, mutate, settings)

@@ -649,7 +649,7 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
     from types import SimpleNamespace
     from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient
-    from backend import mcp
+    from backend import api_routing, deps, mcp
 
     app = FastAPI()
     app.state.auth = SimpleNamespace()
@@ -711,7 +711,11 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
 
     monkeypatch.setattr(mcp.asyncio, 'run_coroutine_threadsafe', schedule)
     monkeypatch.setattr(mcp, 'record_call', lambda *args: None)
-    mcp.install_mcp(app, SimpleNamespace(public_url='https://hub.example.test'))
+    app.state.deps = deps.Deps(
+        store=None, auth=app.state.auth, mutate=None, settings=SimpleNamespace(public_url='https://hub.example.test')
+    )
+    mcp.wire(app)
+    api_routing.include(app, mcp.router)
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
             response = client.post(

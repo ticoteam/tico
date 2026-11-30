@@ -45,12 +45,13 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from pydantic import Field, SecretStr
 
-from . import egress, mcp_client, oauth_refresh, outbound_tls
+from . import api_routing, egress, mcp_client, oauth_refresh, outbound_tls
 from . import store as _store
 from . import tool_access as TA
 from . import tool_services as _tool_services
+from .deps import Injected
 from .models import Contract
-from .store import Problem, encode
+from .store import Problem, Store, encode
 
 Json = dict[str, Any]
 # Untyped helpers, held as Any so this strict module's own types stay checked.
@@ -1018,83 +1019,96 @@ def finish(store: Any, vault: Any, settings: Any, code: str, state: str, error: 
     return tool["id"]
 
 
-def install(app: Any, store: Any) -> None:
-    def vault() -> Any:  # read at each call: a test swaps its cipher after start
-        return app.state.vault
+def _vault(request: Request) -> Any:  # read at each call: a test swaps its cipher after start
+    return request.app.state.vault
 
-    def admin(request: Request) -> Any:
-        validate_identity: Any = _auth().validate_identity
 
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            TA.require(c, who, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=vault().auth)
-        return who
+def _admin(request: Request, store: Store) -> Any:
+    validate_identity: Any = _auth().validate_identity
 
-    @app.post("/api/v2/mcp-tools/probe")
-    def probe_mcp_tool(request: Request, body: McpProbe) -> Json:
-        """What a remote MCP server offers: a token, an OAuth sign-in (with or without dynamic registration), or nothing
-        to sign in with. Credential administrators only; the server is asked from here, never from the browser."""
-        TA.catalog_only(admin(request), mcp_url=body.url)  # before anything reaches the address
-        found, _meta_ = probe(body.url)
-        return found
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        TA.require(c, who, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=_vault(request).auth)
+    return who
 
-    @app.post("/api/v2/mcp-tools")
-    def create_mcp_tool(request: Request, body: McpCreate) -> Json:
-        """Add a remote MCP server as a tool: with a token (checked at once), or ready for its OAuth sign-in."""
-        receipt: Any = _api()._Receipt
 
-        who = admin(request)
-        TA.catalog_only(who, mcp_url=body.url)  # before the probe reaches the address
-        found, meta = probe(body.url)
-        if body.auth == "token" and body.token is None:
-            raise Problem("token", "Paste the token", 422)
-        if body.auth == "oauth" and not meta:
-            raise Problem("auth", "This server offers no sign-in. Paste a token instead", 422)
-        if body.auth == "oauth" and not (meta or {}).get("registration_endpoint") and not body.client_id.strip():
-            raise Problem(
-                "client_id",
-                "This server's sign-in needs a client id: make an OAuth client for Tico there, with the redirect "
-                f"address {callback_url(store.settings)}",
-                422,
-            )
+router = api_routing.router()
 
-        def nothing(c: Any, w: Any) -> None:  # create() checks the caller itself
-            return None
 
-        def made_by(c: Any) -> Json:
-            return create(c, who, vault(), body, found, meta)
+@router.post("/api/v2/mcp-tools/probe")
+def probe_mcp_tool(request: Request, body: McpProbe, deps: Injected) -> Json:
+    """What a remote MCP server offers: a token, an OAuth sign-in (with or without dynamic registration), or nothing
+    to sign in with. Credential administrators only; the server is asked from here, never from the browser."""
+    store = deps.store
+    TA.catalog_only(_admin(request, store), mcp_url=body.url)  # before anything reaches the address
+    found, _meta_ = probe(body.url)
+    return found
 
-        made = vault().change(
-            who,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            receipt(body),
-            nothing,
-            made_by,
+
+@router.post("/api/v2/mcp-tools")
+def create_mcp_tool(request: Request, body: McpCreate, deps: Injected) -> Json:
+    """Add a remote MCP server as a tool: with a token (checked at once), or ready for its OAuth sign-in."""
+    store = deps.store
+    receipt: Any = _api()._Receipt
+
+    who = _admin(request, store)
+    TA.catalog_only(who, mcp_url=body.url)  # before the probe reaches the address
+    found, meta = probe(body.url)
+    if body.auth == "token" and body.token is None:
+        raise Problem("token", "Paste the token", 422)
+    if body.auth == "oauth" and not meta:
+        raise Problem("auth", "This server offers no sign-in. Paste a token instead", 422)
+    if body.auth == "oauth" and not (meta or {}).get("registration_endpoint") and not body.client_id.strip():
+        raise Problem(
+            "client_id",
+            "This server's sign-in needs a client id: make an OAuth client for Tico there, with the redirect "
+            f"address {callback_url(store.settings)}",
+            422,
         )
-        if body.auth == "token":
-            try:
-                check(store, vault(), made["id"])
-            except Problem:
-                pass  # the tool's status says what the check found
-        return made
 
-    @app.post("/api/v2/api-tools/{tool_id}/sign-in")
-    def start_mcp_sign_in(request: Request, tool_id: str) -> dict[str, str]:
-        """Start (or redo) an MCP tool's OAuth sign-in: {authorize_url}, where the person signs in."""
-        return start(store, vault(), store.settings, request.state.identity, tool_id)
+    def nothing(c: Any, w: Any) -> None:  # create() checks the caller itself
+        return None
 
-    @app.get(CALLBACK_PATH, include_in_schema=False)
-    def finish_mcp_sign_in(code: str = "", state: str = "", error: str = "") -> RedirectResponse:
-        """The sign-in server sends the browser back here. The state, made for one sign-in, is the only right to it."""
-        tool_id = finish(store, vault(), store.settings, code[:4000], state[:200], error[:200])
-        if tool_id is None:
-            return RedirectResponse("/#/tools", status_code=302)
-        with store.read() as c:
-            signed = c.execute(
-                "SELECT 1 FROM credentials WHERE tool_id=? AND kind=? AND ciphertext IS NOT NULL", (tool_id, OAUTH)
-            ).fetchone()
-        if signed:
-            check_soon(store, vault(), tool_id)
-        return RedirectResponse("/#/tools/api/" + quote(tool_id, safe=""), status_code=302)
+    def made_by(c: Any) -> Json:
+        return create(c, who, _vault(request), body, found, meta)
+
+    made = _vault(request).change(
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        receipt(body),
+        nothing,
+        made_by,
+    )
+    if body.auth == "token":
+        try:
+            check(store, _vault(request), made["id"])
+        except Problem:
+            pass  # the tool's status says what the check found
+    return made
+
+
+@router.post("/api/v2/api-tools/{tool_id}/sign-in")
+def start_mcp_sign_in(request: Request, tool_id: str, deps: Injected) -> dict[str, str]:
+    """Start (or redo) an MCP tool's OAuth sign-in: {authorize_url}, where the person signs in."""
+    store = deps.store
+    return start(store, _vault(request), store.settings, request.state.identity, tool_id)
+
+
+@router.get(CALLBACK_PATH, include_in_schema=False)
+def finish_mcp_sign_in(
+    request: Request, deps: Injected, code: str = "", state: str = "", error: str = ""
+) -> RedirectResponse:
+    """The sign-in server sends the browser back here. The state, made for one sign-in, is the only right to it."""
+    store = deps.store
+    tool_id = finish(store, _vault(request), store.settings, code[:4000], state[:200], error[:200])
+    if tool_id is None:
+        return RedirectResponse("/#/tools", status_code=302)
+    with store.read() as c:
+        signed = c.execute(
+            "SELECT 1 FROM credentials WHERE tool_id=? AND kind=? AND ciphertext IS NOT NULL", (tool_id, OAUTH)
+        ).fetchone()
+    if signed:
+        check_soon(store, _vault(request), tool_id)
+    return RedirectResponse("/#/tools/api/" + quote(tool_id, safe=""), status_code=302)
