@@ -26,7 +26,6 @@ from . import (
     cards,
     catalog,
     documents,
-    gateway_sync,
     gating,
     handlers,
     jobs,
@@ -1024,7 +1023,7 @@ drain_events = jobs.drain
 open_next_period = jobs.open_next_period
 amortize_prepaids = jobs.amortize
 watch_documents = jobs.watch
-detect_subscriptions = subscriptions.detect  # the daily look (scheduler finance_tick)
+detect_subscriptions = subscriptions.detect  # the daily look (Finance upkeep, backend/finance/lifespan.py)
 grant_defaults = rights.grant_defaults
 RIGHT_RULES = R.RULES  # the one right an install from before RIGHTS_VERSION 2 is granted (bookkeeper)
 
@@ -1046,15 +1045,10 @@ run_ended = runs.ended
 expire_holds = runs.expire
 post_usage = usage.post
 usage_snapshot = usage.snapshot
-gateway_start = gateway_sync.start
-gateway_ensure = gateway_sync.ensure
-gateway_stop = gateway_sync.stop
-banking_start = sync.start
-use_vault = tico.use_vault
+bind_vault = tico.bind_vault
 may_use_credential = tico.may_use_credential
 KEY_NOT_YOURS = banking.KEY_NOT_YOURS
 BANK_FIELDS = payments.BANK_FIELDS
-banking_ensure = sync.ensure
 banking_stop = sync.stop
 banking_ring = sync.ring
 banking_step = sync.step

@@ -1144,9 +1144,8 @@ _last: dict[str, tuple[Any, Any, bool, Make | None]] = {}  # the last start's ar
 
 
 def start(store: Any, vault: Any, *, rehearsal: bool = False, make: Make | None = None) -> None:
-    """Start the thread (or restart it if it died). Safe to call again on every scheduler tick. Registers the
-    credential vault for sealing and reading payees' bank details, even when rehearsal withholds the worker."""
-    tico.use_vault(vault)
+    """Start the thread (or restart it if it died). Safe to call again on every upkeep pass
+    (backend/finance/lifespan.py)."""
     _last["args"] = (store, vault, rehearsal, make)
     _worker.start(_loop, store, vault, rehearsal, make, before=FIRST_PASS.clear)
 

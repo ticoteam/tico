@@ -233,7 +233,7 @@ def main() -> None:
             shutil.copy(kept, settings.db_path)  # the same books for a before and after run (ids are random)
         store = Store(settings)
         store.initialize(seed_market=False)
-        FA.use_vault(Vault(store))
+        FA.bind_vault(store, Vault(store))
         t = time.perf_counter()
         if reuse:
             with store.transaction() as c:

@@ -12,7 +12,7 @@ or money account, with its cadence (monthly or annual), its expected amount, its
   cancelled it (confirmed_by is empty). A row a person or the Finance Owner cancelled stays cancelled; its charges still
   show up in Watch's generic checks, so a price rise or an idle card on it is raised.
 
-detect() runs once a day from the scheduler's Finance upkeep (scheduler.finance_tick, through actions.detect_subscriptions),
+detect() runs once a day from Finance upkeep (backend/finance/lifespan.py Upkeep, through actions.detect_subscriptions),
 over the posted debits Watch reads, as the system (every charge). Nothing here writes to a provider's books: no outbox rows.
 
 Watch (price_findings, unused_findings): with no confirmed rows, Watch is what it was. With them, a charge on an active
@@ -234,7 +234,7 @@ def _upsert_found(c: sqlite3.Connection, book_id: str, found: Found, today: date
 
 
 def detect(c: sqlite3.Connection, at: str | None = None) -> dict[str, int]:
-    """The daily look (scheduler Finance upkeep): suggest new repeats; move each row's last charge and next charge on from
+    """The daily look (Finance upkeep): suggest new repeats; move each row's last charge and next charge on from
     the book's latest charge with its key (confirmed rows included: only their dates and last amount move); revive a
     cancelled row the system cancelled when it is charged again (suggested); and cancel a suggested or active row that has
     missed MISSED_PERIODS cadence periods (clearing its confirmation). Returns how many repeats were found, how many

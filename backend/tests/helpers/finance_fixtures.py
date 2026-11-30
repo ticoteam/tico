@@ -92,7 +92,7 @@ def store(tmp_path: Path, finance_template: Path) -> Store:
     s = Store(api_settings(tmp_path))
     with closing(sqlite3.connect(finance_template)) as source, closing(sqlite3.connect(s.settings.db_path)) as target:
         source.backup(target)
-    FA.use_vault(Vault(s))  # a local data key beside this test's database
+    FA.bind_vault(s, Vault(s))  # a local data key beside this test's database, bound to this store
     return s
 
 

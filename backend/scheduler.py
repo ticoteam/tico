@@ -419,14 +419,12 @@ def step_drop_unreadable(ctx: "Context") -> tuple[str, bool]:
 
 
 class Scheduler:
-    def __init__(self, store, execution, onboarding=None, auth=None, github_app=None):
+    def __init__(self, store, execution, github_app=None):
         self.store, self.execution = store, execution
         self.github_app = github_app
         self.listening_since = H.now()  # when this server began listening; a computer is not silent before it
-        self.onboarding, self.auth = onboarding, auth  # the Finance Owner is built the tick Finance is set up
         self.swept = None
         self.planner_checked = None
-        self.asks_checked = None
         self.never_stuck_read = None
         self.goals_checked = None
         self.gateway_checked = None
@@ -438,7 +436,6 @@ class Scheduler:
         self.threads_ranked = None
         self.hosted_checked = None
         self.invariants_checked = None
-        self.finance_checked = {}  # Finance job -> its last start in this process
         self.marks = {}  # a controlled job's last start in this process, if its record could not be written
         self.step_marks = {}  # a Heartbeat step's last start in this process (backend/heartbeat.py `_due`)
         # The server's drain workers (backend/drains.py) while it runs them: the automation queue, its email sends and
@@ -450,70 +447,6 @@ class Scheduler:
         # The app's thread retention worker (backend/thread_retention.py `Retention`, a loop of its own) while the
         # server runs it: its failures go on this pass's health row.
         self.retention: "Retention | None" = None
-
-    def finance_due(self, key, at, every):
-        last = self.finance_checked.get(key)
-        if last is not None and at - last < every:
-            return False
-        self.finance_checked[key] = at  # marked first: a failing job retries on its interval
-        return True
-
-    def finance_tick(self, at, failures):
-        """Finance's short jobs (backend/finance/jobs.py), each in its own short transaction and none on the network:
-        waiting `finance.*` events every tick, run holds past expiry every ten minutes, Gateway usage postings hourly
-        (the Gateway worker fetches the meter), bills due, reminders, the cash alert and ready closes hourly, setup
-        when missing and next month's period daily."""
-        from . import area_hooks
-        from .finance import actions as finance
-
-        steps = []
-        try:
-            # Finance's reads and its Finance Owner (backend/modules/areas/registration.py)
-            books = area_hooks.finance()
-            finance.gateway_ensure()  # a Gateway worker that died comes back on the next tick
-            finance.banking_ensure()  # so does the bank worker
-            with self.store.read() as c:
-                ready = books.is_set_up(c)
-                waiting = ready and books.events_waiting(c)
-        except Exception as exc:
-            failures.append({"finance": type(exc).__name__})
-            SR.write(self.store, SR.Run("finance_upkeep", error=SR.failure_words(exc)))
-            return
-        if not ready:
-            if self.finance_due("setup", at, timedelta(hours=1)):
-                steps.append(("finance_setup", lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
-                if self.onboarding is not None:  # its own step: a Finance set up now builds the Finance Owner now
-                    steps.append(("bookkeeper", lambda c: books.ensure_owner(c, self.onboarding, self.auth)))
-        else:
-            if waiting:
-                steps.append(("finance_events", lambda c: finance.drain_events(c, stamp(at))))
-            if self.finance_due("holds", at, timedelta(minutes=10)):
-                steps.append(("finance_holds", lambda c: finance.expire_holds(c, stamp(at))))
-            if self.finance_due("usage", at, timedelta(hours=1)):
-                steps.append(("finance_usage", lambda c: finance.post_usage(c, stamp(at))))
-            if self.finance_due("prepaids", at, timedelta(hours=1)):
-                steps.append(("finance_prepaids", lambda c: finance.amortize_prepaids(c, stamp(at))))
-            if self.finance_due("documents", at, timedelta(hours=1)):
-                steps.append(("finance_documents", lambda c: finance.watch_documents(c, stamp(at))))
-            if self.finance_due("period", at, timedelta(days=1)):
-                steps.append(("finance_period", lambda c: finance.open_next_period(c, stamp(at))))
-            if self.finance_due("subscriptions", at, timedelta(days=1)):  # suggests and cancels (subscriptions.py)
-                steps.append(("finance_subscriptions", lambda c: finance.detect_subscriptions(c, stamp(at))))
-        failed = 0
-        for name, step in steps:
-            try:
-                with self.store.transaction() as c:
-                    step(c)
-            except Exception as exc:
-                failures.append({name: type(exc).__name__})
-                failed += 1
-        # One run of Finance upkeep per tick (Settings > Routines, Automations); a tick with nothing due folds.
-        run = SR.Run("finance_upkeep")
-        if failed:
-            run.error = "Failed: " + SR.count_words(failed, "step") + " of " + str(len(steps)) + " did not finish"
-        else:
-            run.did(SR.count_words(len(steps), "step ran", "steps ran") if steps else "Nothing due", quiet=not steps)
-        SR.write(self.store, run)
 
     def due(self, key, at, cfgs, last):
         """Whether a controlled job (backend/system_routines.py CONTROLS) runs now: on, and due on its saved preset since
@@ -655,7 +588,6 @@ class Scheduler:
             outbound_actions.ensure()  # the outbound gate's worker, if it died
         except Exception as exc:  # noqa: BLE001 - one step's fault goes on this pass's health row
             failures.append({"outbound_actions": type(exc).__name__})
-        self.finance_tick(at, failures)
         if self.swept is None or at - self.swept >= timedelta(hours=1):
             # Deadline work that cannot wait for Clean up (backend/maintenance_steps/clean_up.py holds the pruning). Marked
             # first, so a failing sweep retries hourly, not every tick.
@@ -880,17 +812,4 @@ class Scheduler:
                     answer = release_hour.tick(c, at)
             said = release_hour.words(answer)
             run.did(said or "Nothing due", quiet=not said)
-        if self.asks_checked is None or at - self.asks_checked >= timedelta(hours=1):
-            self.asks_checked = at
-            # A Finance action whose OK was given or taken back ends now (its hold released).
-            with SR.recording(self.store, "finance_upkeep", failures, "finance_approvals") as run:
-                from .finance import actions as finance
-
-                # Money actions end here, as on the OK route: the commit reaches the disk before the pass goes on.
-                with self.store.transaction(durable=True) as c:
-                    ended = finance.ok_sweep(c, stamp(at))
-                run.did(
-                    SR.words_of(ended, "approved action finished", "Nothing due", "approved actions finished"),
-                    quiet=not ended,
-                )
         return {"fired": fired, "failures": failures}

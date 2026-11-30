@@ -483,10 +483,10 @@ def test_only_the_failed_bills_the_body_lists_are_reported(environment, monkeypa
 
 
 def test_the_tick_that_sets_finance_up_builds_the_bookkeeper_too(environment):
-    """Finance set up by the hourly scheduler tick (not at a start) builds the Bookkeeper in that same tick. The
-    scheduler gets the onboarding and auth the app built it with (backend/app.py), else the Bookkeeper waited for the
-    next restart or a computer's enrollment."""
-    from backend.scheduler import Scheduler
+    """Finance set up by Finance upkeep's hourly setup step (not at a start) builds the Bookkeeper in that same pass.
+    The upkeep gets the onboarding and auth the app built (backend/finance/lifespan.py, from the lifespan's run), else
+    the Bookkeeper waited for the next restart or a computer's enrollment."""
+    from backend.finance import lifespan
 
     api = built(environment)
     store = api.app.state.store
@@ -498,11 +498,8 @@ def test_the_tick_that_sets_finance_up_builds_the_bookkeeper_too(environment):
 
     with store.read() as c:
         assert not FR.is_set_up(c) and granted(c) == set()
-    failures = []
-    Scheduler(
-        store, api.app.state.execution, onboarding=api.app.state.onboarding, auth=api.app.state.auth
-    ).finance_tick(H.parse_ts(H.now()), failures)
-    assert failures == []
+    upkeep = lifespan.Upkeep(store, onboarding=api.app.state.onboarding, auth=api.app.state.auth)
+    assert upkeep.tick(H.parse_ts(H.now())) == []
     with store.read() as c:
         assert FR.is_set_up(c) and granted(c) == DEFAULT_RIGHTS
 

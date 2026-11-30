@@ -171,16 +171,19 @@ def test_a_migrated_company_keeps_every_secret_and_loses_both_key_files(company)
     with company.read() as c:
         assert key_files_retired(c)
         assert c.execute("SELECT kms_key FROM credential_keys").fetchone()[0] == KMS_KEY
-        # The payee fingerprint is the one Finance computes now, with the fresh key: a duplicate is still refused.
-        from backend.finance.core.feeds import details_hash
-        from backend.finance.store import tico
+    # The payee fingerprint is the one Finance computes now, with the fresh key bound to the store: a duplicate is still
+    # refused.
+    from backend.finance.core.feeds import details_hash
+    from backend.finance.store import tico
 
-        kept, tico._VAULT[:] = list(tico._VAULT), [server_vault(company, kms)]
-        try:
+    kept = company.credential_vault
+    tico.bind_vault(company, server_vault(company, kms))
+    try:
+        with company.read() as c:
             details = {"accountNumber": "000123456789", "routingNumber": "000000001"}
             assert opened["details_hash"] == tico.fingerprint(c, "payee", details_hash("ach", details))
-        finally:
-            tico._VAULT[:] = kept
+    finally:
+        tico.bind_vault(company, kept)
     # The old key files and a database copied after the step open nothing.
     with company.read() as c:
         row = c.execute("SELECT * FROM credentials WHERE id='gateway-key'").fetchone()

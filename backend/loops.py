@@ -41,7 +41,8 @@ beside this one), and the way out waits for it as for any pass in flight.
   waiting on it ends at once.
 
 The scheduler (its drains and outside polls start and stop with it), the storage copy (it ends after a good pass, and a
-new target starts another), inbound's tests' seam and the demo (Finance's ticks) are not Periodics yet."""
+new target starts another) and inbound's tests' seam are not Periodics yet. Finance's upkeep and its demo ticks are, started
+by Finance's own lifespan (backend/finance/lifespan.py); its workers are still backend/background.py threads."""
 
 import asyncio
 import contextvars

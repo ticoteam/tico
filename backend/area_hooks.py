@@ -5,7 +5,7 @@ them (scripts/landmines.py `core-imports-app`). Each area registers here what Co
 `finance()`, `market()` or `lenses()`. Only backend/app.py and backend/store.py, which build and start the app, still
 import an area themselves.
 
-- Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): the scheduler's Finance tick and the Finance
+- Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline, a payee's fingerprint in the vault rotation,
   and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
   Also the CI budget and its holds (backend/ci_runs.py), the Finance lines a bot is handed at its turn start

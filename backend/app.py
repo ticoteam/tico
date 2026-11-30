@@ -494,10 +494,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         from . import company_storage
 
         company_storage.startup(store, app.state.vault, app.state.blobs)
-        # Finance seals payees' bank details with this app's vault, timers or not (banking_start registers it again).
-        from .finance import actions as finance_vault
-
-        finance_vault.use_vault(app.state.vault)
         cloud_access.current(store)  # a lock kept from before the restart holds from the first request
         workers.job("auth_warm", auth.warm)  # Cloudflare's keys, before anyone signs in
         workers.job("vault_start", _vault_start, store, app.state.vault.cipher)
@@ -613,7 +609,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         async def schedule_loop():
             from .scheduler import Scheduler
 
-            scheduler = Scheduler(store, execution, onboarding=onboarding, auth=auth, github_app=app.state.github_app)
+            scheduler = Scheduler(store, execution, github_app=app.state.github_app)
             from . import system_routines
 
             def recorded(key, work):
@@ -702,8 +698,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         timers = settings.scheduler_enabled and not settings.rehearsal
         webhooks_on = timers or settings.rehearsal
         if webhooks_on:
-            # The outbound gate, the webhook deliveries and Finance's workers below, all stopped together on the way
-            # out (backend/background.py).
+            # The outbound gate and the webhook deliveries below, all stopped together on the way out
+            # (backend/background.py).
             from . import background
 
             # Told to stop with the other stops (a join of no time), then joined after the workers end.
@@ -721,23 +717,26 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import webhook_delivery
 
             webhook_delivery.start(store, app.state.vault, rehearsal=settings.rehearsal)
-            # Finance's Gateway worker (backend/finance/gateway_sync.py): the key's self cap and its usage meter. A
-            # rehearsal copy runs it only to record what it would send as withheld.
-            from .finance import actions as finance
+        # Each module's own background work (backend/module_lifespans.py): Finance's workers and its upkeep
+        # (backend/finance/lifespan.py) decide from this run what they start, rehearsal and demo included.
+        from . import module_lifespans
 
-            finance.gateway_start(store, app.state.vault, settings, rehearsal=settings.rehearsal)
-            # Finance's bank worker (backend/finance/sync.py): Mercury balances, feed, payments and card writes; a
-            # rehearsal copy reads nothing and records its writes as withheld.
-            finance.banking_start(store, app.state.vault, rehearsal=settings.rehearsal)
-            # Finance's books worker (backend/finance/books_sync.py): QuickBooks writes out, backfill and change feed.
-            from .finance import books_sync
-
-            books_sync.start(store, app.state.vault, settings, rehearsal=settings.rehearsal)
-            # Finance's ad spend import (backend/finance/ad_import.py): Google Ads and Meta daily spend every 4 hours;
-            # a rehearsal copy starts none.
-            from .finance import ad_import
-
-            ad_import.start(store, app.state.vault, rehearsal=settings.rehearsal)
+        module_lifespans.start(
+            module_lifespans.Run(
+                app=app,
+                store=store,
+                vault=app.state.vault,
+                settings=settings,
+                workers=workers,
+                loops=loops,
+                onboarding=onboarding,
+                auth=auth,
+                telemetry=telemetry,
+                timers=timers,
+                rehearsal=settings.rehearsal,
+                demo=settings.demo,
+            )
+        )
         if timers:
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
             loops.start(app.state.hook_relay.periodic())
@@ -795,7 +794,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         if settings.demo:
             from .modules.demo import demo
 
-            workers.task("demo", demo.keep_alive(store, stop, app.state.vault))
+            workers.task("demo", demo.keep_alive(store, stop))
         # Sign-in's own threads, one pool per run of the app: an app built and served again and again (a demo build,
         # every test) would otherwise keep 16 idle threads, and the app they hold, for the life of the process.
         # A test can run the same app's lifespan inside another (two clients on one app), so each run keeps its own
@@ -2450,9 +2449,6 @@ def _install_features(
 
     browser_commands.wire(app, store)
     api_routing.include(app, browser_commands.router)  # website tools' browser: bots' verbs, computers, live view
-    from .finance import actions as finance_vault
-
-    finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
     from . import google_workspace
 
     google_workspace.wire(app)
