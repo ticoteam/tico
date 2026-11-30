@@ -529,6 +529,9 @@ struct Shared {
     done_turns: Mutex<HashSet<String>>,
     /// Held while a cancel timeout marks its process and ends its turn (`give_up_on`).
     giving_up: Mutex<()>,
+    /// Held by `configure` (which ends and launches) and `stop` (which ends), so two processes never run beside
+    /// each other and a stop never misses a process a restart is starting.
+    configuring: tokio::sync::Mutex<()>,
     /// Each session a `session/load` is opening with `load_idle`: woken by every update its replay sends.
     loading: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Each running turn's `session/prompt`: the client it went to and its id, retired when the turn ends another way.
@@ -596,6 +599,7 @@ impl AcpHost {
             message: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
             giving_up: Mutex::new(()),
+            configuring: tokio::sync::Mutex::new(()),
             loading: Mutex::new(HashMap::new()),
             prompts: Mutex::new(HashMap::new()),
         }))
@@ -772,27 +776,43 @@ impl AcpHost {
     pub fn start(&self) {}
 
     pub async fn stop(&self) {
+        // Never beside a `configure`: its restart would start a process this stop does not see.
+        let _serial = self.0.configuring.lock().await;
         self.end().await;
     }
 
     /// Stop the process and wait for it to be reaped, past its output closing; whether it was (or none ran).
     async fn end(&self) -> bool {
+        let client = self.client();
+        let exited = {
+            let child = self.0.child.lock().unwrap();
+            child.as_ref().map(|running| {
+                // Signal the process group BEFORE closing stdin so a leader exiting on EOF still has its
+                // group stopped (matching `retire`), and keep `child` populated until reaped.
+                running.stopper.terminate(STOP_GRACE);
+                running.exited.clone()
+            })
+        };
         // A write the agent is not reading holds its input until the request timeout: the stop does not wait behind
         // it, as ending the process ends that write.
-        let _ = tokio::time::timeout(self.0.spec.stop_wait, self.client().disconnect()).await;
-        let child = self.0.child.lock().unwrap().take();
-        match child {
-            Some(running) => {
-                running.stopper.terminate(STOP_GRACE);
-                // SIGKILL follows the grace, so the reap is due soon after it.
-                reaped(running.exited, STOP_GRACE * 2).await
-            }
-            None => true,
+        let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
+        let Some(exited) = exited else {
+            return true;
+        };
+        // SIGKILL follows the grace, so the reap is due soon after it.
+        if !reaped(exited, STOP_GRACE * 2).await {
+            return false;
         }
+        let mut child = self.0.child.lock().unwrap();
+        if Arc::ptr_eq(&self.client(), &client) {
+            child.take();
+        }
+        true
     }
 
     /// The process for these settings: started, or restarted when the bot's command or environment changed.
     async fn configure(&self, settings: &Settings) -> Result<(), HostError> {
+        let _serial = self.0.configuring.lock().await;
         let cmd = self.0.spec.argv(
             &self.0.program,
             settings.model.as_deref(),
@@ -1546,12 +1566,16 @@ impl AcpHost {
             // unmarks only a mark it made itself, never one another thread's stop set.
             let ended = {
                 let _one_at_a_time = host.0.giving_up.lock().unwrap();
-                let marked = retiring.swap(true, Ordering::SeqCst);
-                let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
-                if !ended && !marked {
-                    retiring.store(false, Ordering::SeqCst);
+                if host.0.done_turns.lock().unwrap().contains(&turn) {
+                    false
+                } else {
+                    let marked = retiring.swap(true, Ordering::SeqCst);
+                    let ended = host.finish(&sid, &turn, Ok(json!({"stopReason": "cancelled"})));
+                    if !ended && !marked {
+                        retiring.store(false, Ordering::SeqCst);
+                    }
+                    ended
                 }
-                ended
             };
             #[cfg(test)]
             if let Some(gate) = &gate {
@@ -3319,6 +3343,95 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
         }
         assert!(gone, "the agent's child outlived its stop");
         host.stop().await;
+    }
+
+    /// `stop` signals the agent's process group before it closes the agent's input. An agent that exits by itself once
+    /// its input stalls is reaped before a signal sent after the close, and a child it started (here holding the input
+    /// open, so the close waits its full `stop_wait`) would outlive the stop.
+    #[tokio::test]
+    async fn a_stopped_agent_that_exits_by_itself_takes_its_child_with_it() {
+        let fake = Fake::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut spec = acme("load", "turn");
+        spec.stop_wait = Duration::from_secs(1);
+        let host = AcpHost::new("acme", "acme", &fake.program, spec, tx);
+        let (life, gate) = (fake.dir.join("life"), fake.dir.join("gate"));
+        let fifo = std::ffi::CString::new(gate.display().to_string()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let env = fake.env(
+            "{}",
+            &[
+                ("FAKE_LIFE", &life.display().to_string()),
+                ("FAKE_GATE", &gate.display().to_string()),
+            ],
+        );
+        let thread = host
+            .start_thread("acme", &settings(&fake, env))
+            .await
+            .unwrap();
+        let agent: i32 = pid_of(&thread).parse().unwrap();
+        host.start_turn(&thread, "ignore cancel, spawn")
+            .await
+            .unwrap();
+        let child = async {
+            loop {
+                let found = std::fs::read_to_string(&life).ok().and_then(|text| {
+                    text.lines().find_map(|l| {
+                        l.strip_prefix("child ")?
+                            .split(' ')
+                            .next()
+                            .and_then(|p| p.parse::<i32>().ok())
+                    })
+                });
+                if let Some(pid) = found {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let child = tokio::time::timeout(Duration::from_secs(10), child)
+            .await
+            .expect("the agent started a child");
+        // The agent reads no more and a write fills its input; its child shares that input, so the write (and the
+        // close behind it) still waits once the agent has gone.
+        let client = host.client();
+        client
+            .write(&json!({"jsonrpc": "2.0", "method": "_acme/deaf", "params": {}}))
+            .await
+            .unwrap();
+        while !fake.methods().iter().any(|m| m == "_acme/deaf") {
+            tokio::task::yield_now().await;
+        }
+        let big = json!({"jsonrpc": "2.0", "method": "_acme/big", "params": {"text": "x".repeat(1 << 20)}});
+        let writer = tokio::spawn(async move { client.write(&big).await });
+        tokio::task::yield_now().await;
+        let stopping = {
+            let host = host.clone();
+            tokio::spawn(async move { host.stop().await })
+        };
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        // The agent exits by itself while the close still waits.
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&gate);
+        let _ = tokio::time::timeout(Duration::from_secs(10), stopping).await;
+        writer.abort();
+        let mut gone = false;
+        for _ in 0..100 {
+            gone = !exists(child);
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !gone {
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        assert!(gone, "the agent's child outlived the stop");
+        assert!(!exists(agent), "the agent itself was reaped");
     }
 
     fn pid_of(thread: &str) -> String {

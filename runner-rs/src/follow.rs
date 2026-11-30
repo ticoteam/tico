@@ -826,6 +826,9 @@ struct Inner {
     pending: Option<String>,
     pending_since: Option<Instant>,
     running: bool,
+    /// Monotonic generation bumped when `blocks_claims` launches or updates `running`/`pending`, so a concurrent
+    /// `decide()` whose `.await` started earlier never clobbers an in-progress launch.
+    epoch: u64,
     /// The last disk-full failure seen and the free bytes then: (marker, baseline) (release_update.py space_freed).
     disk_failure: Option<(String, u64)>,
     /// The commit this process runs; a pull that changes no runner code moves it without a restart.
@@ -1275,13 +1278,10 @@ impl Follower {
     }
 
     async fn decide(&self) {
-        let want = self
-            .inner
-            .lock()
-            .unwrap()
-            .desired
-            .clone()
-            .unwrap_or_default();
+        let (want, epoch) = {
+            let s = self.inner.lock().unwrap();
+            (s.desired.clone().unwrap_or_default(), s.epoch)
+        };
         let verdict: Option<(String, String)> = if let Some(error) = self.unsettled().await {
             Some(("updating".into(), error))
         } else if want.is_empty() || !behind(&self.release, &want) {
@@ -1299,6 +1299,9 @@ impl Follower {
             self.outcome(&want).await
         };
         let mut s = self.inner.lock().unwrap();
+        if s.epoch != epoch {
+            return;
+        }
         s.target = want.clone();
         s.pending = None;
         s.running = false;
@@ -1348,6 +1351,17 @@ impl Follower {
             if self.main_busy() {
                 return true;
             }
+            {
+                let mut s = self.inner.lock().unwrap();
+                if s.running || s.pending.as_deref() != Some(pending.as_str()) {
+                    return s.running || s.pending.is_some() || s.restart_due;
+                }
+                s.pending = None;
+                s.pending_since = None;
+                s.running = true;
+                s.state = "updating".into();
+                s.epoch += 1;
+            }
             self.launch(&pending).await;
             return self.draining();
         }
@@ -1372,10 +1386,14 @@ impl Follower {
                 true,
             );
             let mut s = self.inner.lock().unwrap();
+            if s.running {
+                return true;
+            }
             s.pending = None;
             s.pending_since = None;
             s.state = state;
             s.error = error;
+            s.epoch += 1;
             return false;
         }
         drain || since.is_some_and(|t| t.elapsed().as_secs() >= DRAIN_S)
@@ -1404,6 +1422,7 @@ impl Follower {
         let mut s = self.inner.lock().unwrap();
         s.pending = None;
         s.pending_since = None;
+        s.epoch += 1;
         match started {
             Ok(()) => {
                 log(&format!("Tico runner: updating to {want}"));
@@ -3007,6 +3026,83 @@ scope['main'](sys.argv[1:])
         let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.46");
         f.decide().await;
         assert!(!f.blocks_claims(false).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A check that started before an update launched never writes its older verdict over it: here the updater's
+    /// `/status` is slow, the runner goes idle meanwhile and starts the pending update, and the check then ends.
+    #[tokio::test]
+    async fn a_check_that_ends_after_the_update_started_leaves_it_running() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // `/status` waits for `open`; `/update` (the launch) answers at once.
+        let open = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (asked, posted) = (
+            std::sync::Arc::new(AtomicUsize::new(0)),
+            std::sync::Arc::new(AtomicUsize::new(0)),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        {
+            let (open, asked, posted) = (open.clone(), asked.clone(), posted.clone());
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (open, asked, posted) = (open.clone(), asked.clone(), posted.clone());
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if buf[..n].starts_with(b"GET") {
+                            let waiting = open.notified();
+                            asked.fetch_add(1, Ordering::SeqCst);
+                            waiting.await;
+                        } else {
+                            posted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let text = r#"{"state": "idle", "to": ""}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+        }
+        let f = docker_follower(&dir, &url, "0.3.46");
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.desired = Some("0.3.47".into());
+            s.state = "waiting".into();
+            s.pending = Some("0.3.47".into());
+            s.pending_since = Some(Instant::now());
+        }
+        let race = async {
+            while asked.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Idle while the check waits: the pending update starts.
+            assert!(f.blocks_claims(false).await);
+            assert_eq!(posted.load(Ordering::SeqCst), 1, "the update was launched");
+            // Every `/status` the check asks from now on answers.
+            loop {
+                open.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = f.decide() => {}
+            _ = race => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the check never ended"),
+        }
+        let s = f.inner.lock().unwrap();
+        assert!(
+            s.running && s.pending.is_none() && s.state == "updating",
+            "the check overwrote the launched update: running {} pending {:?} state {}",
+            s.running,
+            s.pending,
+            s.state
+        );
+        drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
 
