@@ -353,6 +353,9 @@ def _create_task(c, auto, run_id, args, values, step=None):
     if owner.startswith("person:"):
         owner = "human:" + owner[7:]
     reuse = _reuse(args)
+    seen = _took(c, auto, reuse) if reuse else None
+    if seen:  # this event again (a replay), whether or not its task has ended since: nothing new
+        return {"ok": True, "detail": f"already on task {seen}", "task": seen, "reused": True}
     twin = _open_twin(c, auto, owner, actor, reuse) if reuse else None
     if twin:
         return _join(c, auto, actor, twin, reuse, _text(args, "body") or title)
@@ -387,9 +390,10 @@ def _create_task(c, auto, run_id, args, values, step=None):
 # this automation filed adds one comment to it (`comment`, else the body) and files nothing. Two breaks match on the
 # first kind both name: the same alarm is the same break, two different alarms are two breaks whatever their release,
 # and with no alarm on one side the release decides. The matched task takes the keys it lacked, so the next call can
-# match it by its alarm. `event` names this call (a run link): a task that already took it is left as it is, so a
-# re-run of a delivery comments once. `title_has` covers the open tasks filed before the step had keys: one this
-# automation's owner filed for the same owner, with no keys, whose title holds that text, is the break's task.
+# match it by its alarm. `event` names this call (a run link): an event any task of this automation already took, open
+# or ended, files and says nothing, so a re-run of a delivery acts once. `title_has` covers the open tasks filed before
+# the step had keys: one this automation's owner filed for the same owner, with no keys, whose title holds that text, is
+# the break's task.
 EVENT = "#event"  # automation_task_keys.kind of an event the task already took; a step's own kinds never start with #
 REUSE_TEXT = 500
 
@@ -415,15 +419,28 @@ def _reuse(args):
 
 
 def _same_break(mine, theirs):
-    """The first kind both name decides; with none in common they are not the same break."""
-    for kind, value in mine.items():
+    """The rank of the kind that matched (0 the strongest), or None. The first kind both name decides; with none in
+    common they are not the same break."""
+    for rank, (kind, value) in enumerate(mine.items()):
         if kind in theirs:
-            return theirs[kind] == value
-    return False
+            return rank if theirs[kind] == value else None
+    return None
+
+
+def _took(c, auto, reuse):
+    """The task, open or ended, that already took this call's event."""
+    if not reuse["event"]:
+        return None
+    row = c.execute(
+        "SELECT task_id FROM automation_task_keys WHERE automation_id=? AND kind=? AND value=? LIMIT 1",
+        (auto["id"], EVENT, reuse["event"]),
+    ).fetchone()
+    return row["task_id"] if row else None
 
 
 def _open_twin(c, auto, owner, actor, reuse):
-    """The open task this automation filed for the same break, oldest first, else an open one filed before it had keys."""
+    """The open task this automation filed for the same break, else an open one filed before it had keys. A match on a
+    stronger kind wins (the same alarm over an older task that shares only the release); among equals, the oldest."""
     held = {}
     for row in c.execute(
         "SELECT k.task_id, k.kind, k.value FROM automation_task_keys k JOIN tasks t ON t.id=k.task_id "
@@ -431,9 +448,13 @@ def _open_twin(c, auto, owner, actor, reuse):
         (auto["id"], EVENT),
     ):
         held.setdefault(row["task_id"], {})[row["kind"]] = row["value"]
+    best = None
     for task_id, theirs in held.items():
-        if _same_break(reuse["keys"], theirs):
-            return task_id
+        rank = _same_break(reuse["keys"], theirs)
+        if rank is not None and (best is None or rank < best[0]):
+            best = (rank, task_id)
+    if best:
+        return best[1]
     if not reuse["title_has"].strip():
         return None
     row = c.execute(
@@ -446,15 +467,7 @@ def _open_twin(c, auto, owner, actor, reuse):
 
 
 def _join(c, auto, actor, task_id, reuse, said):
-    """One comment on the break's open task for this call, unless the task already took this event."""
-    if (
-        reuse["event"]
-        and c.execute(
-            "SELECT 1 FROM automation_task_keys WHERE automation_id=? AND task_id=? AND kind=? AND value=?",
-            (auto["id"], task_id, EVENT, reuse["event"]),
-        ).fetchone()
-    ):
-        return {"ok": True, "detail": f"already on task {task_id}", "task": task_id, "reused": True}
+    """One comment on the break's open task for this call (`_took` has ruled out an event it already took)."""
     H.task_comment(c, actor, task_id, reuse["comment"] or said, wake=False, extra_refs=_chain_refs(auto))
     _keep(c, auto, task_id, reuse)
     return {"ok": True, "detail": f"comment on task {task_id}", "task": task_id, "reused": True}

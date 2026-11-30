@@ -272,7 +272,8 @@ EMPTY = (
     "automation_inboxes",
     "automation_effects",
     "automation_holds",
-    # The break keys a create_task with `reuse` filed its tasks under: without them a copy's next call files a task.
+    # The break keys a create_task with `reuse` filed its tasks under. Without them a kept automation's next call files
+    # a task, or, when the step sets `title_has`, joins an open copied task whose title holds it, as before rollout.
     "automation_task_keys",
     # A listening's sources are part of its automation (kept with it); the posts they saved never.
     "listening_sources",

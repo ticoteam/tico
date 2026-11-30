@@ -9,3 +9,4 @@ CREATE TABLE IF NOT EXISTS automation_task_keys(
   PRIMARY KEY(automation_id, task_id, kind, value)
 );
 CREATE INDEX IF NOT EXISTS automation_task_keys_task ON automation_task_keys(task_id);
+CREATE INDEX IF NOT EXISTS automation_task_keys_value ON automation_task_keys(automation_id, kind, value);

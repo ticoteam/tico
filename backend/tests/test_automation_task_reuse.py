@@ -161,3 +161,25 @@ def test_failures_delivered_at_once_file_one_task(api):
     [only] = tasks(api)
     said = comments(api, only["id"])
     assert len(said) == 3 and len(set(said)) == 3
+
+
+def test_an_exact_alarm_match_wins_over_an_older_task_matched_only_by_release(api):
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1))  # v0.6.254, no alarm yet
+    deliver(api, "2-1-validation-red", red(2, version="v0.6.255", alarm="5115"))
+    deliver(api, "3-1-validation-red", red(3, alarm="5115"))  # v0.6.254 again, but alarm 5115 is the second task's
+    first, second = tasks(api)
+    assert comments(api, first["id"]) == []
+    assert comments(api, second["id"]) == [f"Failed again: {RUNS}3/attempts/1"]
+
+
+def test_a_replay_after_the_task_ends_files_nothing_but_a_new_failure_does(api):
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1, alarm="5115"))
+    [first] = tasks(api)
+    with api.app.state.store.transaction() as c:
+        H.task_close(c, "bot:ops", first["id"], "Fixed on main.", H.task(c, first["id"])["version"])
+    deliver(api, "1-1-validation-red:replay:1", red(1, alarm="5115"))  # the same failure, re-run by a person
+    assert [t["id"] for t in tasks(api)] == [first["id"]]
+    deliver(api, "2-1-validation-red", red(2, alarm="5115"))
+    assert [t["status"] for t in tasks(api)] == ["closed", "open"]
