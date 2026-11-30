@@ -94,17 +94,23 @@ def drop_owner(c: Any, who: Any, credential_id: str) -> None:
         _api_tools()._revoke(c, who, credential_id, owner)
 
 
-def _credential(c: Any, ref: object, person: str) -> Any:
-    """A key the person saved from this chat, by its name or variable: one they added there, or a stored one whose value
-    they replaced there."""
-    name = str(ref or "").strip()
-    row = c.execute(
-        "SELECT * FROM credentials WHERE source='tools-chat' AND (created_by=? OR updated_by=?) "
-        "AND (upper(name)=upper(?) OR env=?) AND kind!='login' ORDER BY updated_at DESC LIMIT 1",
-        (person, person, name, name),
-    ).fetchone()
+def _credential(c: Any, ref: object, person: str, exact: bool = False) -> Any:
+    """A key the person saved from this chat, by its name or variable; `exact` (Grant's stored rows): by its id alone."""
+    key = str(ref or "").strip()
+    if exact:
+        row = c.execute(
+            "SELECT * FROM credentials WHERE id=? AND source='tools-chat' AND (created_by=? OR updated_by=?) "
+            "AND kind!='login'",
+            (key, person, person),
+        ).fetchone()
+    else:
+        row = c.execute(
+            "SELECT * FROM credentials WHERE source='tools-chat' AND (created_by=? OR updated_by=?) "
+            "AND (upper(name)=upper(?) OR env=?) AND kind!='login' ORDER BY updated_at DESC LIMIT 1",
+            (person, person, key, key),
+        ).fetchone()
     if not row:
-        raise Problem("proposal", f"No key named {name or '(none)'} was saved in this chat", 422)
+        raise Problem("proposal", f"No key named {key or '(none)'} was saved in this chat", 422)
     return row
 
 
@@ -154,7 +160,8 @@ def _rows(c: Any, rows: Any, person: str, owner: str, exact: bool = False) -> li
         level = str(row.get("level") or "read")
         if level not in LEVELS:
             raise Problem("proposal", "A level is read or read_write", 422)
-        cred, tool = _credential(c, row.get("key"), person), _tool(c, row.get("tool"), exact)
+        cred_ref = row.get("credential_id") if exact else row.get("key")
+        cred, tool = _credential(c, cred_ref, person, exact), _tool(c, row.get("tool"), exact)
         built.append(
             {
                 "key": cred["name"],
@@ -457,12 +464,18 @@ def grant(
         rows = _rows(
             c,
             [
-                {"key": r["key"], "tool": r["tool_id"], "level": r["level"], "bots": [b["id"] for b in r["bots"]]}
+                {
+                    "key": r["key"],
+                    "credential_id": r["credential_id"],
+                    "tool": r["tool_id"],
+                    "level": r["level"],
+                    "bots": [b["id"] for b in r["bots"]],
+                }
                 for r in again
             ],
             card["person"],
             owner,
-            exact=True,  # the stored rows' own tools: never another found by name
+            exact=True,  # the stored rows' own keys and tools: never another found by name
         )
         if seen is not None and seen != losses(c, [r for at, r in enumerate(card["rows"]) if at not in gone], owner):
             raise Problem("changed", "Who loses access changed: check the card again", 409)

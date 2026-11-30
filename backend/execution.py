@@ -4692,6 +4692,13 @@ class Execution:
             if not e.retryable:
                 self._landed(aid, call)
             raise
+        except sqlite3.OperationalError as e:
+            if not storage_error(e) and "locked" not in str(e) and "busy" not in str(e):
+                self._landed(aid, call)
+            raise
+        except BaseException:
+            self._landed(aid, call)
+            raise
         else:
             self._landed(aid, call)
 
@@ -4713,7 +4720,9 @@ class Execution:
             ]
         return max(times) if times else None
 
-    def expire(self, c, *, attempt_ids=None, limit=None, lost_runner=None):
+    def expire(
+        self, c, *, attempt_ids=None, limit=None, lost_runner=None, completing=False, paused=False, forced=False
+    ):
         now = H.now()
         overdue = set(start_places.overdue(c)) if not lost_runner else set()
         # The existing indexed event is committed atomically with its extension, so rollback
@@ -4723,7 +4732,8 @@ class Execution:
         rows = c.execute(
             "SELECT a.*,EXISTS(SELECT 1 FROM events e WHERE e.target=a.id "
             "AND e.action='attempt.lease-grace') AS already_graced,"
-            "EXISTS(SELECT 1 FROM events e WHERE e.target=a.id AND e.action=?) AS capped "
+            "EXISTS(SELECT 1 FROM events e WHERE e.target=a.id AND e.action=?) AS capped,"
+            "EXISTS(SELECT 1 FROM bots b WHERE b.id=a.bot_id AND b.state='paused') AS bot_paused "
             "FROM attempts a WHERE state IN ('leased','running') AND "
             + (
                 "runner_id=?"
@@ -4737,12 +4747,24 @@ class Execution:
         ).fetchall()
         # Contact alone does not enroll future work in a grace cohort: expiration must
         # first observe overdue leases, as it did before maintenance was chunked.
-        graces = self.stall_recovery(now) if not lost_runner and any(row["id"] not in overdue for row in rows) else ()
+        graces = (
+            self.stall_recovery(now)
+            if not lost_runner
+            and not paused
+            and not forced
+            and any(row["id"] not in overdue and not row["bot_paused"] for row in rows)
+            else ()
+        )
         for row in rows:
             with isolated(c, "expire", row["id"]):
+                row_paused = bool(paused or row["bot_paused"])
                 # Its runner's call arrived and waits for the lock: the lease lapsed on our side, not the runner's.
-                # A run the server capped is not extended by a call in flight or by stall grace (run_diagnostics.cap).
-                heard = None if lost_runner or row["id"] in overdue or row["capped"] else self.still_calling(row, now)
+                # A run the server capped or a paused bot is not extended by a call in flight or by stall grace.
+                heard = (
+                    None
+                    if lost_runner or forced or row_paused or row["id"] in overdue or row["capped"]
+                    else self.still_calling(row, now)
+                )
                 if heard:
                     until = H.shift(heard, seconds=self.store.settings.lease_seconds)
                     c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (until, row["id"]))
@@ -4755,7 +4777,14 @@ class Execution:
                     )
                     continue
                 grace = next((g for g in graces if row["lease_until"] <= g[1]), None)
-                if grace and not row["already_graced"] and row["id"] not in overdue and not row["capped"]:
+                if (
+                    grace
+                    and not row["already_graced"]
+                    and not forced
+                    and not row_paused
+                    and row["id"] not in overdue
+                    and not row["capped"]
+                ):
                     served_at, _, until = grace
                     c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (until, row["id"]))
                     H.event(
@@ -4811,7 +4840,9 @@ class Execution:
                 if row["job_id"] in canceled:
                     state = "canceled"
                 voice_restart = (
-                    row["state"] == "running"
+                    not completing
+                    and not row_paused
+                    and row["state"] == "running"
                     and state == "uncertain"
                     and not row["stop_requested_at"]
                     and not row["capped"]
@@ -4831,11 +4862,10 @@ class Execution:
 
                 stamp_attempt(c, row["id"], row["runner_id"], "end")
                 gateway_connection.forget(c, row["id"])
-                agent_ops = False
+                agent_ops, reason = False, ""
                 lapsed = row["state"] == "leased" and state == "queued" and not benched
                 # Pausing the bot ends its leases itself (bot_settings_routes): Tico took the run, not the computer.
-                paused = c.execute("SELECT 1 FROM bots WHERE id=? AND state='paused'", (row["bot_id"],)).fetchone()
-                silent = lapsed and not lost_runner and not paused and computer_missed(c, row["id"])
+                silent = lapsed and not lost_runner and not row_paused and computer_missed(c, row["id"])
                 if silent:
                     # Never started and never handed back, and not cut by Tico itself: say so on the run (Runs,
                     # run_diagnostics.reason) and in the log.
@@ -4913,6 +4943,8 @@ class Execution:
                     summary=reason if state == "failed" else "Runner lease expired",
                     usage_reason="no_result",
                 )
+                if not completing:
+                    finance_run_ended(c, row["job_id"], row["id"])
                 facts = (
                     retry_facts(
                         c,
@@ -4959,17 +4991,18 @@ class Execution:
                         claimed=row['created_at'],
                         stop=row['id'],
                     )
-                elif H.bot(c, row["bot_id"]):
-                    settle_status(
-                        c,
-                        row["bot_id"],
-                        "idle" if agent_ops else "crashed",
-                        reason if state == "failed" else "One run stopped; saved for later",
-                        claimed=row["created_at"],
-                        stop=row["id"],
-                    )
-                    if facts and not compute_pool.borrowed(row):
-                        self.tell_held(c, row, facts)
+                elif not completing and H.bot(c, row["bot_id"]):
+                    if not row_paused:
+                        settle_status(
+                            c,
+                            row["bot_id"],
+                            "idle" if agent_ops else "crashed",
+                            reason if state == "failed" else "One run stopped; saved for later",
+                            claimed=row["created_at"],
+                            stop=row["id"],
+                        )
+                        if facts and not compute_pool.borrowed(row):
+                            self.tell_held(c, row, facts)
                 H.event(
                     c,
                     H.TICO_ACTOR,
@@ -5096,13 +5129,21 @@ class Execution:
         compute_pool.settle(c, row)
         return state
 
-    def return_payer_claim(self, c, runner_id, aid):
+    def return_payer_claim(self, c, runner_id, aid, *, cancel_stopped=False):
         row = c.execute(
-            "SELECT * FROM attempts WHERE id=? AND runner_id=? AND state='leased' AND stop_requested_at IS NULL",
+            "SELECT * FROM attempts WHERE id=? AND runner_id=? AND state='leased'"
+            + ("" if cancel_stopped else " AND stop_requested_at IS NULL"),
             (aid, runner_id),
         ).fetchone()
-        if row:
-            self.hand_back(c, row, SimpleNamespace(undelivered=[], outcome="interrupted"), payer=True)
+        if not row:
+            return False
+        if row["stop_requested_at"] and not quarantine_stops.stopped_by(c, row):
+            c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.now(), row["id"]))
+            self.expire(c, attempt_ids=[row["id"]], forced=True)
+            compute_pool.settle(c, row)
+            return True
+        self.hand_back(c, row, SimpleNamespace(undelivered=[], outcome="interrupted"), payer=True)
+        return True
 
     def hand_back(self, c, row, body, *, planned=False, payer=False, burst_return=False):
         """A run its computer gave up on before starting it (it could not set the run up or reach Tico, or a person
@@ -5115,7 +5156,14 @@ class Execution:
             "UPDATE attempts SET state='expired',finished_at=?,lease_until=?,final_text=?,"
             "result=CASE WHEN ? THEN json_set(coalesce(result,'{}'),'$.planned_hand_back',?) ELSE result END "
             "WHERE id=?",
-            (now, now, HANDED_BACK + ".", planned or burst_return, int(burst_return), row["id"]),
+            (
+                now,
+                now,
+                model_subscriptions.PAYER_UNAVAILABLE if payer else HANDED_BACK + ".",
+                planned or burst_return,
+                int(burst_return),
+                row["id"],
+            ),
         )
         task_reads.run_moved(c, row["id"])
         gateway_connection.forget(c, row["id"])
@@ -5128,6 +5176,7 @@ class Execution:
             event="attempt.payer_unavailable" if payer else "attempt.returned",
             excused=payer or burst_return,
         )
+        finance_run_ended(c, row["job_id"], row["id"])
         return {
             "attempt_id": row["id"],
             "outcome": body.outcome,
@@ -5778,8 +5827,12 @@ class Execution:
                 continue
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
+            finance_refused = answer.pop("finance_refused", False)
             if payer_wait or burst_wait:
                 c.execute("ROLLBACK TO claim_start")
+            elif finance_refused:
+                c.execute("ROLLBACK TO claim_start")
+                finance_run_hold(c, row["bot_id"], row["id"])
             if payer_wait:
                 answer["waiting"] = payer_wait
             c.execute("RELEASE claim_start")
@@ -5833,8 +5886,6 @@ class Execution:
                 return {"attempt": None}  # the bot is over its run budget: held now, its queue kept
             if run_failures.probe(c, row["bot_id"], row["id"]):
                 return {"attempt": None}  # held for failed runs and its next try is not due, or another took it
-        if finance_run_hold(c, row["bot_id"], row["id"]):
-            return {"attempt": None}  # a Finance budget at its cutoff refuses the run (usage_limits holds the bot)
         burst = row.get("burst") if isinstance(row, dict) else None
         live_ref = turn_meeting(msg, row["bot_id"])
         if burst and live_ref:
@@ -6093,6 +6144,8 @@ class Execution:
         config = gateway_admit(c, runner["id"], config, row["id"])
         if burst and not compute_pool.ready(runner, burst, config):
             return {"attempt": None, "burst_wait": True}
+        if finance_run_hold(c, row["bot_id"], row["id"]):
+            return {"attempt": None, "finance_refused": True}  # a Finance budget at its cutoff refuses the run
         config = models_preset.with_gateway_inputs(config)
         # Where it compacts: its own size, or its model's default when none is saved (providers.compact_default).
         config = providers.with_compact_default(config)
@@ -6656,7 +6709,7 @@ class Execution:
             # A started turn's lease lapsed and no sweep has caught it yet: lapse it now, as the sweep would have, so
             # its result is settled or filed below like any late one rather than refused with the lease. A turn that
             # never started has no result worth that: the sweep requeues or fails it as before.
-            self.expire(c, attempt_ids=[aid])
+            self.expire(c, attempt_ids=[aid], completing=True)
             row = read()
         origin = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0])
         principal = privacy.make_page_actor(c, "bot:" + row["bot_id"], origin)
@@ -6964,6 +7017,7 @@ class Execution:
             usage=self.run_usage(c, row, body),
             usage_reason=self.no_usage_reason(body),
         )
+        finance_run_ended(c, row["job_id"], row["id"])
         H.event(
             c,
             H.TICO_ACTOR,
@@ -7987,6 +8041,7 @@ class Execution:
             if row["state"] in ("interrupted", "failed", "completed") or (
                 row["state"] == "expired" and json.loads(row["result"] or "{}").get("outcome") == "interrupted"
             ):
+                finance_run_ended(c, row["job_id"], aid)
                 return CH.CLOSED_COMPLETION.copy()
             used = body.usage
             usage = (
@@ -8049,6 +8104,7 @@ class Execution:
                     (aid,),
                 )
                 compute_pool.settle(c, row)
+                finance_run_ended(c, row["job_id"], aid)
                 return {"attempt_id": aid, "outcome": "interrupted", "message": None, "burst_complete": True}
             return self.hand_back(c, row, body, burst_return=True)
         if planned and (row["stop_requested_at"] or not planned_yield_available(c, row)):
