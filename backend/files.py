@@ -3189,9 +3189,12 @@ def install_files(app, store, auth, blobs, mutate):
     from . import api_routing
 
     api_routing.include(app, file_details.router)
-    from .pages import install_pages
+    from . import page_apps, pages
 
-    install_pages(app, store, auth, files)
+    pages.wire(app, store=store, auth=auth, files=files)
+    api_routing.include(app, pages.router)
+    page_apps.wire(app, store=store, auth=auth, files=files, pages=app.state.pages)
+    api_routing.include(app, page_apps.router)  # the page apps' routes after the pages' own
     upload_doc = {
         "requestBody": {
             "required": True,

@@ -29,12 +29,19 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, cast
 
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
 from . import ask_snoozes as ask_snoozes_
 from . import events as events_
 from . import judge as judge_
 from . import task_depends
 from . import updates as updates_
 from . import waiting_on as waiting_on_
+from .api_contract import api_v2
+from .deps import Injected
+from .models import Contract
 from .store import H as H_
 from .store import Problem
 
@@ -456,28 +463,27 @@ def begin(
     return state({"started_at": now}, now)
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
-    from pydantic import Field
+class NeedsYouSortAsk(Contract):
+    ids: list[str] = Field(max_length=MAX_IDS)
 
-    from .api_contract import api_v2
-    from .models import Contract
 
-    class NeedsYouSortAsk(Contract):
-        ids: list[str] = Field(max_length=MAX_IDS)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/needs-you/sort",
-        **api_v2(
-            "Needs you",
-            "sortNeedsYou",
-            "Ask Tico to sort your Needs you (`ids`: the items your list shows) when it is due: it runs in the "
-            "background, `sorting` until `sorting_until`, and a `needs` event follows with the new order. Only you, "
-            "for your own list",
-            "NeedsYouSort",
-            idempotency="Not needed: a repeat finds the sort running or not due and starts nothing.",
-        ),
-    )
-    def needs_sort(request: Request, body: NeedsYouSortAsk) -> Row:  # pyright: ignore[reportUnusedFunction]
-        lane = getattr(request.app.state, "needs_lane", None)
-        return start(store, auth, request.state.identity, [str(i) for i in body.ids], lane)
+
+@router.post(
+    "/api/v2/needs-you/sort",
+    **api_v2(
+        "Needs you",
+        "sortNeedsYou",
+        "Ask Tico to sort your Needs you (`ids`: the items your list shows) when it is due: it runs in the "
+        "background, `sorting` until `sorting_until`, and a `needs` event follows with the new order. Only you, "
+        "for your own list",
+        "NeedsYouSort",
+        idempotency="Not needed: a repeat finds the sort running or not due and starts nothing.",
+    ),
+)
+def needs_sort(request: Request, body: NeedsYouSortAsk, deps: Injected) -> Row:
+    store = deps.store
+    auth = deps.auth
+    lane = getattr(request.app.state, "needs_lane", None)
+    return start(store, auth, request.state.identity, [str(i) for i in body.ids], lane)

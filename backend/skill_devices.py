@@ -24,6 +24,8 @@ from datetime import timezone
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
+from .deps import Injected
 from .models import Contract
 from .store import H, Problem, digest
 
@@ -360,78 +362,101 @@ def usage(c, who, body):
     return {"recorded": recorded, "duplicates": duplicates, "dropped": dropped}
 
 
-def install(app, store, auth, mutate, settings):
-    def client_address(request):
-        from .client_ip import client_ip, ip_bucket
+def _client_address(request, settings):
+    from .client_ip import client_ip, ip_bucket
 
-        return ip_bucket(client_ip(request, settings))
+    return ip_bucket(client_ip(request, settings))
 
-    def refuse_in_rehearsal():
-        if getattr(settings, "rehearsal", False):
-            raise Problem(
-                "rehearsal", "Connecting devices is off in a rehearsal: this server is a copy of real data", 409
-            )
 
-    @app.post(CODES_PATH, status_code=201)
-    def skill_device_code(request: Request, body: SkillDeviceCodeCreate):
-        """No sign-in: the helper has nothing yet. Capped per address and in total."""
-        refuse_in_rehearsal()
-        with store.transaction() as c:
-            return create_code(c, body, client_address(request), settings.public_url)
+def _refuse_in_rehearsal(settings):
+    if getattr(settings, "rehearsal", False):
+        raise Problem("rehearsal", "Connecting devices is off in a rehearsal: this server is a copy of real data", 409)
 
-    @app.post(TOKEN_PATH)
-    def skill_device_token(request: Request, body: SkillDeviceTokenExchange):
-        """428 while the person has not decided, the token exactly once, 410 after (expired, denied or used)."""
-        with store.transaction() as c:
-            state, value = exchange(c, body.device_code)
-        if state == "unknown":
-            raise Problem("not_found", "No such device code", 404)
-        if state == "pending":
-            raise Problem("authorization_pending", "Waiting for approval in the browser", 428, retryable=True)
-        if state == "gone":
-            raise Problem(value, "This code was " + value + ". Run setup again", 410)
-        return value
 
-    @app.get("/api/v2/skills/devices/codes/{user_code}")
-    def skill_device_code_preview(request: Request, user_code: str):
-        with store.read() as c:
-            return preview(c, request.state.identity, user_code)
+router = api_routing.router()
 
-    @app.post("/api/v2/skills/devices/codes/{user_code}/approve")
-    def skill_device_approve(request: Request, user_code: str, body: SkillDeviceDecision):
-        who = request.state.identity
-        _approver(who)
-        refuse_in_rehearsal()
-        return mutate(request, body, lambda c: decide(c, who, user_code, True, body.reporting_enabled))
 
-    @app.post("/api/v2/skills/devices/codes/{user_code}/deny")
-    def skill_device_deny(request: Request, user_code: str, body: SkillDeviceDecision):
-        who = request.state.identity
-        _approver(who)
-        return mutate(request, body, lambda c: decide(c, who, user_code, False))
+@router.post(CODES_PATH, status_code=201)
+def skill_device_code(request: Request, deps: Injected, body: SkillDeviceCodeCreate):
+    """No sign-in: the helper has nothing yet. Capped per address and in total."""
+    store = deps.store
+    settings = deps.settings
+    _refuse_in_rehearsal(settings)
+    with store.transaction() as c:
+        return create_code(c, body, _client_address(request, settings), settings.public_url)
 
-    @app.get("/api/v2/skills/devices")
-    def skill_devices_list(request: Request):
-        with store.read() as c:
-            return {"devices": listing(c, request.state.identity)}
 
-    @app.patch("/api/v2/skills/devices/{device_id}")
-    def skill_device_patch(request: Request, device_id: str, body: SkillDevicePatch):
-        who = request.state.identity
-        return mutate(request, body, lambda c: set_reporting(c, who, device_id, body.reporting_enabled))
+@router.post(TOKEN_PATH)
+def skill_device_token(request: Request, deps: Injected, body: SkillDeviceTokenExchange):
+    """428 while the person has not decided, the token exactly once, 410 after (expired, denied or used)."""
+    store = deps.store
+    with store.transaction() as c:
+        state, value = exchange(c, body.device_code)
+    if state == "unknown":
+        raise Problem("not_found", "No such device code", 404)
+    if state == "pending":
+        raise Problem("authorization_pending", "Waiting for approval in the browser", 428, retryable=True)
+    if state == "gone":
+        raise Problem(value, "This code was " + value + ". Run setup again", 410)
+    return value
 
-    @app.delete("/api/v2/skills/devices/{device_id}")
-    def skill_device_revoke(request: Request, device_id: str):
-        # The helper's `remove` sends no Idempotency-Key, and a second revoke is a 409 anyway.
-        who = request.state.identity
-        return store.write(who, lambda c: revoke(c, auth, who, device_id))
 
-    @app.post("/api/v2/skills/devices/receipt")
-    def skill_device_receipt(request: Request, body: SkillReceipt):
-        who = request.state.identity
-        return store.write(who, lambda c: receipt(c, who, body))
+@router.get("/api/v2/skills/devices/codes/{user_code}")
+def skill_device_code_preview(request: Request, deps: Injected, user_code: str):
+    store = deps.store
+    with store.read() as c:
+        return preview(c, request.state.identity, user_code)
 
-    @app.post("/api/v2/skills/usage")
-    def skill_usage(request: Request, body: SkillUsage):
-        who = request.state.identity
-        return store.write(who, lambda c: usage(c, who, body))
+
+@router.post("/api/v2/skills/devices/codes/{user_code}/approve")
+def skill_device_approve(request: Request, deps: Injected, user_code: str, body: SkillDeviceDecision):
+    mutate = deps.mutate
+    who = request.state.identity
+    _approver(who)
+    _refuse_in_rehearsal(deps.settings)
+    return mutate(request, body, lambda c: decide(c, who, user_code, True, body.reporting_enabled))
+
+
+@router.post("/api/v2/skills/devices/codes/{user_code}/deny")
+def skill_device_deny(request: Request, deps: Injected, user_code: str, body: SkillDeviceDecision):
+    mutate = deps.mutate
+    who = request.state.identity
+    _approver(who)
+    return mutate(request, body, lambda c: decide(c, who, user_code, False))
+
+
+@router.get("/api/v2/skills/devices")
+def skill_devices_list(request: Request, deps: Injected):
+    store = deps.store
+    with store.read() as c:
+        return {"devices": listing(c, request.state.identity)}
+
+
+@router.patch("/api/v2/skills/devices/{device_id}")
+def skill_device_patch(request: Request, deps: Injected, device_id: str, body: SkillDevicePatch):
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: set_reporting(c, who, device_id, body.reporting_enabled))
+
+
+@router.delete("/api/v2/skills/devices/{device_id}")
+def skill_device_revoke(request: Request, deps: Injected, device_id: str):
+    # The helper's `remove` sends no Idempotency-Key, and a second revoke is a 409 anyway.
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    return store.write(who, lambda c: revoke(c, auth, who, device_id))
+
+
+@router.post("/api/v2/skills/devices/receipt")
+def skill_device_receipt(request: Request, deps: Injected, body: SkillReceipt):
+    store = deps.store
+    who = request.state.identity
+    return store.write(who, lambda c: receipt(c, who, body))
+
+
+@router.post("/api/v2/skills/usage")
+def skill_usage(request: Request, deps: Injected, body: SkillUsage):
+    store = deps.store
+    who = request.state.identity
+    return store.write(who, lambda c: usage(c, who, body))

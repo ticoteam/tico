@@ -13,6 +13,7 @@ import base64
 from collections import OrderedDict
 from collections.abc import Callable
 from contextvars import copy_context
+from dataclasses import dataclass
 import hashlib
 import math
 from pathlib import Path
@@ -21,11 +22,13 @@ import secrets
 import sqlite3
 import threading
 import time
+from typing import cast
 import weakref
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import outcome_stats
 from . import question_marks
 from . import run_triggers as RT
@@ -33,6 +36,7 @@ from . import task_privacy as privacy
 from . import teammate_access as TA
 from .privacy_index import ReadIndex
 from .bot_access import q, qlist
+from .deps import Injected
 from .models import Contract
 from .store import H, Problem
 
@@ -2257,7 +2261,15 @@ def run(conn, sql, params, cap, seconds):
     return result
 
 
-def install_sql(app, store, auth):
+@dataclass(frozen=True)
+class Services:
+    audit: Audit
+    pool: SqlPool
+    limiter: TokenBucket
+
+
+def wire(app, *, store) -> None:
+    """The app's audit, connection pool and rate limiter for `POST /api/v2/sql`, built once where the routes go in."""
     audit = Audit(store)
     pool = SqlPool()
     limiter = TokenBucket()
@@ -2265,65 +2277,79 @@ def install_sql(app, store, auth):
     weakref.finalize(store, pool.close)
     app.state.sql_pool = pool
     app.state.sql_rate_limiter = limiter
+    app.state.sql_services = Services(audit=audit, pool=pool, limiter=limiter)
 
-    @app.post("/api/v2/sql")
-    def query(request: Request, body: Query):
-        who = request.state.identity
-        if not STATEMENT.match(body.sql):
-            raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
-        if who.role != "runner":
-            limiter.take(who.actor)
-        # Audit metadata cannot copy literals or SQL error excerpts from private work.
-        detail = {
-            "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
-            "query_bytes": len(body.sql.encode()),
-            "rows": 0,
-            "ms": 0,
-            "error": None,
-        }
-        audited = True
-        try:
-            with store.read() as c:
-                principal = who
-                if who.role == "runner":
-                    # Only a personal Mac reads SQL with its registering person's rights.
-                    row = c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone()
-                    if not str(row["platform"] or "").startswith("darwin"):
-                        raise Problem(
-                            "forbidden",
-                            "Only a Mac's runner credential reads as its operator; use a personal API token",
-                            403,
-                        )
-                    principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
-                    try:
-                        limiter.take(principal.actor)
-                    except Problem:
-                        audited = False
-                        raise
-                    detail["as"] = principal.actor
-                cap, seconds = LIMITS[principal.role]
-                if body.max_rows:
-                    cap = min(cap, body.max_rows)
-                conn = connect(
-                    store.settings.db_path,
-                    c,
-                    auth,
-                    principal,
-                    seconds=seconds,
-                    statement=body.sql,
-                    pool=pool,
-                    pool_age=store.pool_age,
-                    assistant_bot=store.settings.assistant_bot,
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/sql")
+def query(request: Request, body: Query, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.sql_services
+    audit = services.audit
+    pool = services.pool
+    limiter = services.limiter
+    who = request.state.identity
+    if not STATEMENT.match(body.sql):
+        raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
+    if who.role != "runner":
+        limiter.take(who.actor)
+    # Audit metadata cannot copy literals or SQL error excerpts from private work.
+    detail = {
+        "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
+        "query_bytes": len(body.sql.encode()),
+        "rows": 0,
+        "ms": 0,
+        "error": None,
+    }
+    audited = True
+    try:
+        with store.read() as c:
+            principal = who
+            if who.role == "runner":
+                # Only a personal Mac reads SQL with its registering person's rights.
+                row = cast(
+                    sqlite3.Row,
+                    c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone(),
                 )
+                if not str(row["platform"] or "").startswith("darwin"):
+                    raise Problem(
+                        "forbidden",
+                        "Only a Mac's runner credential reads as its operator; use a personal API token",
+                        403,
+                    )
+                principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
                 try:
-                    result = run(conn, body.sql, body.params, cap, seconds)
-                    detail.update(rows=result["row_count"], ms=result["ms"])
-                    return result
-                finally:
-                    conn.close()
-        except Problem as exc:
-            detail["error"] = exc.code
-            raise
-        finally:
-            if audited:
-                audit.record(who.actor, detail)
+                    limiter.take(principal.actor)
+                except Problem:
+                    audited = False
+                    raise
+                detail["as"] = principal.actor
+            cap, seconds = LIMITS[principal.role]
+            if body.max_rows:
+                cap = min(cap, body.max_rows)
+            conn = connect(
+                store.settings.db_path,
+                c,
+                auth,
+                principal,
+                seconds=seconds,
+                statement=body.sql,
+                pool=pool,
+                pool_age=store.pool_age,
+                assistant_bot=store.settings.assistant_bot,
+            )
+            try:
+                result = run(conn, body.sql, body.params, cap, seconds)
+                detail.update(rows=result["row_count"], ms=result["ms"])
+                return result
+            finally:
+                conn.close()
+    except Problem as exc:
+        detail["error"] = exc.code
+        raise
+    finally:
+        if audited:
+            audit.record(who.actor, detail)

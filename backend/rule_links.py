@@ -37,16 +37,23 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
+from . import api_routing
 from . import org_rule_check as _ORC
 from .api_contract import api_v2
+from .deps import Injected
 from .store import H as _H
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 ORC: Any = _ORC
 H: Any = _H
@@ -366,23 +373,28 @@ def _proxied(tool: Any) -> bool:
     return tool["kind"] == "api" and bool(credentials.writes_by_proxy(tool))
 
 
-def install(app: FastAPI, store: Any, auth: Any) -> None:
-    @app.get(
-        "/api/v2/rule-links",
-        **api_v2(
-            "Rules",
-            "listRuleLinks",
-            "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
-            "Not covered",
-            "RuleLinkList",
-        ),
-    )
-    def rule_links(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Rules › Links: every way out, its mode and its last 30 days of checked writes. The owner and Admins, in
-        person: never a support session."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        if who.support or who.role not in ("owner", "human") or not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin reads Rules › Links", 403)
-        with store.read() as c:
-            return listing(c, who, request.app.state.vault.admins, auth)
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/rule-links",
+    **api_v2(
+        "Rules",
+        "listRuleLinks",
+        "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
+        "Not covered",
+        "RuleLinkList",
+    ),
+)
+def rule_links(request: Request, deps: Injected) -> dict[str, Any]:
+    """Rules › Links: every way out, its mode and its last 30 days of checked writes. The owner and Admins, in
+    person: never a support session."""
+    store = deps.store
+    auth = deps.auth
+    vault: Vault = request.app.state.vault
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    if who.support or who.role not in ("owner", "human") or not auth.bot_admin(who):  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+        raise Problem("forbidden", "Only an owner or an admin reads Rules › Links", 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        return listing(c, who, vault.admins, auth)  # pyright: ignore[reportUnknownMemberType] - Vault is untyped

@@ -47,9 +47,11 @@ from fastapi.responses import PlainTextResponse
 
 from . import area_hooks
 from . import hubdb as H
+from . import api_routing
 from . import models as M
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 SUMMARY_MAX = 400  # one paragraph: what every bot reads on every run
 VISION_MAX = 400  # one or two sentences, the limit the Goals page has had
@@ -1380,240 +1382,275 @@ def watch(c, kpi_id=None, market_id=None, today=None):
 
 
 # ----------------------------------------------------------------------------- HTTP
-def install(app, store, auth, mutate):
+def _reader(auth, who):
+    auth.domain(who)
+
+
+def _editor(auth, c, who, task=None):
+    """The owner on their own click, or the Strategy Owner acting on the owner's words on `task` (owners_words:
+    returns whose, for the history). Any other bot proposes and the owner confirms."""
     from . import goal_routes
 
-    def reader(who):
+    auth.domain(who)
+    if goal_routes.company_editor(who):
+        return None
+    if who.role == "bot" and task:
+        return owners_words(c, who.actor, task)
+    if who.role == "bot":
+        raise Problem(
+            "forbidden",
+            "A bot proposes a change to the strategy and the owner confirms it "
+            "(POST /api/v2/proposals, kind strategy_draft)",
+            403,
+        )
+    raise Problem("forbidden", "Only the owner writes the strategy and its bets, on their own click", 403)
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/strategy",
+    **api_v2(
+        "Strategy",
+        "getStrategy",
+        "The live strategy, its bets with their goals and colour, the website; the owner also gets the draft",
+        "StrategyView",
+    ),
+)
+def strategy_show(request: Request, deps: Injected):
+    """The live version and its bets, each bet's goals and colour; for the owner the draft and every bet."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return view(c, auth, who)
+
+
+@router.put(
+    "/api/v2/strategy/draft",
+    **api_v2(
+        "Strategy",
+        "updateStrategyDraft",
+        "The owner, or the Strategy Owner naming `task`, a task of its own the owner wrote on (their words; the history keeps whose): change the strategy, only the fields sent, live at once as the next version; a stale revision answers 409",
+    ),
+)
+def strategy_draft(request: Request, body: M.StrategyDraft, deps: Injected):
+    """Owner only. Only the fields sent change; "" clears one; the save is live at once. `revision` is the draft's
+    as read: another answers 409 with the current one."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        words = _editor(auth, c, who, body.task)
+        return {
+            "draft": update_draft(
+                c, who.actor, body.revision, body.guide, body.summary, body.vision, body.sections, words=words
+            )
+        }
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/strategy/vision",
+    **api_v2(
+        "Strategy",
+        "saveAskedVision",
+        "The Strategy Owner only: save the vision the owner sent on its vision question, in their words",
+    ),
+)
+def strategy_vision(request: Request, body: M.StrategyVision, deps: Injected):
+    """The Strategy Owner only: save the vision the owner sent on its vision question, in their words
+    (save_asked_vision). Saving it closes the question."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
+        return {"vision": save_asked_vision(c, who.actor, body.task, body.vision)}
 
-    def editor(c, who, task=None):
-        """The owner on their own click, or the Strategy Owner acting on the owner's words on `task` (owners_words:
-        returns whose, for the history). Any other bot proposes and the owner confirms."""
-        auth.domain(who)
-        if goal_routes.company_editor(who):
-            return None
-        if who.role == "bot" and task:
-            return owners_words(c, who.actor, task)
-        if who.role == "bot":
-            raise Problem(
-                "forbidden",
-                "A bot proposes a change to the strategy and the owner confirms it "
-                "(POST /api/v2/proposals, kind strategy_draft)",
-                403,
-            )
-        raise Problem("forbidden", "Only the owner writes the strategy and its bets, on their own click", 403)
+    return mutate(request, body, work)
 
-    @app.get(
-        "/api/v2/strategy",
-        **api_v2(
-            "Strategy",
-            "getStrategy",
-            "The live strategy, its bets with their goals and colour, the website; the owner also gets the draft",
-            "StrategyView",
-        ),
-    )
-    def strategy_show(request: Request):
-        """The live version and its bets, each bet's goals and colour; for the owner the draft and every bet."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return view(c, auth, who)
 
-    @app.put(
-        "/api/v2/strategy/draft",
-        **api_v2(
-            "Strategy",
-            "updateStrategyDraft",
-            "The owner, or the Strategy Owner naming `task`, a task of its own the owner wrote on (their words; the history keeps whose): change the strategy, only the fields sent, live at once as the next version; a stale revision answers 409",
-        ),
-    )
-    def strategy_draft(request: Request, body: M.StrategyDraft):
-        """Owner only. Only the fields sent change; "" clears one; the save is live at once. `revision` is the draft's
-        as read: another answers 409 with the current one."""
-        who = request.state.identity
+@router.post(
+    "/api/v2/strategy/publish",
+    **api_v2(
+        "Strategy",
+        "publishStrategy",
+        "Kept for older callers: every save is live already, so this answers the live version",
+    ),
+)
+def strategy_publish(request: Request, body: M.StrategyPublish, deps: Injected):
+    """Kept for older callers: every save is live already, so this answers the live version (publish)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            words = editor(c, who, body.task)
-            return {
-                "draft": update_draft(
-                    c, who.actor, body.revision, body.guide, body.summary, body.vision, body.sections, words=words
-                )
-            }
+    def work(c):
+        words = _editor(auth, c, who, body.task)
+        return publish(c, who.actor, body.note, body.revision, words=words)
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/strategy/vision",
-        **api_v2(
-            "Strategy",
-            "saveAskedVision",
-            "The Strategy Owner only: save the vision the owner sent on its vision question, in their words",
-        ),
-    )
-    def strategy_vision(request: Request, body: M.StrategyVision):
-        """The Strategy Owner only: save the vision the owner sent on its vision question, in their words
-        (save_asked_vision). Saving it closes the question."""
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            return {"vision": save_asked_vision(c, who.actor, body.task, body.vision)}
+@router.get(
+    "/api/v2/strategy/versions",
+    **api_v2(
+        "Strategy",
+        "listStrategyVersions",
+        "Versions, newest first: each save that changed something is one",
+        "StrategyVersionList",
+    ),
+)
+def strategy_versions(request: Request, deps: Injected, limit: int = VERSIONS_PAGE):
+    """The versions, newest first (each save that changed something is one): n, note, published_at, published_by,
+    guide, summary."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        return versions(c, limit)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/strategy/publish",
-        **api_v2(
-            "Strategy",
-            "publishStrategy",
-            "Kept for older callers: every save is live already, so this answers the live version",
-        ),
-    )
-    def strategy_publish(request: Request, body: M.StrategyPublish):
-        """Kept for older callers: every save is live already, so this answers the live version (publish)."""
-        who = request.state.identity
+@router.get(
+    "/api/v2/strategy/versions/{n}",
+    **api_v2("Strategy", "getStrategyVersion", "One version whole", "StrategyPublished"),
+)
+def strategy_version(request: Request, n: int, deps: Injected):
+    """One version, whole: its sections and its bets as they were."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        row = version(c, n)
+    if not row:
+        raise Problem("not_found", f"There is no strategy version {n}", 404)
+    return row
 
-        def work(c):
-            words = editor(c, who, body.task)
-            return publish(c, who.actor, body.note, body.revision, words=words)
 
-        return mutate(request, body, work)
+@router.get(
+    "/api/v2/strategy/diff",
+    **api_v2("Strategy", "diffStrategyVersions", "What changed between two versions"),
+)
+def strategy_diff(request: Request, deps: Injected):
+    """`?from=&to=`: what changed between two versions."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    try:
+        a, b = int(request.query_params.get("from", "")), int(request.query_params.get("to", ""))
+    except ValueError:
+        raise Problem("validation", "Say which versions to compare: ?from=1&to=2", 422) from None
+    with store.read() as c:
+        return diff(c, a, b)
 
-    @app.get(
-        "/api/v2/strategy/versions",
-        **api_v2(
-            "Strategy",
-            "listStrategyVersions",
-            "Versions, newest first: each save that changed something is one",
-            "StrategyVersionList",
-        ),
-    )
-    def strategy_versions(request: Request, limit: int = VERSIONS_PAGE):
-        """The versions, newest first (each save that changed something is one): n, note, published_at, published_by,
-        guide, summary."""
-        reader(request.state.identity)
-        with store.read() as c:
-            return versions(c, limit)
 
-    @app.get(
-        "/api/v2/strategy/versions/{n}",
-        **api_v2("Strategy", "getStrategyVersion", "One version whole", "StrategyPublished"),
-    )
-    def strategy_version(request: Request, n: int):
-        """One version, whole: its sections and its bets as they were."""
-        reader(request.state.identity)
-        with store.read() as c:
-            row = version(c, n)
-        if not row:
-            raise Problem("not_found", f"There is no strategy version {n}", 404)
-        return row
+@router.post(
+    "/api/v2/strategy/bets",
+    **api_v2(
+        "Strategy",
+        "addStrategyBet",
+        "Owner only, or the Strategy Owner on the owner's words (`task`: its task they wrote them on): a new bet",
+    ),
+)
+def strategy_bet_add(request: Request, body: M.StrategyBetCreate, deps: Injected):
+    """Owner only, or the Strategy Owner on the owner's words (`task`): a new bet, proposed unless said otherwise."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.get(
-        "/api/v2/strategy/diff",
-        **api_v2("Strategy", "diffStrategyVersions", "What changed between two versions"),
-    )
-    def strategy_diff(request: Request):
-        """`?from=&to=`: what changed between two versions."""
-        reader(request.state.identity)
-        try:
-            a, b = int(request.query_params.get("from", "")), int(request.query_params.get("to", ""))
-        except ValueError:
-            raise Problem("validation", "Say which versions to compare: ?from=1&to=2", 422) from None
-        with store.read() as c:
-            return diff(c, a, b)
+    def work(c):
+        words = _editor(auth, c, who, body.task)
+        row, revision = add_bet(
+            c,
+            who.actor,
+            body.statement,
+            body.why,
+            body.rules_out,
+            body.wrong_if,
+            body.cites,
+            body.status,
+            body.rank,
+            body.revision,
+            words=words,
+        )
+        return {"bet": row, "revision": revision}
 
-    @app.post(
-        "/api/v2/strategy/bets",
-        **api_v2(
-            "Strategy",
-            "addStrategyBet",
-            "Owner only, or the Strategy Owner on the owner's words (`task`: its task they wrote them on): a new bet",
-        ),
-    )
-    def strategy_bet_add(request: Request, body: M.StrategyBetCreate):
-        """Owner only, or the Strategy Owner on the owner's words (`task`): a new bet, proposed unless said otherwise."""
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            words = editor(c, who, body.task)
-            row, revision = add_bet(
-                c,
-                who.actor,
-                body.statement,
-                body.why,
-                body.rules_out,
-                body.wrong_if,
-                body.cites,
-                body.status,
-                body.rank,
-                body.revision,
-                words=words,
-            )
-            return {"bet": row, "revision": revision}
 
-        return mutate(request, body, work)
+@router.post(
+    "/api/v2/strategy/bets/{bet_id}",
+    **api_v2(
+        "Strategy",
+        "updateStrategyBet",
+        "Owner only, or the Strategy Owner on the owner's words (`task`): change a bet, only the fields sent",
+    ),
+)
+def strategy_bet_update(request: Request, bet_id: str, body: M.StrategyBetUpdate, deps: Injected):
+    """Owner only, or the Strategy Owner on the owner's words (`task`): change a bet, only the fields sent, its rank
+    and its status included."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post(
-        "/api/v2/strategy/bets/{bet_id}",
-        **api_v2(
-            "Strategy",
-            "updateStrategyBet",
-            "Owner only, or the Strategy Owner on the owner's words (`task`): change a bet, only the fields sent",
-        ),
-    )
-    def strategy_bet_update(request: Request, bet_id: str, body: M.StrategyBetUpdate):
-        """Owner only, or the Strategy Owner on the owner's words (`task`): change a bet, only the fields sent, its rank
-        and its status included."""
-        who = request.state.identity
+    def work(c):
+        words = _editor(auth, c, who, body.task)
+        row, revision = update_bet(
+            c,
+            who.actor,
+            bet_id,
+            body.statement,
+            body.why,
+            body.rules_out,
+            body.wrong_if,
+            body.cites,
+            body.status,
+            body.rank,
+            body.revision,
+            words=words,
+        )
+        return {"bet": row, "revision": revision}
 
-        def work(c):
-            words = editor(c, who, body.task)
-            row, revision = update_bet(
-                c,
-                who.actor,
-                bet_id,
-                body.statement,
-                body.why,
-                body.rules_out,
-                body.wrong_if,
-                body.cites,
-                body.status,
-                body.rank,
-                body.revision,
-                words=words,
-            )
-            return {"bet": row, "revision": revision}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.get(
-        "/api/v2/strategy/summary",
-        **api_v2(
-            "Strategy",
-            "getStrategySummary",
-            "The live strategy as the text every run carries; {text, n} with Accept: application/json",
-        ),
-    )
-    def strategy_summary(request: Request):
-        """Plain text: what every run's context carries. A caller that asks for JSON (the hub client) gets
-        {text, n}."""
-        reader(request.state.identity)
-        with store.read() as c:
-            published = current(c)
-            text = summary_text(c, published)
-        if not published:
-            raise Problem("not_found", "There is no strategy yet", 404)
-        accept = request.headers.get("accept", "")
-        if "application/json" in accept and "text/plain" not in accept:
-            return {"text": text, "n": published["n"]}
-        return PlainTextResponse(text)
+@router.get(
+    "/api/v2/strategy/summary",
+    **api_v2(
+        "Strategy",
+        "getStrategySummary",
+        "The live strategy as the text every run carries; {text, n} with Accept: application/json",
+    ),
+)
+def strategy_summary(request: Request, deps: Injected):
+    """Plain text: what every run's context carries. A caller that asks for JSON (the hub client) gets
+    {text, n}."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        published = current(c)
+        text = summary_text(c, published)
+    if not published:
+        raise Problem("not_found", "There is no strategy yet", 404)
+    accept = request.headers.get("accept", "")
+    if "application/json" in accept and "text/plain" not in accept:
+        return {"text": text, "n": published["n"]}
+    return PlainTextResponse(text)
 
-    @app.get(
-        "/api/v2/strategy/guides",
-        **api_v2("Strategy", "listStrategyGuides", "The question guides the Strategy Owner drafts with"),
-    )
-    def strategy_guides(request: Request):
-        """Deprecated: the Strategy Owner's drafting questions, the default guide only. The exercises run against a
-        strategy are lenses (GET /lenses)."""
-        reader(request.state.identity)
-        return listed_guides()
+
+@router.get(
+    "/api/v2/strategy/guides",
+    **api_v2("Strategy", "listStrategyGuides", "The question guides the Strategy Owner drafts with"),
+)
+def strategy_guides(request: Request, deps: Injected):
+    """Deprecated: the Strategy Owner's drafting questions, the default guide only. The exercises run against a
+    strategy are lenses (GET /lenses)."""
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    return listed_guides()

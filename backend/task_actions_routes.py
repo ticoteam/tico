@@ -1093,7 +1093,7 @@ def core(
     api_routing.include(app, task_pipelines_routes.router)
     task_factories_routes.register(app, auth, mutate, store)
     api_routing.include(app, preferences_routes.router)
-    release_schedule_routes.register(app, auth, mutate, store)
+    api_routing.include(app, release_schedule_routes.router)
 
     def readable_task(who, tid):
         """The task `who` may read, or None: what an ingest preflight outside the write judges."""

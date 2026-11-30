@@ -68,7 +68,10 @@ import sqlite3
 import threading
 import weakref
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
+
+from fastapi import Request
+from pydantic import Field
 
 from clients import judge as J
 from . import bot_settings as BS
@@ -84,6 +87,9 @@ from .store import H, Problem
 from . import sources as SRC
 from .entities import rules as DR
 from .api_contract import api_v2
+from . import api_routing
+from .deps import Injected
+from .models import Contract
 
 LOG = logging.getLogger("tico.org_rule_check")
 QUESTION_SET = "rule-check"
@@ -1977,7 +1983,7 @@ LATE_KEYS = (
     "day_cap_line",
 )
 _LATE_LANES = weakref.WeakKeyDictionary()
-_LATE_STATE = {"store": None, "app": None}  # set by `install`: the store and app the scheduler's tick reads
+_LATE_STATE = {"store": None, "app": None}  # set by `wire`: the store and app the scheduler's tick reads
 
 
 def deferred(late, draft, skip, rules):
@@ -3376,229 +3382,259 @@ def seal(app):
     audience.update(AUDIENCE)
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
-    from pydantic import Field
-    from typing import Literal
-    from .models import Contract
-
+def wire(app, *, store):
     # This app's writes, as registered while it was built (one server builds one app; tests build many). Routes that
     # install after this one register theirs later, so `seal` fills these once the app is whole.
     table, prepare, audience = dict(REPLAY), dict(PREPARE), dict(AUDIENCE)
     app.state.rule_tables = (table, prepare, audience)
     _LATE_STATE.update(store=store, app=app)
 
-    class HoldSend(Contract):
-        nonce: str = Field(min_length=1, max_length=200)
 
-    class HoldEmpty(Contract):
-        pass
+class HoldSend(Contract):
+    nonce: str = Field(min_length=1, max_length=200)
 
-    class HoldAppeal(Contract):
-        why: str = Field(default="", max_length=2000)
 
-    class DraftCheck(Contract):
-        text: str = Field(min_length=1, max_length=200_000)
-        to: str = Field(min_length=1, max_length=200)
-        as_: Literal["message", "comment", "task", "assign"] = Field(default="message", alias="as")
+class HoldEmpty(Contract):
+    pass
 
-    class MailCheck(Contract):
-        to: list[str] = Field(default_factory=list, max_length=200)
-        cc: list[str] = Field(default_factory=list, max_length=200)
-        subject: str = Field(default="", max_length=2000)
-        body: str = Field(default="", max_length=500_000)
 
-    @app.post("/api/v2/bots/{bot}/mail-check")
-    def mail_check(request: Request, bot: str, body: MailCheck):
-        """The org rule check of one mail without sending it (a draft read before it goes): the same check the send
-        queue runs on every bot's email (backend/modules/channels/mail/email_sending.py `rule_gate`). Only the bot itself asks, and Agent Ops
-        asks for a person it acts for, whose mail is checked as that person (`checked_as`). A person's own mail is not
-        checked (`not_checked`); another bot's token is refused."""
-        who = request.state.identity
-        found = checked_as(who, store.settings.assistant_bot)
-        if not found or not H.is_bot(found[1]):
-            return {"outcome": "not_checked"}
-        with store.read() as c:
-            named = H.resolve_bot(c, bot) or {}
-        if found[1] != "bot:" + named.get("id", bot):
-            raise Problem("forbidden", "A bot checks only its own mail", 403)
-        prep = mail_prepare(
-            store,
-            app.state.judge,
-            who,
-            found[0],
-            body.to,
-            body.cc,
-            body.subject,
-            body.body,
-            contacts=[*body.to, *body.cc],
+class HoldAppeal(Contract):
+    why: str = Field(default="", max_length=2000)
+
+
+class DraftCheck(Contract):
+    text: str = Field(min_length=1, max_length=200_000)
+    to: str = Field(min_length=1, max_length=200)
+    as_: Literal["message", "comment", "task", "assign"] = Field(default="message", alias="as")
+
+
+class MailCheck(Contract):
+    to: list[str] = Field(default_factory=list, max_length=200)
+    cc: list[str] = Field(default_factory=list, max_length=200)
+    subject: str = Field(default="", max_length=2000)
+    body: str = Field(default="", max_length=500_000)
+
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/bots/{bot}/mail-check")
+def mail_check(request: Request, bot: str, body: MailCheck, deps: Injected):
+    """The org rule check of one mail without sending it (a draft read before it goes): the same check the send
+    queue runs on every bot's email (backend/modules/channels/mail/email_sending.py `rule_gate`). Only the bot itself asks, and Agent Ops
+    asks for a person it acts for, whose mail is checked as that person (`checked_as`). A person's own mail is not
+    checked (`not_checked`); another bot's token is refused."""
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    found = checked_as(who, store.settings.assistant_bot)
+    if not found or not H.is_bot(found[1]):
+        return {"outcome": "not_checked"}
+    with store.read() as c:
+        named = H.resolve_bot(c, bot) or {}
+    if found[1] != "bot:" + named.get("id", bot):
+        raise Problem("forbidden", "A bot checks only its own mail", 403)
+    prep = mail_prepare(
+        store,
+        request.app.state.judge,
+        who,
+        found[0],
+        body.to,
+        body.cc,
+        body.subject,
+        body.body,
+        contacts=[*body.to, *body.cc],
+    )
+    return mutate(request, body, lambda c: mail_decide(c, prep))
+
+
+@router.get(
+    "/api/v2/rules/stats",
+    **api_v2(
+        "Rules",
+        "getRuleCheckStats",
+        "Rule checks today: checks, unchecked, blocked, dollars left under the decisions monthly cap, and whether checks are on",
+    ),
+)
+def rules_stats(request: Request, deps: Injected):
+    """The Rules page header: checks today, unchecked, blocked, dollars left under Decide's monthly cap, and on/off."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return stats(c, store.settings)
+
+
+@router.get(
+    "/api/v2/rule-holds",
+    **api_v2(
+        "Rules",
+        "listRuleHolds",
+        "The held writes the caller may read, as summaries, a page at a time: a review task's holds (task), a conversation's held writes (thread), or every held write the caller may read",
+        "RuleHolds",
+    ),
+)
+def rule_holds(
+    request: Request,
+    deps: Injected,
+    task: str | None = None,
+    thread: str | None = None,
+    cursor: str | None = None,
+    limit: int = HOLD_LIST_MAX,
+):
+    """The holds the caller may read, as summaries (open one for its text), a page at a time. `task` names a review
+    task (its holds in any state), `thread` a conversation (its held writes), and neither lists every held write the
+    caller may read. Pass `next_cursor` as `cursor` for the rest."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        items, nxt = holds_listed(c, who, task or "", thread or "", cursor, limit, auth)
+    return {"holds": items, "next_cursor": nxt}
+
+
+@router.get(
+    "/api/v2/rule-holds/{hold_id}",
+    **api_v2(
+        "Rules",
+        "getRuleHold",
+        "One held output as its reader sees it: the author reads the writes they made, a person or a bot; the reviewer and the person a bot reports to read the rest",
+    ),
+)
+def rule_hold(request: Request, hold_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        hold = _hold(c, hold_id)
+        return view_hold(c, who, hold, auth=auth)
+
+
+@router.post("/api/v2/rule-holds/{hold_id}/keep", **api_v2("Rules", "keepRuleHold", "The reviewer keeps it blocked"))
+def rule_hold_keep(request: Request, hold_id: str, body: HoldEmpty, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: keep(c, who, hold_id, auth))
+
+
+@router.post(
+    "/api/v2/rule-holds/{hold_id}/withdraw",
+    **api_v2(
+        "Rules",
+        "withdrawRuleHold",
+        "The author takes a held write back to edit and resend it, or the person a bot reports to withdraws its post; nothing is sent",
+    ),
+)
+def rule_hold_withdraw(request: Request, hold_id: str, body: HoldEmpty, deps: Injected):
+    """The author takes back a held write to send it again (Edit and resend): the hold is kept, nothing is sent."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: withdraw(c, who, hold_id, auth))
+
+
+@router.post(
+    "/api/v2/rule-holds/{hold_id}/send",
+    **api_v2(
+        "Rules",
+        "sendRuleHold",
+        "The reviewer sends it anyway, once, with the hold's nonce; for a person's write that is the rule's author, its editors or an admin",
+    ),
+)
+def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    table, prepare, audience = request.app.state.rule_tables
+    who = request.state.identity
+    ingest, check, ident = None, None, None
+    with store.read() as c:
+        hold = _hold(c, hold_id)
+        ready = (
+            _is_reviewer(who, hold, c, auth)
+            and hold["state"] == "held"
+            and not store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
         )
-        return mutate(request, body, lambda c: mail_decide(c, prep))
-
-    @app.get(
-        "/api/v2/rules/stats",
-        **api_v2(
-            "Rules",
-            "getRuleCheckStats",
-            "Rule checks today: checks, unchecked, blocked, dollars left under the decisions monthly cap, and whether checks are on",
-        ),
-    )
-    def rules_stats(request: Request):
-        """The Rules page header: checks today, unchecked, blocked, dollars left under Decide's monthly cap, and on/off."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return stats(c, store.settings)
-
-    @app.get(
-        "/api/v2/rule-holds",
-        **api_v2(
-            "Rules",
-            "listRuleHolds",
-            "The held writes the caller may read, as summaries, a page at a time: a review task's holds (task), a conversation's held writes (thread), or every held write the caller may read",
-            "RuleHolds",
-        ),
-    )
-    def rule_holds(
-        request: Request,
-        task: str | None = None,
-        thread: str | None = None,
-        cursor: str | None = None,
-        limit: int = HOLD_LIST_MAX,
-    ):
-        """The holds the caller may read, as summaries (open one for its text), a page at a time. `task` names a review
-        task (its holds in any state), `thread` a conversation (its held writes), and neither lists every held write the
-        caller may read. Pass `next_cursor` as `cursor` for the rest."""
-        who = request.state.identity
-        with store.read() as c:
-            items, nxt = holds_listed(c, who, task or "", thread or "", cursor, limit, auth)
-        return {"holds": items, "next_cursor": nxt}
-
-    @app.get(
-        "/api/v2/rule-holds/{hold_id}",
-        **api_v2(
-            "Rules",
-            "getRuleHold",
-            "One held output as its reader sees it: the author reads the writes they made, a person or a bot; the reviewer and the person a bot reports to read the rest",
-        ),
-    )
-    def rule_hold(request: Request, hold_id: str):
-        who = request.state.identity
-        with store.read() as c:
-            hold = _hold(c, hold_id)
-            return view_hold(c, who, hold, auth=auth)
-
-    @app.post("/api/v2/rule-holds/{hold_id}/keep", **api_v2("Rules", "keepRuleHold", "The reviewer keeps it blocked"))
-    def rule_hold_keep(request: Request, hold_id: str, body: HoldEmpty):
-        who = request.state.identity
-        return mutate(request, body, lambda c: keep(c, who, hold_id, auth))
-
-    @app.post(
-        "/api/v2/rule-holds/{hold_id}/withdraw",
-        **api_v2(
-            "Rules",
-            "withdrawRuleHold",
-            "The author takes a held write back to edit and resend it, or the person a bot reports to withdraws its post; nothing is sent",
-        ),
-    )
-    def rule_hold_withdraw(request: Request, hold_id: str, body: HoldEmpty):
-        """The author takes back a held write to send it again (Edit and resend): the hold is kept, nothing is sent."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: withdraw(c, who, hold_id, auth))
-
-    @app.post(
-        "/api/v2/rule-holds/{hold_id}/send",
-        **api_v2(
-            "Rules",
-            "sendRuleHold",
-            "The reviewer sends it anyway, once, with the hold's nonce; for a person's write that is the rule's author, its editors or an admin",
-        ),
-    )
-    def rule_hold_send(request: Request, hold_id: str, body: HoldSend):
-        who = request.state.identity
-        ingest, check, ident = None, None, None
-        with store.read() as c:
-            hold = _hold(c, hold_id)
-            ready = (
-                _is_reviewer(who, hold, c, auth)
-                and hold["state"] == "held"
-                and not store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
-            )
-            if ready:
-                require_hold_meeting(c, who.actor, hold)
-                ready = _hold_nonce_matches(hold, body.nonce)
-            if ready and hold["operation"] in prepare:
-                ident = replay_identity(c, hold, auth)
         if ready:
-            # Both outside the write: rules changed since the hold are a new check, and ask ingest runs as it would
-            # have for the original write (the rules it was held on are not asked again).
-            check = recheck(store, app.state.judge, hold, audience, auth)
-            if ident is not None and not holds(check[1]):
-                stored = json.loads(hold["payload"] or "{}")
-                try:
-                    ingest = prepare[hold["operation"]](store, ident, stored.get("replay") or {})
-                except Exception as exc:  # noqa: BLE001 - ask ingest's own preflight never stops the send
-                    LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
-        from . import ask_ingest
+            require_hold_meeting(c, who.actor, hold)
+            ready = _hold_nonce_matches(hold, body.nonce)
+        if ready and hold["operation"] in prepare:
+            ident = replay_identity(c, hold, auth)
+    if ready:
+        # Both outside the write: rules changed since the hold are a new check, and ask ingest runs as it would
+        # have for the original write (the rules it was held on are not asked again).
+        check = recheck(store, request.app.state.judge, hold, audience, auth)
+        if ident is not None and not holds(check[1]):
+            stored = json.loads(hold["payload"] or "{}")
+            try:
+                ingest = prepare[hold["operation"]](store, ident, stored.get("replay") or {})
+            except Exception as exc:  # noqa: BLE001 - ask ingest's own preflight never stops the send
+                LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
+    from . import ask_ingest
 
-        return ask_ingest.judged(
-            store,
-            ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest,
-            lambda: mutate(
-                request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
-            ),
-        )
-
-    @app.post(
-        "/api/v2/rule-holds/{hold_id}/appeal",
-        **api_v2("Rules", "appealRuleHold", "The author bot asks the reviewer to look, with why"),
-    )
-    def rule_hold_appeal(request: Request, hold_id: str, body: HoldAppeal):
-        """The author bot asks the reviewer to look. Never checked by rules: it delivers nothing."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: appeal(c, who, hold_id, body.why))
-
-    @app.post(
-        "/api/v2/rules/check",
-        **api_v2(
-            "Rules",
-            "checkRuleDraft",
-            "A bot checks a draft as the write it will be; sending that exact draft then costs no second check",
+    return ask_ingest.judged(
+        store,
+        ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest,
+        lambda: mutate(
+            request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
         ),
     )
-    def rules_check(request: Request, body: DraftCheck):
-        """A bot checks a draft as the write it will be (`tico rules check`): the same input, and the verdict cached, so
-        sending that exact draft costs no second call. A person's draft is checked as theirs."""
-        who = request.state.identity
-        found = checked_as(who, store.settings.assistant_bot)
-        if not found:
-            return {"outcome": "not_checked", "rules": [], "reason": "Nothing to check"}
-        author = found[0]
-        with store.read() as c:
-            to = auth.target(c, who, body.to)
-            used = B.used_today(c, author, action="rules.draft")
-        cap = int(store.settings.rules_check_daily_drafts or 0)
-        if used >= cap:
-            raise Problem(
-                "budget", f"{author} has checked {used} drafts today; the cap is {cap} until midnight UTC", 429
-            )
-        operation = DRAFT_AS[body.as_]
-        verdict = preflight(store, app.state.judge, who, operation, body.text, [to], draft=True)
-        with store.transaction() as c:
-            H.event(c, author, "rules.draft", operation, {"operation": operation})
-        if not verdict:
-            return {"outcome": "pass", "rules": [], "cached": False}
-        broken = [
-            {"id": r["id"], "text": r["text"], "if_broken": r["if_broken"]}
-            for r in verdict["rules"]
-            if r["id"] in verdict["broken"]
-        ]
-        return {
-            "outcome": verdict["outcome"],
-            "rules": broken,
-            "cached": verdict["cached"],
-            **({"reason": verdict["error"]} if verdict.get("error") else {}),
-        }
+
+
+@router.post(
+    "/api/v2/rule-holds/{hold_id}/appeal",
+    **api_v2("Rules", "appealRuleHold", "The author bot asks the reviewer to look, with why"),
+)
+def rule_hold_appeal(request: Request, hold_id: str, body: HoldAppeal, deps: Injected):
+    """The author bot asks the reviewer to look. Never checked by rules: it delivers nothing."""
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: appeal(c, who, hold_id, body.why))
+
+
+@router.post(
+    "/api/v2/rules/check",
+    **api_v2(
+        "Rules",
+        "checkRuleDraft",
+        "A bot checks a draft as the write it will be; sending that exact draft then costs no second check",
+    ),
+)
+def rules_check(request: Request, body: DraftCheck, deps: Injected):
+    """A bot checks a draft as the write it will be (`tico rules check`): the same input, and the verdict cached, so
+    sending that exact draft costs no second call. A person's draft is checked as theirs."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    found = checked_as(who, store.settings.assistant_bot)
+    if not found:
+        return {"outcome": "not_checked", "rules": [], "reason": "Nothing to check"}
+    author = found[0]
+    with store.read() as c:
+        to = auth.target(c, who, body.to)
+        used = B.used_today(c, author, action="rules.draft")
+    cap = int(store.settings.rules_check_daily_drafts or 0)
+    if used >= cap:
+        raise Problem("budget", f"{author} has checked {used} drafts today; the cap is {cap} until midnight UTC", 429)
+    operation = DRAFT_AS[body.as_]
+    verdict = preflight(store, request.app.state.judge, who, operation, body.text, [to], draft=True)
+    with store.transaction() as c:
+        H.event(c, author, "rules.draft", operation, {"operation": operation})
+    if not verdict:
+        return {"outcome": "pass", "rules": [], "cached": False}
+    broken = [
+        {"id": r["id"], "text": r["text"], "if_broken": r["if_broken"]}
+        for r in verdict["rules"]
+        if r["id"] in verdict["broken"]
+    ]
+    return {
+        "outcome": verdict["outcome"],
+        "rules": broken,
+        "cached": verdict["cached"],
+        **({"reason": verdict["error"]} if verdict.get("error") else {}),
+    }
 
 
 __all__ = [
@@ -3616,7 +3652,6 @@ __all__ = [
     "held_note",
     "holds",
     "inbound",
-    "install",
     "on",
     "place_for",
     "preflight",

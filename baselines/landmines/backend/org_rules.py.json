@@ -1,5 +1,0 @@
-{
-  "backend/org_rules.py": {
-    "no-install-closure": 1
-  }
-}

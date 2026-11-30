@@ -225,7 +225,8 @@ def _configure_app(
         store,
     )
 
-    providers_routes.register(app, auth, mutate, settings, store, telemetry, updater_only, GATEWAY_IMAGE_SLOTS)
+    providers_routes.wire(app, updater_only=updater_only, gateway_image_slots=GATEWAY_IMAGE_SLOTS)
+    api_routing.include(app, providers_routes.router)
 
     # ------------------------------------------------------------------ people and access
     def owner_only(who, what):
@@ -256,13 +257,15 @@ def _configure_app(
     api_routing.include(app, access_routes.router)
     account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
     api_routing.include(app, account_routes.router)
-    oidc.register(app, auth)
-    owner_link.register(app, auth)
+    api_routing.include(app, oidc.router)
+    owner_link.wire(app)
+    api_routing.include(app, owner_link.router)
     setup_handoff.wire(app)
     api_routing.include(app, setup_handoff.router)
     mcp_oauth.register(app, auth, store)
     api_routing.include(app, account_routes.session_router)
-    org_routes.register(app, auth, settings, settings_admin, store)
+    org_routes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, org_routes.router)
 
     people_routes.wire(
         app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
@@ -2225,18 +2228,18 @@ def _install_features(
     install_runner_events(app, store, execution)
 
     from .views import install_views
-    from .roadmaps import install_internal
 
-    install_internal(app, store, auth, mutate, mover)
+    roadmaps.wire(app, mover=mover)
+    api_routing.include(app, roadmaps.internal_router)
     api_routing.include(app, roadmaps.router)
-    from .service_keys import install_service_keys
+    from . import service_keys
 
-    install_service_keys(app, store, auth, mutate)
+    api_routing.include(app, service_keys.router)
     # People's own Claude Code (docs/skills.md, People's Claude Code): the helper's devices, then its marketplace.
     from . import skill_devices, skill_marketplace
 
-    skill_devices.install(app, store, auth, mutate, settings)
-    skill_marketplace.install(app, store, auth, settings)
+    api_routing.include(app, skill_devices.router)
+    api_routing.include(app, skill_marketplace.router)
     install_views(app, store, auth, mutate, task_view)
 
     @app.get("/api/v2/attempts/{aid}/goal")
@@ -2250,7 +2253,7 @@ def _install_features(
 
     from . import skill_runtime
 
-    skill_runtime.install(app, store, execution, mutate)  # company skills a runner stages, and their use
+    api_routing.include(app, skill_runtime.router)  # company skills a runner stages, and their use
     from . import chat_goals
 
     chat_goals.wire(app, send=send)
@@ -2275,7 +2278,7 @@ def _install_features(
     turn_work.install(app, store, auth)
     from . import run_view
 
-    run_view.install(app, store, auth)
+    api_routing.include(app, run_view.router)
     from . import documents
 
     api_routing.include(app, documents.router)
@@ -2301,9 +2304,9 @@ def _install_features(
 
     install_market_spend(app, store, auth, mutate)
     # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
-    from .strategy import install as install_strategy
+    from . import strategy
 
-    install_strategy(app, store, auth, mutate)
+    api_routing.include(app, strategy.router)
     from . import brand
 
     api_routing.include(app, brand.router)
@@ -2323,9 +2326,9 @@ def _install_features(
 
     growth_finance.wire(app)
     api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
-    from .strategy_setup import install as install_strategy_setup
+    from . import strategy_setup
 
-    install_strategy_setup(app, store, auth, mutate)
+    api_routing.include(app, strategy_setup.router)
     from .lenses import install as install_lenses
 
     install_lenses(app, store, auth, mutate)
@@ -2358,7 +2361,8 @@ def _install_features(
     api_routing.include(app, presence.router)
     from . import screen_actions
 
-    screen_actions.install(app, store)
+    screen_actions.wire(app)
+    api_routing.include(app, screen_actions.router)
     from .modules.channels.calls import meeting_task_links
 
     api_routing.include(app, meeting_task_links.router)
@@ -2402,7 +2406,7 @@ def _install_features(
     tool_proxy.install(app, store)
     from . import rule_links
 
-    rule_links.install(app, store, auth)  # Rules › Links: each way out and its checked writes
+    api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
     from . import mcp_connect
 
     mcp_connect.install(app, store)  # Tools: remote MCP servers, by token or OAuth sign-in
@@ -2429,9 +2433,10 @@ def _install_features(
     from . import tico_storage
 
     tico_storage.install(app, store, auth)
-    from .sql import install_sql
+    from . import sql
 
-    install_sql(app, store, auth)
+    sql.wire(app, store=store)
+    api_routing.include(app, sql.router)
     from .judge import install_judge
 
     install_judge(app, store, auth)
@@ -2451,18 +2456,18 @@ def _install_features(
     from . import ask_snoozes, needs_order, stage_order
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
-    needs_order.install(app, store, auth)  # the Needs you page's ask for Tico to sort it
-    stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
+    api_routing.include(app, needs_order.router)  # the Needs you page's ask for Tico to sort it
+    api_routing.include(app, stage_order.router)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
 
-    system_routines.install(app, store, auth, mutate)
+    api_routing.include(app, system_routines.router)
     maintenance.install(app, store, auth, mutate)
     from . import heartbeat as heartbeat_screen
 
     heartbeat_screen.install(app, store, auth, mutate)
     from . import rules as wake_rules_api
 
-    wake_rules_api.install(app, store, auth)  # the event catalog; wake rules are automations now
+    api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
     turn_budgets.install(app, store, auth, mutate, settings_admin)
     from . import automations
 
@@ -2483,7 +2488,8 @@ def _install_features(
     org_rule_check.REPLAY["automation"] = replay_step
     org_rule_check.AUDIENCE.update(rule_audiences())
     org_rule_check.AUDIENCE["automation"] = replay_audience
-    org_rule_check.install(app, store, auth, mutate)
+    org_rule_check.wire(app, store=store)
+    api_routing.include(app, org_rule_check.router)
     api_routing.include(app, rule_breaks.router)
     thread_api.wire(app, rule_check=rule_check)
     api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
@@ -2491,13 +2497,13 @@ def _install_features(
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
     api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
-    org_rules.install(app, store, auth, mutate)
+    api_routing.include(app, org_rules.router)
     from . import risk
 
-    risk.install(app, store, auth, mutate)  # risks, matters and their links (Risk plan, slice 1)
+    api_routing.include(app, risk.router)  # risks, matters and their links (Risk plan, slice 1)
     from . import stage_rules_api
 
-    stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
+    api_routing.include(app, stage_rules_api.router)  # stage rules: the Rules button, the Rules page's groups
     from . import pipeline_notes_api
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
@@ -2507,14 +2513,16 @@ def _install_features(
     from . import page_history
 
     api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
-    reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
+    api_routing.include(app, reach.router)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
     api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
-    profiles.install(app, store, auth, mutate, settings_admin)
+    profiles.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, profiles.router)
     from . import screening
 
-    screening.install(app, store, auth, mutate)  # prompt-injection screening at webhooks, mail, ideas and watchers
+    screening.wire(app, store=store, auth=auth)  # prompt-injection screening at webhooks, mail, ideas and watchers
+    api_routing.include(app, screening.router)
     from . import finance_routes
 
     finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
@@ -2523,7 +2531,7 @@ def _install_features(
     entity_routes.install(app, store, auth, mutate)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
-    products.install(app, store, auth, mutate)  # Company › Products: `tico products` (backend/products.py)
+    api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
     from . import finance_ads_routes
 
     finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
@@ -2590,7 +2598,8 @@ def _install_features(
     webhooks.install(app, settings, store, auth, mutate)
     from . import outbound_actions
 
-    outbound_actions.install(app, store, auth, mutate)
+    outbound_actions.wire(app)
+    api_routing.include(app, outbound_actions.router)
     # GitHub App per company: manifest setup, installation tokens for runners (docs/github-app.md).
     from .github_app import install_github_app
 
@@ -2617,9 +2626,10 @@ def _install_features(
 
     directory.wire(app)
     api_routing.include(app, directory.router)
-    from .scim import install_scim
+    from . import scim
 
-    install_scim(app, settings, store)
+    scim.wire(app)
+    api_routing.include(app, scim.router)
     from .getting_started import install as install_getting_started
 
     install_getting_started(app, store, auth, mutate, settings)
@@ -2640,9 +2650,9 @@ def _install_features(
     from .goal_routes import install as install_goal_routes
 
     install_goal_routes(app, store, auth, mutate, settings)
-    from .replay import install as install_replay
+    from . import replay
 
-    install_replay(app, store, auth)
+    api_routing.include(app, replay.router)
     from . import history_log
 
     history_log.install(app, store, auth)
@@ -2679,28 +2689,34 @@ def _install_features(
     api_routing.include(app, email_sending.router)
     from . import personal_alerts
 
-    personal_alerts.install(app, store, settings, auth, mutate)
-    from .shared_bots import install as install_branches
+    personal_alerts.wire(app, store=store, settings=settings, auth=auth)
+    api_routing.include(app, personal_alerts.router)
+    from . import shared_bots
 
-    install_branches(app, store, auth, mutate, settings_admin, execution)
+    shared_bots.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, shared_bots.router)
     from . import bot_copy
 
     bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
     api_routing.include(app, bot_copy.router)
     # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
     # `skills/suggestions` are not skill names.
-    from .skill_usage import install as install_skill_usage
+    from . import skill_usage
 
-    install_skill_usage(app, store, auth)
-    from .skill_suggestions import install as install_skill_suggestions
+    api_routing.include(app, skill_usage.router)
+    from . import skill_suggestions
 
-    install_skill_suggestions(app, store, auth, mutate)
-    from .skills import install as install_skills
+    api_routing.include(app, skill_suggestions.router)
+    from . import skills
 
-    install_skills(app, store, auth, mutate)
-    from .subscriptions import install as install_subscriptions
+    api_routing.include(app, skills.router)
+    from . import subscription_identity, subscription_refresh, subscriptions
 
-    install_subscriptions(app, store, auth, mutate, settings, computer_rows)
+    # A plan's weekly read on its computer, a subscription's name, then the subscriptions themselves.
+    api_routing.include(app, subscription_refresh.router)
+    api_routing.include(app, subscription_identity.router)
+    subscriptions.wire(app, computer_rows=computer_rows)
+    api_routing.include(app, subscriptions.router)
     from .model_subscriptions import install as install_model_subscriptions
 
     install_model_subscriptions(app, store, auth, mutate, settings)
@@ -2713,9 +2729,7 @@ def _install_features(
     from . import report_order
 
     api_routing.include(app, report_order.router)
-    from .settings_catalog import install as install_settings_catalog
-
-    install_settings_catalog(app, store, auth, settings)
+    api_routing.include(app, settings_catalog.router)
     from .modules.support import support
 
     support.wire(app, census)
@@ -2738,9 +2752,10 @@ def _install_features(
 
     letters.wire(app)
     api_routing.include(app, letters.router)
-    from .sleep_idle import install as install_sleep_idle
+    from . import sleep_idle
 
-    install_sleep_idle(app, settings, store, auth)
+    sleep_idle.wire(app, settings=settings, store=store, auth=auth)
+    api_routing.include(app, sleep_idle.router)
     from .cloud_machines import install as install_cloud_machines
 
     install_cloud_machines(app, settings, store, auth, execution, mutate)
@@ -2762,12 +2777,15 @@ def _install_features(
 
     install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
     # A computer's screen in the app (backend/screen.py); its websockets go before the static mounts below.
-    from .screen import install as install_screen
+    from . import screen, screen_relay
 
-    screen_sessions = install_screen(app, store, auth, mutate, execution, settings)
-    from .performance import install as install_performance
+    screen.wire(app)
+    api_routing.include(app, screen_relay.router)  # the relay's private policy route, before the screen's own
+    api_routing.include(app, screen.router)
+    screen_sessions = screen.registry(store)
+    from . import performance
 
-    install_performance(app, store, auth, mutate, execution)
+    api_routing.include(app, performance.router)
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
     api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.

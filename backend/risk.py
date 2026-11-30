@@ -27,12 +27,15 @@
   due within 14 days, makes the risk live; the next date is the soonest one still due.
 """
 
+import sqlite3
+from contextlib import AbstractContextManager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, cast
 
 from fastapi import Request
 from pydantic import BaseModel, Field
 
+from . import api_routing
 from . import audit_log as _audit_log
 from . import org_rules as _org_rules
 from . import page_owners
@@ -52,10 +55,11 @@ from .api_answers.risk import (
     RiskObligationList,
     RiskResult,
 )
+from .deps import Injected
 from .entities import store as ES
 from .models import ID, Contract
 from .slugs import slugify
-from .store import H as _H, Problem
+from .store import H as _H, Problem, Store
 
 # The untyped modules this one calls, as Any (their rows are dicts and sqlite3 rows).
 H = cast(Any, _H)
@@ -1276,164 +1280,214 @@ class _Nothing(BaseModel):
     pass
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
-    def reader(request: Request) -> Any:
+router = api_routing.router()
+
+
+def _read(store: Store) -> AbstractContextManager[sqlite3.Connection]:
+    return cast(AbstractContextManager[sqlite3.Connection], store.read())
+
+
+def _reader(auth: Any, request: Request) -> Any:
+    who = request.state.identity
+    auth.domain(who)
+    return who
+
+
+@router.get(
+    "/api/v2/risks",
+    **api_v2("Risk", "listRisks", "Every risk with its level, counts, claimed and next date", RiskList),
+)
+def list_route(request: Request, deps: Injected, task: str | None = None) -> Any:
+    """Every risk, live first. Counts, claimed totals and the next date come from the tasks the caller reads.
+    `task` lists only the risks that task carries."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(auth, request)
+    with _read(store) as c:
+        return list_risks(auth, c, who, task)
+
+
+@router.post("/api/v2/risks", **api_v2("Risk", "createRisk", "Add a risk: a tag of kind risk", RiskResult))
+def create_route(request: Request, body: RiskCreate, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: create(auth, c, request.state.identity, body))  # pyright: ignore[reportUnknownLambdaType]
+
+
+@router.get(
+    "/api/v2/matters",
+    **api_v2(
+        "Risk",
+        "listMatters",
+        "Matters the caller reads, newest first",
+        MatterList,
+        responses={"404": error("not_found: no such risk or product, or one the caller may not see")},
+    ),
+)
+def matters_route(
+    request: Request,
+    deps: Injected,
+    kind: str | None = None,
+    open: bool | None = None,
+    risk: str | None = None,
+    product: str | None = None,
+    task: str | None = None,
+    limit: int = LIMIT_DEFAULT,
+    offset: int = 0,
+) -> Any:
+    """Tasks carrying a risk that the caller reads, with their facts. `kind=dispute&open=true` is the Disputes tab;
+    `product` (its id, or its key) keeps the matters about that product. `task` is one task's row."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(auth, request)
+    with _read(store) as c:
+        risk_id = require_risk(c, who, risk)["id"] if risk else None
+        product_ids = product_matter_ids(c, who, product) if product else None
+        return matters(
+            auth,
+            c,
+            who,
+            risk_id=risk_id,
+            kind=kind,
+            open_only=open,
+            product_ids=product_ids,
+            task_id=task,
+            limit=limit,
+            offset=offset,
+        )
+
+
+@router.get(
+    "/api/v2/risk/obligations",
+    **api_v2("Risk", "listRiskObligations", "Every risk's dates, unconfirmed first", RiskObligationList),
+)
+def obligations_route(
+    request: Request,
+    deps: Injected,
+    risk: str | None = None,
+    state: str | None = None,
+    group: str | None = None,
+    days: int = DAYS_DEFAULT,
+    limit: int = LIMIT_MAX,
+    offset: int = 0,
+) -> Any:
+    """The dates of every risk (or of `risk`) the caller may see: unconfirmed ones back a year, due ones up to `days`
+    ahead, and those settled or passed in the last 30 days. `state` (due, met, waived, missed, passed, unconfirmed,
+    watched) or `group` (unconfirmed, next, later, past) narrows it."""
+    store = deps.store
+    auth = deps.auth
+    who = _reader(auth, request)
+    with _read(store) as c:
+        risk_id = require_risk(c, who, risk)["id"] if risk else None
+        return obligations(
+            auth, c, who, risk_id=risk_id, state=state, group=group, days=days, limit=limit, offset=offset
+        )
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/matter",
+    **api_v2("Risk", "setTaskMatter", "Set or clear a task's matter facts", MatterResult),
+)
+def matter_route(request: Request, tid: str, body: MatterWrite, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: set_matter(auth, c, request.state.identity, tid, body))  # pyright: ignore[reportUnknownLambdaType]
+
+
+@router.get(
+    "/api/v2/tasks/{tid}/matter/dates",
+    **api_v2("Risk", "listMatterDates", "A matter's key dates, by date", MatterDateList),
+)
+def dates_route(request: Request, tid: str, deps: Injected) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = _reader(auth, request)
+    with _read(store) as c:
+        return list_dates(auth, c, who, tid)
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/matter/dates",
+    **api_v2("Risk", "addMatterDate", "Add a key date to a matter", MatterDateResult),
+)
+def add_date_route(request: Request, tid: str, body: MatterDateWrite, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: add_date(auth, c, request.state.identity, tid, body))  # pyright: ignore[reportUnknownLambdaType]
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/matter/dates/{date_id}",
+    **api_v2("Risk", "updateMatterDate", "Change a matter's key date, or mark it done", MatterDateResult),
+)
+def update_date_route(request: Request, tid: str, date_id: str, body: MatterDateWrite, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: update_date(auth, c, request.state.identity, tid, date_id, body))  # pyright: ignore[reportUnknownLambdaType]
+
+
+@router.delete(
+    "/api/v2/tasks/{tid}/matter/dates/{date_id}",
+    **api_v2("Risk", "removeMatterDate", "Remove a matter's key date", MatterDateResult),
+)
+def remove_date_route(request: Request, tid: str, date_id: str, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, _Nothing(), lambda c: remove_date(auth, c, request.state.identity, tid, date_id))  # pyright: ignore[reportUnknownLambdaType]
+
+
+@router.get(
+    "/api/v2/risks/{risk_id}", **api_v2("Risk", "getRisk", "A risk, its matters, rules and sources", RiskDetail)
+)
+def get_route(request: Request, risk_id: str, deps: Injected, limit: int = LIMIT_DEFAULT, offset: int = 0) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = _reader(auth, request)
+    with _read(store) as c:
+        return detail(auth, c, who, require_risk(c, who, risk_id), limit, offset)
+
+
+@router.post(
+    "/api/v2/risks/{risk_id}", **api_v2("Risk", "updateRisk", "Edit a risk using its current version", RiskResult)
+)
+def update_route(request: Request, risk_id: str, body: RiskUpdate, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+
+    def work(c: Any) -> Any:
         who = request.state.identity
-        auth.domain(who)
-        return who
+        return update(auth, c, who, require_risk(c, who, risk_id), body)
 
-    @app.get(
-        "/api/v2/risks",
-        **api_v2("Risk", "listRisks", "Every risk with its level, counts, claimed and next date", RiskList),
-    )
-    def list_route(request: Request, task: str | None = None) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Every risk, live first. Counts, claimed totals and the next date come from the tasks the caller reads.
-        `task` lists only the risks that task carries."""
-        who = reader(request)
-        with store.read() as c:
-            return list_risks(auth, c, who, task)
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/risks", **api_v2("Risk", "createRisk", "Add a risk: a tag of kind risk", RiskResult))
-    def create_route(request: Request, body: RiskCreate) -> Any:  # pyright: ignore[reportUnusedFunction]
-        return mutate(request, body, lambda c: create(auth, c, request.state.identity, body))  # pyright: ignore[reportUnknownLambdaType]
 
-    @app.get(
-        "/api/v2/matters",
-        **api_v2(
-            "Risk",
-            "listMatters",
-            "Matters the caller reads, newest first",
-            MatterList,
-            responses={"404": error("not_found: no such risk or product, or one the caller may not see")},
-        ),
-    )
-    def matters_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request,
-        kind: str | None = None,
-        open: bool | None = None,
-        risk: str | None = None,
-        product: str | None = None,
-        task: str | None = None,
-        limit: int = LIMIT_DEFAULT,
-        offset: int = 0,
-    ) -> Any:
-        """Tasks carrying a risk that the caller reads, with their facts. `kind=dispute&open=true` is the Disputes tab;
-        `product` (its id, or its key) keeps the matters about that product. `task` is one task's row."""
-        who = reader(request)
-        with store.read() as c:
-            risk_id = require_risk(c, who, risk)["id"] if risk else None
-            product_ids = product_matter_ids(c, who, product) if product else None
-            return matters(
-                auth,
-                c,
-                who,
-                risk_id=risk_id,
-                kind=kind,
-                open_only=open,
-                product_ids=product_ids,
-                task_id=task,
-                limit=limit,
-                offset=offset,
-            )
+@router.post(
+    "/api/v2/risks/{risk_id}/links",
+    **api_v2("Risk", "linkRisk", "Link a rule or a document to a risk", RiskLinkResult),
+)
+def link_route(request: Request, risk_id: str, body: RiskLink, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
 
-    @app.get(
-        "/api/v2/risk/obligations",
-        **api_v2("Risk", "listRiskObligations", "Every risk's dates, unconfirmed first", RiskObligationList),
-    )
-    def obligations_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request,
-        risk: str | None = None,
-        state: str | None = None,
-        group: str | None = None,
-        days: int = DAYS_DEFAULT,
-        limit: int = LIMIT_MAX,
-        offset: int = 0,
-    ) -> Any:
-        """The dates of every risk (or of `risk`) the caller may see: unconfirmed ones back a year, due ones up to `days`
-        ahead, and those settled or passed in the last 30 days. `state` (due, met, waived, missed, passed, unconfirmed,
-        watched) or `group` (unconfirmed, next, later, past) narrows it."""
-        who = reader(request)
-        with store.read() as c:
-            risk_id = require_risk(c, who, risk)["id"] if risk else None
-            return obligations(
-                auth, c, who, risk_id=risk_id, state=state, group=group, days=days, limit=limit, offset=offset
-            )
+    def work(c: Any) -> Any:
+        who = request.state.identity
+        auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+        return link(c, who, require_risk(c, who, risk_id), body)
 
-    @app.post(
-        "/api/v2/tasks/{tid}/matter",
-        **api_v2("Risk", "setTaskMatter", "Set or clear a task's matter facts", MatterResult),
-    )
-    def matter_route(request: Request, tid: str, body: MatterWrite) -> Any:  # pyright: ignore[reportUnusedFunction]
-        return mutate(request, body, lambda c: set_matter(auth, c, request.state.identity, tid, body))  # pyright: ignore[reportUnknownLambdaType]
+    return mutate(request, body, work)
 
-    @app.get(
-        "/api/v2/tasks/{tid}/matter/dates",
-        **api_v2("Risk", "listMatterDates", "A matter's key dates, by date", MatterDateList),
-    )
-    def dates_route(request: Request, tid: str) -> Any:  # pyright: ignore[reportUnusedFunction]
-        who = reader(request)
-        with store.read() as c:
-            return list_dates(auth, c, who, tid)
 
-    @app.post(
-        "/api/v2/tasks/{tid}/matter/dates",
-        **api_v2("Risk", "addMatterDate", "Add a key date to a matter", MatterDateResult),
-    )
-    def add_date_route(request: Request, tid: str, body: MatterDateWrite) -> Any:  # pyright: ignore[reportUnusedFunction]
-        return mutate(request, body, lambda c: add_date(auth, c, request.state.identity, tid, body))  # pyright: ignore[reportUnknownLambdaType]
+@router.post(
+    "/api/v2/risks/{risk_id}/unlink",
+    **api_v2("Risk", "unlinkRisk", "Remove a rule or document link from a risk", RiskLinkResult),
+)
+def unlink_route(request: Request, risk_id: str, body: RiskLink, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
 
-    @app.post(
-        "/api/v2/tasks/{tid}/matter/dates/{date_id}",
-        **api_v2("Risk", "updateMatterDate", "Change a matter's key date, or mark it done", MatterDateResult),
-    )
-    def update_date_route(request: Request, tid: str, date_id: str, body: MatterDateWrite) -> Any:  # pyright: ignore[reportUnusedFunction]
-        return mutate(request, body, lambda c: update_date(auth, c, request.state.identity, tid, date_id, body))  # pyright: ignore[reportUnknownLambdaType]
+    def work(c: Any) -> Any:
+        who = request.state.identity
+        auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+        return unlink(c, who, require_risk(c, who, risk_id), body)
 
-    @app.delete(
-        "/api/v2/tasks/{tid}/matter/dates/{date_id}",
-        **api_v2("Risk", "removeMatterDate", "Remove a matter's key date", MatterDateResult),
-    )
-    def remove_date_route(request: Request, tid: str, date_id: str) -> Any:  # pyright: ignore[reportUnusedFunction]
-        return mutate(request, _Nothing(), lambda c: remove_date(auth, c, request.state.identity, tid, date_id))  # pyright: ignore[reportUnknownLambdaType]
-
-    @app.get(
-        "/api/v2/risks/{risk_id}", **api_v2("Risk", "getRisk", "A risk, its matters, rules and sources", RiskDetail)
-    )
-    def get_route(request: Request, risk_id: str, limit: int = LIMIT_DEFAULT, offset: int = 0) -> Any:  # pyright: ignore[reportUnusedFunction]
-        who = reader(request)
-        with store.read() as c:
-            return detail(auth, c, who, require_risk(c, who, risk_id), limit, offset)
-
-    @app.post(
-        "/api/v2/risks/{risk_id}", **api_v2("Risk", "updateRisk", "Edit a risk using its current version", RiskResult)
-    )
-    def update_route(request: Request, risk_id: str, body: RiskUpdate) -> Any:  # pyright: ignore[reportUnusedFunction]
-        def work(c: Any) -> Any:
-            who = request.state.identity
-            return update(auth, c, who, require_risk(c, who, risk_id), body)
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/risks/{risk_id}/links",
-        **api_v2("Risk", "linkRisk", "Link a rule or a document to a risk", RiskLinkResult),
-    )
-    def link_route(request: Request, risk_id: str, body: RiskLink) -> Any:  # pyright: ignore[reportUnusedFunction]
-        def work(c: Any) -> Any:
-            who = request.state.identity
-            auth.domain(who)
-            return link(c, who, require_risk(c, who, risk_id), body)
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/risks/{risk_id}/unlink",
-        **api_v2("Risk", "unlinkRisk", "Remove a rule or document link from a risk", RiskLinkResult),
-    )
-    def unlink_route(request: Request, risk_id: str, body: RiskLink) -> Any:  # pyright: ignore[reportUnusedFunction]
-        def work(c: Any) -> Any:
-            who = request.state.identity
-            auth.domain(who)
-            return unlink(c, who, require_risk(c, who, risk_id), body)
-
-        return mutate(request, body, work)
+    return mutate(request, body, work)

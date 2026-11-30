@@ -27,18 +27,16 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Request
 
+from . import api_routing
 from . import hubdb as H
 from . import models as M
 from . import skill_catalog as SC
 from . import skill_usage as U
 from . import skills as SK
+from .deps import Injected
 from .store import Problem
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from fastapi import FastAPI
-
     from .auth import Auth, Identity
     from .store import Store
 
@@ -241,37 +239,47 @@ def close(c: sqlite3.Connection, who: "Identity", sid: str, status: str) -> dict
     return {"id": sid, "status": status}
 
 
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    """Admin routes. Installed before backend/skills.py's, so `skills/suggestions` is not read as a skill's name."""
+def _admin(auth: "Auth", request: Request) -> "Identity":
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in SK.PEOPLE_AND_BOTS or not SK._admin(auth, who):
+        raise Problem("forbidden", "Skill suggestions are for admins", 403)
+    return who
 
-    def admin(request: Request) -> "Identity":
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in SK.PEOPLE_AND_BOTS or not SK._admin(auth, who):
-            raise Problem("forbidden", "Skill suggestions are for admins", 403)
-        return who
 
-    @app.get("/api/v2/skills/suggestions")
-    def skill_suggestions(request: Request):
-        """Open remove and promote suggestions from the maintenance run. Admins only."""
-        admin(request)
-        with store.read() as c:
-            return listing(c)
+# Admin routes. Included before backend/skills.py's, so `skills/suggestions` is not read as a skill's name.
+router = api_routing.router()
 
-    @app.post("/api/v2/skills/suggestions/{sid}/remove")
-    def skill_suggestion_remove(request: Request, sid: str, body: M.Empty):
-        """Take a suggested unused install off, and close the suggestion."""
-        who = admin(request)
-        return mutate(request, body, lambda c: remove(c, auth, who, sid))
 
-    @app.post("/api/v2/skills/suggestions/{sid}/asked")
-    def skill_suggestion_asked(request: Request, sid: str, body: M.Empty):
-        """Close a promote suggestion once its bot has been asked to submit the skill."""
-        who = admin(request)
-        return mutate(request, body, lambda c: close(c, who, sid, "acted"))
+@router.get("/api/v2/skills/suggestions")
+def skill_suggestions(request: Request, deps: Injected):
+    """Open remove and promote suggestions from the maintenance run. Admins only."""
+    store = deps.store
+    _admin(deps.auth, request)
+    with store.read() as c:
+        return listing(c)
 
-    @app.post("/api/v2/skills/suggestions/{sid}/dismiss")
-    def skill_suggestion_dismiss(request: Request, sid: str, body: M.Empty):
-        """Dismiss a suggestion: it comes back only 30 days later, if it still holds."""
-        who = admin(request)
-        return mutate(request, body, lambda c: close(c, who, sid, "dismissed"))
+
+@router.post("/api/v2/skills/suggestions/{sid}/remove")
+def skill_suggestion_remove(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Take a suggested unused install off, and close the suggestion."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = _admin(auth, request)
+    return mutate(request, body, lambda c: remove(c, auth, who, sid))
+
+
+@router.post("/api/v2/skills/suggestions/{sid}/asked")
+def skill_suggestion_asked(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Close a promote suggestion once its bot has been asked to submit the skill."""
+    mutate = deps.mutate
+    who = _admin(deps.auth, request)
+    return mutate(request, body, lambda c: close(c, who, sid, "acted"))
+
+
+@router.post("/api/v2/skills/suggestions/{sid}/dismiss")
+def skill_suggestion_dismiss(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Dismiss a suggestion: it comes back only 30 days later, if it still holds."""
+    mutate = deps.mutate
+    who = _admin(deps.auth, request)
+    return mutate(request, body, lambda c: close(c, who, sid, "dismissed"))

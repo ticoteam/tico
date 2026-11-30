@@ -8,6 +8,9 @@ import hashlib
 import json
 import re
 import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Request
 from pydantic import Field
@@ -343,205 +346,250 @@ class Moderate(Contract):
     action: str = Field(pattern='^(hide|show|delete)$')
 
 
-def install_internal(app, store, auth, mutate, mover):
-    def task(c, who, tid, write=False):
-        auth.domain(who)
-        row = auth.task(c, who, auth.resolve_task(c, who, tid))
-        if write:
-            H._writer(c, who.actor)
-            from .task_relations import _mine
+@dataclass(frozen=True)
+class Services:
+    """What the internal routes below take besides Deps, set by `wire` where the old install call stood."""
 
-            _mine(c, who.actor, row, mover(c, who))
-        return row
+    mover: Callable[..., Any]
 
-    @app.get(
-        '/api/v2/tasks/{tid}/requesters',
-        **api_v2(
-            "Roadmaps", "listTaskRequesters", "Internal requester contacts, paged and byte-capped", A.TaskRequesterList
-        ),
-    )
-    def requesters(request: Request, tid: str, limit: int = 100, offset: int = 0):
-        with store.read() as c:
-            row = task(c, request.state.identity, tid)
-            limit, offset = max(1, min(limit, 100)), max(0, offset)
-            columns = 'id,actor,name,email,phone,other,organization,note,source,important,created_at'
-            rows = (
-                dict(r)
-                for r in c.execute(
-                    'SELECT ' + columns + ' FROM task_requesters WHERE task_id=? '
-                    'ORDER BY created_at,id LIMIT ? OFFSET ?',
-                    (row['id'], limit + 1, offset),
-                )
+
+def wire(app: Any, *, mover: Callable[..., Any]) -> None:
+    app.state.roadmaps_services = Services(mover=mover)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.roadmaps_services
+
+
+def _task(auth, mover, c, who, tid, write=False):
+    auth.domain(who)
+    row = auth.task(c, who, auth.resolve_task(c, who, tid))
+    if write:
+        H._writer(c, who.actor)
+        from .task_relations import _mine
+
+        _mine(c, who.actor, row, mover(c, who))
+    return row
+
+
+internal_router = api_routing.router()
+
+
+@internal_router.get(
+    '/api/v2/tasks/{tid}/requesters',
+    **api_v2(
+        "Roadmaps", "listTaskRequesters", "Internal requester contacts, paged and byte-capped", A.TaskRequesterList
+    ),
+)
+def requesters(request: Request, tid: str, deps: Injected, limit: int = 100, offset: int = 0):
+    store = deps.store
+    auth = deps.auth
+    mover = _services(request).mover
+    with store.read() as c:
+        row = _task(auth, mover, c, request.state.identity, tid)
+        limit, offset = max(1, min(limit, 100)), max(0, offset)
+        columns = 'id,actor,name,email,phone,other,organization,note,source,important,created_at'
+        rows = (
+            dict(r)
+            for r in c.execute(
+                'SELECT ' + columns + ' FROM task_requesters WHERE task_id=? ORDER BY created_at,id LIMIT ? OFFSET ?',
+                (row['id'], limit + 1, offset),
             )
-            items, after = page(rows, limit, offset)
-            for item in items:
-                item['kind'] = 'teammate' if item['actor'] else 'external'
-            own = c.execute(
-                'SELECT id FROM task_requesters WHERE task_id=? AND actor=?', (row['id'], request.state.identity.actor)
-            ).fetchone()
-            return {
-                'requesters': items,
-                'next_offset': after,
-                'my_requester_id': own[0] if own else None,
-                **EMPTY_STATS,
-                **stats(c, [row['id']]).get(row['id'], {}),
-            }
+        )
+        items, after = page(rows, limit, offset)
+        for item in items:
+            item['kind'] = 'teammate' if item['actor'] else 'external'
+        own = c.execute(
+            'SELECT id FROM task_requesters WHERE task_id=? AND actor=?', (row['id'], request.state.identity.actor)
+        ).fetchone()
+        return {
+            'requesters': items,
+            'next_offset': after,
+            'my_requester_id': own[0] if own else None,
+            **EMPTY_STATS,
+            **stats(c, [row['id']]).get(row['id'], {}),
+        }
 
-    @app.post(
-        '/api/v2/tasks/{tid}/requesters',
-        **api_v2(
-            "Roadmaps", "addTaskRequester", "Record a requester; returns a removal token once", A.TaskRequesterAdded
-        ),
-    )
-    def create_requester(request: Request, tid: str, body: RequesterInput):
-        def work(c):
-            who = request.state.identity
-            row = task(c, who, tid)
-            actor = None
-            if body.actor:
-                actor = H.resolve_actor(c, body.actor)
-                if not actor or not (H.is_human(actor) or H.is_bot(actor)) or not H._actor_exists(c, actor):
-                    raise Problem('identity', 'Teammate not found', 422)
-            if (actor != who.actor or not actor) and who.via == 'botops' and not who.confirmed:
-                # Agent Ops acting for a person adds a teammate or an outside contact only on that person's own tap.
-                made = getattr(request.app.state, 'agent_ops_propose', None)
-                if made:
-                    name = H.human(c, H.actor_id(actor)) or {} if actor else {}
-                    who_is = name.get('name') or actor or body.name or body.email or 'a contact'
-                    return made(
-                        c,
-                        who,
-                        'POST',
-                        '/api/v2/tasks/' + tid + '/requesters',
-                        body.model_dump(exclude_unset=True),
-                        'Add ' + who_is + ' as a requester on “' + row['title'] + '”',
-                    )
-            if actor != who.actor:
-                task(c, who, tid, True)
-            return add_requester(c, row['id'], body.model_dump(), actor)
 
-        return mutate(request, body, work)
+@internal_router.post(
+    '/api/v2/tasks/{tid}/requesters',
+    **api_v2("Roadmaps", "addTaskRequester", "Record a requester; returns a removal token once", A.TaskRequesterAdded),
+)
+def create_requester(request: Request, tid: str, body: RequesterInput, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    mover = _services(request).mover
 
-    @app.post(
-        '/api/v2/tasks/{tid}/requesters/{rid}/delete',
-        **api_v2("Roadmaps", "deleteTaskRequester", "Remove a requester", A.TaskRequesterRemoved),
-    )
-    def delete_requester(request: Request, tid: str, rid: str, body: Contract):
-        def work(c):
-            who = request.state.identity
-            row = task(c, who, tid)
-            own = c.execute(
-                'SELECT 1 FROM task_requesters WHERE task_id=? AND id=? AND actor=?', (row['id'], rid, who.actor)
-            ).fetchone()
-            if not own and who.via == 'botops' and not who.confirmed:
-                return request.app.state.agent_ops_propose(
+    def work(c):
+        who = request.state.identity
+        row = _task(auth, mover, c, who, tid)
+        actor = None
+        if body.actor:
+            actor = H.resolve_actor(c, body.actor)
+            if not actor or not (H.is_human(actor) or H.is_bot(actor)) or not H._actor_exists(c, actor):
+                raise Problem('identity', 'Teammate not found', 422)
+        if (actor != who.actor or not actor) and who.via == 'botops' and not who.confirmed:
+            # Agent Ops acting for a person adds a teammate or an outside contact only on that person's own tap.
+            made = getattr(request.app.state, 'agent_ops_propose', None)
+            if made:
+                name = H.human(c, H.actor_id(actor)) or {} if actor else {}
+                who_is = name.get('name') or actor or body.name or body.email or 'a contact'
+                return made(
                     c,
                     who,
                     'POST',
-                    '/api/v2/tasks/' + tid + '/requesters/' + rid + '/delete',
+                    '/api/v2/tasks/' + tid + '/requesters',
                     body.model_dump(exclude_unset=True),
-                    'Remove a requester from “' + row['title'] + '”',
+                    'Add ' + who_is + ' as a requester on “' + row['title'] + '”',
                 )
-            if not own:
-                task(c, who, tid, True)
-            return remove_requester(c, row['id'], ident=rid, actor=who.actor)
+        if actor != who.actor:
+            _task(auth, mover, c, who, tid, True)
+        return add_requester(c, row['id'], body.model_dump(), actor)
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post(
-        '/api/v2/tasks/{tid}/requesters/{rid}',
-        **api_v2("Roadmaps", "updateTaskRequester", "Replace internal requester details", A.TaskRequesterUpdated),
-    )
-    def update_requester(request: Request, tid: str, rid: str, body: RequesterInput):
-        def work(c):
-            who = request.state.identity
-            row = task(c, who, tid, True)
-            if who.via == 'botops' and not who.confirmed:
-                return request.app.state.agent_ops_propose(
-                    c,
-                    who,
-                    'POST',
-                    '/api/v2/tasks/' + tid + '/requesters/' + rid,
-                    body.model_dump(exclude_unset=True),
-                    'Change a requester on “' + row['title'] + '”',
-                )
-            values = body.model_dump(exclude_unset=True, exclude={'actor'})
-            if not values:
-                raise Problem('requester', 'Provide at least one requester field', 422)
-            changed = c.execute(
-                'UPDATE task_requesters SET ' + ','.join(k + '=?' for k in values) + ' WHERE task_id=? AND id=?',
-                (*values.values(), row['id'], rid),
-            ).rowcount
-            if not changed:
-                raise Problem('not_found', 'Requester not found', 404)
-            c.execute('UPDATE tasks SET updated_at=? WHERE id=?', (H.now(), row['id']))
-            H.event(c, who.actor, 'task.requester.update', row['id'], {'requester_id': rid})
-            return {'updated': True}
 
-        return mutate(request, body, work)
+@internal_router.post(
+    '/api/v2/tasks/{tid}/requesters/{rid}/delete',
+    **api_v2("Roadmaps", "deleteTaskRequester", "Remove a requester", A.TaskRequesterRemoved),
+)
+def delete_requester(request: Request, tid: str, rid: str, body: Contract, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    mover = _services(request).mover
 
-    @app.post(
-        '/api/v2/tasks/{tid}/publication-preview',
-        **api_v2("Roadmaps", "previewTaskPublication", "Exact publish approval payload for public edits or replies"),
-    )
-    def preview(request: Request, tid: str, body: PublicationInput):
-        """Not available yet, like the public routes: no route asks a publish OK (task_asks has no ask path for the
-        `publish:` subject, and the generic OK route refuses it), so a preview would lead nowhere."""
-        raise Problem('not_found', NOT_YET, 404)
+    def work(c):
+        who = request.state.identity
+        row = _task(auth, mover, c, who, tid)
+        own = c.execute(
+            'SELECT 1 FROM task_requesters WHERE task_id=? AND id=? AND actor=?', (row['id'], rid, who.actor)
+        ).fetchone()
+        if not own and who.via == 'botops' and not who.confirmed:
+            return request.app.state.agent_ops_propose(
+                c,
+                who,
+                'POST',
+                '/api/v2/tasks/' + tid + '/requesters/' + rid + '/delete',
+                body.model_dump(exclude_unset=True),
+                'Remove a requester from “' + row['title'] + '”',
+            )
+        if not own:
+            _task(auth, mover, c, who, tid, True)
+        return remove_requester(c, row['id'], ident=rid, actor=who.actor)
 
-    @app.post(
-        '/api/v2/tasks/{tid}/comments/{mid}/moderate',
-        **api_v2("Roadmaps", "moderateTaskComment", "Hide, restore or delete a public comment", A.TaskCommentModerated),
-    )
-    def moderate(request: Request, tid: str, mid: str, body: Moderate):
-        def work(c):
-            who = request.state.identity
-            row = task(c, who, tid, True)
-            msg = H.comment_on(c, row, mid)
-            if not msg or not msg.get('public') or msg.get('deleted_at'):
-                raise Problem('not_found', 'Public comment not found', 404)
-            H._message_writer(c, who.actor, msg, H.conversation(c, msg['conversation_id']))
-            if body.action == 'delete':
-                c.execute("UPDATE messages SET body='',deleted_at=?,hidden_at=? WHERE id=?", (H.now(), H.now(), mid))
-                H._withdraw_queued_comment_copies(c, mid)
-                H._refresh_comment_replies(c, H.message(c, mid, include_deleted=True))
-            else:
-                c.execute(
-                    'UPDATE messages SET hidden_at=? WHERE id=?', (H.now() if body.action == 'hide' else None, mid)
-                )
-            c.execute('UPDATE tasks SET updated_at=? WHERE id=?', (H.now(), row['id']))
-            H.event(c, who.actor, 'task.comment.moderate', row['id'], {'comment': mid, 'action': body.action})
-            return {'moderated': True}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.get(
-        '/api/v2/roadmap-tasks',
-        **api_v2(
-            "Roadmaps",
-            "listRoadmapTasks",
-            "The Product pipeline's tasks the caller can read, ranked by who asked for them",
-            A.RoadmapTaskList,
-            description="Every task of the company's Product pipeline the caller may read, in any stage and status, "
-            "with its requester tallies, paged and byte-capped. sort is requester_count (the default), "
-            "external_requesters, important, organization or size; direction is desc (the default) or asc. A task "
-            "with no organization or size sorts last either way. 404 not_found when the company has no Product "
-            "pipeline. Set a task's public text with updateTask (visibility, public_title, public_summary) and its "
-            "stage with moveTask",
-            parameters={"limit": "1 to 100 (100)", "offset": "From next_offset"},
-            responses={"404": error("not_found: the company has no Product pipeline")},
-        ),
-    )
-    def ranked(
-        request: Request, sort: str = 'requester_count', direction: str = 'desc', limit: int = 100, offset: int = 0
-    ):
-        if sort not in RANK_SORTS or direction not in ('asc', 'desc'):
-            raise Problem('sort', 'sort is ' + ', '.join(RANK_SORTS) + '; direction is asc or desc', 422)
-        with store.read() as c:
-            who = request.state.identity
-            auth.domain(who)
-            found = ranking(c, auth.task_sql(c, who), sort, direction, max(1, min(limit, 100)), max(0, offset))
-            if found is None:
-                raise Problem('not_found', NO_PRODUCT, 404)
-            items, after = found
-            return {'tasks': items, 'next_offset': after}
+@internal_router.post(
+    '/api/v2/tasks/{tid}/requesters/{rid}',
+    **api_v2("Roadmaps", "updateTaskRequester", "Replace internal requester details", A.TaskRequesterUpdated),
+)
+def update_requester(request: Request, tid: str, rid: str, body: RequesterInput, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    mover = _services(request).mover
+
+    def work(c):
+        who = request.state.identity
+        row = _task(auth, mover, c, who, tid, True)
+        if who.via == 'botops' and not who.confirmed:
+            return request.app.state.agent_ops_propose(
+                c,
+                who,
+                'POST',
+                '/api/v2/tasks/' + tid + '/requesters/' + rid,
+                body.model_dump(exclude_unset=True),
+                'Change a requester on “' + row['title'] + '”',
+            )
+        values = body.model_dump(exclude_unset=True, exclude={'actor'})
+        if not values:
+            raise Problem('requester', 'Provide at least one requester field', 422)
+        changed = c.execute(
+            'UPDATE task_requesters SET ' + ','.join(k + '=?' for k in values) + ' WHERE task_id=? AND id=?',
+            (*values.values(), row['id'], rid),
+        ).rowcount
+        if not changed:
+            raise Problem('not_found', 'Requester not found', 404)
+        c.execute('UPDATE tasks SET updated_at=? WHERE id=?', (H.now(), row['id']))
+        H.event(c, who.actor, 'task.requester.update', row['id'], {'requester_id': rid})
+        return {'updated': True}
+
+    return mutate(request, body, work)
+
+
+@internal_router.post(
+    '/api/v2/tasks/{tid}/publication-preview',
+    **api_v2("Roadmaps", "previewTaskPublication", "Exact publish approval payload for public edits or replies"),
+)
+def preview(request: Request, tid: str, body: PublicationInput):
+    """Not available yet, like the public routes: no route asks a publish OK (task_asks has no ask path for the
+    `publish:` subject, and the generic OK route refuses it), so a preview would lead nowhere."""
+    raise Problem('not_found', NOT_YET, 404)
+
+
+@internal_router.post(
+    '/api/v2/tasks/{tid}/comments/{mid}/moderate',
+    **api_v2("Roadmaps", "moderateTaskComment", "Hide, restore or delete a public comment", A.TaskCommentModerated),
+)
+def moderate(request: Request, tid: str, mid: str, body: Moderate, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    mover = _services(request).mover
+
+    def work(c):
+        who = request.state.identity
+        row = _task(auth, mover, c, who, tid, True)
+        msg = H.comment_on(c, row, mid)
+        if not msg or not msg.get('public') or msg.get('deleted_at'):
+            raise Problem('not_found', 'Public comment not found', 404)
+        H._message_writer(c, who.actor, msg, H.conversation(c, msg['conversation_id']))
+        if body.action == 'delete':
+            c.execute("UPDATE messages SET body='',deleted_at=?,hidden_at=? WHERE id=?", (H.now(), H.now(), mid))
+            H._withdraw_queued_comment_copies(c, mid)
+            H._refresh_comment_replies(c, H.message(c, mid, include_deleted=True))
+        else:
+            c.execute('UPDATE messages SET hidden_at=? WHERE id=?', (H.now() if body.action == 'hide' else None, mid))
+        c.execute('UPDATE tasks SET updated_at=? WHERE id=?', (H.now(), row['id']))
+        H.event(c, who.actor, 'task.comment.moderate', row['id'], {'comment': mid, 'action': body.action})
+        return {'moderated': True}
+
+    return mutate(request, body, work)
+
+
+@internal_router.get(
+    '/api/v2/roadmap-tasks',
+    **api_v2(
+        "Roadmaps",
+        "listRoadmapTasks",
+        "The Product pipeline's tasks the caller can read, ranked by who asked for them",
+        A.RoadmapTaskList,
+        description="Every task of the company's Product pipeline the caller may read, in any stage and status, "
+        "with its requester tallies, paged and byte-capped. sort is requester_count (the default), "
+        "external_requesters, important, organization or size; direction is desc (the default) or asc. A task "
+        "with no organization or size sorts last either way. 404 not_found when the company has no Product "
+        "pipeline. Set a task's public text with updateTask (visibility, public_title, public_summary) and its "
+        "stage with moveTask",
+        parameters={"limit": "1 to 100 (100)", "offset": "From next_offset"},
+        responses={"404": error("not_found: the company has no Product pipeline")},
+    ),
+)
+def ranked(
+    request: Request,
+    deps: Injected,
+    sort: str = 'requester_count',
+    direction: str = 'desc',
+    limit: int = 100,
+    offset: int = 0,
+):
+    store = deps.store
+    auth = deps.auth
+    if sort not in RANK_SORTS or direction not in ('asc', 'desc'):
+        raise Problem('sort', 'sort is ' + ', '.join(RANK_SORTS) + '; direction is asc or desc', 422)
+    with store.read() as c:
+        who = request.state.identity
+        auth.domain(who)
+        found = ranking(c, auth.task_sql(c, who), sort, direction, max(1, min(limit, 100)), max(0, offset))
+        if found is None:
+            raise Problem('not_found', NO_PRODUCT, 404)
+        items, after = found
+        return {'tasks': items, 'next_offset': after}

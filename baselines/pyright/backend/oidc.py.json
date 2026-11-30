@@ -4,8 +4,8 @@
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 79,
-                    "endColumn": 83,
+                    "startColumn": 75,
+                    "endColumn": 79,
                     "lineCount": 1
                 }
             }

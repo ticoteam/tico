@@ -4,24 +4,24 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 22,
+                    "startColumn": 15,
+                    "endColumn": 18,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 22,
+                    "startColumn": 15,
+                    "endColumn": 18,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 24,
+                    "startColumn": 15,
+                    "endColumn": 20,
                     "lineCount": 1
                 }
             }
