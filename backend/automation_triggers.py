@@ -625,9 +625,7 @@ def fire(
                 queued.append(rid)
         return queued
     except Exception:  # noqa: BLE001 - logged, never raised into the trigger's write
-        import logging
-
-        logging.getLogger(__name__).warning("automation trigger %s failed", kind, exc_info=True)
+        AU.log.warning("automation trigger %s failed", kind, exc_info=True)  # automations' logger, as before the move
         return cast("list[Any]", [])
 
 

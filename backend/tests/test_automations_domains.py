@@ -3,6 +3,7 @@ module's own object, each domain module loads without automations (so automation
 moved code reaches automations' names at call time, so a test that patches `automations.<name>` (fire, H, MAIL_CATEGORIES;
 test_system_jobs_list's _monotonic and remove) patches the moved callers too. Moved code logs as `backend.automations`."""
 
+import logging
 import re
 import subprocess
 import sys
@@ -180,6 +181,18 @@ def test_moved_code_logs_as_automations(module):
     # test_system_jobs_list reads the mirror sync's warnings from the `backend.automations` logger.
     assert not hasattr(module, "log")
     assert automations.log.name == "backend.automations"
+
+
+def test_a_failed_trigger_warns_on_the_automations_logger(monkeypatch, caplog):
+    # fire never raises into the trigger's write: it logs and answers no runs. Alerts read `backend.automations`.
+    def broken(c):
+        raise RuntimeError("chain lookup failed")
+
+    monkeypatch.setattr(automations, "_turn_chain", broken)
+    with caplog.at_level(logging.WARNING):
+        assert automations.fire(None, "event", {}, "e:1", lambda t: True) == []
+    failed = [r for r in caplog.records if r.getMessage() == "automation trigger event failed"]
+    assert [r.name for r in failed] == ["backend.automations"]
 
 
 def test_a_patch_of_automations_fire_reaches_the_moved_webhook_trigger(monkeypatch):
