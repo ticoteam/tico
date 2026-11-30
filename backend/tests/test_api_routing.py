@@ -282,3 +282,75 @@ def test_report_order_writes_are_registered_before_the_org_rule_seal(tmp_path, a
         assert not any("org/order" in str(op) or "order_set" in str(op) for op in table)
     finally:
         built.close()
+
+
+# Route modules whose install closures became module routers (no-install-closure, wave 1).
+MOVED = (
+    "app_view",
+    "ask_snoozes",
+    "audit_log",
+    "bot_hours",
+    "brand_icons",
+    "documents",
+    "fleet_runner_routes",
+    "flight",
+    "flow_ping",
+    "outcome_stats",
+    "page_history",
+    "people_routes",
+    "pipeline_notes_api",
+    "preferences_routes",
+    "presence",
+    "setup_gaps",
+    "setup_handoff",
+    "task_actions_routes",
+    "task_context",
+    "task_pipelines_routes",
+    "team_icon",
+    "template_refresh",
+    "thread_api",
+    "web_routes",
+)
+
+
+def test_moved_route_modules_answer_from_module_handlers(api):
+    """Every route a moved module serves is one of its module-level handlers, added from its router: none is a
+    function built inside an install closure (its qualified name would read `install.<locals>.handler`)."""
+    served = {name: [] for name in MOVED}
+    for route in api.app.routes:
+        endpoint = getattr(route, "endpoint", None)
+        module = getattr(endpoint, "__module__", "").removeprefix("backend.")
+        if module in served:
+            served[module].append(endpoint.__qualname__)
+    assert {name: found for name, found in served.items() if not found} == {}
+    assert {name: [q for q in found if "<locals>" in q] for name, found in served.items()} == {n: [] for n in MOVED}
+
+
+def test_injected_deps_resolve_without_a_worker_thread(monkeypatch):
+    """`deps: Injected` is read on the event loop: a sync dependency would take a worker-pool thread on every request
+    before the handler runs (an async runner renewal would wait for a free worker before it records its arrival)."""
+    from fastapi.dependencies import utils as dependency_utils
+    from fastapi.testclient import TestClient
+
+    from backend import deps
+
+    dispatched = []
+    pooled = dependency_utils.run_in_threadpool
+
+    async def counting(call, *args, **kwargs):
+        dispatched.append(getattr(call, "__name__", repr(call)))
+        return await pooled(call, *args, **kwargs)
+
+    monkeypatch.setattr(dependency_utils, "run_in_threadpool", counting)
+    made = api_routing.router()
+
+    @made.get("/api/v2/probe")
+    async def probe(request: deps.Request, services: deps.Injected):
+        return {"same": services is request.app.state.deps}
+
+    app = FastAPI()
+    app.state.deps = deps.Deps(store=None, auth=None, mutate=lambda *a: None, settings=None)
+    api_routing.include(app, made)
+    with TestClient(app) as client:
+        assert client.get("/api/v2/probe").json() == {"same": True}
+    assert dispatched == []

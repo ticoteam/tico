@@ -12,7 +12,9 @@ from fastapi import Request
 
 from clients import hubtools
 
+from . import api_routing
 from . import models as M
+from .deps import Injected
 from .repositories import metadata, save_metadata
 from .store import H, Problem
 
@@ -43,34 +45,35 @@ def readers(c):
     return sorted(slug for slug, on in metadata(c, GRANTS).items() if on is True)
 
 
-def install(app, store, auth):
-    @app.get("/api/v2/outcome-stats/readers")
-    def outcome_readers(request: Request):
-        """The bots that may read outcome stats (counts by week, status and tool; never a row). The owner."""
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who)
-        with store.read() as c:
-            return {"readers": readers(c)}
+router = api_routing.router()
 
-    @app.put("/api/v2/outcome-stats/readers/{slug}")
-    def outcome_reader_set(request: Request, slug: str, body: ReaderSet):
-        """Grant (`read: true`) or revoke (`read: false`) one bot's read of outcome stats. The owner's own click."""
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who)
-        with store.transaction() as c:
-            slug = (H.resolve_bot(c, slug) or {}).get("id", slug)
-            if not H.bot(c, slug):
-                raise Problem("not_found", "No bot " + slug, 404)
-            grants = metadata(c, GRANTS)
-            if (grants.get(slug) is True) != body.read:
-                if body.read:
-                    grants[slug] = True
-                else:
-                    grants.pop(slug, None)
-                save_metadata(c, GRANTS, grants)
-                H.event(
-                    c, who.actor, "outcome_stats.granted" if body.read else "outcome_stats.revoked", "bot:" + slug, {}
-                )
-            return {"readers": readers(c)}
+
+@router.get("/api/v2/outcome-stats/readers")
+def outcome_readers(request: Request, deps: Injected):
+    """The bots that may read outcome stats (counts by week, status and tool; never a row). The owner."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    require_owner(who)
+    with deps.store.read() as c:
+        return {"readers": readers(c)}
+
+
+@router.put("/api/v2/outcome-stats/readers/{slug}")
+def outcome_reader_set(request: Request, slug: str, body: ReaderSet, deps: Injected):
+    """Grant (`read: true`) or revoke (`read: false`) one bot's read of outcome stats. The owner's own click."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    require_owner(who)
+    with deps.store.transaction() as c:
+        slug = (H.resolve_bot(c, slug) or {}).get("id", slug)
+        if not H.bot(c, slug):
+            raise Problem("not_found", "No bot " + slug, 404)
+        grants = metadata(c, GRANTS)
+        if (grants.get(slug) is True) != body.read:
+            if body.read:
+                grants[slug] = True
+            else:
+                grants.pop(slug, None)
+            save_metadata(c, GRANTS, grants)
+            H.event(c, who.actor, "outcome_stats.granted" if body.read else "outcome_stats.revoked", "bot:" + slug, {})
+        return {"readers": readers(c)}
