@@ -9,6 +9,7 @@ import socketserver
 import ssl
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -614,24 +615,32 @@ def test_a_peer_that_dribbles_its_headers_is_cut_at_the_deadline_and_the_next_pr
     def answers(state, questions, label=None):
         return {"answers": answer_all(questions), "model": "next-provider"}
 
-    # Each connection's shut is set for what is left of its deadline when it connects: recorded, then run as written.
-    shut_after = []
+    # Each connection's watchdog is a real timer: the delay it is started with and whether it fired are recorded, so a
+    # watchdog that waits longer than the deadline, or never shuts the socket, fails here.
+    shut_after, fired = [], []
 
-    class Recorded(J._Watch):
-        def __init__(self, sock, seconds):
-            shut_after.append(seconds)
-            super().__init__(sock, seconds)
+    class Recorded(threading.Timer):
+        def __init__(self, interval, function):
+            shut_after.append(interval)
 
-    monkeypatch.setattr(J, "_Watch", Recorded)
+            def shut():
+                fired.append(interval)
+                function()
+
+            super().__init__(interval, shut)
+
+    monkeypatch.setattr(J, "threading", types.SimpleNamespace(Timer=Recorded))
     try:
         monkeypatch.setattr(B, "CHAIN_SECONDS", 2.5)
         result = B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), answers])({"team": "Acme"}, QUESTIONS)
         assert result["model"] == "next-provider" and result["fallback"] == "unavailable"
         assert server.ends.get(timeout=15) == "cut", "the dribbling peer was cut, not waited out"
         assert len(shut_after) == 1 and shut_after[0] <= 1.2, "the attempt is cut at its own deadline, not the chain's"
+        assert fired == shut_after, "the watchdog shut the connection: the peer did not run out"
         # Every provider dribbling: the whole chain still ends by its deadline. The second attempt has only what the
         # first left (it may be asked nothing when under MIN_ATTEMPT is left), and every connection is cut.
         shut_after.clear()
+        fired.clear()
         with pytest.raises(J.JudgeError) as caught:
             B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), J.gateway("gw-synthetic", url)])(
                 {"team": "Acme"}, QUESTIONS
@@ -639,6 +648,7 @@ def test_a_peer_that_dribbles_its_headers_is_cut_at_the_deadline_and_the_next_pr
         assert caught.value.code == "unavailable"
         assert [server.ends.get(timeout=15) for _ in shut_after] == ["cut"] * len(shut_after)
         assert 1 <= len(shut_after) <= 2 and sum(shut_after) <= B.CHAIN_SECONDS, shut_after
+        assert fired == shut_after, "each connection was shut by its watchdog"
     finally:
         server.shutdown()
         server.server_close()

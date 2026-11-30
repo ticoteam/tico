@@ -67,8 +67,14 @@ def fake_worker(tmp_path, body):
     return script
 
 
-# A worker that never ends on its own: a conversion that returns at all has stopped it.
-STUCK = "import threading\nthreading.Event().wait()\n"
+# A worker that does not end on its own within any test. Its fallback, after 60 s, leaves RAN_OUT beside it and
+# exits: a test that finds no RAN_OUT knows the conversion stopped the worker, and a broken stop fails, not hangs.
+RAN_OUT = "worker-ran-out"
+STUCK = f"""import pathlib, sys, threading
+threading.Event().wait(60)
+pathlib.Path(__file__).with_name({RAN_OUT!r}).touch()
+sys.exit(97)
+"""
 
 
 class Steps:
@@ -114,6 +120,7 @@ def test_time_budget_stops_the_worker_and_writes_nothing(tmp_path, temp_root, mo
     assert str(caught.value) == docs_import_run.TIME_MESSAGE
     # The deadline is read once, then once per check: it ends at the first check TIME_LIMIT seconds on.
     assert clock.reads == 1 + int(docs_import_run.TIME_LIMIT)
+    assert not (tmp_path / RAN_OUT).exists(), "the conversion stopped the worker; it did not run out"
     assert list(temp_root.iterdir()) == []
 
 
@@ -249,6 +256,7 @@ def test_a_cancelled_conversion_stops_the_worker_and_writes_nothing(tmp_path, te
     threading.Timer(0.5, cancel.set).start()
     with pytest.raises(docs_import_run.Cancelled):
         docs_import_run.to_markdown("slow.pdf", b"%PDF", max_chars=BIG, cancel=cancel)
+    assert not (tmp_path / RAN_OUT).exists(), "the conversion stopped the worker; it did not run out"
     assert list(temp_root.iterdir()) == []
 
 

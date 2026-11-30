@@ -167,7 +167,8 @@ def test_report_exits_0_quietly_while_the_server_holds_its_answer(tmp_path):
         hook = {"session_id": "s", "tool_name": "Skill", "tool_input": {"skill": "deploy"}, "tool_use_id": "t"}
         try:
             done = report(tmp_path, f"http://127.0.0.1:{port}", hook)
-            assert taken.is_set() and not release.is_set(), "the report reached the server, which still holds it"
+            # The hook may end before the holder thread reads the request it sent: wait for that read, not on luck.
+            assert taken.wait(30) and not release.is_set(), "the report reached the server, which still holds it"
             assert done.returncode == 0 and done.stdout == ""
         finally:
             release.set()

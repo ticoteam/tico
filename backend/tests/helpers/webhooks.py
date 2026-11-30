@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import time
 import httpx
 import pytest
 from backend import egress
@@ -21,9 +22,11 @@ URL = "https://hooks.acme.example/tico"
 def verify(secret, headers_, body, now=None, tolerance=300):
     """A Standard Webhooks verifier written from the spec text, not from our signer: the signed content is
     `id.timestamp.body`, the key is the base64 payload after `whsec_`, the header holds space-separated `v1,<sig>`.
-    The timestamp is checked against `now`, else the clock the sender stamps with (D._now), which a test may pin."""
+    The timestamp is checked against `now`, else the receiver's own clock, never the sender's: a receiver rejects a
+    stale delivery however the sender's clock is set."""
     sent = int(headers_["webhook-timestamp"])
-    assert abs((D._now() if now is None else now) - sent) <= tolerance, "the timestamp is not within the tolerance"
+    received = time.time() if now is None else now
+    assert abs(received - sent) <= tolerance, "the timestamp is not within the tolerance"
     key = base64.b64decode(secret.split("_", 1)[1])
     want = base64.b64encode(
         hmac.new(

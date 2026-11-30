@@ -9,8 +9,6 @@ import contextlib, io, json, os, stat, sys, tempfile, unittest, urllib.error, ur
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from connectors import slack  # noqa: E402
@@ -20,19 +18,41 @@ TZ = "America/Los_Angeles"
 NOW = datetime(2026, 9, 2, 10, 30, tzinfo=slack.zone(TZ))  # a Wednesday morning in LA
 
 
+_UNSET = object()
+
+
 class Swap:
-    """A `with` block, reusable, in which `owner.name` is `value`; it is put back after each block."""
+    """A `with` block, reusable, in which `owner.name` is `value`; it is put back after each block. Standard library
+    only, so `python3 -m unittest discover -s connectors` needs nothing installed."""
 
     def __init__(self, owner, name, value):
         self.owner, self.name, self.value = owner, name, value
 
     def __enter__(self):
-        self.patch = pytest.MonkeyPatch()
-        self.patch.setattr(self.owner, self.name, self.value)
+        self.old = getattr(self.owner, self.name, _UNSET)
+        setattr(self.owner, self.name, self.value)
         return self.value
 
     def __exit__(self, *exc):
-        self.patch.undo()
+        if self.old is _UNSET:
+            delattr(self.owner, self.name)
+        else:
+            setattr(self.owner, self.name, self.old)
+
+
+@contextlib.contextmanager
+def environment(**values):
+    """A `with` block in which each named environment variable has its value; each is put back (or removed) after."""
+    old = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def run(*argv):
@@ -164,9 +184,8 @@ class Saving(unittest.TestCase):
 
 class Calls(unittest.TestCase):
     def test_without_a_tico_credential_nothing_is_asked(self):
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("HUB_API_URL", "")  # double: the OS environment; the connector reads its credential from it
-            patch.setenv("HUB_TOKEN", "")
+        # double: the OS environment; the connector reads its credential from it
+        with environment(HUB_API_URL="", HUB_TOKEN=""):
             code, _, err = run("channels")
         self.assertEqual(code, 1)
         self.assertIn("no Tico credential", err)
@@ -380,11 +399,8 @@ class Workspace(unittest.TestCase):
             (workspace / "bot-sales-helper").mkdir()
             (workspace / "bot-sales-helper" / "bot.yaml").write_text("tools: [own]\n")
             with Swap(browser, "PROJECTS", workspace):  # double: PROJECTS is read from the environment at import
-                with pytest.MonkeyPatch.context() as patch:
-                    patch.setenv(
-                        "HUB_BOT", bot
-                    )  # double: the OS environment; the runner names the bot's folder through it
-                    patch.setenv("HUB_BOT_FOLDER", "bot-sales-helper")
+                # double: the OS environment; the runner names the bot's folder through it
+                with environment(HUB_BOT=bot, HUB_BOT_FOLDER="bot-sales-helper"):
                     self.assertEqual(browser.load_manifest(bot), {"tools": ["own"]})
 
 
