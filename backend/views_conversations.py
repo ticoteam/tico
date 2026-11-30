@@ -13,7 +13,7 @@ import json
 from typing import Any, cast
 
 from . import login_holds, start_places, task_privacy as privacy, turns
-from .store import H, message_page  # pyright: ignore[reportUnknownVariableType]
+from .store import H, message_page  # pyright: ignore[reportUnknownVariableType] - store is partly untyped: H, message_page
 
 # What views re-exports: the private ones too, which views itself and its callers use.
 __all__ = [
@@ -64,11 +64,11 @@ def conversation_snapshot(
     V = _V()
     page = cast(
         "dict[str, Any]",
-        privacy.page(c, who, cid, chat=(auth, room) if room else None, **cast("dict[str, Any]", page_args or {}))  # pyright: ignore[reportUnknownMemberType]
+        privacy.page(c, who, cid, chat=(auth, room) if room else None, **cast("dict[str, Any]", page_args or {}))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.page
         if who
         else message_page(c, cid),
     )
-    from .chat_goals import current  # pyright: ignore[reportUnknownVariableType]
+    from .chat_goals import current  # pyright: ignore[reportUnknownVariableType] - chat_goals is partly untyped: current
 
     return {**page, "execution": V.conversation_execution(c, cid, who, settings, auth=auth), "goal": current(c, cid)}
 
@@ -110,9 +110,9 @@ def conversation_execution(
         job
         and who
         and (
-            not privacy.message_readable(c, privacy.actor(who), H.message(c, job["message_id"]))  # pyright: ignore[reportUnknownMemberType]
+            not privacy.message_readable(c, privacy.actor(who), H.message(c, job["message_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.message_readable, privacy.actor, H.message
             or job["attempt_id"]
-            and not privacy.attempt_readable(c, privacy.actor(who), job["attempt_id"])  # pyright: ignore[reportUnknownMemberType]
+            and not privacy.attempt_readable(c, privacy.actor(who), job["attempt_id"])  # pyright: ignore[reportUnknownMemberType] - untyped privacy.attempt_readable, privacy.actor
         )
     ):
         job = None
@@ -163,7 +163,7 @@ def conversation_execution(
                 message=message or None,
             )
             if cast("dict[str, Any]", H.status(c, job['bot_id']) or {}).get('state') == 'limited' and (
-                reason := login_holds.fallback_resume_reason(c, job['attempt_id'])  # pyright: ignore[reportUnknownMemberType]
+                reason := login_holds.fallback_resume_reason(c, job['attempt_id'])  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.fallback_resume_reason
             ):
                 label = 'Saved — ' + reason
         parts: list[dict[str, Any]] = []
@@ -172,21 +172,21 @@ def conversation_execution(
                 dict(e)
                 for e in c.execute("SELECT * FROM attempt_events WHERE attempt_id=? ORDER BY seq", (job["attempt_id"],))
             ]
-            reader = privacy.actor(who) if who else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            reader = privacy.actor(who) if who else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped privacy.actor
             decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
             if reader is not None:
-                privacy.prime_references(c, decoded)  # pyright: ignore[reportUnknownMemberType] -- the tasks and pages the steps name, looked up together
+                privacy.prime_references(c, decoded)  # pyright: ignore[reportUnknownMemberType] - untyped privacy.prime_references; the tasks and pages the steps name, looked up together
             shown: list[tuple[Any, Any, Any]] = []
             for e, d in zip(steps, decoded, strict=True):
                 # Each step under the check the stream applies before it sends one (events._step_shown): a step that
                 # names what this reader may not read (a restricted page, a private task) is left out here too.
-                if reader is None or privacy.content_readable(c, reader, e, d):  # pyright: ignore[reportUnknownMemberType]
+                if reader is None or privacy.content_readable(c, reader, e, d):  # pyright: ignore[reportUnknownMemberType] - untyped privacy.content_readable
                     shown.append((e["kind"], d["payload"], e["created_at"]))
-            parts = cast("list[dict[str, Any]]", turns.reply_parts(shown))  # pyright: ignore[reportUnknownMemberType]
+            parts = cast("list[dict[str, Any]]", turns.reply_parts(shown))  # pyright: ignore[reportUnknownMemberType] - untyped turns.reply_parts
         if parts:
             # A bot that org rules apply to shows that it works and its tool steps, never its reply before the reply
             # is checked and delivered (backend/org_rule_check.py).
-            from .org_rule_check import watched  # pyright: ignore[reportUnknownVariableType]
+            from .org_rule_check import watched  # pyright: ignore[reportUnknownVariableType] - org_rule_check is partly untyped: watched
 
             if watched(c, job["bot_id"]):
                 parts = [p for p in parts if p["kind"] == "tool"]

@@ -28,7 +28,7 @@ from . import (
     task_privacy as privacy,
 )
 from .thread_narrow import got, has
-from .store import H, P, SNAPSHOT_BACKUP_ROWS, bot_readiness  # pyright: ignore[reportUnknownVariableType]
+from .store import H, P, SNAPSHOT_BACKUP_ROWS, bot_readiness  # pyright: ignore[reportUnknownVariableType] - store is partly untyped: H, P, SNAPSHOT_BACKUP_ROWS, bot_readiness
 
 # What views re-exports: the private ones too, which views itself and its callers use.
 __all__ = [
@@ -110,7 +110,7 @@ def prime_machines(c: Any, slugs: Any):
         ):
             found = {row["bot"]: row for row in c.execute(query, part)}
             read_cache.prime(c, statement, {(s,): found.get(s) for s in part})
-    assigned = V._assigned_rows(c, sorted(set(slugs)))  # pyright: ignore[reportPrivateUsage]
+    assigned = V._assigned_rows(c, sorted(set(slugs)))  # pyright: ignore[reportPrivateUsage] - views' own _assigned_rows, read through V so a patch of views reaches it
     read_cache.prime(c, V.ASSIGNED_SQL, assigned)
     signed_in: list[Any] = []
     legacy = False
@@ -122,7 +122,7 @@ def prime_machines(c: Any, slugs: Any):
         if detail.get("ready") is True and signed_in_by_lapsed_plan(document, detail, {}):
             signed_in.append(bot)
             if not legacy:
-                caps: list[Any] = H._json(row["capabilities"], []) or []  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+                caps: list[Any] = H._json(row["capabilities"], []) or []  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - hubdb's _json, as views.py read it
                 legacy = "model_subscriptions_v1" in caps and agent_subscriptions.CAPABILITY not in caps
     if signed_in:
         agent_subscriptions.prime(c, signed_in, legacy=legacy)
@@ -161,9 +161,9 @@ def _assigned_rows(c: Any, slugs: Any) -> dict[tuple[Any], dict[str, Any] | None
 
 def machine(c: Any, bot: Any) -> dict[str, Any]:
     V = _V()
-    from .agents import presence  # pyright: ignore[reportUnknownVariableType]
+    from .agents import presence  # pyright: ignore[reportUnknownVariableType] - agents is partly untyped: presence
     from .execution import Execution  # local: keeps execution out of the selector's fan-in
-    from .screen import listing as screen_listing  # pyright: ignore[reportUnknownVariableType]
+    from .screen import listing as screen_listing  # pyright: ignore[reportUnknownVariableType] - screen is partly untyped: listing as screen_listing
 
     external = cast("dict[str, Any] | None", presence(c, bot))
     if external:
@@ -178,14 +178,14 @@ def machine(c: Any, bot: Any) -> dict[str, Any]:
     awake = online and Execution.awake(row["awake_since"], now, row["platform"])
     # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py). A missing
     # subscription sign-in the Gateway covers meanwhile is no problem (backend/models_preset.py as_served).
-    from .models_preset import as_served  # pyright: ignore[reportUnknownVariableType]
+    from .models_preset import as_served  # pyright: ignore[reportUnknownVariableType] - models_preset is partly untyped: as_served
 
     # /api/employees and Health check each bot against the same report for its computer.
     document = read_cache.readiness(c, row["runner_id"], row["readiness"])
     detail: dict[str, Any] = {
         k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k != "tools"
     }
-    detail = cast("dict[str, Any]", as_served(c, bot, document, V._lapsed_plan(c, bot, row, document, detail)))  # pyright: ignore[reportPrivateUsage]
+    detail = cast("dict[str, Any]", as_served(c, bot, document, V._lapsed_plan(c, bot, row, document, detail)))  # pyright: ignore[reportPrivateUsage] - views' own _lapsed_plan, read through V so a patch of views reaches it
     return {
         "online": online,
         "awake": awake,
@@ -211,13 +211,13 @@ def _lapsed_plan(c: Any, bot: Any, runner: Any, document: Any, detail: Any) -> d
         return detail
     from . import model_subscriptions, providers
 
-    filled = cast("dict[str, Any]", providers.fill(providers.load(c), BS.read_in_snapshot(c, bot)))  # pyright: ignore[reportUnknownMemberType]
+    filled = cast("dict[str, Any]", providers.fill(providers.load(c), BS.read_in_snapshot(c, bot)))  # pyright: ignore[reportUnknownMemberType] - untyped providers.fill, providers.load
     place = {key: runner[key] for key in ("label", "capabilities", "readiness")}
     place["id"] = runner["runner_id"]
     if not signed_in_by_lapsed_plan(
         document,
         detail,
-        model_subscriptions.covered_runtimes(c, place, filled, bot=bot),  # pyright: ignore[reportUnknownMemberType]
+        model_subscriptions.covered_runtimes(c, place, filled, bot=bot),  # pyright: ignore[reportUnknownMemberType] - untyped model_subscriptions.covered_runtimes
     ):
         return detail
     from .models_preset import LOGIN_NAMES
@@ -240,7 +240,7 @@ def deploy_draining(c: Any, bot: Any):
         "AND target=? ORDER BY created_at DESC LIMIT 1",
         (bot,),
     ).fetchone()
-    if not row or row["actor"] != "system:deploy" or row["created_at"] < H.shift(H.now(), seconds=-3600):  # pyright: ignore[reportUnknownMemberType]
+    if not row or row["actor"] != "system:deploy" or row["created_at"] < H.shift(H.now(), seconds=-3600):  # pyright: ignore[reportUnknownMemberType] - untyped H.shift, H.now
         return None
     return row["created_at"]
 
@@ -261,7 +261,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
     """
     V = _V()
     from . import cloud_machines
-    from .agents import still_reporting  # pyright: ignore[reportUnknownVariableType]
+    from .agents import still_reporting  # pyright: ignore[reportUnknownVariableType] - agents is partly untyped: still_reporting
 
     issues: list[dict[str, Any]]
     seen: set[tuple[Any, ...]]
@@ -302,10 +302,10 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
     readable = auth.bot_accesses(c, who)
     bots = H.bots(c)
     shown = [b["id"] for b in bots if readable.get(b["id"], auth.FULL)["read"]]
-    status_inputs = cast("dict[str, dict[str, Any]]", privacy.status_inputs(c, shown))  # pyright: ignore[reportUnknownMemberType]
+    status_inputs = cast("dict[str, dict[str, Any]]", privacy.status_inputs(c, shown))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status_inputs
     # Each bot's computer, status and queue read together, not a few queries per bot.
     V.prime_machines(c, shown)
-    from .agents import ROW_SQL as AGENT_ROW_SQL, external_harness  # pyright: ignore[reportUnknownVariableType]
+    from .agents import ROW_SQL as AGENT_ROW_SQL, external_harness  # pyright: ignore[reportUnknownVariableType] - agents is partly untyped: ROW_SQL as AGENT_ROW_SQL, external_harness
 
     # The cloud machine each active bot with no computer may wait for (cloud_machines.coming, below), read together:
     # TIDY had 18 such bots, each read alone on every status poll (Nov 19).
@@ -324,10 +324,10 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
         else []
     )
     if len(unplaced) > 1:
-        cloud_machines.prime_rows(c, unplaced)  # pyright: ignore[reportUnknownMemberType]
+        cloud_machines.prime_rows(c, unplaced)  # pyright: ignore[reportUnknownMemberType] - untyped cloud_machines.prime_rows
     queues = cast(
         "dict[str, dict[str, Any]]",
-        bot_rows.job_queues(c, who, [b["id"] for b in bots if b["id"] in status_inputs and b["state"] != "archived"]),  # pyright: ignore[reportUnknownMemberType]
+        bot_rows.job_queues(c, who, [b["id"] for b in bots if b["id"] in status_inputs and b["state"] != "archived"]),  # pyright: ignore[reportUnknownMemberType] - untyped bot_rows.job_queues
     )
     # Every stopped run of every bot that has one, read together: its checks below read each bot's runs from here.
     from .execution import prime_readable_held
@@ -357,7 +357,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
             continue
         location = V.machine(c, slug)
         mac_offline = bool(location.get("machine") and not location.get("online") and not location.get("agent"))
-        status = cast("dict[str, Any]", privacy.status(c, who, H.status(c, slug), **status_inputs[slug]) or {})  # pyright: ignore[reportUnknownMemberType]
+        status = cast("dict[str, Any]", privacy.status(c, who, H.status(c, slug), **status_inputs[slug]) or {})  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status, H.status
         # A quarantine is repeated refusals (backend/hubdb.py rule 8); Agent Ops gets the refused-writes review for it.
         if bot["state"] == "quarantined" or status.get("state") == "quarantined":
             add(
@@ -391,19 +391,19 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 provider_reset,
             )
 
-            since = H.parse_ts(status.get("changed_at"))  # pyright: ignore[reportUnknownMemberType]
+            since = H.parse_ts(status.get("changed_at"))  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
             cooldown = limit_cooldown(c, slug)
-            if since and since > got(H.parse_ts(H.shift(H.now(), seconds=-max(3600, cooldown)))):  # pyright: ignore[reportUnknownMemberType]
+            if since and since > got(H.parse_ts(H.shift(H.now(), seconds=-max(3600, cooldown)))):  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts, H.shift, H.now
                 from .agents import CONFIG_SQL
 
                 config = read_cache.one(c, CONFIG_SQL, (slug,))  # prime_machines read it with every bot's
                 runtime = (
                     cast(
                         "str | None",
-                        providers.bot_choice(  # pyright: ignore[reportUnknownMemberType]
+                        providers.bot_choice(  # pyright: ignore[reportUnknownMemberType] - untyped providers.bot_choice
                             c,
                             auth.settings,
-                            H._json(config["config"], {}) or {} if config else {},  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage]
+                            H._json(config["config"], {}) or {} if config else {},  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - hubdb's _json, as views.py read it
                         )[0],
                     )
                     or "your"
@@ -414,7 +414,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 from .execution import BILLING_LIMIT_RE
 
                 last = last_limit(c, slug)
-                hold: dict[str, Any] = cast("dict[str, Any]", login_holds.for_attempt(c, last["id"])) if last else {}  # pyright: ignore[reportUnknownMemberType]
+                hold: dict[str, Any] = cast("dict[str, Any]", login_holds.for_attempt(c, last["id"])) if last else {}  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.for_attempt
                 billing = bool(BILLING_LIMIT_RE.search(hold.get("error") or "")) if hold else billing_limit(c, slug)
                 own = runtime
                 if hold:
@@ -426,13 +426,13 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         (c.execute("SELECT result FROM attempts WHERE id=?", (last["id"],)).fetchone() or ["{}"])[0]
                         or "{}"
                     )
-                    src = cast("dict[str, Any]", login_holds.recorded(c, last["id"], result, own))  # pyright: ignore[reportUnknownMemberType]
-                    runtime, billing = login_holds.label(src), src["billing"]  # pyright: ignore[reportUnknownMemberType]
+                    src = cast("dict[str, Any]", login_holds.recorded(c, last["id"], result, own))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.recorded
+                    runtime, billing = login_holds.label(src), src["billing"]  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.label
                 streak = hold.get("streak", 0) if hold else limit_streak(c, slug)
                 reset = (
-                    hold.get("reset") if hold else bool(last and provider_reset(last, H.parse_ts(last["finished_at"])))  # pyright: ignore[reportUnknownMemberType]
+                    hold.get("reset") if hold else bool(last and provider_reset(last, H.parse_ts(last["finished_at"])))  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
                 )
-                resume = login_holds.fallback_resume_reason(c, last['id']) if last else None  # pyright: ignore[reportUnknownMemberType]
+                resume = login_holds.fallback_resume_reason(c, last['id']) if last else None  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.fallback_resume_reason
                 if resume:
                     add(
                         "bot",
@@ -443,7 +443,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         needs_person=False,
                     )
                 elif billing:
-                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType]
+                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
                     add(
                         "bot",
                         bot["display_name"] + " needs attention",
@@ -455,7 +455,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         action="Check the API key's plan and billing, or set a fallback harness in Settings → Bots.",
                     )
                 elif cooldown > LIMIT_COOLDOWN_LONG:
-                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType]
+                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
                     add(
                         "bot",
                         bot["display_name"] + " needs attention",
@@ -468,7 +468,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     )
                 # A reported reset says when the limit lifts, so a streak is no reason to check the subscription.
                 elif streak >= LIMIT_STRIKES and not reset:
-                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType]
+                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
                     add(
                         "bot",
                         bot["display_name"] + " needs attention",
@@ -479,7 +479,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         action="Check the subscription or set a fallback harness in Settings → Bots.",
                     )
                 else:
-                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType]
+                    retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
                     add(
                         "bot",
                         bot["display_name"] + " needs attention",
@@ -503,7 +503,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     ("bot:" + slug, H.now()),
                 )
             ]
-            queued = len(privacy.readable_messages(c, privacy.actor(who), waiting))  # pyright: ignore[reportUnknownMemberType]
+            queued = len(privacy.readable_messages(c, privacy.actor(who), waiting))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.readable_messages, privacy.actor
         uncertain = jobs["uncertain"]
         if uncertain:
             from .execution import tico_chosen
@@ -531,7 +531,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 add(
                     "uncertain_work",
                     f"{bot['display_name']} can't run on its computer",
-                    gateway.run_status(gateway.NOT_ISOLATED) + f".{held_note} Its other work waits behind this run.",  # pyright: ignore[reportUnknownMemberType]
+                    gateway.run_status(gateway.NOT_ISOLATED) + f".{held_note} Its other work waits behind this run.",  # pyright: ignore[reportUnknownMemberType] - untyped gateway.run_status
                     bot=slug,
                     action="Pick another model in Settings → Bots, or move the bot to a computer with "
                     "Tico's Docker runner, then review its stopped run.",
@@ -558,7 +558,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 # Only when every run is listed: a run past the first few may have stopped for another reason.
                 if rows and len(rows) == count and len(causes) == 1 and rows[0]["routine"]:
                     cause, these = causes.pop(), "this run" if count == 1 else "these runs"
-                    found = [H.parse_ts(row["at"]) for row in rows if row["at"]]  # pyright: ignore[reportUnknownMemberType]
+                    found = [H.parse_ts(row["at"]) for row in rows if row["at"]]  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
                     # Sorting compares stamps only when there are two: an unreadable one raises there (got), and one
                     # alone is left as it is, as main's sorted() left it (test_views_split pins both).
                     stamps = sorted(got(t) for t in found) if len(found) > 1 else found
@@ -732,7 +732,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
     silent: set[Any] = {x["id"] for x in silent_computers(c)} if offline else set()
     # Machines Tico stopped because the company is out of credit are one account-wide cause with one fix, Add credit:
     # one card for all of them, never restart advice that cannot help (task #423).
-    frozen: set[Any] = cast("set[Any]", cloud_machines.credit_stopped(c)) & set(offline) if offline else set()  # pyright: ignore[reportUnknownMemberType]
+    frozen: set[Any] = cast("set[Any]", cloud_machines.credit_stopped(c)) & set(offline) if offline else set()  # pyright: ignore[reportUnknownMemberType] - untyped cloud_machines.credit_stopped
     if frozen:
         stopped = [offline[r] for r in offline if r in frozen]
         labels = [x["label"] for x in stopped]
@@ -773,7 +773,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
             # who can bring it back (the company owner when no current person enrolled it), so after a while it is
             # theirs to handle; the title stays the same as the minutes pass, so it opens for them once.
             operator = entry["owner_id"] or ""
-            person = cast("dict[str, Any] | None", P.person(operator, V.roster(c))) if operator else None  # pyright: ignore[reportUnknownMemberType]
+            person = cast("dict[str, Any] | None", P.person(operator, V.roster(c))) if operator else None  # pyright: ignore[reportUnknownMemberType] - untyped P.person
             mine = who.actor == "human:" + operator or (
                 who.role == "owner" and (not person or bool(person.get("hidden")))
             )
@@ -853,7 +853,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
         # Google connections: the Workspace key that stopped working (backend/google_workspace.py).
         from . import google_workspace
 
-        key: dict[str, Any] | None = google_workspace.active(c)  # pyright: ignore[reportUnknownMemberType]
+        key: dict[str, Any] | None = google_workspace.active(c)  # pyright: ignore[reportUnknownMemberType] - untyped google_workspace.active
         if key and key["status"] == "failing":
             add(
                 "google_workspace",
@@ -869,7 +869,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
         if managed_backups:
             from . import health, replication
 
-            check = health._backups({"backup": replication.status()}, auth.settings)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+            check = health._backups({"backup": replication.status()}, auth.settings)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - health's _backups, as views.py read it; untyped replication.status
             if check["status"] in ("warn", "bad"):
                 add(
                     "service",
@@ -884,9 +884,9 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
             else (("backup", "verified backup", 36), ("restore-check", "isolated restore check", 36))
         ):
             row = c.execute("SELECT last_succeeded_at FROM service_health WHERE service=?", (service,)).fetchone()
-            last = H.parse_ts(row["last_succeeded_at"]) if row and row["last_succeeded_at"] else None  # pyright: ignore[reportUnknownMemberType]
-            if last and last < got(H.parse_ts(H.shift(H.now(), hours=-limit))):  # pyright: ignore[reportUnknownMemberType]
-                hours = int((got(H.parse_ts(H.now())) - last).total_seconds() // 3600)  # pyright: ignore[reportUnknownMemberType]
+            last = H.parse_ts(row["last_succeeded_at"]) if row and row["last_succeeded_at"] else None  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
+            if last and last < got(H.parse_ts(H.shift(H.now(), hours=-limit))):  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts, H.shift, H.now
+                hours = int((got(H.parse_ts(H.now())) - last).total_seconds() // 3600)  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts, H.now
                 add(
                     "service",
                     service + " needs attention",
@@ -903,10 +903,10 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
 def own_sign_in(c: Any, bot: Any, settings: Any = None) -> str:
     """Why this bot's model is not signed in on its own computer (backend/readiness.py, the rule Health's stuck
     check and the model picker use), or '' when its computer is signed in or it waits on something else."""
-    from .readiness import can_run, own_harness  # pyright: ignore[reportUnknownVariableType]
+    from .readiness import can_run, own_harness  # pyright: ignore[reportUnknownVariableType] - readiness is partly untyped: can_run, own_harness
 
     config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
-    runtime = cast("str | None", providers.bot_choice(c, settings, json.loads(config[0] or "{}") if config else {})[0])  # pyright: ignore[reportUnknownMemberType]
+    runtime = cast("str | None", providers.bot_choice(c, settings, json.loads(config[0] or "{}") if config else {})[0])  # pyright: ignore[reportUnknownMemberType] - untyped providers.bot_choice
     verdict: dict[str, Any] = (
         cast("dict[str, Any]", can_run(c, bot, runtime, harness=own_harness(c, bot, runtime))) if runtime else {}
     )
@@ -920,7 +920,7 @@ def free_turn(c: Any, bot: Any, location: Any, human: Any = False) -> str:
     row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (machine.get("runner_id"),)).fetchone()
     if not row:
         return ""
-    from .start_places import held, live, live_limit, turn_limit  # pyright: ignore[reportUnknownVariableType]
+    from .start_places import held, live, live_limit, turn_limit  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: held, live, live_limit, turn_limit
 
     rid = machine["runner_id"]
     full = sum(cast("Mapping[Any, int]", held(c, rid)).values()) >= cast("int", turn_limit(row)) or sum(
@@ -952,8 +952,8 @@ def queued_label(
     queued run's row, when the label is its own (a hold on that run alone, backend/holds.py), and `message` its
     message when read already (else holds reads the job's own when a hold needs it)."""
     V = _V()
-    from .start_places import computer_hold  # pyright: ignore[reportUnknownVariableType]
-    from .cloud_machines import resting  # pyright: ignore[reportUnknownVariableType]
+    from .start_places import computer_hold  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: computer_hold
+    from .cloud_machines import resting  # pyright: ignore[reportUnknownVariableType] - cloud_machines is partly untyped: resting
     from . import org_turns
 
     asleep = cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") in resting(c)
@@ -990,7 +990,7 @@ def queued_label(
             + (cast("dict[str, Any]", location["machine"] or {}).get("label") or "a registered computer")
             + " to stay awake"
         )
-    elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType]
+    elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType] - untyped org_turns.admission
         # Admission only: queued labels must not classify every bot's readiness and spend on each chat/status poll.
         label = 'Saved — ' + org_turns.REASON
     elif cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") and (
@@ -1011,7 +1011,7 @@ def queued_label(
             label = "Saved — " + str(problems[0]) if problems else "Saved — waiting for computer setup"
     elif behind:
         # Whether the running turn takes it (`steer`) or it waits for the next one; chat offers Stop and redirect.
-        from .harnesses import steers  # pyright: ignore[reportUnknownVariableType]
+        from .harnesses import steers  # pyright: ignore[reportUnknownVariableType] - harnesses is partly untyped: steers
 
         config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
         config = json.loads(config[0]) if config else cast("dict[str, Any]", {})
@@ -1020,13 +1020,13 @@ def queued_label(
             if not queued and steers(config, config.get("runtime"))
             else "Saved — queued for the next turn"
         )
-    elif runner_versions.holding_since(c, cast("dict[str, Any]", location.get("machine") or {}).get("runner_id")):  # pyright: ignore[reportUnknownMemberType]
+    elif runner_versions.holding_since(c, cast("dict[str, Any]", location.get("machine") or {}).get("runner_id")):  # pyright: ignore[reportUnknownMemberType] - untyped runner_versions.holding_since
         # Its computer takes no new work until its running turns end and it updates (docs/updates.md).
-        progress = runner_versions.drain_progress(  # pyright: ignore[reportUnknownMemberType]
+        progress = runner_versions.drain_progress(  # pyright: ignore[reportUnknownMemberType] - untyped runner_versions.drain_progress
             c, cast("dict[str, Any]", location.get("machine") or {}).get("runner_id")
         )
         label = "Saved — waiting for the computer to update" + (f": {progress}" if progress else "")
-    elif start_places.at_turn_limit(c, bot):  # pyright: ignore[reportUnknownMemberType]
+    elif start_places.at_turn_limit(c, bot):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.at_turn_limit
         label = "Saved — at its turn limit"
     elif computer := V.free_turn(c, bot, location, human):
         label = "Saved — waiting for a free turn on " + computer
@@ -1113,7 +1113,7 @@ def checkout_issue(add: Any, row: Any, busy: Any = 0):
     behind for a day because a bot committed in it. Local commits never fast-forward, so they are
     said at once; being behind is said once it has lasted an hour (a pull is on its way before)."""
     V = _V()
-    checkout: dict[str, Any] = H._json(row["checkout"], {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+    checkout: dict[str, Any] = H._json(row["checkout"], {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - hubdb's _json, as views.py read it
     if not checkout:
         return
     ahead, behind = int(checkout.get("ahead") or 0), int(checkout.get("behind") or 0)
@@ -1145,7 +1145,7 @@ def checkout_issue(add: Any, row: Any, busy: Any = 0):
         )
     elif behind:
         stamp = checkout.get("behind_since") or checkout.get("checked_at") or ""
-        if stamp and stamp <= H.shift(H.now(), seconds=-V.CHECKOUT_BEHIND_HOURS * 3600):  # pyright: ignore[reportUnknownMemberType]
+        if stamp and stamp <= H.shift(H.now(), seconds=-V.CHECKOUT_BEHIND_HOURS * 3600):  # pyright: ignore[reportUnknownMemberType] - untyped H.shift, H.now
             V.restart_issue(add, row, busy, since=stamp)
     elif checkout.get("running") and checkout.get("head") and checkout["running"] != checkout["head"]:
         V.restart_issue(add, row, busy)

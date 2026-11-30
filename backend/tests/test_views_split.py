@@ -7,11 +7,13 @@ after views, and reloading views keeps every name the same object."""
 
 import ast
 import builtins
+import io
 import json
 import re
 import subprocess
 import symtable
 import sys
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -113,6 +115,43 @@ def test_a_moved_module_reads_views_as_its_own_type(module):
         if isinstance(n, ast.Call) and ast.unparse(n.func) == "cast" and n.args and _names_any(n.args[0])
     ]
     assert casts == []
+
+
+SKIPPABLE = {
+    "reportPrivateUsage",
+    "reportUnknownMemberType",
+    "reportUnknownVariableType",
+    "reportUnknownArgumentType",
+}
+
+
+def _ignores(text):
+    """(line, rules, says why) of each `pyright: ignore` in a module's comments, wherever it sits in the comment."""
+    out = []
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        assert "type: ignore" not in token.string, token.start
+        for m in re.finditer(r"pyright:\s*ignore\s*(\[([\w, ]*)\])?(\s+-\s+\S)?", token.string):
+            out.append(
+                (token.start[0], [r.strip() for r in (m.group(2) or "").split(",") if r.strip()], bool(m.group(3)))
+            )
+    return out
+
+
+@pytest.mark.parametrize("module", MODULES, ids=lambda m: m.__name__)
+def test_a_moved_module_skips_only_private_reads_and_unknown_types_and_says_why(module):
+    # AGENTS.md: a suppression says why on the same line. The modules are strict; what they skip is a private name
+    # (views' own, read through V, or hubdb's _json) or a type an untyped module hands them, never a real finding.
+    for line, rules, why in _ignores(source(module)):
+        assert rules, f"{module.__name__}:{line}: an ignore must name its rules"
+        assert why, f"{module.__name__}:{line}: an ignore must say why after ` - `"
+        assert set(rules) <= SKIPPABLE, (line, sorted(set(rules) - SKIPPABLE))
+
+
+def test_the_ignore_scan_reads_rules_and_reason():
+    sample = "x = 1  # pyright: ignore[reportPrivateUsage] - views' own _clip\ny = 2  # pyright: ignore\n"
+    assert _ignores(sample) == [(1, ["reportPrivateUsage"], True), (2, [], False)]
 
 
 def test_the_any_check_sees_any_however_it_is_written():
