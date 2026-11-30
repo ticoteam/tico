@@ -81,10 +81,21 @@ def test_existing_templates_save_off_and_get_readable_cards(api, template):
     assert lines["Mode"] == ("Sort" if template == "blank" else "Draft")
     if template == "blank":
         assert "Sweep" not in lines
+        assert "Sweep actions" not in lines
     else:
         assert "08:00" in lines["Sweep"] and "weekends 10:00" in lines["Sweep"]
+        if template == "founder":
+            for expected_action in (
+                "Label STARRED",
+                "Label hub/needs-owner",
+                "Draft reply",
+                "Label Tico/Routed",
+                "Notify you",
+            ):
+                assert expected_action in lines["Sweep actions"]
         if template != "team-inbox":
             assert "Digest to Assistant chat" in lines["Sweep"]
+            assert "Notify you" in lines["Sweep actions"]
     # Disabled vip_alerts step must not appear as an active Notify you action on the card.
     assert "Notify you" not in [line["new"] for line in made["action"]["diff"] if line["field"] == "Action"]
     assert all(dest["name"] in lines for dest in made["destinations"])

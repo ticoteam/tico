@@ -204,7 +204,7 @@ that opens to the whole chart). It starts with the groups whose names match the 
 
 To have Tico sort your email and draft replies without adding a separate bot:
 
-1. **Connect Google** in **Settings → Tools → Google** so your personal mailbox row is created automatically.
+1. **Connect Google** in **Library > Tools > Email** so your personal mailbox row is created automatically.
 2. **Tell your Assistant "Sort my email"** (or pick **Founder**, **Sales**, or **Support** under **Automations → New inbox**). Tico fills an inbox automation with zero-LLM deterministic receipt filters, an optional VIP push alert rule, and scheduled sweeps (`08:00`, `11:30`, `14:30`, `17:00` weekdays; `10:00` weekends in your time zone) that triage, draft replies in Gmail, and post a digest to your Assistant chat.
 3. **Review and confirm** the routine on its Confirm card (nothing turns on until you tap Confirm; replies stay Gmail drafts by default).
 4. **Shared team inboxes** (such as `support@` or `hello@`) use the **Team inbox** template owned by the responsible team bot (for example the Support Owner or Inbound Sales Owner).

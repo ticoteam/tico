@@ -1,7 +1,7 @@
 {
   "id": "blank",
   "name": "Blank",
-  "summary": "A clean deterministic filter starter with no LLM calls on arrival. Add rules or a scheduled sweep when ready.",
+  "summary": "Start empty: does nothing until you add rules or ask your Assistant to add them.",
   "destinations": [
     {"id": "me", "name": "Me", "color": "amber",
      "then": [{"do": "leave_for_you", "args": {}}]},

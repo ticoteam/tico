@@ -172,8 +172,19 @@ def describe(c, flow, verb, revision=None):
     enabled_steps = [
         step for step in flow.get("steps") or [] if isinstance(step, dict) and step.get("enabled", True) is not False
     ]
-    for do, args in A._step_actions(enabled_steps):
-        lines.append({"field": "Action", "new": _action(c, {"do": do, "args": args})})
+    for label in dict.fromkeys(_action(c, {"do": do, "args": args}) for do, args in A._step_actions(enabled_steps)):
+        lines.append({"field": "Action", "new": label})
+    if isinstance(flow.get("sweep"), dict):
+        enabled_sweep = [
+            step
+            for step in flow["sweep"].get("steps") or []
+            if isinstance(step, dict) and step.get("enabled", True) is not False
+        ]
+        sweep_labels = list(
+            dict.fromkeys(_action(c, {"do": do, "args": args}) for do, args in A._step_actions(enabled_sweep))
+        )
+        if sweep_labels:
+            lines.append({"field": "Sweep actions", "new": "; ".join(sweep_labels)})
     return f'{verb} routine “{flow["name"]}”', lines
 
 

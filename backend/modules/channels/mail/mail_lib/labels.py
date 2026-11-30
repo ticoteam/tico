@@ -16,6 +16,7 @@ from backend.channel_hooks import NEEDS_OWNER_LABEL
 from . import Failure, Refused
 
 PREFIX = "hub/"
+MANAGED_PREFIXES = (PREFIX, "Tico/")
 DRAFTED = "hub/drafted"
 NEEDS_OWNER = NEEDS_OWNER_LABEL  # Core reads it too
 MARKETING = "hub/marketing"
@@ -25,22 +26,22 @@ FLAT = (DRAFTED, NEEDS_OWNER, MARKETING, NOTIFICATION, NOISE)
 
 
 def check_name(name: object) -> str:
-    """The name, if it is a hub/* label or a Gmail system label (all capitals); Failure otherwise."""
+    """The name, if it is a managed label (hub/* or Tico/*) or a Gmail system label (all capitals); Failure otherwise."""
     n = str(name or "").strip()
     if not n:
         raise Failure("empty label name")
-    if not n.startswith(PREFIX) and n.upper() != n:
+    if not n.startswith(MANAGED_PREFIXES) and n.upper() != n:
         raise Failure(
             f"refusing to touch the label {n!r}",
-            "The mail connector only manages hub/* labels and Gmail's own system "
+            "The mail connector only manages hub/* and Tico/* labels and Gmail's own system "
             "labels (INBOX, UNREAD, STARRED). Anything else is the owner's filing.",
         )
     return n
 
 
 def label_name(name: object) -> str:
-    """A hub label: `x` is hub/x, a Gmail system label (INBOX, STARRED) stays itself."""
+    """A managed label: `x` is hub/x; hub/*, Tico/* and Gmail system labels (INBOX, STARRED) stay themselves."""
     name = str(name or "").strip()
     if not name:
         raise Refused("label needs a label name.")
-    return check_name(name if name.startswith(PREFIX) or name.upper() == name else PREFIX + name)
+    return check_name(name if name.startswith(MANAGED_PREFIXES) or name.upper() == name else PREFIX + name)

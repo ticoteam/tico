@@ -149,6 +149,8 @@ class FakeGmail:
         box = self.box(mailbox)
         names = {row["id"]: row["name"] for row in box["labels"]}
         term = term.strip("()")  # the read API wraps the caller's query in parentheses
+        if term.startswith("-") and len(term) > 1:
+            return not self._term(mailbox, raw, term[1:])
         key, _, value = term.partition(":")
         value = value.strip('"').lower()
         epoch = int(raw["internalDate"]) // 1000

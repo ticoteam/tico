@@ -837,3 +837,22 @@ def test_team_inbox_template_bot_owner_fill_sets_bot_as_self_dest_and_sweep_fall
         fallback = T.fill(c, "team-inbox", "bot:ops", "ana@acme.example", api.app.state.store.settings)
     F.check(fallback)
     assert_sweep_without_turn(fallback)
+
+
+def test_non_archive_routing_rules_label_tico_routed_and_sweep_excludes_it(api):
+    """Every non-archiving terminal rule (receipt or sweep) labels Tico/Routed, and sweep_find excludes both
+    Tico/Briefed and Tico/Routed so already-routed mail is never re-picked up on a later sweep."""
+    set_templates(api, STAFF)
+    for tid in ("founder", "sales", "support", "team-inbox"):
+        flow = fill(api, tid, "person:ana", "ana@acme.example")
+        sweep_steps = by_id(flow["sweep"]["steps"])
+        query = sweep_steps["sweep_find"]["query"]
+        assert "-label:Tico/Briefed" in query and "-label:Tico/Routed" in query, (tid, query)
+        for step in [*flow["steps"], sweep_steps["sweep_route"]]:
+            if step["type"] != "filter":
+                continue
+            for rule in step.get("rules") or []:
+                if rule.get("next") != "end" or rule.get("to") == "archive":
+                    continue
+                labels = [a["args"]["name"] for a in rule.get("then") or [] if a["do"] == "label"]
+                assert "Tico/Routed" in labels, (tid, step["id"], rule)

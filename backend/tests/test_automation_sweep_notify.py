@@ -498,3 +498,111 @@ def test_sweep_run_ignores_automation_batch_and_does_not_deadlock(api, fake_gmai
         row = AU._row(c, aid)
         second = AU.queue_sweep(c, row, "2026-11-30T16:00:00.000000Z")
     assert second is not None
+
+
+def test_receipt_routed_message_gets_tico_routed_label_and_is_skipped_by_next_sweep(api, fake_gmail):
+    """A message matched by a non-archiving receipt rule (e.g. invoice -> finance) is labelled Tico/Routed on arrival
+    and excluded by the next sweep's find query (`in:inbox -label:Tico/Briefed -label:Tico/Routed`), preventing
+    duplicate task creation."""
+    from backend import automation_templates as T
+    from backend import bot_settings as BS
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        BS.update(c, "finance", {"template": "finance-owner"})
+    with store.read() as c:
+        tpl = T.fill(c, "founder", "person:ana", "ana@acme.example", store.settings)
+    # Keep the sweep deterministic for this test (find -> gather -> notify_person) while preserving the template's
+    # exact receipt rules and sweep_find query.
+    sweep_find = tpl["sweep"]["steps"][0]
+    flow = {
+        **tpl,
+        "enabled": True,
+        "sweep": {
+            **tpl["sweep"],
+            "tz": "UTC",
+            "steps": [
+                sweep_find,
+                {"id": "sweep_gather", "type": "gather", "out": "digest"},
+                {
+                    "id": "sweep_notify",
+                    "type": "action",
+                    "do": "notify_person",
+                    "args": {"text": "Sweep found {{digest.count}}"},
+                },
+            ],
+        },
+    }
+    created = post(api, "automations", flow)
+    aid = created["id"]
+
+    now_dt = datetime.now(timezone.utc)
+    now_epoch = int(now_dt.timestamp())
+    fake_gmail.add(
+        "ana@acme.example",
+        "m_inv_1",
+        sender="billing@vendor.example",
+        subject="Invoice #99 due",
+        snippet="Please pay invoice #99",
+        labels=["INBOX"],
+        epoch=now_epoch + 60,
+    )
+    fake_gmail.add(
+        "ana@acme.example",
+        "m_open_1",
+        sender="investor@fund.example",
+        subject="Quick catchup",
+        snippet="Are you free next week?",
+        labels=["INBOX"],
+        epoch=now_epoch + 65,
+    )
+
+    class _InvoiceMail:
+        msg_id = "m_inv_1"
+        thread_id = "t-m_inv_1"
+        from_addr = "billing@vendor.example"
+        from_header = "Billing <billing@vendor.example>"
+        to = ["ana@acme.example"]
+        cc = []
+        subject = "Invoice #99 due"
+        snippet = "Please pay invoice #99"
+        body = "Please pay invoice #99"
+        labels = ["INBOX"]
+        list_id = ""
+        has_unsubscribe = False
+        attachments = []
+        known_sender = True
+        is_internal = False
+        date = now_dt.isoformat()
+        epoch = now_epoch + 60
+
+    # 1) Receipt rule fires on arrival: routes to Finance (creates task) AND queues Tico/Routed label.
+    with store.transaction() as c:
+        rids = AU.on_mail(c, "ana@acme.example", _InvoiceMail())
+    assert len(rids) == 1
+    store.automations.drain()
+    AU.drain_workspace_mail(store)
+
+    box = fake_gmail.box("ana@acme.example")
+    routed_lid = fake_gmail.label("ana@acme.example", "Tico/Routed")
+    assert routed_lid in box["messages"]["m_inv_1"]["labelIds"]
+    finance_tasks = sql(api, "SELECT id, title FROM tasks WHERE title LIKE 'Money: Invoice #99 due%'")
+    assert len(finance_tasks) == 1
+
+    # 2) Next sweep runs with template's exact sweep_find query: m_inv_1 is excluded, m_open_1 is found.
+    due_iso = "2026-11-30T16:00:00.000000Z"
+    with store.transaction() as c:
+        c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (due_iso, aid))
+    AU.tick(store, at=datetime(2026, 11, 30, 16, 1, tzinfo=timezone.utc), drain=True)
+
+    sweep_runs = sql(
+        api,
+        "SELECT status, saved_state FROM automation_runs WHERE automation_id=? AND trigger_ref=?",
+        (aid, f"sweep:{due_iso}"),
+    )
+    assert len(sweep_runs) == 1 and sweep_runs[0]["status"] == "ok"
+    saved = json.loads(sweep_runs[0]["saved_state"])
+    find_step = next(s for s in saved["steps"] if s["id"] == "sweep_find")
+    found_ids = [item["id"] for item in find_step["outputs"]["items"]]
+    assert found_ids == ["m_open_1"]
+    assert len(sql(api, "SELECT id FROM tasks WHERE title LIKE 'Money: Invoice #99 due%'")) == 1

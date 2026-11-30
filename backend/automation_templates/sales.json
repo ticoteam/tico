@@ -31,6 +31,7 @@
       {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
        "then": [
          {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "label", "args": {"name": "Tico/Routed"}},
          {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
        ],
        "to": "me", "next": "end", "stop": true}
@@ -41,7 +42,7 @@
     "weekend_times": ["10:00"],
     "tz": "America/Los_Angeles",
     "steps": [
-      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed", "limit": 50},
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
       {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
         "lead": {"type": "noul", "instructions": "Is someone new asking about buying, pricing, a quote or a demo?"},
         "customer": {"type": "noul", "instructions": "Is an existing customer asking for help or about their account?"},
@@ -49,8 +50,10 @@
         "nothing": {"type": "noul", "instructions": "Does it need nothing from anyone?"}}},
       {"id": "sweep_route", "type": "filter", "rules": [
         {"when": [{"field": "q.lead", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
          "to": "sales", "next": "end", "stop": true},
         {"when": [{"field": "q.customer", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
          "to": "support", "next": "end", "stop": true},
         {"when": [{"field": "q.pitch", "op": "is", "value": "yes", "min": 0.75}],
          "to": "archive", "next": "end", "stop": true},

@@ -33,15 +33,18 @@
       {"when": [
         {"field": "message.subject", "op": "matches", "value": "subpoena|lawsuit|cease and desist"},
         {"field": "message.snippet", "op": "matches", "value": "subpoena|lawsuit|cease and desist"}],
-       "match": "any", "then": [{"do": "label", "args": {"name": "STARRED"}}],
+       "match": "any",
+       "then": [{"do": "label", "args": {"name": "STARRED"}}, {"do": "label", "args": {"name": "Tico/Routed"}}],
        "to": "legal", "next": "end", "stop": true},
       {"when": [{"field": "message.from_domain", "op": "matches", "value": "^(github\\.com|linear\\.app|sentry\\.io)$"}],
+       "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
        "to": "engineering", "next": "end", "stop": true},
       {"when": [{"field": "message.subject", "op": "matches", "value": "receipt|your order|payment received|order confirmation"}],
        "to": "archive", "next": "end", "stop": true},
       {"when": [{"field": "message.subject", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"},
                 {"field": "message.snippet", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"}],
-       "match": "any", "to": "finance", "next": "end", "stop": true},
+       "match": "any", "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+       "to": "finance", "next": "end", "stop": true},
       {"when": [{"field": "message.category", "op": "matches", "value": "^(promotions|social|forums)$"}],
        "to": "archive", "next": "end", "stop": true},
       {"when": [{"field": "message.subject", "op": "matches", "value": "out of office|auto-reply|automatic reply|undeliverable|delivery status notification|b2b contact list"}],
@@ -51,6 +54,7 @@
       {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
        "then": [
          {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "label", "args": {"name": "Tico/Routed"}},
          {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
        ],
        "to": "me", "next": "end", "stop": true}
@@ -61,7 +65,7 @@
     "weekend_times": ["10:00"],
     "tz": "America/Los_Angeles",
     "steps": [
-      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed", "limit": 50},
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
       {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
         "only_founder": {"type": "noul", "instructions": "Is this something only the founder can handle: an investor, a personal matter, or a decision only the founder can make?"},
         "meet": {"type": "noul", "instructions": "Is someone asking to meet?"},
@@ -74,13 +78,19 @@
          "then": [{"do": "label", "args": {"name": "STARRED"}}, {"do": "label", "args": {"name": "hub/needs-owner"}}],
          "next": "step"},
         {"when": [{"field": "q.meet", "op": "is", "value": "yes", "min": 0.75}],
-         "then": [{"do": "draft_reply", "args": {"body": "Thanks for reaching out. I would be glad to meet. Could you send a few times that suit you?"}}],
+         "then": [
+           {"do": "draft_reply", "args": {"body": "Thanks for reaching out. I would be glad to meet. Could you send a few times that suit you?"}},
+           {"do": "label", "args": {"name": "Tico/Routed"}}
+         ],
          "next": "end", "stop": true},
         {"when": [{"field": "q.bug", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
          "to": "engineering", "next": "end", "stop": true},
         {"when": [{"field": "q.money", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
          "to": "finance", "next": "end", "stop": true},
         {"when": [{"field": "q.partner", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
          "to": "marketing", "next": "end", "stop": true},
         {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
          "to": "archive", "next": "end", "stop": true}
