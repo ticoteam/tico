@@ -2478,7 +2478,7 @@ def _install_features(
     api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
-    flow_opinions.install(app, store, auth)
+    api_routing.include(app, flow_opinions.router)
     from . import flow_ping
 
     api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
@@ -2574,7 +2574,7 @@ def _install_features(
     finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
     from . import bills_address
 
-    bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
+    api_routing.include(app, bills_address.router)  # the bills address: emailed bills become draft bills
     api_routing.include(app, outcome_stats.router)
     from .modules.channels.calls import live_meetings
 
@@ -2680,9 +2680,10 @@ def _install_features(
     api_routing.include(app, health.router)
     flight.wire(app)
     api_routing.include(app, flight.router)
-    from .assistant import install as install_assistant
+    from . import assistant
 
-    install_assistant(app, store, auth, mutate, onboarding)
+    assistant.wire(app, onboarding)
+    api_routing.include(app, assistant.router)
     from . import librarian, librarian_setup
 
     api_routing.include(app, librarian.router)
