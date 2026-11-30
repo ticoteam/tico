@@ -5,9 +5,7 @@ proposals, the market and the strategy."""
 
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    Field,
-)
+from pydantic import Field
 
 from .models_base import ID, Contract
 
