@@ -1074,10 +1074,10 @@ def test_concurrent_drop_waits_for_inflight_refresh_and_xero_disconnect_does_not
         books_link.drop(books, vault, LINK, cid, by=OWNER)
         done["dropped"] = True
 
-    refresher = threading.Thread(target=refresh_now)
+    refresher = threading.Thread(target=refresh_now, daemon=True)
     refresher.start()
     assert at_hq.wait(5)
-    dropper = threading.Thread(target=drop_now)
+    dropper = threading.Thread(target=drop_now, daemon=True)
     dropper.start()
     dropper.join(0.3)
     assert dropper.is_alive()  # drop waits for the in-flight refresh holding _lock(cid)
@@ -1107,11 +1107,11 @@ def test_drop_revokes_with_the_pair_an_inflight_refresh_saved(books, monkeypatch
 
     monkeypatch.setattr(books_link, "refresh", slow_refresh)
     refresher = threading.Thread(
-        target=lambda: books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+        target=lambda: books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True), daemon=True
     )
     refresher.start()
     assert at_hq.wait(5)
-    dropper = threading.Thread(target=lambda: books_link.drop(books, vault, LINK, cid, by=OWNER))
+    dropper = threading.Thread(target=lambda: books_link.drop(books, vault, LINK, cid, by=OWNER), daemon=True)
     dropper.start()
     dropper.join(0.3)
     assert [path for path, _ in hq.calls].count("oauth/xero/disconnect") == 0  # drop waits for the refresh
@@ -1157,7 +1157,13 @@ def test_disconnect_books_for_stopped_xero_book_with_expired_token_does_not_dead
     cid = _claimed_xero(books, vault)
     with books.transaction() as c:
         SX.disconnect(c, cid, AT)  # mirror_stop marks disconnected before _revoke_stopped runs
-    books_link.disconnect_books(books, vault, LINK, cid, "xero", now=LATER)
+    # A daemon thread, so a lock that is not reentrant fails the test instead of hanging the run.
+    worker = threading.Thread(
+        target=books_link.disconnect_books, args=(books, vault, LINK, cid, "xero"), kwargs={"now": LATER}, daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive()
     assert [path for path, _ in hq.calls].count("oauth/xero/refresh") == 1  # the refresh re-entered _lock(cid)
     with books.read() as c:
         assert SX.books_status(c, cid) == "disconnected"
