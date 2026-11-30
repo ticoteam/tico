@@ -6,6 +6,7 @@ The default company (backend/tests/helpers/company.py) has no message bot: Ana, 
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 import time_machine
 
 from backend import access as Access
@@ -41,6 +42,11 @@ NOOP = {
 }
 
 
+@pytest.fixture
+def just_booted(monkeypatch):
+    monkeypatch.setattr(gmail_watch, "_monotonic", lambda: 0.0)
+
+
 def due(api):
     gmail_watch._TRIED.clear()
     with api.app.state.store.read() as c:
@@ -53,6 +59,7 @@ def mailbox(api, address):
         return dict(found) if found else None
 
 
+@pytest.mark.usefixtures("just_booted")
 def test_connecting_google_watches_their_mailbox_and_fires_their_automation_with_no_message_bot(app, fake_gmail):
     assert get(app, "mail/google", "cara-test")["syncing"] is False
     assert mailbox(app, CARA) is None and CARA not in due(app)
@@ -74,6 +81,7 @@ def test_connecting_google_watches_their_mailbox_and_fires_their_automation_with
     assert [r["trigger_ref"] for r in runs] == [f"mail:{CARA}:hello"]
 
 
+@pytest.mark.usefixtures("just_booted")
 def test_a_workspace_key_passes_its_check_with_no_message_bot_and_watches_the_team_but_no_awaiting_mailbox(
     api, private, google
 ):
@@ -91,6 +99,7 @@ def test_a_workspace_key_passes_its_check_with_no_message_bot_and_watches_the_te
     assert "eve@acme.example" in due(api)
 
 
+@pytest.mark.usefixtures("just_booted")
 def test_the_start_backfill_makes_rows_for_live_grants_once_and_keeps_a_stopped_mailbox_stopped(api):
     personal(api, "cara", CARA)
     personal(api, "ben", "ben@acme.example")

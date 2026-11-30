@@ -113,6 +113,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L49 | A timer handle is cleared (`clearTimeout`) just before it is assigned again: the old timer still fires otherwise. | 2026-11-29 #5613 (`probe(true)` and `onerror` in the live stream set `retryTimer` over a pending one, which reconnected after `stopLive()`; `LiveStream.tla` found it at depth 6) | script | 1 | encoded live-timer-reassigned-uncleared | `formal/LiveStream.tla` |
 | L50 | Read-only checks against one seeded demo share one app lifespan so route registration does not repeat for each subtest. | 2026-11-30 a5787d9c6d (the worker timed out during route construction) | judgment | 1 | open | `backend/tests/test_demo_automations_learnings.py` |
 | L51 | When a migration adds a foreign key to tasks, classify its rows in task deletion and run the foreign-key inventory test even if the queue plan omits it. | 2026-11-30 #5689 (selection depth omitted the task deletion inventory) | judgment | 1 | open | `backend/tests/test_task_delete.py` |
+| L52 | Apply a monotonic cooldown only when there is a recorded attempt. Zero is a valid timestamp. | 2026-11-30 d1d26e938f (three mailbox tests ran before the clock reached the cooldown duration) | judgment | 1 | open | `backend/gmail_watch.py` |
 
 ## Ids not used
 
