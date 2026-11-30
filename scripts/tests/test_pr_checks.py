@@ -2848,7 +2848,9 @@ def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(
         assert after["narrow"]["left_transitive"] == before["narrow"]["left_transitive"], event
 
 
-@pytest.mark.parametrize("changed", sorted(checks.SPLIT_FROM))
+@pytest.mark.parametrize(
+    "changed", ["backend/views_machines.py", "backend/views_conversations.py", "backend/views_needs.py"]
+)
 def test_an_edit_to_a_views_split_module_runs_every_test_an_edit_to_views_runs(changed, repo_map):
     # M-8a moved views.py's computers, chat runs and Needs you into these modules. views.py is a hub the map stops at,
     # so an edit here selected about half the pull request plan and a quarter of the queue plan an edit to that code
