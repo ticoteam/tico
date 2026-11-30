@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { clearHeld, connectionChanged } from '@/data/held';
 import { docQuery, docVersionsQuery, restoreDoc, saveDoc, type Doc } from './queries';
 
 /* FV-17 bug 5: saving a doc while an earlier save of it is still on the wire. The cache never shows a version the
@@ -118,5 +119,36 @@ describe('saveDoc', () => {
     sent.find((s) => s.url.endsWith('/restore'))!.answer(200, { doc: doc(5) });
     await restored;
     expect(queryClient.getQueryState(versions)?.isInvalidated).toBe(true);
+  });
+
+  it('never sends a queued save after a sign-out, under whoever is signed in then', async () => {
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const first = saveDoc('d1', { version: 3, title: 'Plan B' });
+    const second = saveDoc('d1', { version: 3, body: 'Private text' });
+    await turns();
+    clearHeld(); // signed out while the first save was on the wire
+    patches()[0]!.answer(200, { doc: doc(4, { title: 'Plan B' }) });
+    await first;
+    await expect(second).rejects.toBeTruthy();
+    await turns();
+    expect(patches()).toHaveLength(1);
+  });
+
+  it('keeps saves in order when one is refused offline while the one before it is still on the wire', async () => {
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const first = saveDoc('d1', { version: 3, title: 'Plan B' });
+    await turns();
+    connectionChanged('offline');
+    await expect(saveDoc('d1', { version: 3, body: 'Typed offline' })).rejects.toBeTruthy();
+    connectionChanged('live');
+    const third = saveDoc('d1', { version: 3, body: 'Typed again' });
+    await turns();
+    expect(patches()).toHaveLength(1); // the third waits for the first
+    patches()[0]!.answer(200, { doc: doc(4, { title: 'Plan B' }) });
+    await first;
+    await turns();
+    expect(patches()[1]!.body).toEqual({ version: 4, body: 'Typed again' });
+    patches()[1]!.answer(200, { doc: doc(5, { title: 'Plan B', body: 'Typed again' }) });
+    await third;
   });
 });

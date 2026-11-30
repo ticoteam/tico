@@ -54,6 +54,7 @@ import type {
   WebhookUpdate,
 } from '@/api/schema';
 import { keys, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
+import { sessionEpoch } from '@/data/held';
 import type { Mark, Signed } from './signing';
 import type { DocsSearchResults } from '@/api/schema';
 
@@ -202,8 +203,11 @@ export function saveDoc(id: string, change: DocChange) {
       return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, title: change.title ?? d.title, path: change.path ?? d.path, updated_at: at } : d)));
     return { ...cur, ...editOf(change), updated_at: at };
   };
+  const epoch = sessionEpoch();
   const send = async (idempotencyKey: string) => {
     await before;
+    // signed out (or in as someone else) while it waited: never send it under the session there is now
+    if (sessionEpoch() !== epoch) throw new Error('Signed out before this save was sent');
     let version = change.version;
     while (saves.moved.has(version)) version = saves.moved.get(version) as number;
     const answer = await operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { ...change, version } }, { idempotencyKey });
@@ -221,7 +225,8 @@ export function saveDoc(id: string, change: DocChange) {
     saves.pending = saves.pending.filter((p) => p.n !== n);
     // nothing queued: a later save is made on what the doc shows then, and is sent as it is
     if (!saves.pending.length && docSaves.get(id) === saves) docSaves.delete(id);
-    done();
+    // a save refused before its turn (offline) still lets the next one go only after the one before it
+    void before.then(done);
     void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
