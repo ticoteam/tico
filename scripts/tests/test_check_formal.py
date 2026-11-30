@@ -358,6 +358,28 @@ def test_pytest_comes_from_the_repository_venv_then_this_python(tmp_path, monkey
     assert check_formal.find_pytest(tmp_path) == [str(venv), "-m", "pytest"]
 
 
+@pytest.mark.parametrize(("fallback_has_pytest", "found"), [(True, True), (False, False)])
+def test_a_pytest_probe_that_hangs_is_timed_out_not_missing(tmp_path, monkeypatch, fallback_has_pytest, found):
+    """The venv's probe runs past its limit: this Python is tried next, and with no pytest there the probe's timeout
+    is what is reported, so --skip-missing cannot pass it as a missing tool."""
+    fallback = fake_python(tmp_path / "bin" / "python3", fallback_has_pytest)
+    monkeypatch.setattr(check_formal.sys, "executable", str(fallback))
+    venv = fake_python(tmp_path / ".venv" / "bin" / "python", True)
+    real = check_formal.subprocess.run
+
+    def hang_in_venv(cmd, **kw):
+        if cmd[0] == str(venv):
+            raise check_formal.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(check_formal.subprocess, "run", hang_in_venv)
+    if found:
+        assert check_formal.find_pytest(tmp_path) == [str(fallback), "-m", "pytest"]
+    else:
+        with pytest.raises(check_formal.TimedOut):
+            check_formal.find_pytest(tmp_path)
+
+
 def test_no_python_with_pytest_is_missing_not_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(check_formal.sys, "executable", str(fake_python(tmp_path / "bin" / "python3", False)))
     fake_python(tmp_path / ".venv" / "bin" / "python", False)

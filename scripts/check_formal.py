@@ -421,17 +421,23 @@ def live_results(everystate, dest, formal=FORMAL):
 
 def find_pytest(root=ROOT):
     """A Python that has pytest, as a command list: the repository's .venv (it has the backend's packages), else this
-    one."""
+    one. A probe that hangs is a timeout, never a missing pytest, unless a later Python has it."""
+    hung = None
     for python in (root / ".venv" / "bin" / "python", Path(sys.executable)):
         if python.is_file():
             try:
                 found = subprocess.run(
                     [str(python), "-c", "import pytest"], capture_output=True, timeout=60, check=False
                 )
-            except (OSError, subprocess.TimeoutExpired):
+            except OSError:
+                continue
+            except subprocess.TimeoutExpired:
+                hung = python
                 continue
             if found.returncode == 0:
                 return [str(python), "-m", "pytest"]
+    if hung is not None:
+        raise TimedOut(f"{hung} -c 'import pytest' ran past 60 s: the backend traces were not recorded")
     raise Missing("pytest is not installed (run scripts/dev_setup.sh): the backend traces were not recorded")
 
 
