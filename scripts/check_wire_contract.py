@@ -15,7 +15,7 @@ either. For every release copy inside the window (contracts/runner/releases/<ver
 4. new runner, old server, answers: does the current runner read everything that release's server sends?
 
 A runner reads an answer leniently (unknown fields are ignored; an `x-open-enum` string takes values it does not
-know); a server reads a request strictly (backend/models.py Contract forbids unknown fields). Exit status: 0 when
+know); a server reads a request strictly (backend/models_base.py Contract forbids unknown fields). Exit status: 0 when
 compatible, 1 with the breaks listed, 2 when the contract cannot be read.
 """
 

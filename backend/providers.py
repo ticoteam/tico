@@ -627,7 +627,7 @@ class _ById(dict):
 
 MODEL_BY_ID = _ById((row["id"], row) for row in MODEL_CATALOG)
 
-# Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models.py CompactAt),
+# Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models_tasks.py CompactAt),
 # and the default for a bot, task or run with none saved. The default follows the model's family (Opus and Sonnet 300k,
 # Haiku 150k, any other 250k) and never passes the model's own window. Every call re-reads the whole context, so a 1M
 # window is room to finish a turn, not a size to grow to: a person or agent raises Compact at where a bot needs more.

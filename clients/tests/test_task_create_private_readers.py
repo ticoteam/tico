@@ -91,7 +91,7 @@ def test_the_command_itself_prints_the_line_on_a_private_dry_run(monkeypatch, ca
 
 
 def test_the_dry_run_refuses_reader_lists_that_differ_with_or_without_a_pipeline(monkeypatch, capsys):
-    """--reader and --share-with are one list (backend/models.py one_reader_list): a dry run with no pipeline, which
+    """--reader and --share-with are one list (backend/models_tasks.py one_reader_list): a dry run with no pipeline, which
     asks the server nothing, still refuses two that name different people, and takes two that agree once trimmed."""
     from clients import tico
 

@@ -1610,6 +1610,16 @@ QUEUE_HUB_INPUTS = {
     "backend/store.py": ("backend/threads.py",),
     "backend/hubdb.py": ("backend/waiting_on.py",),
 }
+# Modules split out of one that re-exports every name they define, so callers still import them through it
+# (backend/models.py's request models, M-9a). A light plan takes an edit to one as an edit to that module: models.py is
+# no hub, and through it alone an edit to TaskCreate's new home reached 22 tests on a pull request instead of 49, and
+# 64 in the queue instead of 488.
+SPLIT_FROM = {
+    "backend/models_base.py": "backend/models.py",
+    "backend/models_tasks.py": "backend/models.py",
+    "backend/models_goals.py": "backend/models.py",
+    "backend/models_team.py": "backend/models.py",
+}
 TIMINGS_FILE = "scripts/test-timings.json"
 
 
@@ -1710,6 +1720,7 @@ def narrow(picked, changed, event, added=None, root=ROOT, graph=None):
         return picked
     mode = NARROW[event]
     names = [n for n in changed if not unread(n)]
+    names += sorted({SPLIT_FROM[n] for n in names if n in SPLIT_FROM} - set(names))
     level, linked, hub_linked = {}, set(), set()
     if names:
         graph = graph or DependencyMap(root)
