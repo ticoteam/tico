@@ -93,7 +93,7 @@ SLACK = {
 
 
 def run_to_turn(flow, payload):
-    """The filled flow run on one message until it waits for its draft turn: the turn the services were asked for."""
+    """Run a message flow with a per-message llm step until it waits for its turn."""
     services = Services(answers=NO)
     run = E.execute(flow, payload, services)
     assert run["status"] == "waiting", run
@@ -107,19 +107,75 @@ def bot_flow(api, bot, inbox="ana@acme.example"):
     return flow
 
 
-def assert_sorted_draft(flow):
-    draft = by_id(flow["steps"])["draft"]
-    assert draft["type"] == "decide" and "as" not in draft
-    assert list(F.choosing(flow["steps"])) == []
+def llm_bot_flow(bot, inbox="ana@acme.example"):
+    """A minimal per-message llm flow used to verify routine-turn privacy and title isolation."""
+    flow = {
+        "name": "Founder",
+        "owner": f"bot:{bot}",
+        "enabled": False,
+        "trigger": {"type": "message", "inbox": inbox},
+        "destinations": [
+            {"id": "me", "name": "Me", "color": "amber", "then": [{"do": "leave_for_you", "args": {}}]},
+            {"id": "archive", "name": "Archive", "color": "gray", "then": [{"do": "archive", "args": {}}]},
+        ],
+        "steps": [
+            {
+                "id": "draft",
+                "type": "llm",
+                "as": f"bot:{bot}",
+                "out": "draft",
+                "prompt": "Route this message." + T._message_part(inbox),
+                "choose": {"to": ["me", "archive"], "default": "me", "mode": "draft"},
+            }
+        ],
+    }
+    F.check(flow)
+    return flow
 
 
-def test_every_template_is_a_flow_the_hub_checks_once_filled(api):
+def assert_sweep_without_turn(flow):
+    sweep_steps = flow["sweep"]["steps"]
+    assert [s["type"] for s in sweep_steps] == ["find", "decide", "filter"]
+    assert all(s["type"] not in ("gather", "bot_turn") for s in sweep_steps)
+    assert all(s.get("do") != "notify_person" for s in sweep_steps)
+
+
+def test_every_template_is_a_flow_the_hub_checks_and_creates_once_filled(api):
     set_templates(api, STAFF)
     for tid in T.ORDER:
         flow = fill(api, tid, "person:ana", "ana@acme.example")
         assert flow["enabled"] is False and flow["owner"] == "person:ana"
         assert flow["trigger"] == {"type": "message", "inbox": "ana@acme.example"}
-        F.check(flow)  # raises F.Invalid when the shape or a reference is wrong
+        # Receipt steps are pure deterministic filters (zero LLM cost on arrival).
+        assert all(step["type"] == "filter" for step in flow["steps"])
+        F.check(flow)
+        payload = {k: v for k, v in flow.items() if k != "actors"}
+        created = post(api, "automations", {**payload, "name": f"Tpl {tid}"})
+        assert created["id"]
+        if tid == "blank":
+            assert "sweep" not in flow
+        else:
+            assert flow["sweep"]["times"] == ["08:00", "11:30", "14:30", "17:00"]
+            assert flow["sweep"]["weekend_times"] == ["10:00"]
+            assert created["sweep"]["times"] == ["08:00", "11:30", "14:30", "17:00"]
+            assert created["next_sweep"] is not None
+
+
+def test_person_templates_fill_owner_timezone_and_disabled_vip_alert(api):
+    set_templates(api, STAFF)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE humans SET time_zone='America/New_York' WHERE id='ana'")
+    flow = fill(api, "founder", "person:ana", "ana@acme.example")
+    assert flow["sweep"]["tz"] == "America/New_York"
+    vip = by_id(flow["steps"])["vip_alerts"]
+    assert vip["enabled"] is False
+    notify_actions = [a for rule in vip["rules"] for a in rule.get("then") or [] if a["do"] == "notify_person"]
+    assert len(notify_actions) == 1 and notify_actions[0]["args"]["push"] is True
+    # Receipt run invokes zero judge calls and zero turns on ordinary mail.
+    services = Services(answers={})
+    run = E.execute(flow, MAIL, services)
+    assert run["status"] == "ok"
+    assert services.judged == [] and services.turns == []
 
 
 def test_the_roles_resolve_on_the_org_chart(api):
@@ -129,7 +185,12 @@ def test_the_roles_resolve_on_the_org_chart(api):
     assert [a["args"]["owner"] for a in dests["legal"]["then"]] == ["bot:assistant"]
     assert [a["args"]["owner"] for a in dests["engineering"]["then"]] == ["bot:cpo"]
     assert [a["args"]["owner"] for a in dests["finance"]["then"]] == ["bot:finance"]
-    assert by_id(flow["steps"])["draft"]["as"] == "assistant:ana"
+    sweep_steps = by_id(flow["sweep"]["steps"])
+    assert [s["type"] for s in flow["sweep"]["steps"]] == ["find", "decide", "filter", "gather", "bot_turn", "action"]
+    assert sweep_steps["sweep_brief"]["bot"] == "assistant:ana"
+    assert "{{digest.items}}" in sweep_steps["sweep_brief"]["prompt"]
+    assert sweep_steps["sweep_notify"]["do"] == "notify_person"
+    assert sweep_steps["sweep_notify"]["args"]["text"] == "{{sweep_brief.text}}"
 
 
 def test_a_wake_the_owner_may_not_make_becomes_a_task_for_that_bot(api):
@@ -142,66 +203,49 @@ def test_a_wake_the_owner_may_not_make_becomes_a_task_for_that_bot(api):
 
 def test_a_wake_the_owner_may_make_stays_a_wake_and_the_bot_turn_runs_as_that_bot(api):
     set_templates(api, STAFF)
-    # product-design is its own owner here: it may tell itself, and its llm step runs as itself. The fill is called
-    # directly: who may make an automation for a bot is the route's rule, tested with the rest of the access checks.
+    # product-design is its own owner here: it may tell itself, its sweep bot_turn runs as itself, and notify_person is stripped.
     with api.app.state.store.read() as c:
         flow = T.fill(c, "founder", "bot:product-design", "ben@acme.example", api.app.state.store.settings)
     F.check(flow)
     marketing = by_id(flow["destinations"])["marketing"]
     assert [a["do"] for a in marketing["then"]] == ["wake_bot"]
     assert marketing["then"][0]["args"]["bot"] == "bot:product-design"
-    assert by_id(flow["steps"])["draft"]["as"] == "bot:product-design"
+    assert "vip_alerts" not in by_id(flow["steps"])
+    sweep_steps = by_id(flow["sweep"]["steps"])
+    assert sweep_steps["sweep_brief"]["bot"] == "bot:product-design"
+    assert "sweep_notify" not in sweep_steps
 
 
 def test_a_destination_with_no_bot_to_reach_is_dropped_with_what_points_at_it(api):
     set_templates(api, {**STAFF, "ops": None})  # no support lead on the chart
     flow = fill(api, "support", "person:ana", "ana@acme.example")
     assert [d["id"] for d in flow["destinations"]] == ["me", "engineering", "finance", "sales", "archive"]
-    steps = by_id(flow["steps"])
-    assert "customer" not in steps["ask"]["questions"]  # only the rule to Support asked it
-    assert all(rule.get("to") != "support" for rule in steps["route"]["rules"])
-    assert "support" not in steps["draft"]["choose"]["to"] and steps["draft"]["choose"]["default"] == "me"
+    sweep_steps = by_id(flow["sweep"]["steps"])
+    assert "customer" not in sweep_steps["sweep_decide"]["questions"]  # only the rule to Support asked it
+    assert all(rule.get("to") != "support" for rule in sweep_steps["sweep_route"]["rules"])
 
 
-def test_a_group_owner_gets_sort_and_its_lead_runs_the_task_and_meeting_routes(api):
+def test_a_group_owner_in_slack_gets_deterministic_rules_without_mail_sweep_or_notify(api):
     set_templates(api, STAFF)
     gid = post(api, "groups", {"name": "Acme Desk", "add": {"people": ["ana"]}, "lead": "person:ana"})["id"]
     listed(api, "general")  # a group reads a Slack channel, not a mailbox
     flow = fill(api, "founder", f"group:{gid}", "slack:#general")
     F.check(flow)
-    assert list(F.choosing(flow["steps"])) == []
+    assert "sweep" not in flow
+    assert [step["type"] for step in flow["steps"]] == ["filter"]
     assert all("as" not in step for step in flow["steps"])
-    sort = by_id(flow["steps"])["draft"]
-    assert sort["type"] == "decide" and "level" not in sort
-    assert set(sort["questions"]["route"]["criteria"]) == {
-        "me",
-        "legal",
-        "engineering",
-        "finance",
-        "marketing",
-        "archive",
-    }
-    route = by_id(flow["steps"])["draft_route"]["rules"]
-    criteria = list(sort["questions"]["route"]["criteria"])
-    assert [rule["to"] for rule in route[:-1]] == criteria  # one route per criterion, in its order
-    assert all(
-        rule["when"] == [{"field": "draft.route", "op": "is", "value": dest, "min": 0.5}]
-        for rule, dest in zip(route[:-1], criteria)
-    )
-    assert route[-1]["when"] == [] and route[-1]["to"] == "me"  # the default, when nothing matches
     assert by_id(flow["destinations"])["engineering"]["then"][0]["args"]["owner"] == "bot:cpo"  # the task route
-    route = by_id(flow["steps"])["route"]["rules"]
-    assert any(a["do"] == "draft_reply" for rule in route for a in rule.get("then", []))  # the meeting route
     with api.app.state.store.read() as c:
         assert AA.acts_as(c, {"flow": {"owner": f"group:{gid}"}}) == "human:ana"  # the lead is who they run as
 
 
-def test_blank_is_a_sort_to_me_or_archive(api):
+def test_blank_is_a_pure_deterministic_filter_starter(api):
     flow = fill(api, "blank", "person:ana", "ana@acme.example")
     assert [d["id"] for d in flow["destinations"]] == ["me", "archive"]
-    assert [step["type"] for step in flow["steps"]] == ["filter", "decide", "filter"]
+    assert [step["type"] for step in flow["steps"]] == ["filter", "filter"]
     assert flow["steps"][0]["rules"] == []
-    assert set(flow["steps"][1]["questions"]["route"]["criteria"]) == {"me", "archive"}
+    assert flow["steps"][1]["id"] == "vip_alerts" and flow["steps"][1]["enabled"] is False
+    assert "sweep" not in flow
 
 
 def test_a_person_cannot_fill_a_template_for_an_inbox_they_cannot_read(api):
@@ -278,10 +322,9 @@ def test_a_wake_that_becomes_a_task_with_no_bot_left_drops_the_destination(api):
     set_config(api, "product-design", "profile", "responder")  # the only marketing bot takes no tasks
     flow = fill(api, "founder", "person:ana", "ana@acme.example")
     assert "marketing" not in by_id(flow["destinations"])
-    steps = by_id(flow["steps"])
-    assert "partner" not in steps["ask"]["questions"]  # only the rule to Marketing asked it
-    assert all(rule.get("to") != "marketing" for rule in steps["route"]["rules"])
-    assert "marketing" not in steps["draft"]["choose"]["to"]
+    sweep_steps = by_id(flow["sweep"]["steps"])
+    assert "partner" not in sweep_steps["sweep_decide"]["questions"]  # only the rule to Marketing asked it
+    assert all(rule.get("to") != "marketing" for rule in sweep_steps["sweep_route"]["rules"])
     F.check(flow)
 
 
@@ -314,21 +357,17 @@ def test_a_group_with_no_lead_is_refused_with_a_422(api):
 
 
 def test_the_draft_turn_is_asked_about_the_mail_it_handles(api):
-    set_templates(api, STAFF)
-    turn = run_to_turn(fill(api, "founder", "person:ana", "ana@acme.example"), MAIL)
+    turn = run_to_turn(llm_bot_flow("assistant"), MAIL)
     assert "Board pack" in turn["prompt"] and "Can you send the deck by Friday?" in turn["prompt"]
 
 
 def test_the_draft_turn_is_asked_about_the_slack_text_it_handles(api):
-    set_templates(api, STAFF)
-    listed(api, "general")
-    turn = run_to_turn(fill(api, "founder", "person:ana", "slack:#general"), SLACK)
+    turn = run_to_turn(llm_bot_flow("assistant", "slack:#general"), SLACK)
     assert "Can you send the deck by Friday?" in turn["prompt"]
 
 
 def test_the_turn_task_carries_the_mail_subject_and_body(api):
-    set_templates(api, STAFF)
-    flow = bot_flow(api, "assistant")
+    flow = llm_bot_flow("assistant")
     prompt = run_to_turn(flow, MAIL)["prompt"]
     with api.app.state.store.transaction() as c:
         started = AA.start_turn(
@@ -351,7 +390,7 @@ def test_a_mail_turn_is_titled_by_the_mail_only_on_a_private_task(api):
         }
     }
     for bot, private in (("assistant", True), ("cpo", False)):
-        flow = bot_flow(api, bot)
+        flow = llm_bot_flow(bot)
         turn = run_to_turn(flow, reply)
         assert turn["about"] == "Winberg Law: Demand letter"
         with api.app.state.store.transaction() as c:
@@ -376,7 +415,7 @@ def test_a_persons_message_routine_turn_stays_the_assistants_and_runs_as_a_perso
     from backend.tests.helpers.api import assign, claim, ready, runner
 
     set_templates(api, STAFF)
-    flow = bot_flow(api, "assistant")
+    flow = llm_bot_flow("assistant")
     prompt = run_to_turn(flow, MAIL)["prompt"]
     with api.app.state.store.transaction() as c:
         started = AA.start_turn(c, {"id": "auto_mine", "flow": flow}, "run_1", "draft", "bot:assistant", prompt, None)
@@ -404,7 +443,7 @@ def test_an_assistant_run_reads_a_routine_turn_only_for_the_person_it_works_for(
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='cpo' WHERE bot='assistant'")
     for person, inbox in (("ana", "ana@acme.example"), ("ben", "ben@acme.example")):
-        flow = bot_flow(api, "assistant", inbox)
+        flow = llm_bot_flow("assistant", inbox)
         prompt = run_to_turn(flow, MAIL)["prompt"]
         with api.app.state.store.transaction() as c:
             started = AA.start_turn(
@@ -446,7 +485,7 @@ def test_a_routine_turn_reads_the_turn_it_was_woken_for_and_no_other_of_its_pers
     from backend.tests.helpers.api import assign, claim, ready, runner
 
     set_templates(api, STAFF)
-    flow = bot_flow(api, "assistant")
+    flow = llm_bot_flow("assistant")
     prompt = run_to_turn(flow, MAIL)["prompt"]
     with api.app.state.store.transaction() as c:
         earlier = H.task(
@@ -559,7 +598,7 @@ def test_an_earlier_routine_turn_whose_routine_run_cannot_be_found_reads_nothing
     from backend.tests.helpers.api import assign, claim, ready, runner
 
     set_templates(api, STAFF)
-    flow = bot_flow(api, "assistant")
+    flow = llm_bot_flow("assistant")
     prompt = run_to_turn(flow, MAIL)["prompt"]
     with api.app.state.store.transaction() as c:
         turn = AA.start_turn(c, {"id": "auto_lost", "flow": flow}, "run_lost", "draft", "bot:assistant", prompt, None)
@@ -618,29 +657,30 @@ def test_a_mail_turn_title_names_the_sender_when_the_subject_is_empty():
     assert len(long) == E.ABOUT_CHARS and long.endswith("…")
 
 
-def test_a_bot_that_can_run_its_own_turn_keeps_the_draft_choose(api):
+def test_a_bot_that_can_run_its_own_turn_keeps_the_sweep_bot_turn(api):
     set_templates(api, STAFF)
-    draft = by_id(bot_flow(api, "assistant")["steps"])["draft"]
-    assert draft["as"] == "bot:assistant" and draft["choose"]["mode"] == "draft"
-    assert "{{message.subject}}" in draft["prompt"] and "{{message.body}}" in draft["prompt"]
+    flow = bot_flow(api, "assistant")
+    brief = by_id(flow["sweep"]["steps"])["sweep_brief"]
+    assert brief["type"] == "bot_turn" and brief["bot"] == "bot:assistant"
+    assert "{{digest.items}}" in brief["prompt"]
 
 
-def test_an_onboarding_bot_owner_gets_sort_for_its_draft(api):
+def test_an_onboarding_bot_owner_drops_sweep_turn_and_gather(api):
     set_templates(api, STAFF)
     onboarding(api, "cpo")  # start_turn's task would be refused: onboarding
-    assert_sorted_draft(bot_flow(api, "cpo"))
+    assert_sweep_without_turn(bot_flow(api, "cpo"))
 
 
-def test_a_responder_bot_owner_gets_sort_for_its_draft(api):
+def test_a_responder_bot_owner_drops_sweep_turn_and_gather(api):
     set_templates(api, STAFF)
     set_config(api, "product-design", "profile", "responder")  # its profile takes no task, a routine's included
-    assert_sorted_draft(bot_flow(api, "product-design", "ben@acme.example"))
+    assert_sweep_without_turn(bot_flow(api, "product-design", "ben@acme.example"))
 
 
-def test_a_bot_owner_on_a_synced_harness_gets_sort_for_its_draft(api):
+def test_a_bot_owner_on_a_synced_harness_drops_sweep_turn_and_gather(api):
     set_templates(api, STAFF)
     set_config(api, "finance", "harness", "dots")  # works on another platform: no task reaches it
-    assert_sorted_draft(bot_flow(api, "finance"))
+    assert_sweep_without_turn(bot_flow(api, "finance"))
 
 
 def slack_bot_flow(api, bot):
@@ -652,10 +692,11 @@ def slack_bot_flow(api, bot):
 
 
 def draft_actions(flow):
-    """The draft and send actions the flow's filter rules hold."""
+    """The draft and send actions the flow's filter rules (receipt and sweep) hold."""
+    all_steps = [*flow["steps"], *((flow.get("sweep") or {}).get("steps") or [])]
     return [
         a["do"]
-        for step in flow["steps"]
+        for step in all_steps
         if step["type"] == "filter"
         for rule in step.get("rules") or []
         for a in rule.get("then") or []
@@ -681,20 +722,16 @@ def test_a_task_hand_off_carries_the_slack_text_as_placeholders(api):
     assert "{{message.text}}" in body and "{{message.from}}" in body and "{{message.body}}" not in body
 
 
-def test_a_slack_bot_owner_that_cannot_file_a_draft_is_sorted_without_drafts(api):
+def test_a_slack_inbox_omits_mail_sweep_for_bots_groups_and_people(api):
     set_templates(api, STAFF)
-    set_config(api, "assistant", "profile", "reviewer")  # runs its routine's turn, but takes no draft task
-    flow = slack_bot_flow(api, "assistant")
-    assert draft_actions(flow) == []
-    assert_sorted_draft(flow)
-    assert "meet" not in by_id(flow["steps"])["ask"]["questions"]  # the only question the draft route read
-
-
-def test_a_slack_bot_owner_that_can_file_a_draft_keeps_it(api):
-    set_templates(api, STAFF)
-    flow = slack_bot_flow(api, "assistant")  # no profile: it takes every task, its drafts included
-    assert "draft_reply" in draft_actions(flow)
-    assert by_id(flow["steps"])["draft"]["as"] == "bot:assistant"
+    listed(api, "general")
+    set_config(api, "assistant", "profile", "reviewer")
+    for owner in ("bot:assistant", "person:ana"):
+        with api.app.state.store.read() as c:
+            flow = T.fill(c, "founder", owner, "slack:#general", api.app.state.store.settings)
+        F.check(flow)
+        assert "sweep" not in flow
+        assert draft_actions(flow) == []
 
 
 def test_a_reviewer_owner_keeps_its_mail_draft_since_no_task_is_filed(api):
@@ -702,10 +739,10 @@ def test_a_reviewer_owner_keeps_its_mail_draft_since_no_task_is_filed(api):
     set_config(api, "assistant", "profile", "reviewer")
     flow = bot_flow(api, "assistant")
     assert "draft_reply" in draft_actions(flow)
-    assert by_id(flow["steps"])["draft"]["as"] == "bot:assistant"
+    assert by_id(flow["sweep"]["steps"])["sweep_brief"]["bot"] == "bot:assistant"
 
 
-def test_a_group_whose_bot_lead_cannot_file_a_draft_is_sorted_without_drafts(api):
+def test_a_group_whose_bot_lead_cannot_file_a_draft_has_no_drafts_or_mail_sweep(api):
     set_templates(api, STAFF)
     # Built-in bots and helpers (the Assistant, the Finance Owner) stay outside groups: the Success Manager leads.
     set_config(api, "ops", "profile", "reviewer")
@@ -714,15 +751,7 @@ def test_a_group_whose_bot_lead_cannot_file_a_draft_is_sorted_without_drafts(api
     flow = fill(api, "founder", f"group:{gid}", "slack:#general")
     F.check(flow)
     assert draft_actions(flow) == []
-    assert_sorted_draft(flow)
-
-
-def test_a_person_owner_in_slack_keeps_its_drafts(api):
-    set_templates(api, STAFF)
-    listed(api, "general")
-    flow = fill(api, "founder", "person:ana", "slack:#general")
-    assert "draft_reply" in draft_actions(flow)
-    assert by_id(flow["steps"])["draft"]["as"] == "assistant:ana"
+    assert "sweep" not in flow
 
 
 @pytest.mark.parametrize(
@@ -775,7 +804,9 @@ def test_team_inbox_template_validates_and_routes_to_owning_team_bots(api):
     assert dests["legal"]["then"][0]["args"]["owner"] == "bot:assistant"
     assert dests["finance"]["then"][0]["args"]["owner"] == "bot:finance"
     assert dests["engineering"]["then"][0]["args"]["owner"] == "bot:cpo"
-    assert [step["type"] for step in flow["steps"]] == ["filter", "decide", "filter", "llm"]
+    assert [step["type"] for step in flow["steps"]] == ["filter"]
+    assert [step["type"] for step in flow["sweep"]["steps"]] == ["find", "decide", "filter", "gather", "bot_turn"]
+    assert "work-a-team-inbox" in by_id(flow["sweep"]["steps"])["sweep_brief"]["prompt"]
     # Deterministic filter archives receipts without invoking decide.
     services = Services(answers={})
     receipt = {
@@ -791,18 +822,37 @@ def test_team_inbox_template_validates_and_routes_to_owning_team_bots(api):
     assert [do for do, _ in services.acted] == ["archive"]
 
 
-def test_team_inbox_template_bot_owner_fill_sets_bot_as_self_dest_and_sort_fallback(api):
-    """When a team bot owns team-inbox, the llm draft step runs as that bot, its own role destination still routes to
-    itself, and a bot that cannot run its own turn (responder) gets Sort instead of choose."""
+def test_team_inbox_template_bot_owner_fill_sets_bot_as_self_dest_and_sweep_fallback(api):
+    """When a team bot owns team-inbox, the sweep bot_turn runs as that bot, its own role destination still routes to
+    itself, and a bot that cannot run its own turn (responder) drops gather/bot_turn while keeping sweep find->decide->filter."""
     set_templates(api, STAFF)
     with api.app.state.store.read() as c:
         flow = T.fill(c, "team-inbox", "bot:ops", "ana@acme.example", api.app.state.store.settings)
     F.check(flow)
-    assert by_id(flow["steps"])["draft"]["as"] == "bot:ops"
+    assert by_id(flow["sweep"]["steps"])["sweep_brief"]["bot"] == "bot:ops"
     assert by_id(flow["destinations"])["support"]["then"][0]["args"]["owner"] == "bot:ops"
 
     set_config(api, "ops", "profile", "responder")
     with api.app.state.store.read() as c:
         fallback = T.fill(c, "team-inbox", "bot:ops", "ana@acme.example", api.app.state.store.settings)
     F.check(fallback)
-    assert_sorted_draft(fallback)
+    assert_sweep_without_turn(fallback)
+
+
+def test_non_archive_routing_rules_label_tico_routed_and_sweep_excludes_it(api):
+    """Every non-archiving terminal rule (receipt or sweep) labels Tico/Routed, and sweep_find excludes both
+    Tico/Briefed and Tico/Routed so already-routed mail is never re-picked up on a later sweep."""
+    set_templates(api, STAFF)
+    for tid in ("founder", "sales", "support", "team-inbox"):
+        flow = fill(api, tid, "person:ana", "ana@acme.example")
+        sweep_steps = by_id(flow["sweep"]["steps"])
+        query = sweep_steps["sweep_find"]["query"]
+        assert "-label:Tico/Briefed" in query and "-label:Tico/Routed" in query, (tid, query)
+        for step in [*flow["steps"], sweep_steps["sweep_route"]]:
+            if step["type"] != "filter":
+                continue
+            for rule in step.get("rules") or []:
+                if rule.get("next") != "end" or rule.get("to") == "archive":
+                    continue
+                labels = [a["args"]["name"] for a in rule.get("then") or [] if a["do"] == "label"]
+                assert "Tico/Routed" in labels, (tid, step["id"], rule)

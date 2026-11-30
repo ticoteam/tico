@@ -307,7 +307,18 @@ export function createInbox(f: AutomationTemplate, on: boolean) {
     send: (idempotencyKey) =>
       operation(
         'POST /api/v2/automations',
-        { body: { name: f.name, owner: f.owner, enabled: on, builtin: false, trigger: f.trigger, steps: f.steps, destinations: f.destinations } },
+        {
+          body: {
+            name: f.name,
+            owner: f.owner,
+            enabled: on,
+            builtin: false,
+            trigger: f.trigger,
+            steps: f.steps,
+            destinations: f.destinations,
+            ...(f.sweep ? { sweep: f.sweep } : {}),
+          },
+        },
         { idempotencyKey },
       ).then(routine),
     settle: (list: Routine[] | undefined, made) => list && [...list.filter((r) => r.id !== made.id), made],

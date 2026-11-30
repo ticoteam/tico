@@ -47,6 +47,8 @@ def defaults(fields):
                 visit(step["otherwise"].get("steps"))
 
     visit(fields.get("steps"))
+    if isinstance(fields.get("sweep"), dict):
+        visit(fields["sweep"].get("steps"))
     return fields
 
 
@@ -80,11 +82,17 @@ def mode(flow):
     from . import automations as A
     from .automation_flow import choosing
 
-    modes = {step["choose"].get("mode", "draft") for step in choosing(flow.get("steps"))}
+    sweep_steps = (flow.get("sweep") or {}).get("steps") or []
+    modes = {step["choose"].get("mode", "draft") for step in (*choosing(flow.get("steps")), *choosing(sweep_steps))}
     actions = {do for do, _ in A._actions(flow)}
     if "reply" in modes or "send_reply" in actions:
         return "Reply"
     if "draft" in modes or "draft_reply" in actions:
+        return "Draft"
+    if any(
+        isinstance(step, dict) and step.get("enabled", True) is not False and step.get("type") == "bot_turn"
+        for step in sweep_steps
+    ):
         return "Draft"
     return "Sort"
 
@@ -130,11 +138,30 @@ def _action(c, action):
     }.get(do, str(do or "").replace("_", " ").capitalize())
 
 
+def _sweep_summary(sweep):
+    times = ", ".join(sweep.get("times") or [])
+    tz = sweep.get("tz") or "UTC"
+    parts = [f"{times} ({tz})" if times else tz]
+    wk = sweep.get("weekend_times") or []
+    if wk:
+        parts.append("weekends " + ", ".join(wk))
+    steps = [s for s in sweep.get("steps") or [] if isinstance(s, dict) and s.get("enabled", True) is not False]
+    has_notify = any(s.get("type") == "action" and s.get("do") == "notify_person" for s in steps)
+    has_turn = any(s.get("type") == "bot_turn" for s in steps)
+    if has_notify:
+        parts.append("Digest to Assistant chat")
+    elif has_turn:
+        parts.append("Triage & draft")
+    return " · ".join(parts)
+
+
 def describe(c, flow, verb, revision=None):
     """Only server-derived words on the card; the full reviewed request remains under Details."""
     lines = [{"field": "Inbox", "new": flow["trigger"]["inbox"], "routine": True}, {"field": "Mode", "new": mode(flow)}]
     if revision:
         lines[0]["routine_revision"] = revision
+    if isinstance(flow.get("sweep"), dict):
+        lines.append({"field": "Sweep", "new": _sweep_summary(flow["sweep"])})
     for dest in flow.get("destinations") or []:
         lines.append(
             {"field": dest["name"], "new": "; ".join(_action(c, a) for a in dest.get("then") or []) or "Ignore"}
@@ -142,8 +169,22 @@ def describe(c, flow, verb, revision=None):
     # A blank hand-written flow may use actions directly rather than named destinations.
     from . import automations as A
 
-    for do, args in A._step_actions(flow.get("steps")):
-        lines.append({"field": "Action", "new": _action(c, {"do": do, "args": args})})
+    enabled_steps = [
+        step for step in flow.get("steps") or [] if isinstance(step, dict) and step.get("enabled", True) is not False
+    ]
+    for label in dict.fromkeys(_action(c, {"do": do, "args": args}) for do, args in A._step_actions(enabled_steps)):
+        lines.append({"field": "Action", "new": label})
+    if isinstance(flow.get("sweep"), dict):
+        enabled_sweep = [
+            step
+            for step in flow["sweep"].get("steps") or []
+            if isinstance(step, dict) and step.get("enabled", True) is not False
+        ]
+        sweep_labels = list(
+            dict.fromkeys(_action(c, {"do": do, "args": args}) for do, args in A._step_actions(enabled_sweep))
+        )
+        if sweep_labels:
+            lines.append({"field": "Sweep actions", "new": "; ".join(sweep_labels)})
     return f'{verb} routine “{flow["name"]}”', lines
 
 
@@ -183,7 +224,7 @@ def prepare(c, settings, who, method, path, body):
     model = A.AutomationIn if method == "POST" else A.AutomationPatch
     sent = {k: v for k, v in flow.items() if k in model.model_fields}
     if method == "PATCH":
-        sent.update({key: flow.get(key) for key in ("group", "spend_cap", "batch", "destinations", "ends_at")})
+        sent.update({key: flow.get(key) for key in ("group", "spend_cap", "batch", "destinations", "sweep", "ends_at")})
         if "summary" in body:
             sent["summary"] = body["summary"]
     verb = "Turn on" if flow["enabled"] and not before.get("enabled") else "Update" if flow["enabled"] else "Save"
