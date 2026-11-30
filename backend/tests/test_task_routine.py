@@ -1,6 +1,7 @@
 """`tasks.routine` and Tico as requester (backend/hubdb_tasks.py `task_create`): only the server's own producers set them.
-An automation's own bot turn is routine and keeps its owner as requester; a task an automation files for a person is
-not routine; no request body or caller can set either, and Tico as requester needs the server's housekeeping path.
+An automation's own bot turn is routine with Tico as requester, still filed by the automation's owner; a task an
+automation files for a person is not routine; a routine task a person comes to own stops being routine; no request
+body or caller can set either, and Tico as requester needs the server's housekeeping path.
 Synthetic fixtures: the api fixture's bots and people (backend/tests/helpers/api_app.py; Ana owns the company)."""
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from backend import automation_actions as AA
 from backend import automations as A
 from backend import hubdb as H
+from backend import task_engine
 from backend.tests.helpers.api import get, headers, post
 
 STEP = {"id": "file", "type": "action", "do": "create_task", "args": {"title": "Renew the lease", "owner": "ben"}}
@@ -27,6 +29,11 @@ def task(api, task_id):
         return H.task(c, task_id)
 
 
+def filed_by(api, task_id):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT actor FROM events WHERE action='task.create' AND target=?", (task_id,)).fetchone()[0]
+
+
 def test_an_automations_task_for_a_person_is_not_routine_and_its_bot_turn_is(api):
     auto = automation(api)
     with api.app.state.store.transaction() as c:
@@ -38,10 +45,21 @@ def test_an_automations_task_for_a_person_is_not_routine_and_its_bot_turn_is(api
     housekeeping = task(api, turn["ref"])
     assert (housekeeping["owner_id"], housekeeping["requester_id"], housekeeping["routine"]) == (
         "bot:ops",
-        "human:ana",
+        H.TICO_ACTOR,
         1,
     )
+    assert filed_by(api, housekeeping["id"]) == "human:ana", "the automation's owner still files and runs it"
     assert get(api, f"tasks/{housekeeping['id']}")["task"]["routine"] is True
+
+
+def test_a_routine_task_a_person_comes_to_own_is_no_longer_routine(api):
+    auto = automation(api)
+    with api.app.state.store.transaction() as c:
+        turn = AA.start_turn(c, auto, "run_1", "turn", "bot:ops", "Check the lease dates.", "assistant")
+        task_engine.reassign(c, turn["ref"], "human:ben", "human:ana")
+    row = task(api, turn["ref"])
+    assert (row["owner_id"], row["routine"]) == ("human:ben", 0)
+    assert "routine" not in get(api, f"tasks/{row['id']}", token="ben-test")["task"]
 
 
 @pytest.mark.parametrize("field", [{"routine": True}, {"requester_id": "keeper"}, {"housekeeping": True}])

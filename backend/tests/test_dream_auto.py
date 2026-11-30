@@ -228,6 +228,29 @@ def test_an_auto_dream_is_ticos_routine_upkeep_routed_and_asked_for_the_manager(
     assert (seen["requester_id"], seen["routine"]) == (H.TICO_ACTOR, True)
 
 
+def test_a_private_auto_dream_stays_readable_and_askable_for_the_person_it_is_filed_for(gate):
+    """A bot whose tasks are private by default, with its manager named only in its configuration: Tico is the dream's
+    requester, so Ben, the person it is filed for, reads it as a reader and is still asked on it."""
+    from backend import bot_settings as BS
+
+    api, _model, token = gate
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to=NULL WHERE bot='ops'")
+        BS.update(c, "ops", {"private_tasks_default": True, "reports_to": "human:ben"})
+    aged(api)
+    worked(api, "ops", 10)
+    assert len(run(api)) == 1
+    [row] = dream_rows(api, "ops")
+    assert (row["private"], row["requester_id"], filed_by(api, row["id"])) == (1, H.TICO_ACTOR, "human:ben")
+    assert "human:ben" in H.task_readers(row)
+    assert get(api, f"tasks/{row['id']}", token="ben-test")["task"]["routine"] is True
+    r = api.post(f"/api/v2/tasks/{row['id']}/questions", json={"to": "ben", "text": QUESTIONS}, headers=headers(token))
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        waits = H.task_waits(c, [row["id"]])[row["id"]]
+        assert [(w.state, w.who, w.ask) for w in waits][:1] == [("person", "human:ben", True)]
+
+
 def test_a_bot_gets_one_dream_per_48_hours_and_none_while_one_is_open(api):
     aged(api)
     worked(api, "ops", 10)
