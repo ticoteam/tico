@@ -59,7 +59,7 @@ def test_a_drain_that_never_finishes_defers_before_doing_any_checkout_work(tmp_p
     monkeypatch.setattr(ru, "_sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
     monkeypatch.setattr(ru, "in_flight", lambda directory: True)
     monkeypatch.setattr(ru, "apply", lambda *a, **kw: pytest.fail("drain timeout must not start Git work"))
-    args = SimpleNamespace(state_dir=str(tmp_path), version="0.3.45")
+    args = SimpleNamespace(state_dir=str(tmp_path), version="0.3.45", pid=1234)
     for attempt in range(1, ru.MAX_DEFERRALS + 1):
         assert ru.run_update(args) == 1
         status = ru.read_status(tmp_path)
@@ -1888,3 +1888,31 @@ def test_old_lock_command_quotes_shell_paths(tmp_path):
     note = git_locks.report(root, "error: could not lock config file .git/config: File exists", metadata)
     assert shlex.split(note.split("run: ", 1)[1]) == ["rm", "--", str(lock)]
     assert lock.read_text() == "old"
+
+
+def test_first_boot_catch_up_succeeds_without_runner_sqlite(repos, monkeypatch, capsys):
+    """Cloud machine first-boot calls `release_update --version ... --state-dir <empty>` (pid=0) before any runner
+    exists, so there is no runner.sqlite in state_dir; run_update must dispatch directly to catch_up without calling
+    in_flight()."""
+    _, checkout, state = repos
+    assert not (state / "runner.sqlite").exists()
+    original_apply = ru.apply
+    monkeypatch.setattr(
+        ru,
+        "apply",
+        lambda *a, **kw: original_apply(*a, install=lambda *_, **__: "", prepare=lambda *_, **__: "", **kw),
+    )
+
+    exit_code = ru.main(["--root", str(checkout), "--version", "0.2.0", "--state-dir", str(state)])
+    assert exit_code == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    result = json.loads(lines[-1])
+    assert result["state"] == "healthy"
+    assert result["target"] == "0.2.0"
+    assert sh(checkout, "git", "rev-parse", "HEAD") == sh(checkout, "git", "rev-parse", "v0.2.0")
+
+    # Running again when already at the release (explicit --pid 0) also succeeds without runner.sqlite.
+    exit_code = ru.main(["--root", str(checkout), "--version", "0.2.0", "--state-dir", str(state), "--pid", "0"])
+    assert exit_code == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert json.loads(lines[-1])["state"] == "healthy"
