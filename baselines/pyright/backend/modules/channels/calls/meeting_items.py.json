@@ -52,16 +52,16 @@
             {
                 "code": "reportCallIssue",
                 "range": {
-                    "startColumn": 48,
-                    "endColumn": 58,
+                    "startColumn": 44,
+                    "endColumn": 54,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 48,
-                    "endColumn": 58,
+                    "startColumn": 44,
+                    "endColumn": 54,
                     "lineCount": 1
                 }
             },

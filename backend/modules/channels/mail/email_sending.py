@@ -19,6 +19,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import Request, Response
 from urllib.parse import quote
@@ -1938,8 +1939,8 @@ router = api_routing.router()
     **api_v2("Email sending", "getEmailSendingPolicy", "Company sending policy", "EmailSendingPolicy"),
 )
 def read_company(request: Request, deps: Injected):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     _company(auth, request.state.identity)
     with store.read() as c:
         return policy_view(c)
@@ -1955,7 +1956,7 @@ def read_company(request: Request, deps: Injected):
     ),
 )
 def write_company(request: Request, body: PolicyUpdate, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     mutate = deps.mutate
     _company(auth, request.state.identity, write=True)
     return mutate(
@@ -1976,7 +1977,7 @@ def write_company(request: Request, body: PolicyUpdate, deps: Injected):
     ),
 )
 def read_inbox(request: Request, mailbox: str, deps: Injected):
-    store = deps.store
+    store: Any = deps.store
     with store.read() as c:
         return policy_view(
             c,
@@ -2015,8 +2016,8 @@ def write_inbox(request: Request, mailbox: str, body: PolicyUpdate, deps: Inject
     ),
 )
 def read_bot(request: Request, bot: str, deps: Injected, mailbox: str = ""):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         ref = _bot_ref(auth, c, request.state.identity, bot)
         if mailbox and not access.may(c, "bot:" + ref, mailbox)["read"]:
@@ -2034,7 +2035,7 @@ def read_bot(request: Request, bot: str, deps: Injected, mailbox: str = ""):
     ),
 )
 def write_bot(request: Request, bot: str, body: PolicyUpdate, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     mutate = deps.mutate
 
     def work(c):
@@ -2097,8 +2098,8 @@ def _frozen_draft(store, who, body):
     ),
 )
 def queue(request: Request, body: Enqueue, deps: Injected):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     mutate = deps.mutate
     who = request.state.identity
     # The receipt is bound to the request as the caller sent it, not to the draft's MIME read from Gmail: a retry
@@ -2220,8 +2221,8 @@ def queue(request: Request, body: Enqueue, deps: Injected):
     ),
 )
 def sends(request: Request, mailbox: str, deps: Injected, pending: bool = False, cursor: str = "", limit: int = 50):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         address = _inbox(c, mailbox, request.state.identity)
         sql, args = "SELECT * FROM outbound_email WHERE mailbox=?", [address]
@@ -2276,8 +2277,8 @@ def _preview_row(auth, c, request, sid):
     ),
 )
 def send_detail(request: Request, sid: str, response: Response, deps: Injected):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     response.headers["Cache-Control"] = "no-store"
     who = request.state.identity
     with store.transaction(durable=True) as c:
@@ -2320,8 +2321,8 @@ def send_detail(request: Request, sid: str, response: Response, deps: Injected):
     ),
 )
 def send_attachment(request: Request, sid: str, part: int, deps: Injected):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         row = _preview_row(auth, c, request, sid)
         file = next((file for file in json.loads(row["attachments"]) if file["part"] == part), None)
@@ -2345,7 +2346,7 @@ def send_attachment(request: Request, sid: str, part: int, deps: Injected):
     **api_v2("Email sending", "listEmailSuppressions", "Inbox admin's bounce suppression list", "EmailSuppressionList"),
 )
 def suppressed(request: Request, mailbox: str, deps: Injected, cursor: str = "", limit: int = 50):
-    store = deps.store
+    store: Any = deps.store
     with store.read() as c:
         address = _inbox(c, mailbox, request.state.identity, manage=True)
         rows = c.execute(
@@ -2386,7 +2387,7 @@ def unsuppress(request: Request, mailbox: str, address: str, deps: Injected):
     ),
 )
 def cancel(request: Request, sid: str, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     mutate = deps.mutate
 
     def kept(row):

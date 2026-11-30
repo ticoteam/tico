@@ -10,6 +10,7 @@ bot, Agent Ops or the Assistant (backend/assistant.py NEVER)."""
 
 import json
 import re
+from typing import Any
 
 from fastapi import Request
 
@@ -331,7 +332,7 @@ router = api_routing.router()
 def list_mailboxes(request: Request, deps: Injected):
     """Tools for whoever is signed in: the admin's table, or your own mailbox and what is shared
     with you."""
-    store = deps.store
+    store: Any = deps.store
     with store.read() as c:
         return listing(c, request.state.identity)
 
@@ -348,7 +349,7 @@ def list_mailboxes(request: Request, deps: Injected):
 def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
     """An admin adds a mailbox for Tico to use. The address of a person on the roster is that person's own; any
     other is a shared inbox when `shared`, else it waits for its person (private, nobody has access)."""
-    store = deps.store
+    store: Any = deps.store
     from backend.google_workspace import covers
     from backend.views import roster
 
@@ -399,7 +400,7 @@ def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
 )
 def get_mailbox(request: Request, mid: str, deps: Injected):
     """One mailbox: who can use it, its routines, and (for whoever manages it) who could be added."""
-    store = deps.store
+    store: Any = deps.store
     with store.read() as c:
         return detail(c, request.state.identity, mid)
 
@@ -412,7 +413,7 @@ def get_mailbox(request: Request, mid: str, deps: Injected):
 )
 def share_mailbox(request: Request, mid: str, deps: Injected):
     """An admin makes a mailbox that has no person a shared inbox: admins get Read and write on it."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     _person(who)
     with store.transaction() as c:
@@ -432,7 +433,7 @@ def share_mailbox(request: Request, mid: str, deps: Injected):
 )
 def add_mailbox_access(request: Request, mid: str, body: MailboxAccessCreate, deps: Injected):
     """Give a person or a bot Read, or Read and write, on this mailbox."""
-    store = deps.store
+    store: Any = deps.store
     from backend.views import roster
 
     who = request.state.identity
@@ -468,7 +469,7 @@ def add_mailbox_access(request: Request, mid: str, body: MailboxAccessCreate, de
 )
 def change_mailbox_access(request: Request, mid: str, access_id: str, body: MailboxAccessUpdate, deps: Injected):
     """Change one access between Read and Read and write."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     _person(who)
     with store.transaction() as c:
@@ -487,7 +488,7 @@ def change_mailbox_access(request: Request, mid: str, access_id: str, body: Mail
 )
 def remove_mailbox_access(request: Request, mid: str, access_id: str, deps: Injected):
     """Take one person's or bot's access away."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     _person(who)
     with store.transaction() as c:
@@ -501,7 +502,7 @@ def remove_mailbox_access(request: Request, mid: str, access_id: str, deps: Inje
 def set_mailbox_contacts(request: Request, mid: str, body: MailboxContactsUpdate, deps: Injected):
     """Switch whether this inbox's mail feeds Contacts. Its person decides (an admin, for a shared inbox). A bot's
     inbox always feeds it, whatever this says."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     _person(who)
     with store.transaction() as c:
@@ -521,7 +522,7 @@ def set_mailbox_contacts(request: Request, mid: str, body: MailboxContactsUpdate
 )
 def stop_mailbox(request: Request, mid: str, deps: Injected):
     """Stop using this mailbox in Tico: an admin, or the person whose mailbox it is."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     _person(who)
     with store.transaction() as c:
