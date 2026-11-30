@@ -22,9 +22,11 @@ import time
 from fastapi import Request
 from fastapi.responses import Response
 
+from . import api_routing
 from . import replay
 from . import sql
 from . import sources
+from .deps import Injected
 from .store import H, Problem
 
 LIMIT = 100
@@ -214,257 +216,269 @@ def _query(source, actors, first, last, before, limit, people, hidden=()):
     }
 
 
-def install(app, store, auth):
-    def readable_credentials(c, who, ids, acted=frozenset()):
-        """The names of the credentials among `ids` this reader's Credentials list shows them (backend/credentials.py).
-        A key deleted since keeps the last name its `credential.deleted` event holds, for a reader who could see it: the
-        owner, a credential administrator, or whoever acted on it in these rows (`acted`); never a key of a tool they may
-        not see now, nor of an Only listed tool deleted since (that one the owner alone)."""
-        from . import credentials as V
+def _readable_credentials(app, auth, c, who, ids, acted=frozenset()):
+    """The names of the credentials among `ids` this reader's Credentials list shows them (backend/credentials.py).
+    A key deleted since keeps the last name its `credential.deleted` event holds, for a reader who could see it: the
+    owner, a credential administrator, or whoever acted on it in these rows (`acted`); never a key of a tool they may
+    not see now, nor of an Only listed tool deleted since (that one the owner alone)."""
+    from . import credentials as V
 
-        vault = getattr(app.state, "vault", None)
-        if not ids or vault is None or who.role not in ("human", "owner"):
-            return {}
-        from .api_tools import hidden_keys, visible
+    vault = getattr(app.state, "vault", None)
+    if not ids or vault is None or who.role not in ("human", "owner"):
+        return {}
+    from .api_tools import hidden_keys, visible
 
-        own = V.owned(c, who) - hidden_keys(c, who, vault.admins)  # never a key of a tool they may not see
-        marks = ",".join("?" * len(ids))
-        rows = c.execute(
-            f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name FROM credentials WHERE id IN ({marks})", list(ids)
-        ).fetchall()
-        out = {
-            row["id"]: row["name"] for row in rows if row["id"] in own or V.permitted(c, who, row["id"], vault.admins)
-        }
-        gone = set(ids) - {row["id"] for row in rows}
-        owner = who.role == "owner" and not getattr(who, "support", None)
-        admin = owner or V.administrator(c, who, vault.admins)
-        gone = {cid for cid in gone if admin or cid in acted}
-        if not gone:
-            return out
-        for row in c.execute(
-            f"SELECT target,detail FROM events WHERE action='credential.deleted' AND target IN ({','.join('?' * len(gone))}) "
-            "ORDER BY created_at,id",
-            list(gone),
-        ):
-            detail = json.loads(row["detail"] or "{}")
-            tid = detail.get("tool")
-            tool = c.execute("SELECT * FROM tools WHERE id=?", (tid,)).fetchone() if tid else None
-            hidden = bool(detail.get("private")) if tool is None else not visible(c, who, tool, vault.admins, auth)
-            if detail.get("name") and (owner or not hidden):
-                out[row["target"]] = str(detail["name"])[: TEXT_MAX + 1]
+    own = V.owned(c, who) - hidden_keys(c, who, vault.admins)  # never a key of a tool they may not see
+    marks = ",".join("?" * len(ids))
+    rows = c.execute(
+        f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name FROM credentials WHERE id IN ({marks})", list(ids)
+    ).fetchall()
+    out = {row["id"]: row["name"] for row in rows if row["id"] in own or V.permitted(c, who, row["id"], vault.admins)}
+    gone = set(ids) - {row["id"] for row in rows}
+    owner = who.role == "owner" and not getattr(who, "support", None)
+    admin = owner or V.administrator(c, who, vault.admins)
+    gone = {cid for cid in gone if admin or cid in acted}
+    if not gone:
         return out
+    for row in c.execute(
+        f"SELECT target,detail FROM events WHERE action='credential.deleted' AND target IN ({','.join('?' * len(gone))}) "
+        "ORDER BY created_at,id",
+        list(gone),
+    ):
+        detail = json.loads(row["detail"] or "{}")
+        tid = detail.get("tool")
+        tool = c.execute("SELECT * FROM tools WHERE id=?", (tid,)).fetchone() if tid else None
+        hidden = bool(detail.get("private")) if tool is None else not visible(c, who, tool, vault.admins, auth)
+        if detail.get("name") and (owner or not hidden):
+            out[row["target"]] = str(detail["name"])[: TEXT_MAX + 1]
+    return out
 
-    def read(c, who, kinds, actors, first, last, before, limit):
-        """Up to `limit` rows newest first, and whether more were left (each source reads `limit + 1`)."""
-        cursor_of(before)
-        _, seconds = sql.LIMITS[who.role if who.role in sql.LIMITS else "human"]
-        deadline = time.monotonic() + seconds
-        people = ["human:" + row["id"] for row in c.execute("SELECT id FROM humans")]
-        from .api_tools import hidden_keys
 
-        vault = getattr(app.state, "vault", None)
-        hidden = hidden_keys(c, who, vault.admins if vault is not None else (), auth)
-        conn = sql.connect(store.settings.db_path, c, auth, who, seconds=seconds)
-        rows = []
-        try:
-            conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
-            for source in _sources(kinds):
-                statement, args = _query(source, actors, first, last, before, limit, people, hidden)
-                rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
-        except sqlite3.Error as exc:
-            if time.monotonic() > deadline or "interrupted" in str(exc):
-                raise Problem(
-                    "timeout", f"History stopped after {seconds:g} s; filter it or page with before", 422
-                ) from exc
-            raise
-        finally:
-            conn.close()
-        rows.sort(key=lambda r: (r["at"], r["rid"]), reverse=True)
-        return rows[:limit], len(rows) > limit
+def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit):
+    """Up to `limit` rows newest first, and whether more were left (each source reads `limit + 1`)."""
+    cursor_of(before)
+    _, seconds = sql.LIMITS[who.role if who.role in sql.LIMITS else "human"]
+    deadline = time.monotonic() + seconds
+    people = ["human:" + row["id"] for row in c.execute("SELECT id FROM humans")]
+    from .api_tools import hidden_keys
 
-    def view(c, who, rows):
-        """Each source row in the Log's one shape, and the names of everyone in them."""
-        from . import automations
+    vault = getattr(app.state, "vault", None)
+    hidden = hidden_keys(c, who, vault.admins if vault is not None else (), auth)
+    conn = sql.connect(store.settings.db_path, c, auth, who, seconds=seconds)
+    rows = []
+    try:
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
+        for source in _sources(kinds):
+            statement, args = _query(source, actors, first, last, before, limit, people, hidden)
+            rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
+    except sqlite3.Error as exc:
+        if time.monotonic() > deadline or "interrupted" in str(exc):
+            raise Problem(
+                "timeout", f"History stopped after {seconds:g} s; filter it or page with before", 422
+            ) from exc
+        raise
+    finally:
+        conn.close()
+    rows.sort(key=lambda r: (r["at"], r["rid"]), reverse=True)
+    return rows[:limit], len(rows) > limit
 
-        about_keys = [
-            r
-            for r in rows
-            if r["kind"] in ("credential.revealed",) or r.get("action") in ("credential.granted", "credential.revoked")
-        ]
-        creds = readable_credentials(
-            c,
-            who,
-            {r["target"] for r in about_keys},
-            frozenset(r["target"] for r in about_keys if r["actor"] == who.actor),
+
+def _view(app, auth, c, who, rows):
+    """Each source row in the Log's one shape, and the names of everyone in them."""
+    from . import automations
+
+    about_keys = [
+        r
+        for r in rows
+        if r["kind"] in ("credential.revealed",) or r.get("action") in ("credential.granted", "credential.revoked")
+    ]
+    creds = _readable_credentials(
+        app,
+        auth,
+        c,
+        who,
+        {r["target"] for r in about_keys},
+        frozenset(r["target"] for r in about_keys if r["actor"] == who.actor),
+    )
+    autos = {r["target"] for r in rows if r["kind"] == "outbound.blocked"}
+    autos = (
+        {
+            row["id"]: row["name"]
+            for row in c.execute(
+                f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name,owner_id,group_id FROM automations "
+                "WHERE deleted_at IS NULL AND id IN (%s)" % ",".join("?" * len(autos)),
+                list(autos),
+            )
+            if automations.may_see(c, who, {"owner": row["owner_id"], "group": row["group_id"]})
+        }
+        if autos
+        else {}
+    )
+    bots = {
+        row["id"]: row["display_name"] or row["slug"]
+        for row in c.execute(f"SELECT id,slug,substr(display_name,1,{TEXT_MAX + 1}) AS display_name FROM bots")
+    }
+    people = {
+        row["id"]: row["name"] or row["id"]
+        for row in c.execute(f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name FROM humans")
+    }
+
+    def name(actor):
+        ident = H.actor_id(actor)
+        if str(actor).startswith("bot:"):
+            return bots.get(ident) or ident
+        if str(actor).startswith("human:"):
+            return people.get(ident) or ident
+        return "Tico" if actor in (H.TICO_ACTOR, "system") else str(actor or "")
+
+    out = []
+    for r in rows:
+        kind, task = (
+            r["kind"],
+            ({"id": r["task_id"], "title": r["title"]} if r.get("task_id") and r.get("title") else None),
         )
-        autos = {r["target"] for r in rows if r["kind"] == "outbound.blocked"}
-        autos = (
-            {
-                row["id"]: row["name"]
-                for row in c.execute(
-                    f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name,owner_id,group_id FROM automations "
-                    "WHERE deleted_at IS NULL AND id IN (%s)" % ",".join("?" * len(autos)),
-                    list(autos),
+        item = {"id": r["rid"], "at": r["at"], "kind": kind, "actor": r["actor"], "about": r["about"] or None}
+        link = "#/task/" + task["id"] if task else ""
+        if kind == "run":
+            subject = task["title"] if task else "No task"
+            # attempts.exit is the outcome's word ("completed", "interrupted", …); older rows hold a process code.
+            done = r["exit"] in ("completed", "0", 0)
+            result = "running" if r["exit"] is None else "done" if done else str(r["exit"])
+            link = "/api/runs/" + r["ref"] + "/log"
+        elif kind == "task":
+            subject = task["title"] if task else ""
+            result = MOVES.get(r["move"], "moved")
+        elif kind == "outbound.blocked":
+            subject = autos.get(r["target"]) or "An automation"
+            result = "kept as a draft"
+            link = "#/automations/" + r["target"]
+        elif kind == "credential.revealed":
+            subject = creds.get(r["target"]) or "A credential"
+            result = REVEALS.get(r["action"], r["action"])
+            link = "#/tools/keys?show=credentials"
+        elif kind == "permission.changed":
+            action, target = r["action"], r["target"] or ""
+            if action in ("credential.granted", "credential.revoked"):
+                subject = creds.get(target) or "A credential"
+                result = (
+                    PERMISSIONS[action]
+                    + (" to " if action == "credential.granted" else " from ")
+                    + name(r["subject_actor"])
                 )
-                if automations.may_see(c, who, {"owner": row["owner_id"], "group": row["group_id"]})
-            }
-            if autos
-            else {}
-        )
-        bots = {
-            row["id"]: row["display_name"] or row["slug"]
-            for row in c.execute(f"SELECT id,slug,substr(display_name,1,{TEXT_MAX + 1}) AS display_name FROM bots")
-        }
-        people = {
-            row["id"]: row["name"] or row["id"]
-            for row in c.execute(f"SELECT id,substr(name,1,{TEXT_MAX + 1}) AS name FROM humans")
-        }
-
-        def name(actor):
-            ident = H.actor_id(actor)
-            if str(actor).startswith("bot:"):
-                return bots.get(ident) or ident
-            if str(actor).startswith("human:"):
-                return people.get(ident) or ident
-            return "Tico" if actor in (H.TICO_ACTOR, "system") else str(actor or "")
-
-        out = []
-        for r in rows:
-            kind, task = (
-                r["kind"],
-                ({"id": r["task_id"], "title": r["title"]} if r.get("task_id") and r.get("title") else None),
-            )
-            item = {"id": r["rid"], "at": r["at"], "kind": kind, "actor": r["actor"], "about": r["about"] or None}
-            link = "#/task/" + task["id"] if task else ""
-            if kind == "run":
-                subject = task["title"] if task else "No task"
-                # attempts.exit is the outcome's word ("completed", "interrupted", …); older rows hold a process code.
-                done = r["exit"] in ("completed", "0", 0)
-                result = "running" if r["exit"] is None else "done" if done else str(r["exit"])
-                link = "/api/runs/" + r["ref"] + "/log"
-            elif kind == "task":
-                subject = task["title"] if task else ""
-                result = MOVES.get(r["move"], "moved")
-            elif kind == "outbound.blocked":
-                subject = autos.get(r["target"]) or "An automation"
-                result = "kept as a draft"
-                link = "#/automations/" + r["target"]
-            elif kind == "credential.revealed":
-                subject = creds.get(r["target"]) or "A credential"
-                result = REVEALS.get(r["action"], r["action"])
                 link = "#/tools/keys?show=credentials"
-            elif kind == "permission.changed":
-                action, target = r["action"], r["target"] or ""
-                if action in ("credential.granted", "credential.revoked"):
-                    subject = creds.get(target) or "A credential"
-                    result = (
-                        PERMISSIONS[action]
-                        + (" to " if action == "credential.granted" else " from ")
-                        + name(r["subject_actor"])
-                    )
-                    link = "#/tools/keys?show=credentials"
-                elif action.startswith("bot."):
-                    subject, result, link = name("bot:" + target), PERMISSIONS[action], "#/bot/" + target
-                elif action == "person.access_edited":
-                    changed = r["changed"]
-                    subject, result, link = (
-                        name("human:" + target),
-                        PERMISSIONS[action] + (f": {changed}" if changed else ""),
-                        "#/person/" + target,
-                    )
-                elif action == "person.access_changed":
-                    subject, result, link = name("human:" + target), PERMISSIONS[action], "#/person/" + target
-                elif action == "group.access_changed":
-                    subject, result, link = target, PERMISSIONS[action], "#/team/" + target
-                else:
-                    subject, result, link = "Org", PERMISSIONS.get(action, action), "#/settings/people"
-            else:  # decision
-                subject, result = clip(r["asked"]) or "A question", clip(r["answer"])
-                if not task and str(r["about"] or "").startswith("bot:"):
-                    link = "#/bot/" + H.actor_id(r["about"])
-            item.update(subject=clip(subject), result=clip(result), link=link)
-            if task:
-                item["task"] = task
-            out.append(item)
-        names = {a: name(a) for item in out for a in (item["actor"], item["about"]) if a}
-        lines = sources.lookup(c, sources.actors_of(out))
-        for item in out:
-            item["source"] = sources.source_of(lines, item)
-        return out, names
+            elif action.startswith("bot."):
+                subject, result, link = name("bot:" + target), PERMISSIONS[action], "#/bot/" + target
+            elif action == "person.access_edited":
+                changed = r["changed"]
+                subject, result, link = (
+                    name("human:" + target),
+                    PERMISSIONS[action] + (f": {changed}" if changed else ""),
+                    "#/person/" + target,
+                )
+            elif action == "person.access_changed":
+                subject, result, link = name("human:" + target), PERMISSIONS[action], "#/person/" + target
+            elif action == "group.access_changed":
+                subject, result, link = target, PERMISSIONS[action], "#/team/" + target
+            else:
+                subject, result, link = "Org", PERMISSIONS.get(action, action), "#/settings/people"
+        else:  # decision
+            subject, result = clip(r["asked"]) or "A question", clip(r["answer"])
+            if not task and str(r["about"] or "").startswith("bot:"):
+                link = "#/bot/" + H.actor_id(r["about"])
+        item.update(subject=clip(subject), result=clip(result), link=link)
+        if task:
+            item["task"] = task
+        out.append(item)
+    names = {a: name(a) for item in out for a in (item["actor"], item["about"]) if a}
+    lines = sources.lookup(c, sources.actors_of(out))
+    for item in out:
+        item["source"] = sources.source_of(lines, item)
+    return out, names
 
-    def params(request):
-        q = request.query_params
-        kinds = kinds_of(q.get("kind"))
-        kind, ident = replay.scope_of(q.get("bot"), q.get("person"), q.get("team"))
-        return kinds, kind, ident, moment(q.get("from")), moment(q.get("to"))
 
-    def actors_for(c, who, kind, ident):
-        if kind == "bot":
-            ident = (H.resolve_bot(c, ident) or {}).get("id", ident)
-        return replay.members(c, auth, who, kind, ident)
+def _params(request):
+    q = request.query_params
+    kinds = kinds_of(q.get("kind"))
+    kind, ident = replay.scope_of(q.get("bot"), q.get("person"), q.get("team"))
+    return kinds, kind, ident, moment(q.get("from")), moment(q.get("to"))
 
-    @app.get("/api/v2/history")
-    def history(request: Request, before: str | None = None, limit: int = LIMIT):
-        """The Log, newest first: `limit` rows (at most 200) and `next`, the `before` that continues it, under 256 KB a
-        page. Filters: `kind` (comma-separated), one of `bot`, `person` or `team`, and `from`/`to`."""
-        who = request.state.identity
-        auth.domain(who)
-        kinds, kind, ident, first, last = params(request)
-        limit = max(1, min(int(limit or LIMIT), 200))
-        with store.read() as c:
-            actors = actors_for(c, who, kind, ident)
-            rows, more = read(c, who, kinds, actors, first, last, before, limit)
-            items, names = view(c, who, rows)
-        shown, used = [], 256
-        for item in items:
-            size = len(json.dumps(item, default=str).encode()) + 1
-            if shown and used + size > LIST_BYTES:
-                more = True
-                break
-            used += size
-            shown.append(item)
-        last_row = shown[-1] if more and shown else None
-        named = {a for item in shown for a in (item["actor"], item["about"]) if a}
-        return {
-            "items": shown,
-            "names": {a: n for a, n in names.items() if a in named},
-            "next": last_row and last_row["at"] + "|" + last_row["id"],
-            "kinds": KINDS,
-        }
 
-    @app.get("/api/v2/history.csv")
-    def history_csv(request: Request, before: str | None = None):
-        """The same rows as CSV, up to CSV_MAX; `X-Next` is the `before` that continues it. The owner and the Admins."""
-        who = request.state.identity
-        if who.role not in ("owner", "human") or not auth.bot_admin(who):
-            raise Problem("forbidden", "The owner and the Admins export History", 403)
-        kinds, kind, ident, first, last = params(request)
-        with store.read() as c:
-            actors = actors_for(c, who, kind, ident)
-            rows, more = read(c, who, kinds, actors, first, last, before, CSV_MAX)
-            items, names = view(c, who, rows)
-        base = store.settings.public_url.rstrip("/")
-        buffer = io.StringIO()
-        out = csv.writer(buffer)
-        # A cell a spreadsheet would run as a formula starts with a quote mark instead.
-        safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
-        out.writerow(["time", "actor", "kind", "subject", "result", "link"])
-        for item in items:
-            link = item["link"] and (base + ("/" if item["link"].startswith("#") else "") + item["link"])
-            out.writerow(
-                [
-                    item["at"],
-                    safe(names.get(item["actor"], item["actor"] or "")),
-                    KINDS[item["kind"]],
-                    safe(item["subject"]),
-                    safe(item["result"]),
-                    link,
-                ]
-            )
-        headers = {
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": 'attachment; filename="tico-history.csv"',
-        }
-        if more and items:
-            headers["X-Next"] = items[-1]["at"] + "|" + items[-1]["id"]
-        return Response(buffer.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+def _actors_for(auth, c, who, kind, ident):
+    if kind == "bot":
+        ident = (H.resolve_bot(c, ident) or {}).get("id", ident)
+    return replay.members(c, auth, who, kind, ident)
+
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/history")
+def history(request: Request, deps: Injected, before: str | None = None, limit: int = LIMIT):
+    """The Log, newest first: `limit` rows (at most 200) and `next`, the `before` that continues it, under 256 KB a
+    page. Filters: `kind` (comma-separated), one of `bot`, `person` or `team`, and `from`/`to`."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    kinds, kind, ident, first, last = _params(request)
+    limit = max(1, min(int(limit or LIMIT), 200))
+    with store.read() as c:
+        actors = _actors_for(auth, c, who, kind, ident)
+        rows, more = _read(request.app, store, auth, c, who, kinds, actors, first, last, before, limit)
+        items, names = _view(request.app, auth, c, who, rows)
+    shown, used = [], 256
+    for item in items:
+        size = len(json.dumps(item, default=str).encode()) + 1
+        if shown and used + size > LIST_BYTES:
+            more = True
+            break
+        used += size
+        shown.append(item)
+    last_row = shown[-1] if more and shown else None
+    named = {a for item in shown for a in (item["actor"], item["about"]) if a}
+    return {
+        "items": shown,
+        "names": {a: n for a, n in names.items() if a in named},
+        "next": last_row and last_row["at"] + "|" + last_row["id"],
+        "kinds": KINDS,
+    }
+
+
+@router.get("/api/v2/history.csv")
+def history_csv(request: Request, deps: Injected, before: str | None = None):
+    """The same rows as CSV, up to CSV_MAX; `X-Next` is the `before` that continues it. The owner and the Admins."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if who.role not in ("owner", "human") or not auth.bot_admin(who):
+        raise Problem("forbidden", "The owner and the Admins export History", 403)
+    kinds, kind, ident, first, last = _params(request)
+    with store.read() as c:
+        actors = _actors_for(auth, c, who, kind, ident)
+        rows, more = _read(request.app, store, auth, c, who, kinds, actors, first, last, before, CSV_MAX)
+        items, names = _view(request.app, auth, c, who, rows)
+    base = store.settings.public_url.rstrip("/")
+    buffer = io.StringIO()
+    out = csv.writer(buffer)
+    # A cell a spreadsheet would run as a formula starts with a quote mark instead.
+    safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+    out.writerow(["time", "actor", "kind", "subject", "result", "link"])
+    for item in items:
+        link = item["link"] and (base + ("/" if item["link"].startswith("#") else "") + item["link"])
+        out.writerow(
+            [
+                item["at"],
+                safe(names.get(item["actor"], item["actor"] or "")),
+                KINDS[item["kind"]],
+                safe(item["subject"]),
+                safe(item["result"]),
+                link,
+            ]
+        )
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": 'attachment; filename="tico-history.csv"',
+    }
+    if more and items:
+        headers["X-Next"] = items[-1]["at"] + "|" + items[-1]["id"]
+    return Response(buffer.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)

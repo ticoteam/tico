@@ -2438,9 +2438,10 @@ def _install_features(
 
     sql.wire(app, store=store)
     api_routing.include(app, sql.router)
-    from .judge import install_judge
+    from . import judge
 
-    install_judge(app, store, auth)
+    judge.wire(app)
+    api_routing.include(app, judge.router)
     api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
@@ -2465,7 +2466,7 @@ def _install_features(
     api_routing.include(app, maintenance.router)
     from . import heartbeat as heartbeat_screen
 
-    heartbeat_screen.install(app, store, auth, mutate)
+    api_routing.include(app, heartbeat_screen.router)
     from . import rules as wake_rules_api
 
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
@@ -2577,9 +2578,9 @@ def _install_features(
     from . import learnings
 
     api_routing.include(app, learnings.router)
-    from .learned import install as install_learned
+    from . import learned
 
-    install_learned(app, store, auth, mutate)
+    api_routing.include(app, learned.router)
     from . import assistant_share
 
     api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
@@ -2636,9 +2637,9 @@ def _install_features(
     from .getting_started import install as install_getting_started
 
     install_getting_started(app, store, auth, mutate, settings)
-    from .health import install as install_health
+    from . import health
 
-    install_health(app, store, auth, settings)
+    api_routing.include(app, health.router)
     flight.wire(app)
     api_routing.include(app, flight.router)
     from .assistant import install as install_assistant
@@ -2656,7 +2657,7 @@ def _install_features(
     api_routing.include(app, replay.router)
     from . import history_log
 
-    history_log.install(app, store, auth)
+    api_routing.include(app, history_log.router)
     from . import bot_hours
 
     bot_hours.wire(app)
@@ -2739,12 +2740,14 @@ def _install_features(
 
     cloud_agents.wire(app, settings_admin)
     api_routing.include(app, cloud_agents.router)
-    from .inbound import install as install_inbound
+    from . import inbound
 
-    install_inbound(app, store, settings, auth)
-    from .hook_relay import install as install_hook_relay
+    inbound.wire(app)
+    api_routing.include(app, inbound.router)
+    from . import hook_relay
 
-    install_hook_relay(app, settings, store, auth)
+    hook_relay.wire(app)
+    api_routing.include(app, hook_relay.router)
     from .modules.channels.mail import postal_mail
 
     postal_mail.wire(app)

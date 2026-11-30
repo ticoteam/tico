@@ -29,11 +29,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from fastapi import Request
+
+from . import api_routing
 from . import background
+from . import models as M
 from . import scheduler as S
 from . import system_routines as SR
 from .store import H, Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 if TYPE_CHECKING:
     import sqlite3
@@ -1333,43 +1338,47 @@ def can_change(auth: "Auth", who: "Identity") -> bool:
         return False
 
 
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get(
-        "/api/v2/heartbeat",
-        **api_v2(
-            "Health",
-            "getHeartbeat",
-            "The Heartbeat: seconds between beats, the last beat, beats in the last day and quiet beats, each step in order with its kind, cadence, switch and day counts, and the beats that did something, newest first (pass `next` back as `before`)",
-            "HeartbeatView",
-        ),
-    )
-    def heartbeat(request: Request, limit: int = PAGE, before: str | None = None):
-        """The Heartbeat: its interval, the last beat, beats in the last day and quiet beats, each step in order with
-        its kind, cadence, switch and numbers, and the beats that did something, newest first (`next` is `before` for
-        the page after). Any signed-in person reads it."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return listing(c, auth, who, limit, before, store=store)
+@router.get(
+    "/api/v2/heartbeat",
+    **api_v2(
+        "Health",
+        "getHeartbeat",
+        "The Heartbeat: seconds between beats, the last beat, beats in the last day and quiet beats, each step in order with its kind, cadence, switch and day counts, and the beats that did something, newest first (pass `next` back as `before`)",
+        "HeartbeatView",
+    ),
+)
+def heartbeat(request: Request, deps: Injected, limit: int = PAGE, before: str | None = None):
+    """The Heartbeat: its interval, the last beat, beats in the last day and quiet beats, each step in order with
+    its kind, cadence, switch and numbers, and the beats that did something, newest first (`next` is `before` for
+    the page after). Any signed-in person reads it."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return listing(c, auth, who, limit, before, store=store)
 
-    @app.put(
-        "/api/v2/heartbeat",
-        **api_v2(
-            "Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", "HeartbeatView"
-        ),
-    )
-    def heartbeat_save(request: Request, body: M.HeartbeatUpdate):
-        """Set the seconds between beats (5 to 60). An owner or an admin."""
-        who = request.state.identity
-        may_change(auth, who)
 
-        def work(c: "sqlite3.Connection") -> None:
-            save_interval(c, who.actor, body.interval_s)
+@router.put(
+    "/api/v2/heartbeat",
+    **api_v2(
+        "Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", "HeartbeatView"
+    ),
+)
+def heartbeat_save(request: Request, body: M.HeartbeatUpdate, deps: Injected):
+    """Set the seconds between beats (5 to 60). An owner or an admin."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    may_change(auth, who)
 
-        mutate(request, body, work)
-        with store.read() as c:
-            return listing(c, auth, who, store=store)
+    def work(c: "sqlite3.Connection") -> None:
+        save_interval(c, who.actor, body.interval_s)
+
+    mutate(request, body, work)
+    with store.read() as c:
+        return listing(c, auth, who, store=store)

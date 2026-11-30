@@ -43,17 +43,18 @@ import math
 import threading
 from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from pydantic import Field
 
 from clients import gateway as G
 from clients import judge as J
-from . import gateway_connection, providers
+from . import api_routing, gateway_connection, providers
 
 # Who the Gateway's ledger counts the server's own decisions under (gateway_connection.bot_header): no bot has this slug.
 DECIDE_BOT = "tico:decide"
 from .config import Settings
 from .models import Contract
+from .deps import Injected
 from .store import H, Problem
 
 LOG = logging.getLogger("tico.judge")
@@ -633,136 +634,154 @@ def used_today(c, actor, at=None, action="judge.call", target=None):
     ).fetchone()[0]
 
 
-def install_judge(app, store, auth):
+def wire(app: FastAPI) -> None:
+    """The app's decision engine, made where the old install stood; other modules read it from `app.state.judge`."""
+    store = app.state.deps.store
     settings = store.settings
     app.state.judge = primary_engine(settings, store, getattr(app.state, "vault", None))
 
-    @app.get("/api/v2/decisions")
-    def config(request: Request):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            used = used_today(c, who.actor)
-            steps = [] if settings.rehearsal else live(app.state.judge, c, settings)
-            first = steps[0] if steps else None
-            spent = spent_this_month(c)
-        engine = first
-        return {
-            "configured": engine is not None,
-            "model": step_models([first])[0] if first else "",
-            "provider": getattr(first, "provider", "") if first else "",
-            "daily_calls": daily_cap(settings, who.role),
-            "used_today": used,
-            "monthly_usd": float(settings.decisions_monthly_usd or 0),
-            "spent_this_month_usd": round(spent, 4),
-            "max_questions": J.MAX_QUESTIONS,
-            "max_state_chars": J.MAX_STATE_CHARS,
-            "max_call_chars": J.MAX_CALL_CHARS,
-        }
 
-    @app.get("/api/v2/decisions/readout")
-    def readout(request: Request, days: int = 7):
-        """The Decide readout over the last `days` (backend/decide_readout.py): the same readers as the config above,
-        since it names no caller, no state and no free-text label."""
-        from .decide_readout import MAX_DAYS, readout as build
+router = api_routing.router()
 
-        who = request.state.identity
-        auth.domain(who)
-        if not 1 <= days <= MAX_DAYS:
-            raise Problem("invalid", f"days is 1 to {MAX_DAYS}", 422)
-        with store.read() as c:
-            return build(c, settings, days)
 
-    @app.post("/api/v2/decisions")
-    def ask(request: Request, body: Ask):
-        who = request.state.identity
-        auth.domain(who)
-        if settings.rehearsal:
-            raise Problem("rehearsal", "Decisions are off in rehearsal mode; nothing is sent to a provider", 503)
-        with store.read() as c:
-            capped = over_spend_cap(c, settings)
-            engine = None if capped else server_engine(store, c, app.state.judge)
-        if capped:
-            raise Problem(
-                "spend_cap",
-                f"Decide has cost ${capped[0]:.2f} this month; the team's cap is "
-                f"${capped[1]:.2f} until the 1st (UTC). Carry on without it.",
-                429,
-            )
-        if engine is None:
-            raise Problem(
-                "judge_unconfigured",
-                "No decision model is configured on this server: set a Tico AI Gateway key or your own TypeSafe key",
-                503,
-            )
-        try:
-            J.validate(body.state, body.questions, body.label)
-        except J.JudgeError as exc:
-            raise Problem("invalid", exc.detail, 422)
-        cap = daily_cap(settings, who.role)
-        with store.read() as c:
-            used = used_today(c, who.actor)
-        if used >= cap:
-            raise Problem(
-                "budget", f"{who.actor} has made {used} decision calls today; the cap is {cap} until midnight UTC", 429
-            )
-        label = body.label or ""
-        detail = {
-            "label": label,
-            "questions": len(body.questions),
-            "types": sorted({q["type"] for q in body.questions.values()}),
-        }
-        try:
-            result = engine(body.state, body.questions, body.label)
-        except J.JudgeError as exc:
-            with store.transaction() as c:
-                H.event(
-                    c,
-                    who.actor,
-                    "judge.call",
-                    label,
-                    {
-                        **detail,
-                        "error": J.error_code(exc),
-                        **({"cost_usd": exc.cost_usd} if getattr(exc, "cost_usd", None) else {}),
-                    },
-                )
-            code = J.error_code(exc)
-            if code == "spend_cap":
-                raise Problem("spend_cap", FAILED[code], 429)
-            if code == "invalid" and not exc.status:
-                # The app's own contract check, before any provider was asked: the caller's request is wrong. A
-                # provider's own 422 carries its status and is the provider's failure, below.
-                raise Problem("judge_invalid", FAILED[code], 422)
-            if code in ("unavailable", "unconfigured"):
-                raise Problem("judge_" + code, FAILED[code], 503)
-            # Any other failure is the providers' (a refused key, an error, an unreadable answer) and none after it
-            # answered: Decide is off for this call, as when every provider is down, and the caller carries on. The
-            # audit row above keeps the real code for an admin.
-            raise Problem(
-                "judge_unavailable", f"{FAILED[code]}. Decide is off for this call; carry on without it.", 503
-            )
+@router.get("/api/v2/decisions")
+def config(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = store.settings
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        used = used_today(c, who.actor)
+        steps = [] if settings.rehearsal else live(request.app.state.judge, c, settings)
+        first = steps[0] if steps else None
+        spent = spent_this_month(c)
+    engine = first
+    return {
+        "configured": engine is not None,
+        "model": step_models([first])[0] if first else "",
+        "provider": getattr(first, "provider", "") if first else "",
+        "daily_calls": daily_cap(settings, who.role),
+        "used_today": used,
+        "monthly_usd": float(settings.decisions_monthly_usd or 0),
+        "spent_this_month_usd": round(spent, 4),
+        "max_questions": J.MAX_QUESTIONS,
+        "max_state_chars": J.MAX_STATE_CHARS,
+        "max_call_chars": J.MAX_CALL_CHARS,
+    }
+
+
+@router.get("/api/v2/decisions/readout")
+def readout(request: Request, deps: Injected, days: int = 7):
+    """The Decide readout over the last `days` (backend/decide_readout.py): the same readers as the config above,
+    since it names no caller, no state and no free-text label."""
+    from .decide_readout import MAX_DAYS, readout as build
+
+    store = deps.store
+    auth = deps.auth
+    settings = store.settings
+    who = request.state.identity
+    auth.domain(who)
+    if not 1 <= days <= MAX_DAYS:
+        raise Problem("invalid", f"days is 1 to {MAX_DAYS}", 422)
+    with store.read() as c:
+        return build(c, settings, days)
+
+
+@router.post("/api/v2/decisions")
+def ask(request: Request, body: Ask, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = store.settings
+    who = request.state.identity
+    auth.domain(who)
+    if settings.rehearsal:
+        raise Problem("rehearsal", "Decisions are off in rehearsal mode; nothing is sent to a provider", 503)
+    with store.read() as c:
+        capped = over_spend_cap(c, settings)
+        engine = None if capped else server_engine(store, c, request.app.state.judge)
+    if capped:
+        raise Problem(
+            "spend_cap",
+            f"Decide has cost ${capped[0]:.2f} this month; the team's cap is "
+            f"${capped[1]:.2f} until the 1st (UTC). Carry on without it.",
+            429,
+        )
+    if engine is None:
+        raise Problem(
+            "judge_unconfigured",
+            "No decision model is configured on this server: set a Tico AI Gateway key or your own TypeSafe key",
+            503,
+        )
+    try:
+        J.validate(body.state, body.questions, body.label)
+    except J.JudgeError as exc:
+        raise Problem("invalid", exc.detail, 422)
+    cap = daily_cap(settings, who.role)
+    with store.read() as c:
+        used = used_today(c, who.actor)
+    if used >= cap:
+        raise Problem(
+            "budget", f"{who.actor} has made {used} decision calls today; the cap is {cap} until midnight UTC", 429
+        )
+    label = body.label or ""
+    detail = {
+        "label": label,
+        "questions": len(body.questions),
+        "types": sorted({q["type"] for q in body.questions.values()}),
+    }
+    try:
+        result = engine(body.state, body.questions, body.label)
+    except J.JudgeError as exc:
         with store.transaction() as c:
-            call = H.event(
+            H.event(
                 c,
                 who.actor,
                 "judge.call",
                 label,
-                {**detail, **audit_detail(result), "answers": J.summary(result["answers"])},
+                {
+                    **detail,
+                    "error": J.error_code(exc),
+                    **({"cost_usd": exc.cost_usd} if getattr(exc, "cost_usd", None) else {}),
+                },
             )
-        return {
-            "model": result["model"],
-            "answers": result["answers"],
-            "usage": result.get("usage") or {},
-            "ms": result["ms"],
-            "label": body.label,
-            "ref": call["id"],
-        }
+        code = J.error_code(exc)
+        if code == "spend_cap":
+            raise Problem("spend_cap", FAILED[code], 429)
+        if code == "invalid" and not exc.status:
+            # The app's own contract check, before any provider was asked: the caller's request is wrong. A
+            # provider's own 422 carries its status and is the provider's failure, below.
+            raise Problem("judge_invalid", FAILED[code], 422)
+        if code in ("unavailable", "unconfigured"):
+            raise Problem("judge_" + code, FAILED[code], 503)
+        # Any other failure is the providers' (a refused key, an error, an unreadable answer) and none after it
+        # answered: Decide is off for this call, as when every provider is down, and the caller carries on. The
+        # audit row above keeps the real code for an admin.
+        raise Problem("judge_unavailable", f"{FAILED[code]}. Decide is off for this call; carry on without it.", 503)
+    with store.transaction() as c:
+        call = H.event(
+            c,
+            who.actor,
+            "judge.call",
+            label,
+            {**detail, **audit_detail(result), "answers": J.summary(result["answers"])},
+        )
+    return {
+        "model": result["model"],
+        "answers": result["answers"],
+        "usage": result.get("usage") or {},
+        "ms": result["ms"],
+        "label": body.label,
+        "ref": call["id"],
+    }
 
-    @app.post("/api/v2/decisions/outcome")
-    def outcome(request: Request, body: Outcome):
-        """What the caller did with one of its decision calls (`ref`, from the call's answer): one `decision.outcome`."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.transaction() as c:
-            return record_outcome(c, who.actor, body)
+
+@router.post("/api/v2/decisions/outcome")
+def outcome(request: Request, body: Outcome, deps: Injected):
+    """What the caller did with one of its decision calls (`ref`, from the call's answer): one `decision.outcome`."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.transaction() as c:
+        return record_outcome(c, who.actor, body)
