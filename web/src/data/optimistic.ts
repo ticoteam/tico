@@ -1,6 +1,6 @@
-import type { QueryKey } from '@tanstack/react-query';
+import { hashKey, type QueryKey } from '@tanstack/react-query';
 import { newId } from '@/lib/ids';
-import { hold, isNetworkError, isOffline } from './held';
+import { hold, isNetworkError, isOffline, shouldHold } from './held';
 import { queryClient } from './query-client';
 
 export { isNetworkError };
@@ -68,6 +68,23 @@ export function refetchQuiet(): void {
   for (const root of quiet) void queryClient.invalidateQueries({ queryKey: [root], refetchType: 'active' });
 }
 
+interface PendingEntry {
+  tainted: boolean;
+}
+const activeWrites = new Map<string, PendingEntry[]>();
+
+function finishEntry(keyHash: string, entry: PendingEntry, failed: boolean): void {
+  const list = activeWrites.get(keyHash);
+  if (!list) return;
+  const idx = list.indexOf(entry);
+  if (idx < 0) return;
+  if (failed) {
+    for (let i = idx + 1; i < list.length; i++) list[i]!.tainted = true;
+  }
+  list.splice(idx, 1);
+  if (!list.length) activeWrites.delete(keyHash);
+}
+
 /**
  * Show a change first, send it after, and take it back if the server refuses it (with `wait`, show it once the server
  * has taken it). Offline, a held change stays on screen and is sent when the stream is back; a refused one throws
@@ -83,23 +100,34 @@ export async function write<T>(w: Write<T>): Promise<T> {
     void queryClient.cancelQueries({ queryKey });
     const before = queryClient.getQueryData(queryKey);
     const after = queryClient.setQueryData(queryKey, w.optimistic);
-    return { queryKey, before, after };
+    const keyHash = hashKey(queryKey);
+    const entry: PendingEntry = { tainted: false };
+    if (!w.wait) {
+      const list = activeWrites.get(keyHash);
+      if (list) list.push(entry);
+      else activeWrites.set(keyHash, [entry]);
+    }
+    return { queryKey, keyHash, before, after, entry };
   };
   const shown = w.wait ? [] : keys.map(show);
   const send = () => w.send(idem);
   let answer: T;
   try {
-    answer = await (isOffline() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) ? hold(send) : Promise.reject(err))));
+    answer = await (holdable && shouldHold() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) ? hold(send) : Promise.reject(err))));
   } catch (err) {
-    for (const { queryKey, before, after } of shown) {
+    for (const { queryKey, keyHash, before, after, entry } of shown) {
+      finishEntry(keyHash, entry, true);
+      const current = queryClient.getQueryData(queryKey);
       // Nothing was read here before: what shows is made up. setQueryData(undefined) does nothing, so reset it
-      // (an open view reads it again).
+      // only when nothing else populated or changed the key since.
       if (before === undefined) {
-        void queryClient.resetQueries({ queryKey, exact: true });
+        if (current === after && !entry.tainted) void queryClient.resetQueries({ queryKey, exact: true });
+        else if (w.revert) queryClient.setQueryData(queryKey, (c: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(c, err));
+        else void queryClient.invalidateQueries({ queryKey });
         continue;
       }
-      if (w.revert) queryClient.setQueryData(queryKey, (current: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(current, err));
-      else if (queryClient.getQueryData(queryKey) === after) queryClient.setQueryData(queryKey, before);
+      if (w.revert) queryClient.setQueryData(queryKey, (c: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(c, err));
+      else if (!entry.tainted && current === after) queryClient.setQueryData(queryKey, before);
       else void queryClient.invalidateQueries({ queryKey });
       // Changed meanwhile by someone else (409): read the truth.
       if (conflict(err)) void queryClient.invalidateQueries({ queryKey });
@@ -107,6 +135,7 @@ export async function write<T>(w: Write<T>): Promise<T> {
     if (w.wait && conflict(err)) for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
     throw err;
   }
+  for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, false);
   for (const queryKey of keys) {
     // Only what was read: a change shown after the answer never makes up a list that was not on screen.
     if (w.wait && queryClient.getQueryData(queryKey) !== undefined) show(queryKey);

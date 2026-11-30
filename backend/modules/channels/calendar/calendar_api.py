@@ -19,10 +19,13 @@ audit and live event are recorded with `mutate`; a Tico write is one `mutate`. E
 the `calendar` live topic (backend/events.py triggers); a Google write adds one by hand.
 """
 
+import hashlib
 import logging
+import threading
 import time as clock
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -42,7 +45,7 @@ from backend import groups as _groups
 from backend import people as _people
 from backend import reach as _reach
 from backend.models import Contract
-from backend.store import H as _H, Problem
+from backend.store import H as _H, Problem, encode
 from backend.api_contract import api_v2
 
 # Untyped modules, used through Any (as calendar_store does). gcal_live is looked up on each call, so tests replace its
@@ -1771,6 +1774,7 @@ def insert_call_event(c: Any, plan: Row, call_id: str) -> Row:
         if found is None or found.pop("tico_call", None) != call_id:
             raise _call_refused(CALL_EVENT_FAILED, refused) from None
         log.info("calendar: a scheduled call's event was already written; taking it (call %s)", call_id)
+        found.pop("tico_request", None)
         return found
 
 
@@ -1927,12 +1931,48 @@ def _settings_view(c: Any, pid: str, zone: str | None = None) -> Row:
     }
 
 
+def _create_event_id(principal: str, calendar_id: str, key: str) -> str:
+    """Deterministic Google event id (base32hex) for a calendar create, so a retry adopts its event instead of making a
+    second one. `principal` is who the write's receipt belongs to (`Store._principal`: a bot's attempt included), so
+    two attempts that reuse a key make two events, as they get two receipts."""
+    return "tico" + hashlib.sha256(f"{principal}\n{calendar_id}\n{key}".encode()).hexdigest()[:32]
+
+
+def _create_fingerprint(body: Any) -> str:
+    """The request a create was sent for, as the receipt hashes it (`digest(encode(body))`), kept on the Google event
+    so a retry adopts only an event its own request made."""
+    return hashlib.sha256(encode(body.model_dump()).encode()).hexdigest()  # store.digest, typed
+
+
 # ----------------------------------------------------------------------------- routes
 def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
     auth = app.state.auth
+    write_locks_guard = threading.Lock()
+    write_locks: dict[tuple[str, str, str], list[Any]] = {}
 
     def key_of(request: Request) -> str | None:
         return request.headers.get("idempotency-key")
+
+    def require_key(request: Request) -> str:
+        key = key_of(request)
+        if not key or len(key) > 200:
+            raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
+        return key
+
+    @contextmanager
+    def write_lock(actor: str, path: str, key: str) -> Generator[None]:
+        token = (actor, path, key)
+        with write_locks_guard:
+            entry = write_locks.setdefault(token, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with write_locks_guard:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    write_locks.pop(token, None)
 
     @app.get(
         "/api/v2/calendar/events",
@@ -2076,30 +2116,54 @@ def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
     )
     def calendar_create(request: Request, body: EventCreate) -> Any:
         who = request.state.identity
-        with store.read() as c:
-            replay = store.saved(c, who, request.url.path, key_of(request))
-            plan = None if replay else _plan_create(c, auth, store, who, body)
-        if plan is None or plan["home"] == "tico":
+        key = require_key(request)
+        with write_lock(str(who.actor), request.url.path, key):
+            with store.read() as c:
+                replay = store.saved(c, who, request.url.path, key)
+                plan = None if replay else _plan_create(c, auth, store, who, body)
+            if plan is None or plan["home"] == "tico":
 
-            def work(c: Any) -> Row:
-                again = _plan_create(c, auth, store, who, body)
-                if again["home"] != "tico":
-                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-                target = again["target"]
-                calendar_id = again["calendar_id"] or cal_store.calendar_for(c, target["type"], target["id"])["id"]
-                created = cast(Row, cal_store.create_event(c, calendar_id, again["fields"], again["caller"]["actor"]))
-                return _decorate(c, auth, who, again["caller"], [{**created, "calendar": _obj(target)}])[0]
+                def work(c: Any) -> Row:
+                    again = _plan_create(c, auth, store, who, body)
+                    if again["home"] != "tico":
+                        raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+                    target = again["target"]
+                    calendar_id = again["calendar_id"] or cal_store.calendar_for(c, target["type"], target["id"])["id"]
+                    created = cast(
+                        Row, cal_store.create_event(c, calendar_id, again["fields"], again["caller"]["actor"])
+                    )
+                    return _decorate(c, auth, who, again["caller"], [{**created, "calendar": _obj(target)}])[0]
 
-            return mutate(request, body, work)
-        with store.read() as c:
-            occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], plan["fields"]))
-        occ["calendar"] = plan["calendar"]
+                return mutate(request, body, work)
+            event_id = _create_event_id(str(store._principal(who)), str(plan["calendar_id"]), key)
+            fingerprint = _create_fingerprint(body)
+            fields = {**plan["fields"], "request": fingerprint}
+            with store.read() as c:
+                try:
+                    occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], fields, event_id=event_id))
+                except Problem as refused:
+                    if refused.status != 409 and refused.code != "conflict":
+                        raise
+                    try:
+                        found = cast("Row | None", gcal.own_event(c, plan["as"], plan["calendar_id"], event_id))
+                    except Problem as lookup:
+                        if lookup.retryable:
+                            raise  # Google busy or down: the same key can be sent again
+                        found = None
+                    if found is None:
+                        raise refused from None
+                    if found.pop("tico_request", "") != fingerprint:
+                        # This key's event was made for other content (its receipt was lost): never answer it as this.
+                        raise Problem("idempotency_conflict", "This key was used for different content", 409) from None
+                    found.pop("tico_call", None)
+                    occ = found
+            occ["calendar"] = plan["calendar"]
 
-        def record(c: Any) -> Row:
-            _record_google(c, who, plan["caller"], "created", occ, plan["calendar_id"], plan["bot"])
-            return _decorate(c, auth, who, plan["caller"], [occ])[0]
+            def record(c: Any) -> Row:
+                _record_google(c, who, plan["caller"], "created", occ, plan["calendar_id"], plan["bot"])
+                return _decorate(c, auth, who, plan["caller"], [occ])[0]
 
-        return mutate(request, body, record)
+            return mutate(request, body, record)
 
     def google_scope(scope: str, current: Row, event_id: str) -> str:
         if scope == "following":
@@ -2158,35 +2222,37 @@ def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
                 return _decorate(c, auth, who, caller, [{**changed, "calendar": _obj(target["calendar"])}])[0]
 
             return mutate(request, body, work)
-        occ: Row = {}
-        with store.read() as c:
-            caller = _caller(c, who)
-            replay = store.saved(c, who, request.url.path, key_of(request))
-            if not replay:
-                current = _google_target(c, who, caller, parsed)
-                attendees = _attendees(c, caller, body.attendees) if "attendees" in fields else None
-                _check_books(c, who, caller, attendees or [])
-                bot = caller["id"] if caller["kind"] == "bot" else None
-                event_id = google_scope(scope, current, parsed["event_id"])
-                occ = cast(
-                    Row,
-                    gcal.patch(
-                        c,
-                        parsed["calendar_id"],
-                        parsed["calendar_id"],
-                        event_id,
-                        _google_fields(fields, attendees, caller, bot),
-                    ),
-                )
-                occ["calendar"] = current.get("calendar") or occ.get("calendar")
+        key = require_key(request)
+        with write_lock(str(who.actor), request.url.path, key):
+            occ: Row = {}
+            with store.read() as c:
+                caller = _caller(c, who)
+                replay = store.saved(c, who, request.url.path, key)
+                if not replay:
+                    current = _google_target(c, who, caller, parsed)
+                    attendees = _attendees(c, caller, body.attendees) if "attendees" in fields else None
+                    _check_books(c, who, caller, attendees or [])
+                    bot = caller["id"] if caller["kind"] == "bot" else None
+                    event_id = google_scope(scope, current, parsed["event_id"])
+                    occ = cast(
+                        Row,
+                        gcal.patch(
+                            c,
+                            parsed["calendar_id"],
+                            parsed["calendar_id"],
+                            event_id,
+                            _google_fields(fields, attendees, caller, bot),
+                        ),
+                    )
+                    occ["calendar"] = current.get("calendar") or occ.get("calendar")
 
-        def record(c: Any) -> Row:
-            if replay:
-                raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-            _record_google(c, who, caller, "changed", occ, parsed["calendar_id"], None)
-            return _decorate(c, auth, who, caller, [occ])[0]
+            def record(c: Any) -> Row:
+                if replay:
+                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+                _record_google(c, who, caller, "changed", occ, parsed["calendar_id"], None)
+                return _decorate(c, auth, who, caller, [occ])[0]
 
-        return mutate(request, body, record)
+            return mutate(request, body, record)
 
     @app.delete(
         "/api/v2/calendar/events/{occurrence_id:path}",
@@ -2208,23 +2274,25 @@ def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
                 return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
 
             return mutate(request, body, work)
-        with store.read() as c:
-            caller = _caller(c, who)
-            replay = store.saved(c, who, request.url.path, key_of(request))
-            deleted = ""
-            if not replay:
-                current = _google_target(c, who, caller, parsed)
-                deleted = google_scope(chosen, current, parsed["event_id"])
-                gcal.delete(c, parsed["calendar_id"], parsed["calendar_id"], deleted)
+        key = require_key(request)
+        with write_lock(str(who.actor), request.url.path, key):
+            with store.read() as c:
+                caller = _caller(c, who)
+                replay = store.saved(c, who, request.url.path, key)
+                deleted = ""
+                if not replay:
+                    current = _google_target(c, who, caller, parsed)
+                    deleted = google_scope(chosen, current, parsed["event_id"])
+                    gcal.delete(c, parsed["calendar_id"], parsed["calendar_id"], deleted)
 
-        def record(c: Any) -> Row:
-            if replay:
-                raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
-            gone = {"occurrence_id": occurrence_id, "google_id": deleted}
-            _record_google(c, who, caller, "cancelled", gone, parsed["calendar_id"], None)
-            return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
+            def record(c: Any) -> Row:
+                if replay:
+                    raise Problem("receipt_expired", "This write's receipt expired; send it again", 409)
+                gone = {"occurrence_id": occurrence_id, "google_id": deleted}
+                _record_google(c, who, caller, "cancelled", gone, parsed["calendar_id"], None)
+                return {"occurrence_id": occurrence_id, "cancelled": True, "scope": chosen}
 
-        return mutate(request, body, record)
+            return mutate(request, body, record)
 
     @app.post(
         "/api/v2/calendar/events/{occurrence_id:path}/response",

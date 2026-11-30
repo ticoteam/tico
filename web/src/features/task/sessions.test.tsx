@@ -150,6 +150,55 @@ describe('Sessions', () => {
       vi.useRealTimers();
     }
   });
+
+  it('resets debounce timer and seen run counts when switching tasks without unmounting', async () => {
+    const t2 = { ...t, id: 't2', conversation_id: 'c20' } as unknown as TaskData;
+    const detail1 = keys.tasks.detail('t1');
+    const detail2 = keys.tasks.detail('t2');
+    queryClient.setQueryData(detail1, t);
+    queryClient.setQueryData(detail2, t2);
+    function Switchable() {
+      const [cur, setCur] = useState<TaskData>(t);
+      return (
+        <>
+          <Live t={cur} />
+          <button type="button" onClick={() => setCur(t2)}>
+            Switch task
+          </button>
+        </>
+      );
+    }
+    show(<Switchable />, '/tasks/p1/12/spec');
+    await act(async () => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+
+      // Activity on Task 1 starts debounce timer and records seen['bot:r2'] = 1
+      act(() => {
+        dispatch('runs', [{ run_id: 'r-t1', conversation_id: 'c7', bot_id: 'r2', state: 'running' }]);
+      });
+      // Switch to Task 2 BEFORE Task 1's 1000ms debounce timer fires
+      fireEvent.click(screen.getByRole('button', { name: 'Switch task' }));
+      invalidateSpy.mockClear();
+      removeSpy.mockClear();
+
+      // Advance 1000ms: Task 1's cancelled timer must NOT fire
+      act(() => vi.advanceTimersByTime(1000));
+      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail1))).toHaveLength(0);
+
+      // Activity on Task 2 with the same agent count (1) must invalidate BOTH Task 2 detail and Task 2's sessionRunQuery
+      act(() => {
+        dispatch('runs', [{ run_id: 'r-t2', conversation_id: 'c20', bot_id: 'r2', state: 'running' }]);
+      });
+      expect(removeSpy.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(sessionRunQuery('t2', 'bot:r2').queryKey))).toBe(true);
+      act(() => vi.advanceTimersByTime(1000));
+      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail2))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /** The task page's own subscription (TaskView): its sessions and its agents' runs kept current. */

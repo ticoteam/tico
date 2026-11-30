@@ -482,11 +482,41 @@ class TaskSkipped(TypedDict):
 
 
 @answer
+class TaskRuleRef(TypedDict):
+    id: str
+    text: str
+
+
+@answer
+class TaskRuleHold(TypedDict):
+    """A company rule held the write: nothing it would have changed changed (org_rule_check)."""
+
+    id: str
+    outcome: Literal["blocked", "escalated"]
+    rules: list[TaskRuleRef]
+    operation: str
+    reviewer: str | None
+    text: str
+    too_large: NotRequired[bool]
+
+
+@answer
+class TaskRuleWarning(TypedDict):
+    """The write went through with a company rule's warning."""
+
+    rules: list[TaskRuleRef]
+    text: str
+    too_large: NotRequired[bool]
+
+
+@answer
 class TaskMoveResult(TypedDict):
     batch_id: str
     moved: list[str]
     moved_unseen: int
     skipped: list[TaskSkipped]
+    held: NotRequired[TaskRuleHold]
+    rule_warning: NotRequired[TaskRuleWarning]
 
 
 @answer

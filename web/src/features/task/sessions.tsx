@@ -100,6 +100,17 @@ export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: bo
   const client = useQueryClient();
   const moved = data ? data.messages + Object.values(data.runs).reduce((a, b) => a + b, 0) : 0;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seen = useRef<Record<string, number>>({});
+  // Reset debounce timer and per-agent run counts whenever the open task changes (TaskModal) or unmounts.
+  useEffect(() => {
+    seen.current = {};
+    return () => {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, [task]);
   useEffect(() => {
     if (!moved || timer.current) return;
     timer.current = setTimeout(() => {
@@ -107,8 +118,6 @@ export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: bo
       void client.invalidateQueries({ queryKey: keys.tasks.detail(task), exact: true });
     }, SESSIONS_WAIT_MS);
   }, [moved, client, task]);
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
-  const seen = useRef<Record<string, number>>({});
   const runs = data?.runs;
   useEffect(() => {
     if (!runs) return;

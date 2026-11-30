@@ -182,7 +182,7 @@ export function withStatus(dir: Directory, bot: string, line: StatusLine | null 
   const actor = { ...held, ...next };
   const byId = { ...dir.byId };
   for (const k of Object.keys(byId)) if (byId[k] === held) byId[k] = actor;
-  return { actors: dir.actors.map((a) => (a === held ? actor : a)), byId };
+  return { ...dir, actors: dir.actors.map((a) => (a === held ? actor : a)), byId };
 }
 
 // Renames, titles and team moves have no live topic: re-read after the person's own writes and on reconnect.

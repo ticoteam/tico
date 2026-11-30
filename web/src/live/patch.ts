@@ -94,12 +94,21 @@ export function onRefetch<E = LiveEvent>(topic: Topic, keysFor: (event: E) => Qu
   });
 }
 
+const patchResetListeners = new Set<() => void>();
+
+/** Subscribe to resetPatchState() (called by stopLive() on sign-out and teardown). */
+export function onPatchReset(fn: () => void): () => void {
+  patchResetListeners.add(fn);
+  return () => void patchResetListeners.delete(fn);
+}
+
 export function resetPatchState(): void {
   for (const t of trailing.values()) clearTimeout(t);
   trailing.clear();
   trailingAfterRead.clear();
   refetchedAt.clear();
   pendingRefetch = new WeakSet();
+  for (const fn of [...patchResetListeners]) fn();
 }
 
 // ---------------------------------------------------------------- tasks

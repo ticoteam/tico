@@ -26,10 +26,12 @@ export const mayNotify = (): boolean =>
 const go = (url: string) => import('@/actions').then(({ run }) => run('shell.goTo', { to: url }, { via: 'click' }));
 
 /** Shows `n`, or nothing when a notice may not show now. Returns the notification, so a ring can close its own. */
-export async function notify(n: Notice): Promise<Notification | null> {
+/** `wanted` is asked again after the desktop lookup: a sign-out meanwhile shows nothing. */
+export async function notify(n: Notice, wanted: () => boolean = () => true): Promise<Notification | null> {
   if (!mayNotify()) return null;
   const t = desktop();
   const all = t ? await t.companies.list().catch(() => []) : [];
+  if (!wanted()) return null;
   const self = all.find((c) => c.self);
   const title = all.length > 1 && self?.name ? `${self.name} · ${n.title}` : n.title;
   try {

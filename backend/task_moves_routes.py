@@ -28,6 +28,7 @@ from . import task_rule_gate as _task_rule_gate
 from . import stage_rules as _stage_rules
 from . import task_engine as _task_engine
 from . import task_privacy as _task_privacy
+from . import task_text_keys as _task_text_keys
 from . import thread_api as _thread_api
 from .store import H as _H
 from .store import Problem
@@ -47,6 +48,7 @@ task_rule_gate: Any = _task_rule_gate
 stage_rules: Any = _stage_rules
 task_engine: Any = _task_engine
 privacy: Any = _task_privacy
+task_text_keys: Any = _task_text_keys
 thread_api: Any = _thread_api
 store_module: Any = _store_module
 
@@ -518,20 +520,65 @@ def register(
         if H.is_bot(caller.actor) and not (body.why or "").strip():
             raise Problem("task_why", "Say why you move them", 422)
         batch = H.new_id()
+        said = [("Why", body.why or "")]
+
+        def readable(c: Any, who: Any) -> list[str]:
+            """The named tasks `who` reads: one they don't is skipped by the move, so it names no rule audience and
+            gets no refusal record."""
+            ids, _ = many_ids(c, who, body)
+            out: list[str] = []
+            for task_id in ids:
+                try:
+                    auth.task(c, who, task_id)
+                except Problem:
+                    continue
+                out.append(task_id)
+            return out
+
+        if body.why and task_text_keys.found(body.why):
+            with store.read() as c:
+                selected = readable(c, acting(c, caller, body))
+            task_text_keys.refuse_text(store, str(caller.actor), selected, {"why": body.why})
+
+        def reached(c: Any) -> list[tuple[Any, list[str]]]:
+            out: list[tuple[Any, list[str]]] = []
+            for task_id in readable(c, acting(c, caller, body)):
+                row: Any = H.task(c, task_id)
+                if row:
+                    out.append((row, [a for a in (row["owner_id"], row["requester_id"]) if a]))
+            return out
+
+        def reach(c: Any) -> list[str]:
+            return list(dict.fromkeys(a for _, people in reached(c) for a in people))
+
+        def private_to(c: Any) -> dict[str, list[str]]:
+            tasks = reached(c)
+            seen = {a for row, people in tasks if not H.task_private(c, row) for a in people}
+            hidden = {
+                row["id"]: [a for a in people if a not in seen] for row, people in tasks if H.task_private(c, row)
+            }
+            return {tid: people for tid, people in hidden.items() if people}
+
+        verdict = task_rules.check_words(caller, "task_move", said, reach)
 
         def write(c: Any) -> dict[str, Any]:
             who = acting(c, caller, body)
+            gate = task_rules.apply_words(c, caller, verdict, said, reach, private_to=private_to)
+            if task_rule_gate.held(gate):
+                # Nothing moved: the answer keeps its shape, with the hold beside it.
+                return {"batch_id": batch, "moved": [], "moved_unseen": 0, "skipped": [], **org_rule_check.answer(gate)}
+            why = task_rule_gate.warn_on(gate, body.why or "") if gate and gate.get("warn") else body.why
             moves = mover(c, who) or None
 
             def one(task_id: str, version: Any) -> bool:
                 if body.to_pipeline:
                     H.task_move_to(
-                        c, who.actor, task_id, body.to_pipeline, body.to, body.why, version, mover=moves, batch=batch
+                        c, who.actor, task_id, body.to_pipeline, body.to, why, version, mover=moves, batch=batch
                     )
                     return True
                 if str(body.to).strip().lower() == "done":
                     setup_finished(c, who, task_id)
-                after: Any = H.task_move(c, who.actor, task_id, body.to, body.why, version, mover=moves)
+                after: Any = H.task_move(c, who.actor, task_id, body.to, why, version, mover=moves)
                 # A move to where the task already is changes nothing (the engine leaves it as it is).
                 return not after or after.get("version") != version
 
@@ -541,6 +588,7 @@ def register(
                 "moved": out["changed"],
                 "moved_unseen": out["changed_unseen"],
                 "skipped": out["skipped"],
+                **org_rule_check.answer(gate),
             }
 
         return mutate(request, body, write)

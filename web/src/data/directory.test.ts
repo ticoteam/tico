@@ -83,13 +83,15 @@ describe('directory', () => {
     ]);
   });
 
-  it('changes only the one agent whose status moved', () => {
+  it('changes only the one agent whose status moved and preserves teams', () => {
     const d = dir();
+    expect(d.teams).toEqual([{ id: 'g1', name: 'Engineering', parent: '', order: 0, lead: '' }]);
     expect(withStatus(d, 'builder', { bot: 'builder', state: 'running', focus: 'Fixing the login page' })).toBe(d);
     const next = withStatus(d, 'builder', { bot: 'builder', state: 'idle', focus: '' }) as Directory;
     expect(next.byId['bot:builder']).toMatchObject({ status: undefined, working: false });
     expect(next.byId['builder']).toBe(next.byId['bot:builder']);
     expect(next.byId['human:p1']).toBe(d.byId['human:p1']);
+    expect(next.teams).toBe(d.teams);
     expect(withStatus(d, 'newcomer', null)).toBeNull();
   });
 
