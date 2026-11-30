@@ -1,9 +1,9 @@
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Ago } from '@/kit/Ago';
 import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
-import { Section } from '@/pagekinds';
+import { ReadFault, Section } from '@/pagekinds';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { Face, taskHref } from './parts';
 import { loadMoreOf, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type Shelf, type TaskItem, type TaskPage } from './queries';
@@ -46,6 +46,36 @@ export function ArchivedSections({ p, filters, shelves }: { p: Pipeline; filters
       </Section>
     );
   });
+}
+
+/** One shelf's rows, as its pill on the pipeline draws them: no section head, its count in the pill. */
+export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters; shelf: Shelf }) {
+  const cards = useCards();
+  const read = useQuery(shelfQuery(p.id, shelf, filters));
+  const name = SHELVES.find(([s]) => s === shelf)?.[1] ?? shelf;
+  if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
+  if (read.isError)
+    return (
+      <p className="flow-shelf-state">
+        <ReadFault what={name} reads={[read]} inline />
+      </p>
+    );
+  const page = read.data;
+  if (!page.tasks.length) return <p className="flow-shelf-state">Nothing {name.toLowerCase()} in {p.name}</p>;
+  const names = new Map<string, string>([...p.stages, ...(p.done ? [p.done] : []), ...(p.closed ? [p.closed] : [])].map((s) => [s.id, s.name]));
+  const cut = !!page.next_after;
+  return (
+    <Capped
+      list={page.tasks}
+      cap={LIST_CAP}
+      show={LIST_SHOW}
+      height={cards ? PHONE_ROW_H : ROW_H}
+      measure={cards}
+      more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
+      draw={(t) => <ArchRow key={t.id} t={t} p={p} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
+      moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
+    />
+  );
 }
 
 function ArchRow({ t, p, stage }: { t: TaskItem; p: Pipeline; stage: string | undefined }) {

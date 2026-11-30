@@ -15,7 +15,7 @@ in the chat:
 4. **Stay in touch.** Desktop app (its download for this computer; left out inside the desktop app), Phone (open Tico
    there and add it to the home screen, [push](push.md)), or Not now. Email is in Settings › You: what it sends depends on
    the install ([the thread digest](thread-helper.md)).
-5. **Live.** A company a setup file made lands on Tasks, Needs you on top, and its bots are pinged for what they still
+5. **Live.** A company a setup file made lands on Tasks, For you open first, and its bots are pinged for what they still
    need ([Setup in Flow](#setup-in-flow)). A company started in the app gets its starting chart with no seat live
    (`answers.first_job` `none`: every role Recruiting, below), and the finish itself (`POST /api/v2/setup/complete` with
    `hand_off`) owes the owner's "Set up my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as

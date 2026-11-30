@@ -11,8 +11,8 @@ import { Route as tasksRoute } from '@/routes/tasks.index';
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-/* Tasks opens with Needs you on top and the pipelines below it; Needs you's other views (All, Snoozed, Done) are off its
-   head, and it has no page of its own. Made-up rows. */
+/* Tasks is a row of pills over one list: For you (one row per item that waits on you), Snoozed while asks are snoozed,
+   then one pill per pipeline. Needs you's old views (All, Snoozed, Done) keep their addresses. Made-up rows. */
 
 const ME = 'human:me';
 const brief = (id: string, number: number, title: string, pipeline: string) => ({
@@ -30,6 +30,8 @@ const ask = (task: ReturnType<typeof brief>) => ({ id: `v1:${task.id}`, kind: 'a
 const PIPELINES = [
   { id: 'eng', name: 'Engineering', stages: [{ id: 's1', name: 'Inbox' }] },
   { id: 'ops', name: 'Ops', stages: [{ id: 's1', name: 'Inbox' }] },
+  // retired: never a pill, though every record (a private pipeline's too) is read
+  { id: 'legal-old', name: 'Legal', private: true, retired_at: '2026-11-01T00:00:00Z', stages: [{ id: 's1', name: 'Inbox' }] },
 ];
 let needs: unknown[] = [];
 let pipes: unknown[] = PIPELINES;
@@ -116,25 +118,56 @@ afterEach(() => {
 });
 
 describe('Tasks', () => {
+  /** The pill row: each pill's name, its count ('' for none) and where it goes. */
+  const pills = async () => {
+    const nav = await screen.findByRole('navigation', { name: 'Tasks pages' });
+    return within(nav)
+      .getAllByRole('link')
+      .map((a) => [a.querySelector('[data-t]')?.textContent, a.querySelector('.count')?.textContent ?? '', a.getAttribute('href')]);
+  };
+  /** For you's rows, by their title (what each asks, else the task's title). */
+  const forYou = () => [...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('title'));
+
   const opens = async () => {
     expect(await screen.findByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
-    const top = await screen.findByRole('region', { name: 'Needs you' });
-    const pipelines = screen.getByRole('region', { name: 'Pipelines' });
-    // Needs you first, then the pipelines
-    expect(top.compareDocumentPosition(pipelines) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(top.querySelector('.stage-n')?.textContent).toBe('2');
-    expect(within(top).getByRole('link', { name: /Ship the export/ }).getAttribute('href')).toBe('/task/7');
-    expect(within(top).getByRole('link', { name: /Renew the lease/ }).getAttribute('href')).toBe('/task/12');
-    expect(within(pipelines).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Engineering', '/tasks/eng'],
-      ['Ops', '/tasks/ops'],
-    ]);
+    await waitFor(() => expect(forYou()).toEqual(['Ship it?', 'Ship it?']));
+    const rows = [...document.querySelectorAll<HTMLElement>('.ny-list .flow-item .task')];
+    expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/7', '/task/12']);
+    // no section heads: the counts live in the pills
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Pipelines' })).toBeNull();
+    await waitFor(async () =>
+      expect(await pills()).toEqual([
+        ['For you', '2', '/tasks'],
+        ['Snoozed', '1', '/tasks?pill=snoozed'],
+        ['Engineering', '', '/tasks/eng'],
+        ['Ops', '', '/tasks/ops'],
+      ]),
+    );
   };
 
-  it('opens with Needs you on top and the pipelines below it, on its own address', async () => {
+  it('opens on For you, then Snoozed, then each pipeline still in use, on its own address', async () => {
     const router = show('/tasks');
     await opens();
     expect(router.state.location.pathname).toBe('/tasks');
+  });
+
+  it('a task with two open asks is two For you rows, each saying what it asks, and the pill counts exactly those rows', async () => {
+    const task = brief('t7', 7, 'Ship the export', 'eng');
+    const ok = (id: string, line: string) => ({
+      ...ask(task),
+      id,
+      line,
+      requirement_id: id,
+      ask: { requirement_id: id, kind: 'ok', line, met: false, may: ['ok', 'no'], shows: [], asked_by: 'bot:qa', answer: null },
+    });
+    needs = [ok('r-copy', 'Approve the release copy'), ok('r-price', 'OK the new price')];
+    show('/tasks');
+    await waitFor(() => expect(forYou()).toEqual(['Approve the release copy', 'OK the new price']));
+    // both open the one task
+    expect([...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('href'))).toEqual(['/task/7', '/task/7']);
+    expect((await pills())[0]).toEqual(['For you', String(forYou().length), '/tasks']);
+    expect(forYou()).toHaveLength(2);
   });
 
   it('an approval stays a row that opens its task: no decision box, and no read of its preview or its task', async () => {
@@ -152,61 +185,66 @@ describe('Tasks', () => {
     expect(reads.filter((path) => path.startsWith('/api/v2/oks/') || /^\/api\/v2\/tasks\/[^/]+$/.test(path))).toEqual([]);
   });
 
-  it('on a phone, Needs you is the top of the same stack', async () => {
+  it('on a phone, the same pills over the same list', async () => {
     document.documentElement.dataset.layout = 'cards';
     show('/tasks');
     await opens();
   });
 
-  it('with nothing waiting on you, Needs you is its head alone, its views still a press away', async () => {
-    needs = [];
+  it('never has a Done pill; Snoozed shows only while an ask is snoozed', async () => {
+    snoozedAsks = [];
     show('/tasks');
-    expect(await screen.findByRole('region', { name: 'Pipelines' })).toBeTruthy();
-    const top = screen.getByRole('region', { name: 'Needs you' });
-    expect(top.querySelector('.stage-n')).toBeNull();
-    expect(within(top).getByText('Nothing needs you')).toBeTruthy();
-    expect(within(top).getAllByRole('link').map((a) => a.textContent)).toEqual(['All', 'Snoozed', 'Done']);
+    await waitFor(() => expect(forYou()).toHaveLength(2));
+    await waitFor(() => expect(reads).toContain('/api/v2/needs-you/snoozed'));
+    expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Engineering', 'Ops']);
+    cleanup();
+    snoozedAsks = [SNOOZED_ASK];
+    queryClient.removeQueries({ queryKey: ['flow', 'snoozed'] });
+    show('/tasks');
+    await waitFor(async () => expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Snoozed', 'Engineering', 'Ops']));
+    expect((await pills()).some(([name]) => name === 'Done')).toBe(false);
   });
 
-  it('with no pipelines and nothing waiting, Needs you still links its views, Snoozed and Done keeping tasks on no pipeline', async () => {
+  it('with nothing waiting on you, For you says so and its pill has no count', async () => {
     needs = [];
-    pipes = [];
     show('/tasks');
-    const top = await screen.findByRole('region', { name: 'Needs you' });
-    expect(within(top).getAllByRole('link').map((a) => a.textContent)).toEqual(['All', 'Snoozed', 'Done']);
-    expect(screen.getByRole('heading', { name: 'No pipelines yet' })).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Pipelines' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Nothing waits on you' })).toBeTruthy();
+    expect((await pills())[0]).toEqual(['For you', '', '/tasks']);
   });
 
-  it('its head links All, Snoozed and Done, each its own view; Unsnooze brings a snoozed ask back', async () => {
-    const views = [
-      ['All', 'all', 'Sort the inbox'],
-      ['Snoozed', 'snoozed', 'Call the plumber'],
-      ['Done', 'done', 'Pay the invoice'],
-    ] as const;
-    for (const [name, view, title] of views) {
-      const router = show('/tasks');
-      const top = await screen.findByRole('region', { name: 'Needs you' });
-      fireEvent.click(within(within(top).getByRole('navigation', { name: 'Needs you views' })).getByRole('link', { name }));
+  it('Snoozed lists the snoozed asks, rows only; Unsnooze brings one back, and the pill stays while it is open', async () => {
+    const router = show('/tasks');
+    await opens();
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Tasks pages' })).getByRole('link', { name: /Snoozed/ }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ pill: 'snoozed' }));
+    expect(await screen.findByTitle('Approve the transfer')).toBeTruthy();
+    expect(forYou()).toEqual([]);
+    expect(screen.queryByRole('region', { name: 'Asks' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
+    await waitFor(() => expect(screen.queryByTitle('Approve the transfer')).toBeNull());
+    expect(posts.filter((p) => p.url !== '/api/v2/needs-you/sort')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: SNOOZED_ASK.id } }]);
+    expect(await screen.findByText('Nothing snoozed')).toBeTruthy();
+    expect((await pills())[1]).toEqual(['Snoozed', '', '/tasks?pill=snoozed']);
+  });
+
+  it("Needs you's old views keep their addresses: All, Snoozed and Done each open as before", async () => {
+    for (const [view, title] of [
+      ['all', 'Sort the inbox'],
+      ['snoozed', 'Call the plumber'],
+      ['done', 'Pay the invoice'],
+    ] as const) {
+      const router = show(`/needs-you?view=${view}`);
       await waitFor(() => expect(router.state.location.pathname).toBe('/needs-you'));
-      expect(router.state.location.search).toEqual({ view });
       expect(await screen.findByTitle(title)).toBeTruthy();
-      if (view === 'snoozed') {
-        const asks = await screen.findByRole('region', { name: 'Asks' });
-        expect(within(asks).getByTitle('Approve the transfer')).toBeTruthy();
-        fireEvent.click(within(asks).getByRole('button', { name: 'Unsnooze' }));
-        await waitFor(() => expect(screen.queryByTitle('Approve the transfer')).toBeNull());
-        expect(posts.filter((p) => p.url !== '/api/v2/needs-you/sort')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: SNOOZED_ASK.id } }]);
-      }
       cleanup();
     }
-  }, 20_000);
+  });
 
   it('a plain old Needs you or Flow address opens Tasks; one that names a view opens that view', async () => {
     for (const at of ['/needs-you', '/flow', '/needs-you?view=mine']) {
       const router = show(at);
       await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
-      expect(await screen.findByRole('region', { name: 'Needs you' })).toBeTruthy();
+      expect(await screen.findByRole('navigation', { name: 'Tasks pages' })).toBeTruthy();
       cleanup();
     }
     for (const at of ['/needs-you?view=all', '/flow?view=all']) {
@@ -229,24 +267,22 @@ describe('Tasks', () => {
     }
   });
 
-  it('shows the pipelines at once, Needs you filling on its own; a failed Needs you read says so there alone', async () => {
+  it('shows the pills at once, For you filling on its own; a failed For you read says so there alone', async () => {
     needsRead = 'hang';
     show('/tasks');
-    const pipelines = await screen.findByRole('region', { name: 'Pipelines' });
-    expect(within(pipelines).getAllByRole('link').map((a) => a.textContent)).toEqual(['Engineering', 'Ops']);
-    expect(within(screen.getByRole('region', { name: 'Needs you' })).getAllByRole('status').map((el) => el.textContent)).toContain('Loading');
+    await waitFor(async () => expect((await pills()).map(([name]) => name)).toContain('Engineering'));
+    expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain('Loading');
     cleanup();
     queryClient.clear();
     queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
     queryClient.setQueryData(['directory'], { actors: [], byId: {} });
     needsRead = 'fail';
     show('/tasks');
-    const top = await screen.findByRole('region', { name: 'Needs you' });
-    expect(await within(top).findByRole('button', { name: 'Try again' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Pipelines' })).toBeTruthy();
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect((await pills()).map(([name]) => name)).toContain('Ops');
     expect(screen.getByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
     needsRead = 'ok';
-    fireEvent.click(within(top).getByRole('button', { name: 'Try again' }));
-    expect(await within(top).findByRole('link', { name: /Ship the export/ })).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() => expect(forYou()).toHaveLength(2));
   });
 });

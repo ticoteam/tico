@@ -2,7 +2,7 @@ import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keptOrder, type ListRow } from '@/lib';
-import { flowCountQuery, flowQuery, type Flow } from './queries';
+import { flowCountQuery, flowQuery, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
@@ -42,9 +42,36 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
   ...list.filter((t) => !waitsOnMe(t, needs)),
 ];
 
+/** One row of For you: a request's card, or one item that waits on the person on a task (its entry). `key` is the
+    item's own id; `id` is the row's place in Tico's order (the request's id, the task's). */
+export type ForYouRow =
+  | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined }
+  | { key: string; id: string; task: FlowItem; entry: FlowEntry; request?: undefined };
+
+/** A task row read before its entries were kept stands for one item: the one its line names. */
+const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
+
+/** For you's rows in `order` (ids of requests and tasks, as useNeedsYouDrawn gives them): a request is one row, a task
+    one row for each item that waits on the person there, in Tico's order. `pipeline` keeps the tasks on that one. Every
+    For you count is this list's length, so a count never disagrees with the rows it stands for. */
+export function forYouRows(flow: Pick<Flow, 'items' | 'requests'>, order: readonly string[], pipeline?: string): ForYouRow[] {
+  const requests = new Map((flow.requests ?? []).map((r) => [r.id, r] as const));
+  const tasks = new Map(flow.items.map((t) => [t.id, t] as const));
+  return order.flatMap((id): ForYouRow[] => {
+    const request = requests.get(id);
+    if (request) return pipeline === undefined ? [{ key: id, id, request }] : [];
+    const task = tasks.get(id);
+    if (!task || (pipeline !== undefined && task.pipeline_id !== pipeline)) return [];
+    return entriesOf(task).map((entry) => ({ key: entry.id, id, task, entry }));
+  });
+}
+
 /** Needs you's rows in Tico's order (the server's `order`; requests first, then tasks, from a read that has none). */
 const latestOf = (flow: Pick<Flow, 'items' | 'requests' | 'order'>): string[] =>
   flow.order ?? [...(flow.requests ?? []), ...flow.items].map((it) => it.id);
+
+/** How many rows For you draws (forYouRows over Tico's order), on one pipeline when `pipeline` is named. */
+export const forYouCount = (flow: Pick<Flow, 'items' | 'requests' | 'order'>, pipeline?: string): number => forYouRows(flow, latestOf(flow), pipeline).length;
 
 /** Needs you's rows (requests and tasks, by id) in the order drawn: Tico's, with the rows down to the one the person is
     on kept where they were (a sort that lands meanwhile moves only the rows below it). The same order wherever it is
@@ -108,8 +135,14 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
         const asked = w.questions?.find((q) => q.id === wait);
         // the row stood for that approval: it shows the next one, else what else waits there
         const base = w.ask?.requirement === wait ? (next ?? { ...w, ask: undefined, about: undefined }) : w;
-        // an answered ❓ goes from the row, so its card shows the next one, and its line no longer names the row
-        return { ...base, questions: w.questions?.filter((q) => q.id !== wait), ...(asked && base.reason === asked.line && { reason: undefined }) };
+        // an answered ❓ goes from the row, so its card shows the next one, and its line no longer names the row; the
+        // answered item's own For you row goes with it
+        return {
+          ...base,
+          questions: w.questions?.filter((q) => q.id !== wait),
+          ...(w.entries && { entries: w.entries.filter((e) => e.wait !== wait) }),
+          ...(asked && base.reason === asked.line && { reason: undefined }),
+        };
       });
       return { ...f, items, ...(approvals && { approvals }), ...(asks && { asks }), ...(f.waits && { waits: { ...f.waits, [task]: left } }) };
     }

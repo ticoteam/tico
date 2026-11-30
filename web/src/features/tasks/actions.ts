@@ -99,7 +99,8 @@ export const setView = defineAction({
   input: z.strictObject({ pipeline, view: z.enum(['board', 'list', 'archived'] as const) }),
   run: async ({ router }, { pipeline, view }) => {
     if (view !== 'archived') writePref(`${VIEW_PREF}:${pipeline}`, view);
-    await router.navigate({ to: where(pipeline), search: (prev: Record<string, unknown>) => ({ ...prev, view }) });
+    // a view is All's: a pill open goes back to All
+    await router.navigate({ to: where(pipeline), search: (prev: Record<string, unknown>) => ({ ...prev, view, pill: undefined, stage: undefined }) });
   },
   did: ({ view }) => (view === 'archived' ? 'Opened Archived' : view === 'board' ? 'Switched Tasks to a board' : 'Switched Tasks to a list'),
   target: ({ view }) => ({ kind: 'tasks', id: view === 'archived' ? 'archived' : 'view' }),
