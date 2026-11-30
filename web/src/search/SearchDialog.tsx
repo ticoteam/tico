@@ -189,33 +189,35 @@ function Palette({ n, opened }: { n: number; opened: string }) {
         />
         {q && <IconButton icon="close" label={copy.clear} size="sm" onClick={() => changeQuery('')} />}
       </label>
-      <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
-        {groups.map((g, gi) => (
-          <div key={g.name} role="group" aria-label={g.name} className="pal-set">
-            <div className="pal-group t-label">
-              <span>{g.name}</span>
-              {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
+      <div className="pal-body">
+        <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
+          {groups.map((g, gi) => (
+            <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+              <div className="pal-group t-label">
+                <span>{g.name}</span>
+                {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
+              </div>
+              {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
             </div>
-            {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
+          ))}
+          {q.trim() && !hits.length && (
+            <p className="sr-none">
+              {copy.nothing} <b>{q.trim()}</b>
+            </p>
+          )}
+        </div>
+        {ask && (
+          <div className="pal-foot">
+            <button type="button" className="sr pal-ask" onClick={askTico}>
+              <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
+              <span>
+                {copy.ask} <b>{ask}</b>
+              </span>
+              <em />
+            </button>
           </div>
-        ))}
-        {q.trim() && !hits.length && (
-          <p className="sr-none">
-            {copy.nothing} <b>{q.trim()}</b>
-          </p>
         )}
       </div>
-      {ask && (
-        <div className="pal-foot">
-          <button type="button" className="sr pal-ask" onClick={askTico}>
-            <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
-            <span>
-              {copy.ask} <b>{ask}</b>
-            </span>
-            <em />
-          </button>
-        </div>
-      )}
     </Dialog.Popup>
   );
 }
