@@ -274,8 +274,12 @@ def install(app: FastAPI, store: Any, auth: Any, blobs: Any, files: Any, mutate:
 
         def signable(c: Any, number: int) -> tuple[Any, Any]:
             """The file's row and the version signed, refused unless `who` may read it and write on its task, and it
-            is the current version of a PDF."""
+            is the current version of a PDF of a file that is neither archived nor deleted."""
             row = files.visible_file(c, who, fid)
+            if row["state"] == "deleted":
+                raise Problem("not_found", "File not found", 404)
+            if row["archived"]:
+                raise Problem("archived", "This file is archived: restore it to sign it", 409)
             if not row["task_id"] or row["locator"] != "tico_blob":
                 raise Problem("validation", "Only a task's file can be signed", 422)
             lib["comment_rights"](c, auth, who, row["task_id"])
@@ -355,11 +359,23 @@ def install(app: FastAPI, store: Any, auth: Any, blobs: Any, files: Any, mutate:
             )
             return {"file_id": fid, "version": after, "signing": view(c, signing, person=True)}
 
-        result: Any = await asyncio.to_thread(
-            store.mutate, who, request.url.path, request.headers.get("idempotency-key"), payload, work
-        )
-        refusal = refusal_of(result)
-        if refusal:
-            raise Problem(refusal["code"], refusal["detail"], refusal["status"])
+        def unused() -> None:
+            """The signed bytes are stored but no row took them: queue them for drain, as a delete queues its own."""
+            from . import file_library as file_library_module
+
+            library: Any = file_library_module  # not typed, as the modules above
+            with store.transaction() as c:
+                library.queue_purge(c, digest, "", H.now())
+
+        try:
+            result: Any = await asyncio.to_thread(
+                store.mutate, who, request.url.path, request.headers.get("idempotency-key"), payload, work
+            )
+            refusal = refusal_of(result)
+            if refusal:
+                raise Problem(refusal["code"], refusal["detail"], refusal["status"])
+        except Problem:
+            await asyncio.to_thread(unused)
+            raise
         app.state.file_metadata.wake.set()
         return result
