@@ -1300,6 +1300,15 @@ impl Follower {
         };
         let mut s = self.inner.lock().unwrap();
         if s.epoch != epoch {
+            // A launch or deferral since this check began: its verdict never replaces that newer state, but an update
+            // it saw under way (an unsettled Docker hold, a pull or restart) still closes claims until a later check.
+            if let Some((state, error)) = verdict.filter(|(state, _)| state == "updating") {
+                if !s.running {
+                    s.running = true;
+                    s.state = state;
+                    s.error = error;
+                }
+            }
             return;
         }
         s.target = want.clone();
@@ -1823,6 +1832,60 @@ mod tests {
         /// Set by a test: called by the drain timeout after it wrote its deferral and before it takes the lock again.
         pub(super) static BEFORE_DEFERRAL: std::cell::RefCell<Option<Box<dyn Fn(&Follower)>>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    /// A check that saw the Docker updater restarting the runner still closes claims when a launch failure since then
+    /// made its verdict stale: here `/update` failed while the check's `/status` (answering `restarting`) waited.
+    #[tokio::test]
+    async fn a_docker_restart_seen_by_a_stale_check_still_holds_claims() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (asked, open) = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        {
+            let (asked, open) = (asked.clone(), open.clone());
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (asked, open) = (asked.clone(), open.clone());
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf).await;
+                        asked.notify_one();
+                        open.notified().await;
+                        let text = r#"{"state": "restarting", "to": "v0.3.47"}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+        }
+        let f = docker_follower(&dir, &url, "0.3.46");
+        f.inner.lock().unwrap().desired = Some("0.3.47".into());
+        let race = async {
+            asked.notified().await;
+            // The launch's `/update` failed meanwhile (the updater took it, its answer was lost).
+            f.launched("0.3.47", Err("the updater did not answer".into()));
+            assert!(!f.inner.lock().unwrap().running);
+            open.notify_one();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = f.decide() => {}
+            _ = race => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the check never ended"),
+        }
+        assert!(
+            f.inner.lock().unwrap().running,
+            "claims opened while Docker restarted the runner"
+        );
+        assert!(f.blocks_claims(false).await && f.blocks_claims(true).await);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its

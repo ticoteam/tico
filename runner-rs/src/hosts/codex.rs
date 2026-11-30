@@ -888,12 +888,21 @@ impl CodexHost {
         if replacing {
             // The stop blanks `lease-token` for the process it ends; the replacement reads the same file, so it gets
             // back the token the attempt had lent.
-            let lent = self
+            // A file that cannot be read is refused here, before the stop blanks it, never taken as no token.
+            let lent = match self
                 .0
                 .tokens
                 .as_ref()
-                .and_then(|dir| std::fs::read_to_string(dir.join("lease-token")).ok())
-                .filter(|token| !token.is_empty());
+                .map(|dir| std::fs::read_to_string(dir.join("lease-token")))
+            {
+                Some(Ok(token)) => Some(token).filter(|token| !token.is_empty()),
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(failed(format!(
+                        "Could not read the turn's token for the restarted Codex app-server: {e}"
+                    )));
+                }
+                _ => None,
+            };
             self.stop_and_reap().await.map_err(failed)?;
             if let (Some(dir), Some(token)) = (&self.0.tokens, lent) {
                 if !crate::warm::write_token_for(&dir.join("lease-token"), &token, None) {
@@ -5765,6 +5774,21 @@ while True:
         host.start().await.unwrap();
         assert!(host.alive());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        // One whose token cannot be read is not started without it.
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
+        std::fs::remove_dir(&file).unwrap();
         host.stop_and_reap().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
