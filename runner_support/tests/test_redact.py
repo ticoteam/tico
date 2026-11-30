@@ -157,3 +157,16 @@ class Encoded(unittest.TestCase):
             data = text.encode(codec)
             assert b"\0" not in data[:8000]
             self.assertEqual(r.file_outcome(data), ("left_out", None), codec)
+
+
+def test_tico_bot_copys_clone_masks_the_same_credential_shapes():
+    """clients/repo_clone.py keeps its own copy of these shapes for `tico bot copy`'s clone failures (clients/ may not
+    import runner_support); only Google's tokens, which never reach a GitHub clone, are left out there."""
+    from clients import repo_clone
+    from runner_support import redact
+
+    def shapes(pairs, mask):
+        return [(p.pattern, p.flags, r.replace(mask, "MASK")) for p, r in pairs]
+
+    github = [s for s in redact._CREDENTIAL_SHAPES if "ya29" not in s[0].pattern]
+    assert shapes(repo_clone.CREDENTIAL_SHAPES, repo_clone.MASK) == shapes(github, redact.MASK)

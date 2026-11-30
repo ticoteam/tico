@@ -1,7 +1,6 @@
 """clients/runner_binary.py: the Rust runner binary that fits a checkout, found without the runner's shim."""
 
 from clients import runner_binary as RB
-from runner_support.version import RUNNER_VERSION
 
 
 def fake_binary(path, version, build_id):
@@ -23,10 +22,6 @@ def checkout(tmp_path, version):
         f'"""The runner\'s version."""\n\nRUNNER_VERSION = "{version}"\n'
     )
     return root
-
-
-def test_the_version_is_read_from_the_line_the_runner_and_the_installer_read():
-    assert RB.runner_version(RB.ROOT) == RUNNER_VERSION
 
 
 def test_only_a_binary_of_the_checkouts_version_and_sources_is_ready(tmp_path):
