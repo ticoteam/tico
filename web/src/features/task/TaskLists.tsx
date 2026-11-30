@@ -17,6 +17,7 @@ import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { useFollow } from '@/live/follow';
 import { HITS } from '@/search/helpers';
 import { boardSearch, hearPlaces, holdRow, keptRows, NEEDS_YOU, noteList, type ListRow } from '@/lib';
+import { stripTitleTags } from '@/lib/titleTags';
 import { faultHides, ReadFault, type FailedRead } from '@/pagekinds';
 
 /* The list beside a task open over a page (plan: the task modal): the list it was opened from. A board's stage (its
@@ -146,7 +147,7 @@ function Row({ to, n, on, title, mark, late, who, at }: { to: string; n: string;
     <Link to={to as never} className={on ? 'li is-on' : 'li'} title={title} data-target={`task:${n}`} aria-current={on ? 'true' : undefined}>
       <span className="li-mark">{mark}</span>
       <span className="li-main">
-        <span className="li-title">{title}</span>
+        <span className="li-title">{stripTitleTags(title)}</span>
         {late ? <LatePill /> : null}
       </span>
       <span className="li-who">
@@ -305,7 +306,7 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
   useEffect(() => {
     if (many && at) long.current?.scrollToKey(at);
   }, [many, at]);
-  const row = (it: FlowItem) => <Row key={it.id} to={taskTo(it.pipeline_id, numberOf(it))} n={numberOf(it)} on={isOpen(it, open)} title={it.about || it.title} mark={<FlowMark size={10} />} late={!!it.late} who={it.owner_id} at={it.since} />;
+  const row = (it: FlowItem) => <Row key={it.id} to={taskTo(it.pipeline_id, numberOf(it))} n={numberOf(it)} on={isOpen(it, open)} title={it.about || it.title} late={!!it.late} who={it.owner_id} at={it.since} />;
   return (
     <>
       <Head list={undefined} end={end} title={<span className="li-stage-name">Needs you</span>} />

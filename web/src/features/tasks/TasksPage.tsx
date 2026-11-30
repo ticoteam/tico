@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useAction } from '@/actions';
 import { meQuery } from '@/data';
 import { CardFix, lineFor, StatusLine, TaskSend } from '@/features/task/exports';
@@ -73,7 +73,7 @@ export function TasksPage({ pipeline, search }: { pipeline: string; search: Task
   }, [p]);
 
   const head = { path: `/tasks/${pipeline}`, className: 'tasks-page' };
-  if (view === 'archived') return <ArchivedPage pipeline={pipeline} p={p} search={search} head={{ ...head, after: p && <PipelinePick pipelines={pipes} current={p} /> }} />;
+  if (view === 'archived') return <ArchivedPage pipeline={pipeline} p={p} search={search} head={head} />;
   return <OpenPage pipeline={pipeline} p={p} pipes={pipes} search={search} view={view} head={head} />;
 }
 
@@ -82,7 +82,7 @@ interface PageProps {
   p: Pipeline | undefined;
   pipes: readonly Pipeline[];
   search: TasksSearch;
-  head: { path: string; after?: ReactNode; className: string };
+  head: { path: string; className: string };
 }
 
 function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view: 'board' | 'list' }) {
@@ -94,7 +94,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const [folds, setFolds] = usePref<string[]>(`${FOLD_PREF}:${pipeline}`, []);
   const edit = useAction('tasks.editPipeline');
   const [newIn, setNewIn] = useState<{ stage: string | null } | null>(null);
-  // A phone's head has no room for the search: "⋯" › Search brings its line up under the head.
+  // The head keeps only ＋ and "⋯": "⋯" › Search brings the search up (in the head, or under it on a phone).
   const cards = useCards();
   const [finding, setFinding] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
@@ -127,7 +127,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     title: p?.name ?? 'Tasks',
     crumb: p ? <PipelinePick pipelines={pipes} current={p} /> : true,
     tabs: pills.tabs,
-    search: !forYou && (!cards || finding || search.q) ? <TaskFind search={search} /> : undefined,
+    search: !forYou && (finding || search.q) ? <TaskFind search={search} focus={finding || cards} /> : undefined,
     actions: <IconButton icon="plus" label="New task" onClick={onNew} data-target="tasks:new" data-phone="" />,
     more: p && (
       <MoreMenu
@@ -137,8 +137,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         onLog={() => setLogOpen(true)}
         view={view}
         search={search}
-        find={!forYou}
-        onFind={cards && !forYou ? () => setFinding(true) : undefined}
+        onFind={forYou ? undefined : () => setFinding(true)}
       />
     ),
     state: p ? ('ready' as const) : ('empty' as const),
@@ -199,15 +198,20 @@ function ArchivedPage({ pipeline, p, search, head }: Omit<PageProps, 'pipes'>) {
   const shelves = useShelves(pipeline, filters);
   const edit = useAction('tasks.editPipeline');
   const empty = !p || (Object.values(shelves).every((x) => !x.tasks.length) && !isFiltered(filters));
+  const [finding, setFinding] = useState(false);
   return (
     <List
       {...head}
+      // one crumb line, "<pipeline> › Archived", the pipeline the way back to its open tasks; then Filter and "⋯"
       title="Archived"
-      search={<TaskFind search={search} />}
+      crumb
+      crumbUp={p && { label: p.name, to: `/tasks/${encodeURIComponent(p.id)}` }}
+      search={finding || search.q ? <TaskFind search={search} focus={finding} /> : undefined}
       actions={<ArchivedActions search={search} />}
-      // "⋯" stays last in the head (list.js archived): the pipeline's own verb, for whoever may change it
+      // "⋯" stays last in the head (list.js archived): Search, then the pipeline's own verb, for whoever may change it
       more={
         <PageMore target="tasks:more">
+          <MenuItem icon="search" label="Search" onSelect={() => setFinding(true)} />
           {p?.mayChange && <MenuItem icon="edit" label="Edit pipeline" onSelect={() => void edit.run({ pipeline: p.id })} />}
         </PageMore>
       }
@@ -343,8 +347,8 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
   );
 }
 
-/** The page's "⋯" (list.js moreItems), since the head keeps only ＋ and "⋯": Filter (not on For you) and the other view
-    (and Search on a phone, whose head has no room for its field), then Archived, Select, Log (what changed on the board), then Edit
+/** The page's "⋯" (list.js moreItems), since the head keeps only ＋ and "⋯": Search and Filter (not on For you), the
+    other view, then Archived, Select, Log (what changed on the board), then Edit
     pipeline, and New pipeline (not drawn in the mock; quiet here) for whoever may make one: the company's owner, or who
     may change every pipeline (an Admin). */
 function MoreMenu({
@@ -354,7 +358,6 @@ function MoreMenu({
   onLog,
   view,
   search,
-  find,
   onFind,
 }: {
   p: Pipeline;
@@ -364,7 +367,6 @@ function MoreMenu({
   view: 'board' | 'list';
   search: TasksSearch;
   /** Search and Filter, where the open list takes them (not For you). */
-  find: boolean;
   onFind?: () => void;
 }) {
   const setView = useAction('tasks.setView');
@@ -374,11 +376,13 @@ function MoreMenu({
   const mayMake = owner || (pipes.length > 0 && pipes.every((x) => x.mayChange));
   return (
     <PageMore target="tasks:more">
-      {onFind && <MenuItem icon="search" label="Search" onSelect={onFind} />}
-      {find && (
-        <MenuSub icon="filter" label="Filter">
-          <FilterItems filters={search} />
-        </MenuSub>
+      {onFind && (
+        <>
+          <MenuItem icon="search" label="Search" onSelect={onFind} />
+          <MenuSub icon="filter" label="Filter">
+            <FilterItems filters={search} />
+          </MenuSub>
+        </>
       )}
       {view === 'list' ? (
         <MenuItem icon="columns" label="Columns" onSelect={() => void setView.run({ pipeline: p.id, view: 'board' })} />

@@ -31,7 +31,7 @@ function closeArtifact(router: AppRouter, up: string | undefined) {
  * controls, "⋯" last, then a button for each sheet the frame tucked behind the page, then ✕ when the page was opened
  * from a thread (`close`). On a phone, Back goes one step up the trail, or where the page says (`onBack`).
  */
-export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb }: PageHeadProps) {
+export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb, crumbUp }: PageHeadProps) {
   const sheet = useSheet();
   const router = useRouter();
   // a page over another (a task open over it) leaves that page's name, and its ✕: the layer's Close is the way out
@@ -72,7 +72,7 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       ) : null}
       {lead}
       {crumb ? (
-        <Crumb up={trail.at(-2)} title={title} path={path} current={crumb === true ? title : crumb} />
+        <Crumb up={crumbUp ?? trail.at(-2)} title={title} path={path} current={crumb === true ? title : crumb} />
       ) : (
         <div className="pk-title">
           {sub && <div className="tv-where pk-where">{sub}</div>}

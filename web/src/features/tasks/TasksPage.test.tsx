@@ -235,6 +235,11 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(within(head).getByRole('button', { name: 'New task' }).textContent).toBe('');
     expect(within(head).queryByRole('button', { name: 'Filter' })).toBeNull();
     expect(within(head).queryByRole('radiogroup')).toBeNull();
+    // Search is in "⋯" too: no field in the head until it is asked for
+    expect(within(head).queryByRole('textbox', { name: 'Search tasks' })).toBeNull();
+    fireEvent.click(within(head).getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Search' }));
+    expect(await within(head).findByRole('textbox', { name: 'Search tasks' })).toBeTruthy();
     // no Back arrow: Tasks is the way back
     expect(within(head).queryByRole('link', { name: /^Back/ })).toBeNull();
   });
@@ -516,6 +521,10 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     seed([]);
     show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
     expect(await screen.findByRole('heading', { level: 1, name: 'Archived' })).toBeTruthy();
+    // one crumb line back to the pipeline's open tasks; no search field until "⋯" › Search
+    const head = document.querySelector('header.pk-head') as HTMLElement;
+    expect(within(within(head).getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Engineering' }).getAttribute('href')).toBe('/tasks/eng');
+    expect(within(head).queryByRole('textbox', { name: 'Search tasks' })).toBeNull();
     const done = await screen.findByRole('region', { name: 'Done' });
     const row = within(done).getByTitle('Ship the price page');
     expect(row.getAttribute('href')).toBe('/tasks/eng/2');
