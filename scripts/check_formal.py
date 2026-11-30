@@ -136,6 +136,11 @@ class Result:
     name: str
     ok: bool | None  # None: not checked
     detail: str
+    missing: bool = False  # not checked because a tool is not here (never a run that timed out): --skip-missing
+
+
+def not_checked(name, exc):
+    return Result(name, None, f"not checked: {exc}", missing=not isinstance(exc, TimedOut))
 
 
 def find_everystate(offline, root=ROOT):
@@ -484,7 +489,7 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
                 try:
                     record_trace(harness, Path(tmp), root)
                 except Missing as exc:
-                    results.append(Result(harness.label, None, f"not checked: {exc}"))
+                    results.append(not_checked(harness.label, exc))
                 except RuntimeError as exc:
                     results.append(Result(harness.label, False, str(exc)))
                 else:
@@ -493,7 +498,7 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
             try:
                 python_trace(Path(tmp), find_pytest(root), root)
             except Missing as exc:
-                results.append(Result("backend traces", None, f"not checked: {exc}"))
+                results.append(not_checked("backend traces", exc))
             except RuntimeError as exc:
                 results.append(Result("backend traces", False, str(exc)))
             else:
@@ -509,7 +514,7 @@ def main(argv=None):
     parser.add_argument(
         "--skip-missing",
         action="store_true",
-        help="exit 0 when nothing failed though a live run was not checked for a missing tool (the pre-push hook)",
+        help="exit 0 when nothing failed and only a missing tool (never a timeout) left a run unchecked (pre-push)",
     )
     args = parser.parse_args(argv)
     if args.lint:
@@ -531,7 +536,8 @@ def main(argv=None):
     unchecked = [r for r in results if r.ok is None]
     passed = len(results) - len(failed) - len(unchecked)
     print(f"check_formal: {passed} passed, {len(failed)} failed, {len(unchecked)} not checked")
-    return 1 if failed else 2 if unchecked and not args.skip_missing else 0
+    left_out = [r for r in unchecked if not (args.skip_missing and r.missing)]
+    return 1 if failed else 2 if left_out else 0
 
 
 if __name__ == "__main__":

@@ -504,7 +504,28 @@ def test_a_backend_only_checkout_still_runs_the_backend_traces(tmp_path, fake, f
 )
 def test_skip_missing_passes_only_what_a_missing_tool_left_out(monkeypatch, capsys, result, flags, code):
     monkeypatch.setattr(check_formal, "find_everystate", lambda offline: ["everystate"])
-    results = [check_formal.Result("model", True, "ok"), check_formal.Result("backend traces", result, "pytest")]
+    left_out = check_formal.Result("backend traces", result, "pytest", missing=result is None)
+    results = [check_formal.Result("model", True, "ok"), left_out]
     monkeypatch.setattr(check_formal, "check", lambda everystate, trace=True: results)
     assert check_formal.main(["--offline", *flags]) == code
     assert ("SKIP backend traces" in capsys.readouterr().out) == (result is None)
+
+
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [
+        (check_formal.Missing("pytest is not installed"), 0),
+        (check_formal.TimedOut("pytest ran past 300 s"), 2),  # a run that hung is not a missing tool
+    ],
+)
+def test_skip_missing_never_passes_a_run_that_timed_out(tmp_path, fake, monkeypatch, raised, code):
+    def pytest_here(root):
+        raise raised
+
+    monkeypatch.setattr(check_formal, "find_everystate", lambda offline: fake)
+    monkeypatch.setattr(check_formal, "find_pytest", pytest_here)
+    real_check, formal = check_formal.check, spec_dir(tmp_path)
+    monkeypatch.setattr(
+        check_formal, "check", lambda everystate, trace: real_check(everystate, trace, formal, tmp_path)
+    )
+    assert check_formal.main(["--offline", "--skip-missing"]) == code
