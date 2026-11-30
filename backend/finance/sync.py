@@ -311,19 +311,24 @@ def connection(
             ctx = load(c, now)
             banking.pair_card_payments(ctx, cid)
             banking.refresh_connection_openings(ctx, cid)
+    going = False
     with store.transaction() as c:
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return "gone"
         fields: dict[str, object] = {"last_sync_at": now, "updated_at": now}
         # A first backfill still under way goes on at once (rung below), not a poll later: until it ends the books
         # carry part of the history and no opening balance.
-        going = due and not problems and not _settings(SK.get(c, "fin_connections", cid)).get("backfilled")
+        going = due and not problems and not _settings(fresh).get("backfilled")
         if due:
             fields["next_sync_at"] = now if going else _after(now, POLL_MINUTES * 60)
         if problems:
             fields.update({"status": "error", "last_error": problems[0][:300]})
-            banking.sync_failed(load(c, now), cid, str(row["status"]), problems[0])
+            banking.sync_failed(load(c, now), cid, str(fresh["status"]), problems[0])
         else:
             fields.update({"status": "active", "last_error": None, "last_ok_at": now})
-        SK.update(c, "fin_connections", cid, fields)
+        if not SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'"):
+            return "gone"
     if going:
         BELL.ring()
     return "failed" if problems else "ok"
@@ -384,12 +389,17 @@ def uncertain_cards(store: Any, provider: Provider, cid: str, now: str) -> list[
 
 def _failed(store: Any, cid: str, why: str, now: str, prior: str) -> None:
     with store.transaction() as c:
-        SK.update(
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return
+        if not SK.update(
             c,
             "fin_connections",
             cid,
             {"status": "error", "last_error": why, "updated_at": now, "next_sync_at": _after(now, POLL_MINUTES * 60)},
-        )
+            where="status != 'disconnected'",
+        ):
+            return
         banking.sync_failed(load(c, now), cid, prior, why)
 
 
@@ -853,7 +863,9 @@ def _record(c: Any, o: Any, body: Mapping[str, Any], answer: Answer, now: str) -
     final = (
         answer.status is not None and 300 <= answer.status < 500 and not answer.refused_write and answer.status != 429
     )  # a redirect (never followed) is no better on a retry
-    if op in NO_KEY_OPS and (answer.status is None or answer.status >= 500):
+    if op in NO_KEY_OPS and (
+        answer.status is None or answer.status >= 500 or (op == "transfer_create" and answer.status == 409)
+    ):
         # Mercury takes no idempotency key for these: a call that may have landed is never sent again on its own.
         final, why = True, f"{why}; it may have gone through: check Mercury before trying again"
     SK.update(
@@ -870,7 +882,13 @@ def _record(c: Any, o: Any, body: Mapping[str, Any], answer: Answer, now: str) -
         },
     )
     if op == "transfer_create" and final:
-        transfers.not_sent(load(c, now), body, why, unknown=answer.status is None or answer.status >= 500, started=now)
+        transfers.not_sent(
+            load(c, now),
+            body,
+            why,
+            unknown=answer.status is None or answer.status >= 500 or answer.status == 409,
+            started=now,
+        )
     if op == "card_create" and card_id and (answer.status is None or answer.status >= 500):
         cards.uncertain(load(c, now), card_id, why)
     elif op.startswith("card_") and card_id:

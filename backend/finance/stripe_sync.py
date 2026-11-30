@@ -241,32 +241,41 @@ def connection(
             for r in waiting:
                 SK.inbox_done(c, str(r["id"]), "done", now)
     with store.transaction() as c:
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return "gone"
         if due:
             stripe_post.stale(load(c, now))
             banking.refresh_connection_openings(load(c, now), cid)  # the pass's balance and rows agree now
         fields: dict[str, object] = {"last_sync_at": now, "updated_at": now}
         # A first backfill still under way is due again at once (the worker steps it after sync.BACKFILL_PAUSE), not a
         # poll later; a step that failed waits the poll.
-        going = not problems and not _settings(SK.get(c, "fin_connections", cid)).get("backfilled")
+        going = not problems and not _settings(fresh).get("backfilled")
         if due or going:
             fields["next_sync_at"] = now if going else _after(now, POLL_MINUTES * 60)
         if problems:
             fields.update({"status": "error", "last_error": problems[0][:300]})
-            banking.sync_failed(load(c, now), cid, str(row["status"]), problems[0])
+            banking.sync_failed(load(c, now), cid, str(fresh["status"]), problems[0])
         else:
             fields.update({"status": "active", "last_error": None, "last_ok_at": now})
-        SK.update(c, "fin_connections", cid, fields)
+        if not SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'"):
+            return "gone"
     return "failed" if problems else "ok"
 
 
 def _failed(store: Any, cid: str, why: str, now: str, prior: str) -> None:
     with store.transaction() as c:
-        SK.update(
+        fresh = SK.get(c, "fin_connections", cid)
+        if fresh is None or str(fresh["status"]) == "disconnected":
+            return
+        if not SK.update(
             c,
             "fin_connections",
             cid,
             {"status": "error", "last_error": why, "updated_at": now, "next_sync_at": _after(now, POLL_MINUTES * 60)},
-        )
+            where="status != 'disconnected'",
+        ):
+            return
         banking.sync_failed(load(c, now), cid, prior, why)
 
 

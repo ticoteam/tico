@@ -408,9 +408,15 @@ def books_connection_insert(c: sqlite3.Connection, *, cid: str, provider: str, n
     )
 
 
-def set_connection_status(c: sqlite3.Connection, cid: str, status: str, error: str, at: str) -> None:
-    """A connection's status and why: `reconnect` stops the worker from calling the provider until a person reconnects."""
-    c.execute("UPDATE fin_connections SET status=?, last_error=?, updated_at=? WHERE id=?", (status, error, at, cid))
+def set_connection_status(
+    c: sqlite3.Connection, cid: str, status: str, error: str, at: str, *, allow_from_disconnected: bool = False
+) -> bool:
+    """A connection's status and why: `reconnect` stops the worker from calling the provider until a person reconnects.
+    Leaves a `disconnected` connection alone unless `allow_from_disconnected=True` (an explicit reconnect)."""
+    sql = "UPDATE fin_connections SET status=?, last_error=?, updated_at=? WHERE id=?"
+    if not allow_from_disconnected:
+        sql += " AND status != 'disconnected'"
+    return c.execute(sql, (status, error, at, cid)).rowcount > 0
 
 
 def books_status(c: sqlite3.Connection, cid: str) -> str:

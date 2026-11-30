@@ -903,40 +903,54 @@ def _reask(
     reason, `why`). The change is planned again and asked again for the payload it would now run, of the person who
     decides it now. Never the requester."""
     action_id = str(row["id"])
-    if row["approval_id"]:  # the old OK is void: never asked again as the same one
-        tico.ok_withdraw(ctx.c, str(row["approval_id"]), f"{why}; asked again")
     ctx.deciding = True  # the recheck runs on the true figures (figure_route)
+    mark = _savepoint(ctx.c, "fin_reask")
     try:
         gate, plan = _plan(ctx, p, kind, body, action_id)
         approver = _decider(ctx, row, gate, p.who)
+        if payments.moved(body, plan.resolved):
+            approver = payments.admin_person(ctx, p.who)  # new payment details are a finance admin's to approve (§6.4)
+        if not approver:
+            _rollback(ctx.c, "fin_reask", mark)
+            return _close(ctx, row, "failed", DENIED, "nobody else decides this now; ask again")
+        if row["approval_id"]:  # the old OK is void: never asked again as the same one
+            tico.ok_withdraw(ctx.c, str(row["approval_id"]), f"{why}; asked again")
+        fresh = {**body, **plan.resolved}
+        what = _what(plan, action_id)
+        SX.finish(
+            ctx.c,
+            action_id,
+            status="needs_approval",
+            result={"what": what},
+            code="",
+            reason=f"{why}; asked again",
+            at=ctx.at,
+        )
+        approval_id = _ask(
+            ctx, action_id, kind, fresh, what, p.who, approver, gate.rule or str(row["rule_id"]), plan.asks
+        )
+        _audit(
+            ctx.c,
+            p,
+            action_id,
+            kind,
+            "needs_approval",
+            "reask",
+            {"void": row["approval_id"], "approval_id": approval_id, "to": approver},
+        )
+        _release(ctx.c, "fin_reask")
+        return _stored(SX.by_id(ctx.c, action_id))
     except FinanceError as e:
+        _rollback(ctx.c, "fin_reask", mark)
+        if isinstance(e, gating.Denied):
+            gating.logged_denial(ctx, e, action_id)
         return _close(ctx, row, "denied" if e.code in DENIAL_CODES else "failed", e.code, e.message, e.named)
-    if payments.moved(body, plan.resolved):
-        approver = payments.admin_person(ctx, p.who)  # new payment details are a finance admin's to approve (§6.4)
-    if not approver:
-        return _close(ctx, row, "failed", DENIED, "nobody else decides this now; ask again")
-    fresh = {**body, **plan.resolved}
-    what = _what(plan, action_id)
-    SX.finish(
-        ctx.c,
-        action_id,
-        status="needs_approval",
-        result={"what": what},
-        code="",
-        reason=f"{why}; asked again",
-        at=ctx.at,
-    )
-    approval_id = _ask(ctx, action_id, kind, fresh, what, p.who, approver, gate.rule or str(row["rule_id"]), plan.asks)
-    _audit(
-        ctx.c,
-        p,
-        action_id,
-        kind,
-        "needs_approval",
-        "reask",
-        {"void": row["approval_id"], "approval_id": approval_id, "to": approver},
-    )
-    return _stored(SX.by_id(ctx.c, action_id))
+    except (sqlite3.IntegrityError, tico.Refused) as e:
+        _rollback(ctx.c, "fin_reask", mark)
+        return _close(ctx, row, "failed", "failed", str(e)[:300])
+    except BaseException:
+        _rollback(ctx.c, "fin_reask", mark)
+        raise
 
 
 def ok_given(c: sqlite3.Connection, grant: Mapping[str, object], ctx: object = None) -> None:
