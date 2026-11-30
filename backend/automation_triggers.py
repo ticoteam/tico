@@ -33,6 +33,7 @@ __all__ = [
     "_no_input",
     "_stored_ref",
     "queue",
+    "queue_sweep",
     "_queue",
     "_insert_run",
     "INTAKE_AUTOMATION",
@@ -376,6 +377,18 @@ def queue(c: Any, row: Any, payload: Any, ref: Any = "", *, manual: Any = False,
         return AU._queue(c, row, payload, ref, manual=manual, chain=chain)
 
 
+def queue_sweep(c: Any, row: Any, due_at: Any):
+    """Queue a scheduled sweep run for a `message` automation's `sweep` section, overlap-guarded and deduped."""
+    AU = _AU()
+    flow = AU.flow_of(row)
+    sweep = flow.get("sweep")
+    if not isinstance(sweep, dict):
+        return None
+    sweep_map = cast("dict[Any, Any]", sweep)
+    payload: dict[str, Any] = {"sweep": {"at": due_at, "tz": sweep_map.get("tz") or "UTC"}}
+    return AU.queue(c, row, payload, f"sweep:{due_at}", chain=(row["id"],))
+
+
 def _queue(c: Any, row: Any, payload: Any, ref: Any = "", *, manual: Any = False, chain: Any = ()):
     """A queued run of this automation's current version, or None: an automation with a `find` runs one at a time (an
     occurrence while one is unfinished is passed over, counted as dropped), a schedule absorbs an occurrence
@@ -383,6 +396,18 @@ def _queue(c: Any, row: Any, payload: Any, ref: Any = "", *, manual: Any = False
     one that trips it included; past RUN_GUARD_BURST runs since the hold started it is dropped (the queued runs moved
     to held when it started do not count). A manual run never trips the guard and is refused while on hold."""
     AU = _AU()
+    stored = AU._stored_ref(ref)
+    if (
+        not manual
+        and stored.startswith("sweep:")
+        and c.execute(
+            "SELECT 1 FROM automation_runs WHERE automation_id=? AND trigger_ref LIKE 'sweep:%' "
+            "AND status IN ('queued','running','waiting','held') LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+    ):
+        AU._count(c, row["id"], "dropped")
+        return None
     if (
         not manual
         and AU._finds(AU.flow_of(row)["steps"])
@@ -396,7 +421,6 @@ def _queue(c: Any, row: Any, payload: Any, ref: Any = "", *, manual: Any = False
         return None
     if not manual and AU._absorbed(c, row):
         return None
-    stored = AU._stored_ref(ref)
     if (
         stored.startswith("due:")
         and c.execute(
@@ -407,7 +431,7 @@ def _queue(c: Any, row: Any, payload: Any, ref: Any = "", *, manual: Any = False
         # One due day, one run: a repeated or concurrent pass for the same day starts nothing new.
         return None
     if (
-        stored.startswith(("slack:", "mail:", "listening:"))
+        stored.startswith(("slack:", "mail:", "listening:", "sweep:"))
         and c.execute(
             "SELECT 1 FROM automation_runs WHERE automation_id=? AND trigger_ref=? LIMIT 1", (row["id"], stored)
         ).fetchone()
@@ -856,7 +880,7 @@ def on_webhook(c: Any, trigger_id: Any, name: Any, type_: Any, delivery: Any, pa
     ]
 
 
-def _run_flow(c: Any, run: Any):
+def _run_flow(c: Any, run: Any) -> Any:
     """The flow a run works on, as `Hub.go` builds it: its version's steps, with the owner and the rest as they are now.
     None when the automation or its version is gone."""
     AU = _AU()
@@ -866,7 +890,19 @@ def _run_flow(c: Any, run: Any):
     ).fetchone()
     if not row or not version:
         return None
-    return {**{k: v for k, v in AU.flow_of(row).items() if k not in AU.VERSIONED}, **json.loads(version["flow"])}
+    flow: dict[str, Any] = {
+        **{k: v for k, v in AU.flow_of(row).items() if k not in AU.VERSIONED},
+        **json.loads(version["flow"]),
+    }
+    sweep = flow.get("sweep")
+    if str(run["trigger_ref"] or "").startswith("sweep:") and isinstance(sweep, dict):
+        flow = {
+            **flow,
+            "steps": cast("dict[Any, Any]", sweep).get("steps") or cast("list[Any]", []),
+            "batch": None,
+            "_sweep_run": True,
+        }
+    return flow
 
 
 def _only_if(app: Any, flow: Any, state: Any):

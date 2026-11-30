@@ -569,7 +569,7 @@ def test_a_together_find_hands_one_turn_the_oldest_items_that_fit_and_leaves_the
     prompt = services.turns[0]["prompt"]
     assert len(prompt) < F.MAX_PROMPT - E.FIT_MARGIN
     assert f"Invoice {taken - 1:02d}" in prompt and f"Invoice {taken:02d}" not in prompt  # oldest first, the rest left
-    assert '"thread"' not in prompt and "x" * (E.ITEM_TEXT + 1) not in prompt  # each item compact
+    assert '"at"' not in prompt and "x" * (F.SNIPPET_CHARS + 1) not in prompt  # each item compact, snippet 400 chars
     (thread,) = run["threads"]
     assert thread["found"] == [[m["at"], m["id"]] for m in mail[:taken]]
     assert thread["value"]["count"] == taken and E.together_count(run) == taken

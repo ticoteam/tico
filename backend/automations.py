@@ -153,6 +153,7 @@ from .automation_triggers import (
     _no_input as _no_input,
     _stored_ref as _stored_ref,
     queue as queue,
+    queue_sweep as queue_sweep,
     _queue as _queue,
     _insert_run as _insert_run,
     INTAKE_AUTOMATION as INTAKE_AUTOMATION,
@@ -227,7 +228,13 @@ MAIL_TRIES = 3  # claims a mail action gets before it fails
 REPEATABLE_MAIL = ("archive", "label", "leave")
 SERVER_MAIL = "server:workspace-mail"
 AGENT_OPS = "bot:botops"  # builds automations for whoever asks it, with that asker's rights (backend/agent_ops_act.py)
-VERSIONED = ("trigger", "steps", "batch", "destinations")  # what the automation does; a change here is a new version
+VERSIONED = (
+    "trigger",
+    "steps",
+    "batch",
+    "destinations",
+    "sweep",
+)  # what the automation does; a change here is a new version
 ENDED = "Its end date has passed: set a later one or clear it"
 # The automations a write in this context comes from: their own actions never start them again.
 CHAIN = contextvars.ContextVar("automation_chain", default=())
@@ -266,6 +273,8 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
     flow = flow_of(row) if flow is None else flow
     if detail:
         flow["steps"] = _with_questions(flow["steps"])
+        if isinstance(flow.get("sweep"), dict):
+            flow["sweep"] = {**flow["sweep"], "steps": _with_questions(flow["sweep"].get("steps") or [])}
     last = c.execute(
         "SELECT id, status, started_at, finished_at FROM automation_runs WHERE automation_id=? "
         "ORDER BY started_at DESC LIMIT 1",
@@ -288,6 +297,9 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
     }
     if flow["trigger"]["type"] == "schedule":
         out["next_run"] = row["next_due_at"] or _iso(_due(flow["trigger"], datetime.now(timezone.utc)))
+    if flow["trigger"]["type"] == "message" and isinstance(flow.get("sweep"), dict):
+        nxt = _next_sweep(flow["sweep"], datetime.now(timezone.utc))
+        out["next_sweep"] = row["next_due_at"] or (_iso(nxt) if nxt else None)
     if flow["trigger"]["type"] == "due":
         # next_due is the next due day (a date); next_run is when its run starts.
         day = _due_day(row["next_due_at"])
@@ -374,6 +386,15 @@ def _check_due_link(c, aid, flow, before):
         raise Problem("forbidden", "Only the routine a rule's due date links may name it in rule_due_id", 403)
 
 
+def _sweep_find(flow):
+    """The (source, query) of a flow's sweep find step, or None."""
+    sweep = (flow or {}).get("sweep")
+    if not isinstance(sweep, dict):
+        return None
+    step = next((s for s in sweep.get("steps") or [] if isinstance(s, dict) and s.get("type") == "find"), None)
+    return (step.get("source"), step.get("query") or "") if step else None
+
+
 def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_version=False, via=None, audit=True):
     """Write the automation, with its audit row (`audit`: a bot's new draft has none). A change to what it does
     (trigger, steps, batch) is a new version; a rename, pause or cap is not. `current` makes that pending version the
@@ -412,6 +433,9 @@ def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_versio
     # scheduler runs even when its first pass comes after it.
     at = datetime.fromisoformat(now.replace("Z", "+00:00"))
     due = _iso(_due(flow["trigger"], at)) if flow["trigger"]["type"] == "schedule" else None
+    if flow["trigger"]["type"] == "message" and isinstance(flow.get("sweep"), dict):
+        nxt = _next_sweep(flow["sweep"], at)
+        due = _iso(nxt) if nxt else None
     # Back on from past its end date: the times it missed while ended are skipped, a due run that opened then too.
     revived = flow["enabled"] and F.ended(before or {}, now) and not F.ended(flow, now)
     if flow["trigger"]["type"] == "due":
@@ -423,18 +447,36 @@ def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_versio
         # schedule, or one turned back on or no longer ended, starts from the next time after now.
         again = (
             (before or {}).get("trigger") != flow["trigger"]
+            or (before or {}).get("sweep") != flow.get("sweep")
             or (flow["enabled"] and not (before or {}).get("enabled"))
             or revived
         )
+        # Adding a sweep to an existing automation, or changing its find source/query, resets the find watermark to now
+        # so the first sweep does not replay history back to the automation's original creation time.
+        before_sweep = (before or {}).get("sweep")
+        new_sweep = flow.get("sweep")
+        reset_found = isinstance(new_sweep, dict) and (
+            not isinstance(before_sweep, dict) or _sweep_find(before) != _sweep_find(flow)
+        )
+        sweep_idle = any(
+            step.get("type") == "find" and step.get("idle_hours")
+            for step in (new_sweep or {}).get("steps") or []
+            if isinstance(step, dict)
+        )
+        found_reset = "" if sweep_idle else now
         c.execute(
             "UPDATE automations SET name=?,owner_id=?,group_id=?,trigger_type=?,enabled=?,builtin=?,flow=?,version=?,"
-            "updated_at=?,next_due_at=CASE WHEN ? THEN ? ELSE next_due_at END WHERE id=?",
-            (*columns, int(again), due, aid),
+            "updated_at=?,next_due_at=CASE WHEN ? THEN ? ELSE next_due_at END,"
+            "found_since=CASE WHEN ? THEN ? ELSE found_since END WHERE id=?",
+            (*columns, int(again), due, int(reset_found), found_reset, aid),
         )
     else:
         # A find starts at the automation's creation, so it does not act on what came before it. A stale-PR find is the
         # exception: its clock is each PR's own activity, so the PRs already idle when it is made are its first items.
-        idle = any(step.get("type") == "find" and step.get("idle_hours") for step in flow.get("steps") or [])
+        all_steps = [*(flow.get("steps") or []), *((flow.get("sweep") or {}).get("steps") or [])]
+        idle = any(
+            isinstance(step, dict) and step.get("type") == "find" and step.get("idle_hours") for step in all_steps
+        )
         c.execute(
             "INSERT INTO automations(name,owner_id,group_id,trigger_type,enabled,builtin,flow,version,updated_at,id,"
             "created_at,created_by_id,found_since,next_due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -541,6 +583,24 @@ def _next_batch(flow, now):
     return H.now()
 
 
+def _next_sweep(sweep, at):
+    """The next scheduled sweep time strictly after `at`, in `sweep["tz"]` (honoring `weekend_times` on Sat/Sun)."""
+    zone = ZoneInfo(sweep.get("tz") or "UTC")
+    local = at.astimezone(zone)
+    weekday_times = sorted(sweep.get("times") or [])
+    has_weekend = "weekend_times" in sweep and sweep["weekend_times"] is not None
+    weekend_times = sorted(sweep["weekend_times"]) if has_weekend else weekday_times
+    for days in range(8):
+        day = (local + timedelta(days=days)).date()
+        times = weekend_times if day.weekday() >= 5 else weekday_times
+        for t in times:
+            hour, minute = map(int, t.split(":"))
+            candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+            if candidate > local:
+                return candidate.astimezone(timezone.utc)
+    return None
+
+
 def _trim(values, cap=VALUES_BYTES):
     """A run's values as the judge sees them: long text cut until the whole is under `cap` bytes."""
     values = json.loads(json.dumps(values, default=str))
@@ -630,12 +690,17 @@ def _found_done(c, aid, state, ended=False):
         ]
         reach = max(reach, *places)
         together = bool(thread.get("found"))
-        if thread.get("settled") is True or (not together and thread["state"] == E.DONE):
+        gathered = bool(thread.get("gathered"))
+        if (
+            thread.get("settled") is True
+            or (not together and thread["state"] == E.DONE)
+            or (gathered and thread["state"] == E.DONE and thread.get("settled") is not False)
+        ):
             for place in places:
                 mark["tried"].pop(place[1], None)
                 finished[place] = True
         elif thread.get("settled") is False or (together and thread["state"] == E.DONE):
-            for place in places:  # stopped by the cap or screening, or done without its turn: new, no try
+            for place in places:  # stopped by the cap or screening, overflow, or done without its turn: new, no try
                 finished.setdefault(place, False)
         elif thread["state"] == E.FAILED or ended:
             if not thread.get("counted"):  # once per thread, however often the run is saved
@@ -891,6 +956,8 @@ class HubServices:
             "assistant_bot": hub.settings.assistant_bot,
             "chain": list(chain),
             "settings": hub.settings,
+            "store": hub.store,
+            "vault": getattr(getattr(hub.app, "state", None), "vault", None),
         }
         self.dirty = False
 
@@ -989,7 +1056,7 @@ class HubServices:
         if engine is None:  # no decision model, or the month's decision cap is reached
             return None
         pairs = [(_trim(values), questions) for values, questions in items]
-        replies, calls = DG.ask(engine, pairs, label, E.GROUP)
+        replies, calls = DG.ask(engine, pairs, label, max(E.GROUP, len(pairs)))
         sent = [call for call in calls if call.sent]
         if sent:
             self.dirty = True
@@ -1258,6 +1325,15 @@ class HubServices:
         with self.hub.store.read() as c:
             found = c.execute("SELECT found_since FROM automations WHERE id=?", (self.row["id"],)).fetchone()
             mark = _mark(found[0] if found else "")
+            mailboxes = ()
+            if source == "mail":
+                owned = owner_mailboxes(c, self.flow["owner"])
+                trig = self.flow.get("trigger") or {}
+                if trig.get("type") == "message":
+                    inbox = str(trig.get("inbox") or "").strip().lower()
+                    mailboxes = [m for m in owned if m.lower() == inbox] if "@" in inbox else []
+                else:
+                    mailboxes = owned
             return A.find(
                 c,
                 self.auto,
@@ -1265,7 +1341,7 @@ class HubServices:
                 query,
                 limit,
                 (mark["at"], mark["id"]),
-                mailboxes=owner_mailboxes(c, self.flow["owner"]) if source == "mail" else (),
+                mailboxes=mailboxes,
                 skip=_held(c, self.row["id"], self.run_id) | {ident for _, ident in mark["done"]},
                 idle_hours=idle_hours,
             )
@@ -1434,6 +1510,8 @@ class Hub:
         try:
             # What it does comes from the run's version; its owner, cap and the rest are as they are now.
             flow = {**{k: v for k, v in flow_of(row).items() if k not in VERSIONED}, **json.loads(version["flow"])}
+            if str(run.get("trigger_ref") or "").startswith("sweep:") and isinstance(flow.get("sweep"), dict):
+                flow = {**flow, "steps": flow["sweep"].get("steps") or [], "batch": None, "_sweep_run": True}
             checking = "only_if" not in state
             state = _only_if(self.app, flow, state)
             if checking and state.get("only_if") and state.get("status") != "skipped":
@@ -1656,6 +1734,28 @@ def tick(store, at=None, drain=True):
         ).fetchall():
             if not F.ended(flow_of(row), now):
                 _due_pass(c, row, at)
+        for row in c.execute(
+            "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='message' "
+            "AND json_extract(flow, '$.sweep') IS NOT NULL"
+        ).fetchall():
+            flow = flow_of(row)
+            sweep = flow.get("sweep")
+            if not isinstance(sweep, dict) or F.ended(flow, now):
+                continue
+            if not row["next_due_at"]:
+                nxt = _next_sweep(sweep, at)
+                if nxt:
+                    c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (_iso(nxt), row["id"]))
+                continue
+            if row["next_due_at"] > now:
+                continue
+            if why := (cloud_access.routines_paused(c) or _bot_away(c, row)):
+                _count(c, row["id"], "dropped")
+                H.event(c, H.TICO_ACTOR, "automation.skipped", row["id"], {"at": row["next_due_at"], "reason": why})
+            else:
+                queue_sweep(c, row, row["next_due_at"])
+            nxt = _next_sweep(sweep, at)
+            c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (_iso(nxt) if nxt else None, row["id"]))
         c.execute(
             f"UPDATE automation_runs SET status={RUNNABLE},wake_at=NULL WHERE status='waiting' AND wake_at<=?", (now,)
         )
@@ -2051,6 +2151,7 @@ class AutomationIn(Contract):
     trigger: dict
     steps: list = Field(default_factory=list)
     destinations: list | None = None
+    sweep: dict | None = None
     ends_at: str | None = Field(default=None, max_length=40)  # ISO-8601 with Z or an offset; nothing new starts then
 
 
@@ -2065,6 +2166,7 @@ class AutomationPatch(Contract):
     trigger: dict | None = None
     steps: list | None = None
     destinations: list | None = None  # null takes them away
+    sweep: dict | None = None  # scheduled sweep on a message automation; null takes it away
     ends_at: str | None = Field(default=None, max_length=40)  # a later one restarts an ended automation; null clears it
     summary: str | None = Field(default=None, max_length=200)  # a few words on a new version or proposal
 
@@ -2097,6 +2199,7 @@ FLOW_KEYS = (
     "trigger",
     "steps",
     "destinations",
+    "sweep",
 )
 
 
@@ -2470,8 +2573,8 @@ def install(app, store, auth, mutate):
             before = flow_of(row)
             changes = body.model_dump(exclude_unset=True)
             summary = changes.pop("summary", None)
-            # A null spend cap, routine settings or end date takes them away.
-            cleared = [k for k in ("spend_cap", "release", "ends_at") if k in changes and changes[k] is None]
+            # A null spend cap, routine settings, sweep or end date takes them away.
+            cleared = [k for k in ("spend_cap", "release", "ends_at", "sweep") if k in changes and changes[k] is None]
             for key in cleared:
                 changes.pop(key)
             before_cap = {k: v for k, v in before.items() if k not in cleared}
@@ -2481,7 +2584,9 @@ def install(app, store, auth, mutate):
                 c,
                 merged,
                 store.settings,
-                access=any(merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations")),
+                access=any(
+                    merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations", "sweep")
+                ),
                 saved=before,
                 aid=aid,
             )

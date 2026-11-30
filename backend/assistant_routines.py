@@ -125,6 +125,7 @@ def _action(c, action):
         "archive": "Archive",
         "draft_reply": "Draft reply",
         "send_reply": "Send reply",
+        "notify_person": "Notify you",
         "call_webhook": "Call webhook " + str(args.get("webhook") or ""),
     }.get(do, str(do or "").replace("_", " ").capitalize())
 

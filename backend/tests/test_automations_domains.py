@@ -107,6 +107,7 @@ MOVED = {
         "INTAKE_AUTOMATION",
         "replay_intake",
         "queue_intake",
+        "queue_sweep",
         "_turn_chain",
         "_attempt_chain",
         "acting_for",
