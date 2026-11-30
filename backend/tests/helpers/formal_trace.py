@@ -23,7 +23,12 @@ class Trace:
 
     def observe(self, action, *params):
         """One step of the model happened: record it with the state the real code is in after it."""
-        line = {"action": action, "state": self.state()}
+        return self.record(action, self.state(), *params)
+
+    def record(self, action, state, *params):
+        """One step of the model, with the state read when it committed (two racing steps are read in their own
+        transactions and recorded afterwards, in the order they committed)."""
+        line = {"action": action, "state": state}
         if params:
             line["params"] = list(params)
         self.lines.append(line)

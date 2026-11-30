@@ -10,6 +10,7 @@ how to read a failure.
     python3 scripts/check_formal.py --no-trace   leave out the fresh runs (the web ones need web/node_modules, the
                                                  backend ones a pytest with the backend's packages)
     python3 scripts/check_formal.py --lint       only the layout rules below; needs no everystate
+    python3 scripts/check_formal.py --skip-missing   exit 0 when only a missing tool left a run unchecked (pre-push)
 
 Each spec is checked three ways:
 
@@ -92,7 +93,8 @@ PY_TRACES = [
         "backend/tests/test_formal_execution_trace.py",
         (
             "steer-then-complete",
-            "input-races-completion",
+            "final-poll-after-completion",
+            "input-poll-races-completion",
             "expire-restore",
             "stale-completion-vs-newer-claim",
             "late-completion-after-expiry",
@@ -504,6 +506,11 @@ def main(argv=None):
     parser.add_argument("--offline", action="store_true", help="use an installed everystate only")
     parser.add_argument("--no-trace", action="store_true", help="leave out the fresh web and backend trace runs")
     parser.add_argument("--lint", action="store_true", help="only the layout rules")
+    parser.add_argument(
+        "--skip-missing",
+        action="store_true",
+        help="exit 0 when nothing failed though a live run was not checked for a missing tool (the pre-push hook)",
+    )
     args = parser.parse_args(argv)
     if args.lint:
         problems = lint()
@@ -524,7 +531,7 @@ def main(argv=None):
     unchecked = [r for r in results if r.ok is None]
     passed = len(results) - len(failed) - len(unchecked)
     print(f"check_formal: {passed} passed, {len(failed)} failed, {len(unchecked)} not checked")
-    return 1 if failed else 2 if unchecked else 0
+    return 1 if failed else 2 if unchecked and not args.skip_missing else 0
 
 
 if __name__ == "__main__":

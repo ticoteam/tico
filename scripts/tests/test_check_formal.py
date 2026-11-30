@@ -481,3 +481,30 @@ def test_each_run_is_its_printed_observations_in_order():
     assert check_formal.trace_lines(output, "LIVE_STREAM_TRACE") == {}
     stream = 'CALL_TRACE sign-out {"state":{"phase":"idle"}}\nLIVE_STREAM_TRACE races {"action":"Wake"}\n'
     assert check_formal.trace_lines(stream, "CALL_TRACE") == {"sign-out": '{"state":{"phase":"idle"}}\n'}
+
+
+def test_a_backend_only_checkout_still_runs_the_backend_traces(tmp_path, fake, fake_pytest, monkeypatch):
+    """No web/node_modules leaves out the held.ts run only: the backend runs are recorded and checked."""
+    monkeypatch.setattr(check_formal, "PY_TRACES", RUNS)
+    monkeypatch.setattr(check_formal, "find_pytest", lambda root: fake_pytest)
+    monkeypatch.setenv("WRITE", "Queue-plain Queue-race")
+    results = {r.name: r.ok for r in check_formal.check(fake, trace=True, formal=spec_dir(tmp_path), root=tmp_path)}
+    assert results["held.ts trace"] is None
+    assert results["conform Queue-plain.jsonl to Queue (Queue.cfg)"] is True
+    assert results["conform Queue-race.jsonl to Queue (Queue.cfg)"] is True
+
+
+@pytest.mark.parametrize(
+    ("result", "flags", "code"),
+    [
+        (None, [], 2),  # a run not checked: not everything was checked
+        (None, ["--skip-missing"], 0),  # the pre-push hook: a missing tool is a SKIP line, not a failed push
+        (False, ["--skip-missing"], 1),  # a rejected run fails whatever is missing
+    ],
+)
+def test_skip_missing_passes_only_what_a_missing_tool_left_out(monkeypatch, capsys, result, flags, code):
+    monkeypatch.setattr(check_formal, "find_everystate", lambda offline: ["everystate"])
+    results = [check_formal.Result("model", True, "ok"), check_formal.Result("backend traces", result, "pytest")]
+    monkeypatch.setattr(check_formal, "check", lambda everystate, trace=True: results)
+    assert check_formal.main(["--offline", *flags]) == code
+    assert ("SKIP backend traces" in capsys.readouterr().out) == (result is None)

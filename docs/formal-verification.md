@@ -20,6 +20,7 @@ npm install -g everystate@0.4.3           # once; or let the script use npx
 python3 scripts/check_formal.py           # every model, the trace fixtures, fresh held.ts and backend runs
 python3 scripts/check_formal.py --offline # only an installed everystate (what the pre-push hook runs)
 python3 scripts/check_formal.py --lint    # the config rules alone, no everystate needed
+python3 scripts/check_formal.py --skip-missing # exit 0 when a missing tool (pytest, web/node_modules) left a run out
 
 cd formal
 everystate HeldWrites.tla                              # one model, reads HeldWrites.cfg
@@ -29,8 +30,10 @@ everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main
 `scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, a traced web
 module (`held.ts`, `stream.ts`, `session.ts`) or its trace test, a backend trace harness or the backend code it traces
 changes, and only with an everystate already on the computer: it never downloads one, and says "skipped" otherwise.
-GitHub CI runs the full `formal` job (all models, fixtures, and live conform traces) on every ready pull request from
-this repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
+It passes `--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`,
+the backend runs without pytest) is a SKIP line under the job, and the other runs still go. GitHub CI runs the full
+`formal` job (all models, fixtures, and live conform traces) on every ready pull request from this repository and on
+every merge queue group (`.github/workflows/pr-checks.yml`).
 
 Each model has two configs, and the script checks both:
 
@@ -117,8 +120,10 @@ schedule, reads the model's variables back from the tables after every step, and
 (`backend/tests/helpers/formal_trace.py`). Without it they are ordinary tests of the same schedules.
 
 - `backend/tests/test_formal_execution_trace.py` (`ExecutionSteerAndClaim.tla`, `execution.py` and its claim, input,
-  lapse and completion modules): a message steered in before completion; a message sent after the runner last read its
-  inputs, which waits for the next attempt; an expired attempt restored with its steered input; a stale completion
+  lapse and completion modules): a message steered in before completion; a final inputs poll that lands after the
+  completion, which folds nothing into the finished attempt; an inputs poll and a completion sent at once from two
+  threads, each read inside its own transaction and recorded in the order the database committed them (either order
+  must conform; a poll that meets a completion under way is refused with `stale_lease`); an expired attempt restored with its steered input; a stale completion
   after a newer attempt claimed the retried job, which is only filed and changes nothing; a late completion with no
   newer attempt, which settles what its attempt held.
 - `backend/tests/test_formal_calls_trace.py` (`TicoMeetCallAccess.tla`, `modules/channels/calls/calls.py`): a revoked
