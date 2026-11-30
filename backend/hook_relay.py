@@ -50,7 +50,6 @@ from . import hubdb as H
 from . import outbound_tls
 from . import channel_hooks
 from . import tico_notices
-from . import api_routing
 from .auth import validate_identity
 from .models import Contract, Empty
 from .deps import Injected
