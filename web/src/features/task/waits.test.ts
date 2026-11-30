@@ -58,5 +58,8 @@ describe('a ❓’s suggested answer', () => {
     expect(choiceLabel(' Keep it | for now | maybe')).toBe('Keep it');
     expect(choiceLabel('Not now')).toBe('Not now');
     expect(choiceLabel('|only a hint')).toBe('|only a hint');
+    // a U+FEFF the server's plain-words check kept stays, so no leading / reaches the reply
+    expect(choiceLabel('﻿/skill|run it')).toBe('﻿/skill');
+    expect(choiceLabel('﻿/skill')).toBe('﻿/skill');
   });
 });

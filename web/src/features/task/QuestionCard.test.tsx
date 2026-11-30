@@ -70,6 +70,14 @@ describe('QuestionCard', () => {
     await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ text: 'Remove it now', ask: 'qmark:q1' }]));
   });
 
+  it('keeps two answers whole when their labels are the same, never one button', async () => {
+    show(['Plan A | East', 'Plan A | West']);
+    const box = card();
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Plan A | West', 'Plan A | East']);
+    fireEvent.click(within(box).getByRole('button', { name: 'Plan A | West' }));
+    await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ text: 'Plan A | West', ask: 'qmark:q1' }]));
+  });
+
   it('shows an old free-text question with the reply box alone, which answers it', async () => {
     show();
     const box = card();

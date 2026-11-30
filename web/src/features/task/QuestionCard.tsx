@@ -88,8 +88,10 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
       </AskCard>
     );
   }
-  // The agent's pick is the filled button, last in the row as on every card. Two answers with one label are one button.
-  const [pick, ...rest] = [...new Set(choices.map(choiceLabel))];
+  // The agent's pick is the filled button, last in the row as on every card. Labels only when they tell every answer
+  // apart: two answers sharing one (`Plan A | East`, `Plan A | West`) keep their whole words, never one button.
+  const labels = choices.map(choiceLabel);
+  const [pick, ...rest] = new Set(labels).size === choices.length ? labels : [...new Set(choices)];
   const typed = text.trim();
   return (
     <AskCard
