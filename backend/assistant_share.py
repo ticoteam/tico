@@ -308,7 +308,7 @@ def shared_list(request: Request, deps: Injected):
     settings: "Settings" = store.settings
     auth = deps.auth
     who = request.state.identity
-    cast(Any, auth).domain(who)
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     with _read(store) as c:
         return shared_with(c, who, settings)
 
@@ -320,6 +320,6 @@ def shared_read(request: Request, person: str, deps: Injected, before: str | Non
     settings: "Settings" = store.settings
     auth = deps.auth
     who = request.state.identity
-    cast(Any, auth).domain(who)
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     with _transaction(store) as c:
         return read(c, who, person, settings, before=before, limit=limit)
