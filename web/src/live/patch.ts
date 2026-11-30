@@ -158,7 +158,7 @@ export function listSeq(list: { cursor?: unknown } | undefined): number {
 }
 
 // `exact` changes only whether an unknown name is refused, never which rows a list holds.
-const PAGING = new Set(['limit', 'sort', 'brief', 'offset', 'after', 'snoozed', 'exact', 'counts']);
+const PAGING = new Set(['limit', 'per_stage_limit', 'sort', 'brief', 'offset', 'after', 'snoozed', 'exact', 'counts']);
 /** A task sent again only for its status line (backend task_reads: a run, or what lets its agent run, moved): it
     changes no filter's answer a list read, so a row held is replaced in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
