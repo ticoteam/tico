@@ -1,8 +1,8 @@
 # pyright: strict
 """Inert answers for the routes a 0.6 computer's retired `connectors` job still polls (v0.6.0-rc.1 through v0.6.19).
 
-These routes exist only until the floor moves past those releases. Then this module and its install line in
-backend/connectors.py go.
+These routes exist only until the floor moves past those releases. Then this module and its include line in
+backend/app.py go.
 
 Mail and calendar run on the server now (docs/mail.md), but a computer still on one of those releases keeps polling
 every 45 seconds (runner_support/connectors.py at the tag). A computer that holds a Google key starts that job without
@@ -21,12 +21,19 @@ instead. That release's `_broker_call` shows a person only the refusal's code ("
 to <mailbox>: <code>"), so the code carries the sentence too.
 """
 
-from collections.abc import Callable
-from typing import Any
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
+from . import api_routing
+from .deps import Injected
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .execution import Execution
+    from .store import Store
 
 Json = dict[str, Any]
 
@@ -56,36 +63,42 @@ TOKENS = ("/api/v2/connectors/mail/workspace/token", "/api/v2/connectors/mail/go
 MOVED = "Mail and calendar moved to the server: use `tico email …` / `tico calendar …`."
 
 
-def install(app: FastAPI, store: Any, execution: Any) -> None:
-    def computer(request: Request) -> None:
-        """Only a registered computer polls these; anyone else is refused as the old routes refused them."""
-        with store.read() as c:
-            if not execution.runner(c, request.state.identity):
-                raise Problem("identity", "A registered runner is required", 403)
+def _computer(request: Request, store: Store) -> None:
+    """Only a registered computer polls these; anyone else is refused as the old routes refused them."""
+    execution: Execution = request.app.state.execution
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        if not execution.runner(c, request.state.identity):  # pyright: ignore[reportUnknownMemberType]
+            raise Problem("identity", "A registered runner is required", 403)
 
-    def answer(shape: Json) -> Callable[[Request], Json]:
-        def route(request: Request) -> Json:
-            computer(request)
-            return dict(shape)
 
-        return route
+# No docstring: it would become these routes' description. Answers the inert shape of the GET or claim route this
+# request came to (GETS, CLAIMS).
+def route(request: Request, deps: Injected) -> Json:
+    _computer(request, deps.store)
+    path: str = request.scope["route"].path
+    return dict(GETS.get(path) or CLAIMS[path])
 
-    def accepted(request: Request) -> Json:
-        computer(request)
-        return {"ok": True}
 
-    def accepted_item(item_id: str, request: Request) -> Json:
-        return accepted(request)
+def accepted(request: Request, deps: Injected) -> Json:
+    _computer(request, deps.store)
+    return {"ok": True}
 
-    def moved(request: Request) -> Json:
-        """Whoever asks (the CLI uses the runner's registration) is told where mail went; there is nothing to hide."""
-        raise Problem(MOVED, MOVED, 403)
 
-    for path, shape in GETS.items():
-        app.get(path, include_in_schema=False)(answer(shape))
-    for path, shape in CLAIMS.items():
-        app.post(path, include_in_schema=False)(answer(shape))
-    for path in REPORTS:
-        app.post(path, include_in_schema=False)(accepted_item if "{item_id}" in path else accepted)
-    for path in TOKENS:
-        app.post(path, include_in_schema=False)(moved)
+def accepted_item(item_id: str, request: Request, deps: Injected) -> Json:
+    return accepted(request, deps)
+
+
+def moved(request: Request) -> Json:
+    """Whoever asks (the CLI uses the runner's registration) is told where mail went; there is nothing to hide."""
+    raise Problem(MOVED, MOVED, 403)
+
+
+router = api_routing.router()
+for _path in GETS:
+    router.get(_path, include_in_schema=False)(route)
+for _path in CLAIMS:
+    router.post(_path, include_in_schema=False)(route)
+for _path in REPORTS:
+    router.post(_path, include_in_schema=False)(accepted_item if "{item_id}" in _path else accepted)
+for _path in TOKENS:
+    router.post(_path, include_in_schema=False)(moved)

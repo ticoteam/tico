@@ -3186,7 +3186,9 @@ def install_files(app, store, auth, blobs, mutate):
 
     # Before media.py's GET /api/v2/files/{bid}, which would otherwise take /api/v2/files/search.
     file_library.install_library(app, store, auth, files)
-    file_details.install(app, store, auth, files)
+    from . import api_routing
+
+    api_routing.include(app, file_details.router)
     from .pages import install_pages
 
     install_pages(app, store, auth, files)

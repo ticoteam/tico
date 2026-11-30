@@ -2261,9 +2261,9 @@ def _install_features(
     from .docs import install_docs
 
     install_docs(app, store, auth, mutate)
-    from .context_search import install_context_search
+    from . import context_search
 
-    install_context_search(app, store, auth)
+    api_routing.include(app, context_search.router)
     from . import task_context
 
     api_routing.include(app, task_context.router)
@@ -2340,10 +2340,11 @@ def _install_features(
     from .modules.channels.calls import meeting_task_links
 
     api_routing.include(app, meeting_task_links.router)
-    from . import connectors, google_connect
+    from . import connectors, connectors_floor, google_connect
 
     google_connect.install(app, store, mutate)
-    connectors.install(app, store, execution, mutate)
+    api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
+    api_routing.include(app, connectors.router)
     from .modules.channels.calendar import calendar_api
 
     calendar_api.wire(app)
@@ -2588,9 +2589,10 @@ def _install_features(
     from .modules.channels.slack import slack_threads
 
     api_routing.include(app, slack_threads.router)
-    from .directory import install_directory
+    from . import directory
 
-    install_directory(app, settings, store, mutate)
+    directory.wire(app)
+    api_routing.include(app, directory.router)
     from .scim import install_scim
 
     install_scim(app, settings, store)

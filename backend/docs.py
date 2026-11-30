@@ -1228,9 +1228,10 @@ class Docs:
 def install_docs(app, store, auth, mutate):
     docs = Docs(app, store, auth, mutate)
     app.state.docs = docs
-    from .doc_sources import install as install_sources
+    from . import api_routing, doc_sources
 
-    install_sources(app, docs, mutate)
+    doc_sources.wire(app, docs)
+    api_routing.include(app, doc_sources.router)
 
     def create_body(item, text):
         return DocCreate(path=item.path or None, title=item.title, body=text)
