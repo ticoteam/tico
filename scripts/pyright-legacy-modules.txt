@@ -218,7 +218,6 @@ backend/mcp.py
 backend/mcp_oauth.py
 backend/media.py
 backend/memory_history.py
-backend/message_bots.py
 backend/message_links.py
 backend/messaging.py
 backend/migrations/__init__.py

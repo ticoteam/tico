@@ -56,7 +56,6 @@ PEOPLE = [
             "technical-support-engineer",
             "escalations-manager",
             "reputation-manager",
-            "inbox-manager",
         ],
         "reports_to": "ana",
     },
@@ -158,7 +157,6 @@ BOTS = [
     ("technical-support-engineer", "technical-support-engineer", "success-manager"),
     ("escalations-manager", "escalations-manager", "success-manager"),
     ("reputation-manager", "reputation-manager", "success-manager"),
-    ("inbox-manager", "inbox-manager", "success-manager"),
     # Business sales (B2B)
     ("inbound-sales-owner", "inbound-sales-owner", "growth-manager"),
     ("sdr", "outbound-sales-owner", "growth-manager"),
@@ -666,19 +664,6 @@ UPDATES = {
         ("Reply to the last 12 reviews.", "Send the setup-time note to Content."),
         (),
     ),
-    "inbox-manager": (
-        "Ben's inbox has nothing waiting on a reply for more than a day.",
-        (
-            "Sorted 42 emails: filed 30 and flagged six that need a reply.",
-            "Drafted the answer to the port fee question for Ben to check.",
-        ),
-        (
-            "Sorted 37 emails and unsubscribed from four newsletters nobody reads.",
-            "Flagged the accountant's request for the quarterly figures.",
-        ),
-        ("Keep the flagged list under five.", "Draft replies the same morning."),
-        (),
-    ),
     "inbound-sales-owner": (
         "Every business quote goes out within two days of the site survey.",
         (
@@ -1025,7 +1010,6 @@ FOCUS = {
     "technical-support-engineer": "Calibration callbacks",
     "escalations-manager": "Hotel credit",
     "reputation-manager": "Store reviews",
-    "inbox-manager": "Sorting Ben's mail",
     "inbound-sales-owner": "Crown Hotel follow-up",
     "sdr": "Downtown shop list",
     "account-manager": "Repeat hotel accounts",
@@ -1692,7 +1676,7 @@ TASKS = [
         "inbox-sort",
         "Sort Ben's inbox and flag what needs a reply",
         "Sort today's mail, file the obvious, and flag what needs Ben.",
-        "bot:inbox-manager",
+        "bot:assistant",
         "human:ben",
         "open",
         0.5,
@@ -3119,18 +3103,6 @@ ROUTINES = [
         ),
     ),
     (
-        "inbox-manager",
-        "sweep",
-        "Weekday inbox sweep",
-        "30 7 * * 1-5",
-        "Sort the mailbox, file the obvious mail and flag what needs a person.",
-        (
-            "Sorted 42 emails; six need a reply.",
-            "Sorted 29 emails; nothing urgent.",
-            "Sorted 37 emails; five need a reply.",
-        ),
-    ),
-    (
         "product-analyst",
         "cohort",
         "Friday calibration cohort",
@@ -3183,7 +3155,7 @@ CURATED_TURNS = [
     ("support-owner", 55, "message", "Answered a question about the invoice page.", 33800, 2500),
     ("inbound-sales-owner", 52, "task", "Prepared the Crown Hotel lobby quote.", 74500, 6900),
     ("content-owner", 76, "task", "Outlined the holiday setup guide.", 48800, 5400),
-    ("inbox-manager", 27, "routine", "Sorted the inbox: 31 filed, 4 flagged.", 35100, 2000),
+    ("assistant", 27, "message", "Briefed Ben on his inbox: 31 filed by its automation, 4 need him.", 35100, 2000),
     ("botops", 100, "task", "Set up the Scene Designer from the catalog.", 91000, 8800),
     ("operations-manager", 78, "task", "Routed four requests and set the port follow-up.", 61400, 4400),
     ("assistant", 78, "task", "Routed four requests.", 21400, 1400),
@@ -3193,7 +3165,7 @@ CURATED_TURNS = [
     ("inbound-sales-owner", 9, "task", "Drafted the Crown Hotel follow-up; it waits for approval.", 61000, 4800),
     ("support-owner", 5, "message", "Drafted 11 replies from Ben's list.", 88400, 7200),
     ("firmware", 3, "message", "Measured retries on the test build: 3 in 100.", 47100, 3900),
-    ("inbox-manager", 2, "routine", "Sorted the morning inbox: 28 filed, 5 flagged.", 36400, 2100),
+    ("assistant", 2, "message", "Briefed Ben on the morning inbox: 28 filed, 5 need a reply.", 36400, 2100),
     ("assistant", 6, "task", "Routed six requests.", 22800, 1500),
     ("librarian", 20, "task", "Mapped the Lumenhaus price change.", 30900, 2300),
 ]
@@ -4332,10 +4304,6 @@ MARKET_PAGES = [
     ),
 ]
 
-# What the shared inbox's bot is told. The demo holds no mail: mail is read from Gmail, and the demo connects none.
-INBOX_INSTRUCTIONS = (
-    "# Instructions\n\nTriage mail and draft replies for review. Never send; file a draft for a person."
-)
 # The support channel the Slack connection reads: its name, a note, the thread already in it, and the bot's reply.
 SLACK = {
     "channel": "support",

@@ -49,11 +49,10 @@ FEATURES = (
         lambda c, s, shell: _rows(c, "SELECT 1 FROM chat_goals LIMIT 1"),
     ),
     Feature(
-        "message_bots",
-        "Message bots: mail and calendar",
+        "mail_calendar",
+        "Mail and calendar",
         (("messaging.md", None), ("mail.md", None), ("mail-service.md", None)),
         lambda c, s, shell: _rows(c, "SELECT 1 FROM mailboxes WHERE checked_at IS NOT NULL LIMIT 1"),
-        {"templates": ["inbox-manager"]},
     ),
     Feature(
         "slack_gateway",

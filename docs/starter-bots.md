@@ -48,7 +48,7 @@ themselves and never do their team's work.
 
 Five Managers (Product, Engineering, Growth, Success and Corporate) are also `lead: true`. Each has its team's bots under it, runs its team's week, routes the team's work to its owners and manages its team's pipelines: when a task stops, the Manager decides what happens to it. Product and Growth take no group's head seat.
 
-Roles are real job titles on the team chart; built-in bots (Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner) and message bots (Inbox Manager) have plain
+Roles are real job titles on the team chart; built-in bots (Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner) have plain
 function names and live outside it.
 
 The built-ins are not in any group and no template duplicates them: the Librarian owns the docs, the FAQ and the answers
@@ -239,12 +239,9 @@ To run these bots as one team that builds, reviews, tests and releases software,
 
 ### Message bots
 
-A message bot serves one human rather than doing a group's job, so its card says `kind: helper` and has no group, pack,
-head or `suggest`. Finish setup offers it on its own, off by default, beside the team chart rather than in it.
-
-| Icon | Template | Name | What it does | Needs |
-|---|---|---|---|---|
-| `inbox` | `inbox-manager` | Inbox Manager | A morning brief over one human's mailbox, draft replies until sending is on, what needs them | A Google Workspace mailbox for that human |
+The catalog has no message bot template. A person's own inbox is their Assistant's work with the inbox's Message
+automation ("set up my inbox"); a bot made from the retired Inbox Manager template keeps working as that person's
+message bot.
 
 ### Leadership (extra, not offered by the picker)
 
@@ -315,7 +312,7 @@ templates add these fields to the existing ones (`template`, `slug`, `name`, `su
 | `group` | One of the ids in `templates/groups.yaml` (`sales`, `marketing`, `support`, `finance`, `operations`, `legal`, `hr`, `product`, `engineering`), or `leadership` for the extra. What the team builder groups by |
 | `lead` | `true` on exactly one template per group: its head, the template `groups.yaml` names as `head`. The template test requires exactly one and that they agree |
 | `team_templates` | Heads only: every other template in the group. What the head hires from |
-| `kind` | `helper` for a message bot template that serves one human (the Inbox Manager): no group, pack, head or `suggest`, and never on the team chart. Every other template is a role and leaves it out |
+| `kind` | `helper` for a template that serves one human or sits outside the team: no group, pack, head or `suggest`, and never on the team chart. Every other template is a role and leaves it out |
 | `icon` | A Material Symbols name that fits the role |
 | `suggest` | `default` (pre-checked for most teams), `common` or `niche` |
 | `tags` | Short lowercase keywords a briefing answer is matched against: `b2b`, `b2c`, `saas`, `ecommerce`, `retail`, `services`, `enterprise`, `smb`, `outbound`, `content`, `paid-ads`, `field-service` and the role's own words |
@@ -606,8 +603,6 @@ routine, and ask Agent Ops to set it up only after the owner says yes.
 - Chief of Staff: the weekly Monday and Friday rhythm and three to five priorities, from
   [First Round Review on the chief of staff role](https://review.firstround.com/how-to-be-an-exceptional-chief-of-staff-advice-for-scaling-impact-at-startups/)
   and [McKinsey on being a great chief of staff](https://www.mckinsey.com/capabilities/strategy-and-corporate-finance/our-insights/how-to-be-a-better-chief-of-staff).
-- Inbox Manager: the four Ds (do, delegate, defer, delete), a handful of labels, and set review times, from
-  [Superhuman on executive email management](https://blog.superhuman.com/executive-email-management/).
 - Strategy Analyst: three to five objectives with about three measurable key results each, grading on a 0 to 1 scale with 0.6 to 0.7 as healthy for stretch goals, outcomes not activities, and mid-quarter check-ins, from [Google re:Work, Set goals with OKRs](https://rework.withgoogle.com/intl/en/guides/set-goals-with-okrs).
 
 ## Adding your own

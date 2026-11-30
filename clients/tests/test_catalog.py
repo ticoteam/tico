@@ -709,7 +709,6 @@ MANAGERS_THAT_LEAD_NO_TEAM = {
     "event-marketing-manager",
     "fundraising-manager",
     "general-manager",
-    "inbox-manager",
     "investor-relations-manager",
     "legal-operations-manager",
     "marketing-operations-manager",

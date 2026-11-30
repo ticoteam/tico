@@ -1350,7 +1350,7 @@ def item1(page: Page, run: Run, base: str, fake: str, shots: str, width: str) ->
     seen_names = sorted({str(r.get("counterparty")) for r in rows_of(tx)})
     leaked = [n for n in ("Mercury", "Acme Customer", P2_LIVE) if n in seen_names]
     run.check(
-        "1 Ben's transactions show no hidden rows (bot:inbox-manager, revenue, unattributed)",
+        "1 Ben's transactions show no hidden rows (revenue, unattributed)",
         not leaked,
         f"Ben sees {seen_names}; leaked {leaked}",
     )
