@@ -374,17 +374,18 @@ def _configure_app(
         auth, rule_check, rule_task_audience, rule_target, store
     )
     # After delegated_identity: a change Agent Ops makes for a person is made as them.
-    task_moves_routes.register(
+    task_moves_routes.wire(
         app,
-        auth,
-        delegated_identity,
-        handoff_preflight,
-        mover,
-        mutate,
-        task_rules,
-        store,
-        task_view,
+        delegated_identity=delegated_identity,
+        handoff_preflight=handoff_preflight,
+        mover=mover,
+        task_rules=task_rules,
+        task_view=task_view,
     )
+    api_routing.include(app, task_moves_routes.router)
+    api_routing.include(app, task_moves_routes.many_router)
+    task_moves_routes.place_many(app)
+    api_routing.include(app, task_moves_routes.late_router)
     bot_status_routes.wire(
         app, delegated_identity=delegated_identity, settings_admin=settings_admin, reset_bot_sessions=reset_bot_sessions
     )
