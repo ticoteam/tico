@@ -48,3 +48,15 @@ def test_a_release_tag_is_the_release_and_anything_else_is_none(tmp_path):
     assert RB.checkout_release(tmp_path, run=git("0.7.0-rc.1")) == "0.7.0-rc.1"
     assert RB.checkout_release(tmp_path, run=git("nightly")) == ""
     assert RB.checkout_release(tmp_path, run=git("", 128)) == ""
+
+
+def test_a_binary_that_says_no_version_never_fits_a_checkout_without_one(tmp_path):
+    root = tmp_path / "installed"  # no runner_support/version.py and no runner-rs sources to fingerprint
+    root.mkdir()
+    silent = tmp_path / "bin" / "tico-runner"
+    silent.parent.mkdir()
+    silent.write_text("#!/bin/sh\nexit 1\n")  # --version fails, so it reads as ""
+    silent.chmod(0o755)
+    assert RB.runner_version(root) == "" and RB.source_id(root) == ""
+    assert "is version unknown, this checkout is unknown" in RB.current(silent, root)
+    assert RB.ready({"TICO_RUNNER_BIN": str(silent)}, root) is None

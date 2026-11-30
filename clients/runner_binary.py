@@ -74,8 +74,8 @@ def current(binary, root, version=None):
         return f"{binary} is missing"
     version = runner_version(root) if version is None else version
     found = version_of(binary)
-    if found != version:
-        return f"{binary} is version {found or 'unknown'}, this checkout is {version}"
+    if not found or found != version:  # a probe that failed matches no version, not even an unreadable one
+        return f"{binary} is version {found or 'unknown'}, this checkout is {version or 'unknown'}"
     wanted = source_id(root)
     if wanted and ask(binary, "--build-id") != wanted:
         return f"{binary} was built from other runner-rs sources"

@@ -1,5 +1,6 @@
 """clients/repo_clone.py: `tico bot copy`'s read-only clone of a bot's GitHub repository."""
 
+import base64
 import os
 import subprocess
 
@@ -72,3 +73,27 @@ def test_a_failure_says_why_without_the_token(tmp_path):
     )
     assert TOKEN not in said and "ghs_other" not in said
     assert said.startswith("remote: Invalid username or token ***") and "Authentication failed" in said
+
+
+def test_an_authorization_header_in_a_failure_is_masked():
+    basic = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    said = repo_clone.failure(
+        f"fatal: unable to access: Authorization: Basic {basic}\n"
+        f"error: RPC failed; curl 22 The requested URL returned error: 401 (basic {basic})\n"
+        f"error: header was Proxy-Authorization: Bearer {TOKEN[::-1]}\n",
+        [TOKEN],
+    )
+    assert basic not in said and TOKEN[::-1] not in said and "x-access-token" not in said
+    assert "Authorization: ***" in said and "error: 401" in said
+
+
+def test_the_credential_shapes_are_the_runners():
+    from runner_support import redact
+
+    def shapes(pairs):
+        return [(p.pattern, p.flags, r.replace(m, "MASK")) for (p, r), m in pairs]
+
+    ours = zip(repo_clone.CREDENTIAL_SHAPES, [repo_clone.MASK] * len(repo_clone.CREDENTIAL_SHAPES))
+    google = [s for s in redact._CREDENTIAL_SHAPES if "ya29" in s[0].pattern]
+    theirs = [s for s in redact._CREDENTIAL_SHAPES if s not in google]  # no Google token reaches a GitHub clone
+    assert shapes(ours) == shapes(zip(theirs, [redact.MASK] * len(theirs)))
