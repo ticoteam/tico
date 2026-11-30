@@ -67,11 +67,46 @@ def test_moved_code_reaches_threads_names_only_through_T(module):
     assert not bare, f"{module.__name__} reads {sorted(bare)} bare; read them as T.<name>"
 
 
+def _load_time_threads_imports(text):
+    """The imports of threads that run when a module loads: at its top level, under a module-level `if`/`try`/`with`
+    or in a class body, in either form (`import backend.threads`, `from . import threads`, `from .threads import x`).
+    A function's body runs only when it is called, so `_T()`'s import is not one."""
+    found, todo = [], list(ast.parse(text).body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Import) and any(a.name in ("threads", "backend.threads") for a in node.names):
+            found.append(ast.unparse(node))
+        elif isinstance(node, ast.ImportFrom) and (
+            node.module in ("threads", "backend.threads")
+            or (node.module in (None, "backend") and any(a.name == "threads" for a in node.names))
+        ):
+            found.append(ast.unparse(node))
+        todo += list(ast.iter_child_nodes(node))
+    return found
+
+
 @pytest.mark.parametrize("module", MODULES, ids=lambda m: m.__name__)
 def test_a_moved_module_imports_nothing_from_threads_at_load(module):
-    for node in ast.parse(source(module)).body:
-        if isinstance(node, ast.ImportFrom):
-            assert node.module != "threads" and not any(a.name == "threads" for a in node.names), ast.unparse(node)
+    assert _load_time_threads_imports(source(module)) == []
+
+
+def test_the_load_time_scan_sees_both_import_forms_and_nested_blocks_but_not_function_bodies():
+    caught = {
+        "import backend.threads",
+        "from backend import threads",
+        "from . import threads",
+        "from .threads import view",
+    }
+    sample = (
+        "import backend.threads\n"
+        "if True:\n    from backend import threads\n"
+        "try:\n    from . import threads\nexcept ImportError:\n    pass\n"
+        "class C:\n    from .threads import view\n"
+        "def _T():\n    from . import threads\n\n    return threads\n"
+    )
+    assert set(_load_time_threads_imports(sample)) == caught
 
 
 def test_a_patched_reaction_limit_reaches_react(api, monkeypatch):
