@@ -85,6 +85,12 @@ def test_a_file_written_in_a_private_task_run_is_not_made_bot_wide(api):
     refused = edit(api, fid, {"promote": True})
     assert refused.status_code == 403 and refused.json()["error"]["code"] == "privacy", refused.text
     assert stored(api, fid)["scope"] == "task:" + other
+    with api.app.state.store.transaction() as c:
+        acme = ES.upsert(c, "human:ana", "organization", match={"domain": "acme.example"}, name="Acme")["id"]
+    linked = api.post(
+        f"/api/v2/pages/{fid}/links", json={"target": f"entity:{acme}", "role": "memory"}, headers=headers(BEN)
+    )
+    assert linked.status_code == 422 and "company-wide" in linked.text, linked.text
 
 
 def test_a_file_on_an_open_task_is_still_made_bot_wide(api):

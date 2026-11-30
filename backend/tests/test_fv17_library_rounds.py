@@ -75,3 +75,16 @@ def test_a_version_attached_again_after_another_is_a_round_of_its_own(c, store):
     rounds = PR.rounds(c, row["id"], rid)
     assert [(r["version"], r["replaced"]) for r in rounds] == [(1, True), (2, True), (1, False)]
     assert [r["jev"]["verdict"] for r in rounds] == ["not_met", "met", "not_met"]
+
+
+def test_a_version_attached_again_after_another_keeps_each_rounds_own_note(c, store):
+    """v1 with its note, v2, then v1 again with a new note: each v1 round shows what was said when it was attached."""
+    rid = _pipeline(c, who_oks="people_only")
+    row = _task(c)
+    fid, _ = _page(c, store)
+    P.attach(c, row["id"], "Spec page", "page:" + fid, WRITER, seen_version=_v(c, row), note="First draft")
+    _page(c, store, "<h1>Spec</h1><p>Build the importer, with sources.</p>", fid=fid)
+    _attach(c, row, f"page:{fid}@2")
+    P.attach(c, row["id"], "Spec page", f"page:{fid}@1", WRITER, seen_version=_v(c, row), note="Back to the first")
+    rounds = PR.rounds(c, row["id"], rid)
+    assert [(r["version"], r["note"]) for r in rounds] == [(1, "First draft"), (2, ""), (1, "Back to the first")]
