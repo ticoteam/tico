@@ -118,7 +118,9 @@ def _asked(store, subject):
         for slug in ("builder", "reviewer", "manager"):
             X.bot(c, slug)
         X.pipeline(c, manager="bot:manager")
-        asked = task_asks.ask_ok(c, "bot:builder", ANA, "Pay this bill?", shows=[subject], subject=subject, content=content)
+        asked = task_asks.ask_ok(
+            c, "bot:builder", ANA, "Pay this bill?", shows=[subject], subject=subject, content=content
+        )
         rid = asked["requirement_id"]
         return rid, task_asks.show(c, ANA, rid, content, own_click=True)
 
@@ -172,4 +174,3 @@ def test_an_org_change_tells_nobody_until_finance_subscribes_and_then_its_stores
     with other.transaction() as c:
         org_hooks.changed(c)
     assert len(revalidated) == 1 and off.heard == [("org",)]
-

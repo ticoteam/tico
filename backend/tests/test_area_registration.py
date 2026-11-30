@@ -12,7 +12,9 @@ def test_each_area_hook_holds_its_registration_once_however_often_it_registers()
 
     api_routing.register_modules()
     api_routing.register_modules()
-    assert area_hooks.finance_of(None) is areas.FINANCE  # finance() reaches it per store: backend/tests/test_store_hooks.py
+    assert (
+        area_hooks.finance_of(None) is areas.FINANCE
+    )  # finance() reaches it per store: backend/tests/test_store_hooks.py
     assert area_hooks.market() is areas.MARKET
     assert area_hooks.lenses() is areas.LENSES
 
