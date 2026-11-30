@@ -86,7 +86,7 @@ def main():
         return
     session = flag("--session-id") or flag("--resume")
     # stdin is read on a thread of its own, so a SLOW turn can wait on it: what the runner writes meanwhile (a steer)
-    # is kept in `later` and read once the turn has answered, as Claude Code reads it.
+    # ends the turn's wait, and is kept in `later` and read once the turn has answered, as Claude Code reads it.
     lines, later = queue.Queue(), collections.deque()
 
     def read():
@@ -195,12 +195,12 @@ def main():
                     "parent_tool_use_id": None,
                 }
             )
-            due = time.monotonic() + float(os.environ.get("FAKE_SLOW") or 2)
-            while (left := due - time.monotonic()) > 0:
-                try:
-                    later.append(lines.get(timeout=left))
-                except queue.Empty:
-                    break
+            # The turn runs until the runner writes to it (a steer, or its close), FAKE_SLOW seconds at most; what
+            # arrived is read once the turn has answered.
+            try:
+                later.append(lines.get(timeout=float(os.environ.get("FAKE_SLOW") or 2)))
+            except queue.Empty:
+                pass
         if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
             os.makedirs("reports", exist_ok=True)
             with open(os.path.join("reports", "acme.md"), "w") as report:

@@ -143,10 +143,12 @@ class replicating:
                 seconds=20,
                 every=0.05,
             )
-        except AssertionError as failed:  # the with-block never runs, so its exit would never stop the process
+            assert self.process.poll() is None, "Litestream exited before it replicated"
+        except BaseException as failed:  # the with-block never runs, so its exit would never stop the process
             self.__exit__()
-            raise AssertionError(f"{failed}\n{log.read_text()}") from None
-        assert self.process.poll() is None, log.read_text()
+            if isinstance(failed, AssertionError):
+                raise AssertionError(f"{failed}\n{log.read_text(errors='replace')}") from None
+            raise
         return self
 
     def __exit__(self, *exc):

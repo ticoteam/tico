@@ -8,6 +8,8 @@ image does, and check the apt packages and the Python pins against Debian's and 
 
 import json
 import re
+import sys
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -15,9 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from backend.tests.helpers.wait import wait_for
-
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # run by file name (--record), its own folder is first on the path, not the repository
+
+from backend.tests.helpers.wait import wait_for  # noqa: E402
+
 DOCKERFILE = (ROOT / 'Dockerfile').read_text()
 VERSIONS = dict(
     line.split('=', 1)
@@ -169,11 +173,13 @@ def pins(requirements):
 
 def pypi_json(name, version):
     """One pinned version's PyPI metadata, retrying a brief network failure (a reset or a refused connection) up to
-    PYPI_ATTEMPTS times, PYPI_RETRY_BACKOFF seconds apart. The last failure is raised as it came."""
+    PYPI_ATTEMPTS times, the gap doubling from PYPI_RETRY_BACKOFF seconds. The last failure is raised as it came."""
     url = f'https://pypi.org/pypi/{name}/{version}/json'
-    failures = []
+    failures, due = [], [0.0]
 
     def answered():
+        if time.monotonic() < due[0]:
+            return None  # still in the gap after a failure
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 return json.load(response)
@@ -181,9 +187,10 @@ def pypi_json(name, version):
             failures.append(url)
             if len(failures) == PYPI_ATTEMPTS:
                 raise
+            due[0] = time.monotonic() + PYPI_RETRY_BACKOFF * 2 ** (len(failures) - 1)
             return None
 
-    return wait_for(answered, 'PyPI answered for ' + url, seconds=PYPI_ATTEMPTS * 61, every=PYPI_RETRY_BACKOFF)
+    return wait_for(answered, 'PyPI answered for ' + url, seconds=PYPI_ATTEMPTS * 63, every=0.05)
 
 
 def wheels_on_pypi(pin):
@@ -244,8 +251,6 @@ def test_every_pin_still_installs_on_the_oldest_supported_python(requirements):
 
 
 if __name__ == '__main__':
-    import sys
-
     if sys.argv[1:] != ['--record']:
         sys.exit(
             'usage: python3 scripts/tests/test_image_pins.py --record   '
