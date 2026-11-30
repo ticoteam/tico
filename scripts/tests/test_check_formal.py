@@ -203,7 +203,86 @@ def test_a_run_past_the_time_limit_is_not_checked_and_the_rest_still_run(tmp_pat
 
 def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake):
     results = check_formal.check(fake, trace=True, formal=spec_dir(tmp_path), root=tmp_path)
-    assert (results[-1].name, results[-1].ok) == ("held.ts trace", None)
+    assert [(r.name, r.ok) for r in results[-3:]] == [
+        ("held.ts trace", None),
+        ("stream.ts trace", None),
+        ("session.ts trace", None),
+    ]
+
+
+def test_no_trace_records_no_harness(tmp_path, fake, monkeypatch):
+    def refuse(*_a, **_k):
+        raise AssertionError("a harness ran under --no-trace")
+
+    monkeypatch.setattr(check_formal, "record_trace", refuse)
+    names = [r.name for r in check_formal.check(fake, trace=False, formal=spec_dir(tmp_path), root=tmp_path)]
+    assert not [n for n in names if n.endswith(" trace")]
+
+
+def test_each_web_model_has_a_harness_with_its_own_prefix():
+    by_spec = {h.spec: h for h in check_formal.HARNESSES}
+    assert sorted(by_spec) == ["HeldWrites", "LiveStream", "TicoWebCallLifecycle"]
+    assert len({h.prefix for h in check_formal.HARNESSES}) == 3
+    for harness in check_formal.HARNESSES:
+        assert (check_formal.ROOT / "web" / harness.test).is_file()
+        assert (check_formal.FORMAL / f"{harness.spec}.cfg").is_file()
+
+
+# A stand-in for vitest: it prints what the harness would print, only when the harness's env names it.
+FAKE_VITEST = """#!{python}
+import os, sys
+if os.environ.get("VITE_LIVE_STREAM_TRACE") == "1":
+    print('LIVE_STREAM_TRACE lifecycle {{"state":{{"es":false}}}}')
+    print('HELD_TRACE queue {{"state":{{"held":0}}}}')
+    if os.environ.get("ALL_RUNS"):
+        print('LIVE_STREAM_TRACE races {{"state":{{"es":false}}}}')
+sys.exit(int(os.environ.get("VITEST_EXIT", "0")))
+"""
+
+STREAM = next(h for h in check_formal.HARNESSES if h.spec == "LiveStream")
+
+
+def fake_web(tmp_path):
+    exe = tmp_path / "web" / "node_modules" / ".bin" / "vitest"
+    exe.parent.mkdir(parents=True)
+    exe.write_text(FAKE_VITEST.format(python=sys.executable))
+    exe.chmod(0o755)
+    out = tmp_path / "out"
+    out.mkdir()
+    return out
+
+
+def test_a_harness_writes_each_of_its_runs_and_nothing_of_another(tmp_path, monkeypatch):
+    out = fake_web(tmp_path)
+    monkeypatch.setenv("ALL_RUNS", "1")
+    check_formal.record_trace(STREAM, out, root=tmp_path)
+    assert sorted(p.name for p in out.iterdir()) == ["lifecycle.jsonl", "races.jsonl"]
+    assert (out / "lifecycle.jsonl").read_text() == '{"state":{"es":false}}\n'
+
+
+@pytest.mark.parametrize(
+    ("env", "why"), [({}, "printed runs ['lifecycle']"), ({"ALL_RUNS": "1", "VITEST_EXIT": "1"}, "")]
+)
+def test_a_harness_that_fails_or_misses_a_run_fails(tmp_path, monkeypatch, env, why):
+    out = fake_web(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(RuntimeError, match="the stream.ts trace test failed") as raised:
+        check_formal.record_trace(STREAM, out, root=tmp_path)
+    assert why in str(raised.value)
+
+
+@pytest.mark.parametrize(("exits", "ok"), [({}, [True, True]), ({"races": "20"}, [True, False])])
+def test_every_stream_and_call_run_must_conform_to_the_fixed_model(tmp_path, fake, monkeypatch, exits, ok):
+    for stem, code in exits.items():
+        monkeypatch.setenv(f"CONFORM_{stem}__LiveStream", code)
+    formal = spec_dir(tmp_path, ("LiveStream",))
+    for name in STREAM.runs:
+        (tmp_path / f"{name}.jsonl").write_text("{}\n")
+    results = check_formal.harness_results(fake, STREAM, tmp_path, formal)
+    assert [(r.name, r.ok) for r in results] == list(
+        zip([f"conform {n}.jsonl to LiveStream (LiveStream.cfg)" for n in STREAM.runs], ok, strict=True)
+    )
 
 
 def test_offline_never_downloads(tmp_path, monkeypatch):
@@ -232,3 +311,6 @@ def test_each_run_is_its_printed_observations_in_order():
         "queue": '{"state":{"held":0}}\n{"action":"Hold","params":["w1"],"state":{"held":1}}\n',
         "clear-during-flush": '{"state":{"held":0}}\n',
     }
+    assert check_formal.trace_lines(output, "LIVE_STREAM_TRACE") == {}
+    stream = 'CALL_TRACE sign-out {"state":{"phase":"idle"}}\nLIVE_STREAM_TRACE races {"action":"Wake"}\n'
+    assert check_formal.trace_lines(stream, "CALL_TRACE") == {"sign-out": '{"state":{"phase":"idle"}}\n'}
