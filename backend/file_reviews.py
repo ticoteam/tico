@@ -184,7 +184,7 @@ def freeze(c, by, subject, content, shows):
     return pinned, frozen, [pinned, *refs]
 
 
-# The app's auth (backend/files.py install_files sets it): an OK's giver is read as the identity the file rules check.
+# The app's auth (backend/files.py wire sets it): an OK's giver is read as the identity the file rules check.
 AUTH = None
 
 

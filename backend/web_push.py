@@ -415,7 +415,7 @@ def ring_hook(app: Any, call_id: str, actors: list[str], payload: dict[str, str]
 
 
 def wire(app: "FastAPI") -> None:
-    """The ring hook that pushes a call. Wired after install_credentials, so the vault is there."""
+    """The ring hook that pushes a call. Wired after credentials.wire, so the vault is there."""
     calls().add_ring_hook(ring_hook)
 
 
