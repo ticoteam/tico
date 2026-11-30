@@ -25,6 +25,7 @@ from . import tools_delegation
 from . import setup_failures
 from . import sources as SRC
 from . import ask_ingest, owner_link, setup_handoff
+from . import account_routes, org_routes
 from . import org_rule_check
 from . import cors, roadmaps
 from . import rule_breaks
@@ -241,21 +242,26 @@ def _configure_app(
 
     billing_routes.register(app, admin_only, auth, mutate, settings, store, demo_billing)
 
-    access_routes.register_people(
-        admin_only,
+    access_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        lambda *args, **kwargs: propose_card(*args, **kwargs),
-        lambda *args, **kwargs: risky(*args, **kwargs),
-        settings,
-        store,
+        admin_only=admin_only,
+        owner_only=owner_only,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        propose_card=lambda *args, **kwargs: propose_card(*args, **kwargs),
+        risky=lambda *args, **kwargs: risky(*args, **kwargs),
     )
+    api_routing.include(app, access_routes.people_router)
 
-    access_routes.register(
-        app, admin_only, auth, mutate, onboarding, owner_only, recruiter, settings, settings_admin, store
-    )
+    api_routing.include(app, access_routes.router)
+    account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
+    api_routing.include(app, account_routes.router)
+    oidc.register(app, auth)
+    owner_link.register(app, auth)
+    setup_handoff.wire(app)
+    api_routing.include(app, setup_handoff.router)
+    mcp_oauth.register(app, auth, store)
+    api_routing.include(app, account_routes.session_router)
+    org_routes.register(app, auth, settings, settings_admin, store)
 
     people_routes.wire(
         app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
@@ -2311,9 +2317,9 @@ def _install_features(
     from .listening import install as install_listening
 
     install_listening(app, store, auth, mutate)
-    from .archive import install_archives
+    from . import archive
 
-    install_archives(app, store)
+    api_routing.include(app, archive.router)
     from .media import install_media
 
     install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
@@ -2363,10 +2369,10 @@ def _install_features(
     install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
     from . import api_tools
 
-    api_tools.install(app, store, auth, settings)  # Tools: API tools, their keys and levels, and the tool index
+    api_routing.include(app, api_tools.router)  # Tools: API tools, their keys and levels, and the tool index
     from . import access_requests
 
-    access_requests.install(app, store, auth, mutate)  # a bot asks for a level on a tool or a repository
+    api_routing.include(app, access_requests.router)  # a bot asks for a level on a tool or a repository
     from . import website_tools
 
     website_tools.install(app, store, auth, settings)  # Tools: website tools and their accounts
@@ -2411,7 +2417,7 @@ def _install_features(
     from .judge import install_judge
 
     install_judge(app, store, auth)
-    ask_ingest.install(app, store, auth)
+    api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
     thread_catchup.install(app, store, auth, mutate)
@@ -2477,7 +2483,8 @@ def _install_features(
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
     why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
-    assistant_changes.install(app, store, auth, mutate, settings_admin)  # the Assistant's changes, and undoing one
+    assistant_changes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
 
     api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)

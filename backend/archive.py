@@ -6,6 +6,8 @@ from pathlib import Path
 
 from fastapi import Request
 
+from . import api_routing
+from .deps import Injected
 from .store import H, Problem, encode
 
 
@@ -88,32 +90,37 @@ def import_text_archives(store, runtime):
     return report
 
 
-def install_archives(app, store):
-    def authorized(who, row):
-        return who.role == "owner" or who.role == "human" and row["owner_id"] == who.actor
+def _authorized(who, row):
+    return who.role == "owner" or who.role == "human" and row["owner_id"] == who.actor
 
-    @app.get("/api/v2/archives")
-    def archives(request: Request, source: str | None = None):
-        """The archives this account may read, or with `source` that one archive's content."""
-        if source:
-            return read_archive(request, source)
-        with store.read() as c:
-            return {
-                "archives": [
-                    dict(row)
-                    for row in c.execute(
-                        "SELECT source,digest,imported_at,owner,kind FROM archives ORDER BY imported_at,source"
-                    )
-                    if authorized(request.state.identity, row)
-                ]
-            }
 
-    def read_archive(request, source):
-        with store.read() as c:
-            row = c.execute("SELECT * FROM archives WHERE source=?", (source,)).fetchone()
-            if not row or not authorized(request.state.identity, row):
-                raise Problem("not_found", "Archive not found or unavailable to this account", 404)
-            return {
-                **{k: row[k] for k in ("source", "digest", "imported_at", "owner", "kind")},
-                "content": json.loads(row["payload"]),
-            }
+router = api_routing.router()
+
+
+@router.get("/api/v2/archives")
+def archives(request: Request, deps: Injected, source: str | None = None):
+    """The archives this account may read, or with `source` that one archive's content."""
+    store = deps.store
+    if source:
+        return _read_archive(store, request, source)
+    with store.read() as c:
+        return {
+            "archives": [
+                dict(row)
+                for row in c.execute(
+                    "SELECT source,digest,imported_at,owner,kind FROM archives ORDER BY imported_at,source"
+                )
+                if _authorized(request.state.identity, row)
+            ]
+        }
+
+
+def _read_archive(store, request, source):
+    with store.read() as c:
+        row = c.execute("SELECT * FROM archives WHERE source=?", (source,)).fetchone()
+        if not row or not _authorized(request.state.identity, row):
+            raise Problem("not_found", "Archive not found or unavailable to this account", 404)
+        return {
+            **{k: row[k] for k in ("source", "digest", "imported_at", "owner", "kind")},
+            "content": json.loads(row["payload"]),
+        }
