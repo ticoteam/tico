@@ -2848,27 +2848,21 @@ def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(
         assert after["narrow"]["left_transitive"] == before["narrow"]["left_transitive"], event
 
 
-@pytest.mark.parametrize(
-    ("changed", "test"),
-    [
-        ("backend/views_machines.py", "backend/tests/test_holds.py"),
-        ("backend/views_machines.py", "backend/tests/test_status_reads.py"),
-        # Cross-domain: conversation_execution (chat runs) reads machine and queued_label (computers).
-        ("backend/views_machines.py", "backend/tests/test_execution_recovery_dependencies.py"),
-        ("backend/views_conversations.py", "backend/tests/test_execution_recovery_dependencies.py"),
-        ("backend/views_conversations.py", "backend/tests/test_run_view.py"),
-        ("backend/views_needs.py", "backend/tests/test_needs_share.py"),
-        ("backend/views_needs.py", "backend/tests/test_needs_order.py"),
-    ],
-)
-def test_an_edit_to_a_views_split_module_keeps_the_tests_an_edit_to_views_ran(changed, test, repo_map):
-    # M-8a moved views.py's computers, chat runs and Needs you into these modules. views.py is a hub the map stops at
-    # (more than HUB_TEST_USERS tests use it), so without explicit links an edit here selected none of the tests that
-    # read or patch its moved names, in either plan; the queue also follows views.py to every direct test again.
+@pytest.mark.parametrize("changed", sorted(checks.SPLIT_FROM))
+def test_an_edit_to_a_views_split_module_runs_every_test_an_edit_to_views_runs(changed, repo_map):
+    # M-8a moved views.py's computers, chat runs and Needs you into these modules. views.py is a hub the map stops at,
+    # so an edit here selected about half the pull request plan and a quarter of the queue plan an edit to that code
+    # ran before the split (review round 2 compared them): Health and the chat snapshot's privacy test among the lost.
     for event in checks.NARROW:
-        assert test in set(light_plan([changed], event, repo_map, added=[])["python"]), event
-    queue = set(light_plan([changed], "merge_group", repo_map, added=[])["python"])
-    assert "backend/tests/test_task_privacy_reads.py" in queue  # a direct views test that names no moved name
+        before = set(light_plan(["backend/views.py"], event, repo_map, added=[])["python"])
+        after = set(light_plan([changed], event, repo_map, added=[])["python"])
+        assert before - after == set(), event
+    pull_request = set(light_plan([changed], "pull_request", repo_map, added=[])["python"])
+    assert (
+        "backend/tests/test_task_privacy_reads.py" in pull_request
+    )  # the snapshot leaves a private task's message out
+    if changed == "backend/views_machines.py":
+        assert "backend/tests/test_health.py" in pull_request  # Health lists what operation_issues builds
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
