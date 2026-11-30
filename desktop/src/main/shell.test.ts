@@ -224,6 +224,7 @@ vi.mock('electron', () => ({
   systemPreferences: { askForMediaAccess: vi.fn(async () => true) },
 }));
 
+import { session } from 'electron';
 import { Shell } from './shell';
 
 describe('Shell state synchronization and lastUrl tracking', () => {
@@ -249,33 +250,33 @@ describe('Shell state synchronization and lastUrl tracking', () => {
     });
 
   it('keeps file and entries synchronized across await beforeLoad in addOrigin', async () => {
-    const initial = C.addCompany(C.emptyFile(), 'https://acme.tico.team', 'cacme').file;
+    const initial = C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file;
     const shell = makeShell(initial);
     const gate = deferred();
 
-    const adding = shell.addOrigin('https://beta.tico.team', async () => {
+    const adding = shell.addOrigin('https://beta.example', async () => {
       await gate.promise;
     });
 
     // While beforeLoad is suspended, beta is NOT yet in companies or activeId, so no caller sees a half-added company.
-    expect(shell.companies.map((c) => c.url)).toEqual(['https://acme.tico.team']);
+    expect(shell.companies.map((c) => c.url)).toEqual(['https://acme.example']);
     expect(shell.activeId).toBe('cacme');
     expect(shell.list(null).map((c) => c.id)).toEqual(['cacme']);
-    expect(() => shell.openDeepLink(`tico://open?u=${encodeURIComponent('https://beta.tico.team/next/tasks')}`)).not.toThrow();
+    expect(() => shell.openDeepLink(`tico://open?u=${encodeURIComponent('https://beta.example/next/tasks')}`)).not.toThrow();
 
     gate.resolve();
     const added = await adding;
     expect(shell.companies.map((c) => c.id)).toEqual(['cacme', added.id]);
-    expect(shell.company(added.id)?.url).toBe('https://beta.tico.team');
+    expect(shell.company(added.id)?.url).toBe('https://beta.example');
     expect(shell.activeId).toBe(added.id);
 
     // A failing beforeLoad leaves file, entries, and companies.json untouched.
     await expect(
-      shell.addOrigin('https://gamma.tico.team', async () => {
+      shell.addOrigin('https://gamma.example', async () => {
         throw new Error('cookie copy failed');
       }),
     ).rejects.toThrow('cookie copy failed');
-    expect(shell.companies.map((c) => c.url)).toEqual(['https://acme.tico.team', 'https://beta.tico.team']);
+    expect(shell.companies.map((c) => c.url)).toEqual(['https://acme.example', 'https://beta.example']);
   });
 
   it('does not duplicate or clobber state when two addOrigin calls race on the same origin', async () => {
@@ -283,8 +284,8 @@ describe('Shell state synchronization and lastUrl tracking', () => {
     const gate1 = deferred();
     const gate2 = deferred();
 
-    const first = shell.addOrigin('https://acme.tico.team', async () => gate1.promise);
-    const second = shell.addOrigin('https://acme.tico.team', async () => gate2.promise);
+    const first = shell.addOrigin('https://acme.example', async () => gate1.promise);
+    const second = shell.addOrigin('https://acme.example', async () => gate2.promise);
 
     gate1.resolve();
     const winner = await first;
@@ -293,12 +294,39 @@ describe('Shell state synchronization and lastUrl tracking', () => {
 
     expect(loser.id).toBe(winner.id);
     expect(shell.companies).toHaveLength(1);
-    expect(shell.company(winner.id)?.url).toBe('https://acme.tico.team');
+    expect(shell.company(winner.id)?.url).toBe('https://acme.example');
+  });
+
+  it('a manual add that races a Cloud sign-in shows the company whose session got the sign-in cookies', async () => {
+    const shell = makeShell();
+    const cookiesReady = deferred();
+    // The Cloud flow copies its sign-in cookies into the new company's session before its first page.
+    const cloud = shell.addOrigin(
+      'https://acme.example',
+      async (c) => {
+        await cookiesReady.promise;
+        await session.fromPartition(c.partition).cookies.set({ url: 'https://acme.example/', name: 'sid', value: 'v' });
+      },
+      false,
+    );
+    // Meanwhile the person types the same address on the Add company page.
+    const manual = shell.addOrigin('https://acme.example');
+    cookiesReady.resolve();
+    const [fromCloud, fromManual] = await Promise.all([cloud, manual]);
+
+    expect(fromManual.id).toBe(fromCloud.id);
+    expect(shell.companies).toHaveLength(1);
+    expect(shell.activeId).toBe(fromCloud.id);
+    const shown = shell.contentsOf(fromCloud.id) as unknown as InstanceType<typeof mocks.FakeWebContents>;
+    expect(shown.session.partition).toBe(fromCloud.partition);
+    expect(shown.session.cookies.set).toHaveBeenCalledWith(expect.objectContaining({ name: 'sid' }));
+    expect(shown.session.clearStorageData).not.toHaveBeenCalled();
+    expect(mocks.views.filter((v) => v.webContents.session.partition === fromCloud.partition)).toHaveLength(1);
   });
 
   it('keeps file and entries synchronized across await clearStorageData in remove', async () => {
-    let { file } = C.addCompany(C.emptyFile(), 'https://acme.tico.team', 'cacme');
-    ({ file } = C.addCompany(file, 'https://beta.tico.team', 'cbeta'));
+    let { file } = C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme');
+    ({ file } = C.addCompany(file, 'https://beta.example', 'cbeta'));
     const shell = makeShell(file);
     expect(shell.activeId).toBe('cbeta');
 
@@ -316,7 +344,7 @@ describe('Shell state synchronization and lastUrl tracking', () => {
     expect(shell.activeId).toBe('cacme');
     expect(shell.list(null).map((c) => c.id)).toEqual(['cacme']);
     expect(() => shell.cancelLocal()).not.toThrow();
-    expect(() => shell.openDeepLink(`tico://open?u=${encodeURIComponent('https://beta.tico.team/next/tasks')}`)).not.toThrow();
+    expect(() => shell.openDeepLink(`tico://open?u=${encodeURIComponent('https://beta.example/next/tasks')}`)).not.toThrow();
 
     storageGate.resolve();
     await removing;
@@ -325,12 +353,12 @@ describe('Shell state synchronization and lastUrl tracking', () => {
   });
 
   it('refreshes entry.company.lastUrl on committed navigations so reloads and retries use the latest URL', () => {
-    const initial = C.addCompany(C.emptyFile(), 'https://acme.tico.team', 'cacme').file;
+    const initial = C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file;
     const shell = makeShell(initial);
 
     const wc = shell.contentsOf('cacme') as unknown as InstanceType<typeof mocks.FakeWebContents>;
     expect(wc).not.toBeNull();
-    const navigated = 'https://acme.tico.team/next/tasks/412';
+    const navigated = 'https://acme.example/next/tasks/412';
     wc.emit('did-navigate-in-page', {}, navigated, true);
 
     // entry.company must reflect the committed URL immediately, not stay at the startup company object.
