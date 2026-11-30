@@ -100,10 +100,10 @@ def failure(output, secrets=(), limit=240):
     return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
 
 
-def clone_repository(path, repository, env=None, url=None, timeout=180):
+def clone_repository(path, repository, env=None, url=None, timeout=180, run=subprocess.run):
     """Clone GitHub's `repository` (`owner/name`, or `url`) into `path`, a missing or empty folder outside the Tico
     installation; anything already there is left as it is. `env` carries the token (`environment`). Returns
-    (state, detail): `cloned`, or `failed` with why."""
+    (state, detail): `cloned`, or `failed` with why. `run` runs git (tests pass a stand-in)."""
     path = Path(path)
     from clients.repo_safety import outside_installation
 
@@ -117,7 +117,7 @@ def clone_repository(path, repository, env=None, url=None, timeout=180):
     source = dict(os.environ if env is None else env)
     env = git_environment(source)
     try:
-        done = subprocess.run(
+        done = run(
             [*GIT, "clone", "--quiet", url or f"https://github.com/{repository}.git", str(path)],
             capture_output=True,
             text=True,
@@ -136,7 +136,7 @@ def clone_repository(path, repository, env=None, url=None, timeout=180):
         discard_partial(path, fresh)
         return "failed", type(exc).__name__
     if done.returncode == 0:
-        if empty_clone(path, env):
+        if empty_clone(path, env, run):
             discard_partial(path, fresh)
             return "failed", (
                 f"GitHub's {repository} is empty: the computer that built the bot has not published its "
@@ -153,7 +153,7 @@ def clone_repository(path, repository, env=None, url=None, timeout=180):
     return "failed", text
 
 
-def empty_clone(path, env=None):
+def empty_clone(path, env=None, run=subprocess.run):
     """Whether `path` holds only a clone of a repository with no commits: what `git clone` leaves (and calls a
     success) when GitHub's repository is still empty. Nothing in it is anyone's work, so it is not a checkout."""
     path = Path(path)
@@ -162,7 +162,7 @@ def empty_clone(path, env=None):
     try:
         if not (path / ".git").is_dir() or any(entry.name != ".git" for entry in path.iterdir()):
             return False
-        head = subprocess.run(
+        head = run(
             [*git, "rev-parse", "--verify", "--quiet", "HEAD"],
             capture_output=True,
             text=True,
@@ -171,7 +171,7 @@ def empty_clone(path, env=None):
             timeout=10,
             check=False,
         )
-        refs = subprocess.run(
+        refs = run(
             [*git, "for-each-ref", "--count=1"],
             capture_output=True,
             text=True,
