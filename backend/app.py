@@ -2393,9 +2393,9 @@ def _install_features(
     from . import web_push
 
     web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
-    from .modules.channels.mail.mailboxes import install as install_mailboxes
+    from .modules.channels.mail import mailboxes
 
-    install_mailboxes(app, store)
+    api_routing.include(app, mailboxes.router)
     install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
     from . import company_storage
 
@@ -2517,9 +2517,9 @@ def _install_features(
     api_routing.include(
         app, call_notes.router
     )  # the meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py)
-    from .modules.channels.mail.mail import install_mail
+    from .modules.channels.mail import mail
 
-    install_mail(app, store, auth)
+    api_routing.include(app, mail.router)
     from .messaging import install_messaging
 
     install_messaging(app, store, auth)
@@ -2641,12 +2641,13 @@ def _install_features(
     from . import tool_guides
 
     tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
-    from .modules.channels.mail.mail_settings import install as install_mail_settings
+    from .modules.channels.mail import mail_settings
 
-    install_mail_settings(app, store, auth, mutate)
-    from .modules.channels.mail.email_sending import install as install_email_sending
+    api_routing.include(app, mail_settings.router)
+    from .modules.channels.mail import email_sending
 
-    install_email_sending(app, store, auth, mutate)
+    email_sending.wire(app)
+    api_routing.include(app, email_sending.router)
     from . import personal_alerts
 
     personal_alerts.install(app, store, settings, auth, mutate)

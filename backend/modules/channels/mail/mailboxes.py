@@ -14,6 +14,8 @@ import re
 from fastapi import Request
 
 from backend import channel_hooks
+from backend import api_routing
+from backend.deps import Injected
 from backend import hubdb as H
 from . import mailbox_access as MA
 from backend import people as P
@@ -313,202 +315,216 @@ def detail(c, who, mid):
     }
 
 
-def install(app, store):
-    """The Mailboxes routes. Reads go through store.read(); writes check their own rights in one transaction."""
+# The Mailboxes routes. Reads go through store.read(); writes check their own rights in one transaction.
+router = api_routing.router()
 
-    @app.get(
-        PATH,
-        **api_v2(
-            "Mailboxes",
-            "listMailboxes",
-            "An admin's every mailbox (person, status, routines); for everyone their own mailbox and the ones shared with them",
-            "MailboxList",
-        ),
-    )
-    def list_mailboxes(request: Request):
-        """Tools for whoever is signed in: the admin's table, or your own mailbox and what is shared
-        with you."""
-        with store.read() as c:
-            return listing(c, request.state.identity)
 
-    @app.post(
-        PATH,
-        **api_v2(
-            "Mailboxes",
-            "connectMailbox",
-            "An admin connects a mailbox: a person's own by verified email, else a shared inbox when `shared`, else it waits for its person",
-            "MailboxResult",
-        ),
-    )
-    def connect_mailbox(request: Request, body: MailboxCreate):
-        """An admin adds a mailbox for Tico to use. The address of a person on the roster is that person's own; any
-        other is a shared inbox when `shared`, else it waits for its person (private, nobody has access)."""
-        from backend.google_workspace import covers
-        from backend.views import roster
+@router.get(
+    PATH,
+    **api_v2(
+        "Mailboxes",
+        "listMailboxes",
+        "An admin's every mailbox (person, status, routines); for everyone their own mailbox and the ones shared with them",
+        "MailboxList",
+    ),
+)
+def list_mailboxes(request: Request, deps: Injected):
+    """Tools for whoever is signed in: the admin's table, or your own mailbox and what is shared
+    with you."""
+    store = deps.store
+    with store.read() as c:
+        return listing(c, request.state.identity)
 
-        who = request.state.identity
-        _person(who)
-        address = body.address.strip().lower()
-        if not ADDRESS.match(address):
-            raise Problem("invalid", "Enter an email address", 422)
-        with store.transaction() as c:
-            if not _admin(c, who):
-                raise Problem("forbidden", "Only an admin connects a mailbox", 403)
-            person = P.person_by_email(address, roster(c))
-            found = c.execute("SELECT * FROM mailboxes WHERE address=?", (address,)).fetchone()
-            stamp = H.now()
-            if found and found["status"] == "active":
-                raise Problem("conflict", f"{address} is already in Tico", 409)
-            kind = "personal" if person or not body.shared else "shared"
-            shared_by, shared_at = (who.actor, stamp) if kind == "shared" else (None, None)
-            connection = "workspace" if covers(c, address) else "personal"
-            pid = person["id"] if person else None
-            if found:
-                mid = found["id"]
-                c.execute(
-                    "UPDATE mailboxes SET status='active', person_id=?, kind=?, connection=?, shared_by=?, "
-                    "shared_at=?, updated_at=? WHERE id=?",
-                    (pid, kind, connection, shared_by, shared_at, stamp, mid),
-                )
-            else:
-                mid = H.new_id()
-                c.execute(
-                    "INSERT INTO mailboxes(id, address, provider, person_id, kind, connection, status, shared_by, "
-                    "shared_at, created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,'active',?,?,?,?,?)",
-                    (mid, address, PROVIDER, pid, kind, connection, shared_by, shared_at, who.actor, stamp, stamp),
-                )
-            H.event(c, who.actor, "mailbox.connect", mid, {"address": address, "kind": kind, "person_id": pid})
-        with store.read() as c:
-            return {"mailbox": _Reader(c, who).row(_box(c, mid))}
 
-    @app.get(
-        PATH + "/{mid}",
-        **api_v2(
-            "Mailboxes",
-            "getMailbox",
-            "One mailbox: who can use it, its routines, and who could be added (for whoever manages it)",
-            "MailboxDetail",
-        ),
-    )
-    def get_mailbox(request: Request, mid: str):
-        """One mailbox: who can use it, its routines, and (for whoever manages it) who could be added."""
-        with store.read() as c:
-            return detail(c, request.state.identity, mid)
+@router.post(
+    PATH,
+    **api_v2(
+        "Mailboxes",
+        "connectMailbox",
+        "An admin connects a mailbox: a person's own by verified email, else a shared inbox when `shared`, else it waits for its person",
+        "MailboxResult",
+    ),
+)
+def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
+    """An admin adds a mailbox for Tico to use. The address of a person on the roster is that person's own; any
+    other is a shared inbox when `shared`, else it waits for its person (private, nobody has access)."""
+    store = deps.store
+    from backend.google_workspace import covers
+    from backend.views import roster
 
-    @app.post(
-        PATH + "/{mid}/share",
-        **api_v2(
-            "Mailboxes", "shareMailbox", "An admin makes a mailbox that has no person a shared inbox", "MailboxDetail"
-        ),
-    )
-    def share_mailbox(request: Request, mid: str):
-        """An admin makes a mailbox that has no person a shared inbox: admins get Read and write on it."""
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            MA.make_shared(c, who, mid)  # writes mailbox.shared
-        with store.read() as c:
-            return detail(c, who, mid)
+    who = request.state.identity
+    _person(who)
+    address = body.address.strip().lower()
+    if not ADDRESS.match(address):
+        raise Problem("invalid", "Enter an email address", 422)
+    with store.transaction() as c:
+        if not _admin(c, who):
+            raise Problem("forbidden", "Only an admin connects a mailbox", 403)
+        person = P.person_by_email(address, roster(c))
+        found = c.execute("SELECT * FROM mailboxes WHERE address=?", (address,)).fetchone()
+        stamp = H.now()
+        if found and found["status"] == "active":
+            raise Problem("conflict", f"{address} is already in Tico", 409)
+        kind = "personal" if person or not body.shared else "shared"
+        shared_by, shared_at = (who.actor, stamp) if kind == "shared" else (None, None)
+        connection = "workspace" if covers(c, address) else "personal"
+        pid = person["id"] if person else None
+        if found:
+            mid = found["id"]
+            c.execute(
+                "UPDATE mailboxes SET status='active', person_id=?, kind=?, connection=?, shared_by=?, "
+                "shared_at=?, updated_at=? WHERE id=?",
+                (pid, kind, connection, shared_by, shared_at, stamp, mid),
+            )
+        else:
+            mid = H.new_id()
+            c.execute(
+                "INSERT INTO mailboxes(id, address, provider, person_id, kind, connection, status, shared_by, "
+                "shared_at, created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,'active',?,?,?,?,?)",
+                (mid, address, PROVIDER, pid, kind, connection, shared_by, shared_at, who.actor, stamp, stamp),
+            )
+        H.event(c, who.actor, "mailbox.connect", mid, {"address": address, "kind": kind, "person_id": pid})
+    with store.read() as c:
+        return {"mailbox": _Reader(c, who).row(_box(c, mid))}
 
-    @app.post(
-        PATH + "/{mid}/accesses",
-        **api_v2(
-            "Mailboxes",
-            "addMailboxAccess",
-            "Give a person or a bot Read, or Read and write (the mailbox's owner, or an admin for a shared inbox)",
-            "MailboxDetail",
-        ),
-    )
-    def add_mailbox_access(request: Request, mid: str, body: MailboxAccessCreate):
-        """Give a person or a bot Read, or Read and write, on this mailbox."""
-        from backend.views import roster
 
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            box = _box(c, mid)
-            MA._manager(c, who, box, "change who uses this mailbox")  # refused before anything is looked up
-            grantee = body.grantee_id.strip()
-            if body.grantee_type == "person":
-                grantee = H.actor_id(grantee)
-                if not P.person(grantee, roster(c)):
-                    raise Problem("not_found", "No such person", 404)
-                if grantee == box["person_id"]:
-                    raise Problem("conflict", "That person's own mailbox: they already have Read and write", 409)
-            else:
-                bot = H.resolve_bot(c, grantee)
-                if not bot or bot["state"] == "archived":
-                    raise Problem("not_found", "No such bot", 404)
-                grantee = bot["id"]
-            if c.execute(
-                "SELECT 1 FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
-                (box["id"], body.grantee_type, grantee),
-            ).fetchone():
-                raise Problem("conflict", "They already have access: change their level instead", 409)
-            MA.grant(c, who, box["id"], body.grantee_type, grantee, body.level)  # writes mailbox.access_granted
-        with store.read() as c:
-            return detail(c, who, mid)
+@router.get(
+    PATH + "/{mid}",
+    **api_v2(
+        "Mailboxes",
+        "getMailbox",
+        "One mailbox: who can use it, its routines, and who could be added (for whoever manages it)",
+        "MailboxDetail",
+    ),
+)
+def get_mailbox(request: Request, mid: str, deps: Injected):
+    """One mailbox: who can use it, its routines, and (for whoever manages it) who could be added."""
+    store = deps.store
+    with store.read() as c:
+        return detail(c, request.state.identity, mid)
 
-    @app.patch(
-        PATH + "/{mid}/accesses/{access_id}",
-        **api_v2(
-            "Mailboxes", "changeMailboxAccess", "Change one access between Read and Read and write", "MailboxDetail"
-        ),
-    )
-    def change_mailbox_access(request: Request, mid: str, access_id: str, body: MailboxAccessUpdate):
-        """Change one access between Read and Read and write."""
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            box = _box(c, mid)
-            row = c.execute(
-                "SELECT * FROM mailbox_accesses WHERE id=? AND mailbox_id=?", (access_id, box["id"])
-            ).fetchone()
-            if not row:
-                raise Problem("not_found", "No such access", 404)
-            MA.grant(c, who, box["id"], row["grantee_type"], row["grantee_id"], body.level)  # mailbox.access_granted
-        with store.read() as c:
-            return detail(c, who, mid)
 
-    @app.delete(
-        PATH + "/{mid}/accesses/{access_id}",
-        **api_v2("Mailboxes", "removeMailboxAccess", "Take one person's or bot's access away", "MailboxDetail"),
-    )
-    def remove_mailbox_access(request: Request, mid: str, access_id: str):
-        """Take one person's or bot's access away."""
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            box = _box(c, mid)
-            MA.revoke(c, who, box["id"], access_id)  # writes mailbox.access_revoked
-        with store.read() as c:
-            return detail(c, who, mid)
+@router.post(
+    PATH + "/{mid}/share",
+    **api_v2(
+        "Mailboxes", "shareMailbox", "An admin makes a mailbox that has no person a shared inbox", "MailboxDetail"
+    ),
+)
+def share_mailbox(request: Request, mid: str, deps: Injected):
+    """An admin makes a mailbox that has no person a shared inbox: admins get Read and write on it."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        MA.make_shared(c, who, mid)  # writes mailbox.shared
+    with store.read() as c:
+        return detail(c, who, mid)
 
-    @app.patch(PATH + "/{mid}/contacts")
-    def set_mailbox_contacts(request: Request, mid: str, body: MailboxContactsUpdate):
-        """Switch whether this inbox's mail feeds Contacts. Its person decides (an admin, for a shared inbox). A bot's
-        inbox always feeds it, whatever this says."""
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            MA.set_feeds_directory(c, who, mid, body.on)  # writes mailbox.directory_feed
-        with store.read() as c:
-            return {**detail(c, who, mid), "feeds_directory": MA.feeds_directory(c, MA.row_by_id(c, mid))}
 
-    @app.delete(
-        PATH + "/{mid}",
-        **api_v2(
-            "Mailboxes",
-            "stopMailbox",
-            "Stop using this mailbox in Tico (an admin, or the person whose mailbox it is)",
-            "MailboxResult",
-        ),
-    )
-    def stop_mailbox(request: Request, mid: str):
-        """Stop using this mailbox in Tico: an admin, or the person whose mailbox it is."""
-        who = request.state.identity
-        _person(who)
-        with store.transaction() as c:
-            MA.stop(c, who, mid)  # writes mailbox.stopped
-        with store.read() as c:
-            return {"mailbox": _Reader(c, who).row(_box(c, mid))}
+@router.post(
+    PATH + "/{mid}/accesses",
+    **api_v2(
+        "Mailboxes",
+        "addMailboxAccess",
+        "Give a person or a bot Read, or Read and write (the mailbox's owner, or an admin for a shared inbox)",
+        "MailboxDetail",
+    ),
+)
+def add_mailbox_access(request: Request, mid: str, body: MailboxAccessCreate, deps: Injected):
+    """Give a person or a bot Read, or Read and write, on this mailbox."""
+    store = deps.store
+    from backend.views import roster
+
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        box = _box(c, mid)
+        MA._manager(c, who, box, "change who uses this mailbox")  # refused before anything is looked up
+        grantee = body.grantee_id.strip()
+        if body.grantee_type == "person":
+            grantee = H.actor_id(grantee)
+            if not P.person(grantee, roster(c)):
+                raise Problem("not_found", "No such person", 404)
+            if grantee == box["person_id"]:
+                raise Problem("conflict", "That person's own mailbox: they already have Read and write", 409)
+        else:
+            bot = H.resolve_bot(c, grantee)
+            if not bot or bot["state"] == "archived":
+                raise Problem("not_found", "No such bot", 404)
+            grantee = bot["id"]
+        if c.execute(
+            "SELECT 1 FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
+            (box["id"], body.grantee_type, grantee),
+        ).fetchone():
+            raise Problem("conflict", "They already have access: change their level instead", 409)
+        MA.grant(c, who, box["id"], body.grantee_type, grantee, body.level)  # writes mailbox.access_granted
+    with store.read() as c:
+        return detail(c, who, mid)
+
+
+@router.patch(
+    PATH + "/{mid}/accesses/{access_id}",
+    **api_v2("Mailboxes", "changeMailboxAccess", "Change one access between Read and Read and write", "MailboxDetail"),
+)
+def change_mailbox_access(request: Request, mid: str, access_id: str, body: MailboxAccessUpdate, deps: Injected):
+    """Change one access between Read and Read and write."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        box = _box(c, mid)
+        row = c.execute("SELECT * FROM mailbox_accesses WHERE id=? AND mailbox_id=?", (access_id, box["id"])).fetchone()
+        if not row:
+            raise Problem("not_found", "No such access", 404)
+        MA.grant(c, who, box["id"], row["grantee_type"], row["grantee_id"], body.level)  # mailbox.access_granted
+    with store.read() as c:
+        return detail(c, who, mid)
+
+
+@router.delete(
+    PATH + "/{mid}/accesses/{access_id}",
+    **api_v2("Mailboxes", "removeMailboxAccess", "Take one person's or bot's access away", "MailboxDetail"),
+)
+def remove_mailbox_access(request: Request, mid: str, access_id: str, deps: Injected):
+    """Take one person's or bot's access away."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        box = _box(c, mid)
+        MA.revoke(c, who, box["id"], access_id)  # writes mailbox.access_revoked
+    with store.read() as c:
+        return detail(c, who, mid)
+
+
+@router.patch(PATH + "/{mid}/contacts")
+def set_mailbox_contacts(request: Request, mid: str, body: MailboxContactsUpdate, deps: Injected):
+    """Switch whether this inbox's mail feeds Contacts. Its person decides (an admin, for a shared inbox). A bot's
+    inbox always feeds it, whatever this says."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        MA.set_feeds_directory(c, who, mid, body.on)  # writes mailbox.directory_feed
+    with store.read() as c:
+        return {**detail(c, who, mid), "feeds_directory": MA.feeds_directory(c, MA.row_by_id(c, mid))}
+
+
+@router.delete(
+    PATH + "/{mid}",
+    **api_v2(
+        "Mailboxes",
+        "stopMailbox",
+        "Stop using this mailbox in Tico (an admin, or the person whose mailbox it is)",
+        "MailboxResult",
+    ),
+)
+def stop_mailbox(request: Request, mid: str, deps: Injected):
+    """Stop using this mailbox in Tico: an admin, or the person whose mailbox it is."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    with store.transaction() as c:
+        MA.stop(c, who, mid)  # writes mailbox.stopped
+    with store.read() as c:
+        return {"mailbox": _Reader(c, who).row(_box(c, mid))}
