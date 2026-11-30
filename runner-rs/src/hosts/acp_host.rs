@@ -3473,7 +3473,10 @@ ACME_ONLY_IN_THE_AGENT = "yes""#
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&gate);
-        let _ = tokio::time::timeout(Duration::from_secs(10), stopping).await;
+        tokio::time::timeout(Duration::from_secs(10), stopping)
+            .await
+            .expect("the stop ended")
+            .expect("the stop did not panic");
         writer.abort();
         let mut gone = false;
         for _ in 0..100 {

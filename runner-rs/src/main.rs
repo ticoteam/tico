@@ -759,21 +759,20 @@ mod stop_signal_tests {
         let (term_tx, mut term) = tokio::sync::mpsc::unbounded_channel();
         let (int_tx, mut int) = tokio::sync::mpsc::unbounded_channel::<()>();
         term_tx.send(()).unwrap();
-        let mut drained = false;
-        let stopped = tokio::time::timeout(
-            Duration::from_millis(200),
-            until_stop(true, &mut term, &mut int, || drained = true),
-        )
-        .await;
-        assert!(stopped.is_err(), "one SIGTERM drains and waits");
-        assert!(drained);
+        let drained = std::cell::Cell::new(false);
+        let stop = until_stop(true, &mut term, &mut int, || drained.set(true));
+        tokio::pin!(stop);
+        // Polled once: the first SIGTERM starts the drain and the wait goes on.
+        tokio::select! {
+            biased;
+            _ = stop.as_mut() => panic!("one SIGTERM stopped a draining runner at once"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(drained.get());
         term_tx.send(()).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            until_stop(false, &mut term, &mut int, || {}),
-        )
-        .await
-        .expect("a second SIGTERM stops at once");
+        tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .expect("a second SIGTERM stops at once");
         drop(int_tx);
     }
 }

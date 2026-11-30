@@ -3080,26 +3080,40 @@ scope['main'](sys.argv[1:])
         let dir =
             std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        // `/status` waits for `open`; `/update` (the launch) answers at once.
-        let open = std::sync::Arc::new(tokio::sync::Notify::new());
-        let (asked, posted) = (
+        // The check's first `/status` says it came (`asked`) and waits for `open`; every other request answers at once.
+        let (asked, open) = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let (statuses, posted) = (
             std::sync::Arc::new(AtomicUsize::new(0)),
             std::sync::Arc::new(AtomicUsize::new(0)),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         {
-            let (open, asked, posted) = (open.clone(), asked.clone(), posted.clone());
+            let (asked, open, statuses, posted) = (
+                asked.clone(),
+                open.clone(),
+                statuses.clone(),
+                posted.clone(),
+            );
             tokio::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
-                    let (open, asked, posted) = (open.clone(), asked.clone(), posted.clone());
+                    let (asked, open, statuses, posted) = (
+                        asked.clone(),
+                        open.clone(),
+                        statuses.clone(),
+                        posted.clone(),
+                    );
                     tokio::spawn(async move {
                         let mut buf = [0u8; 4096];
                         let n = stream.read(&mut buf).await.unwrap_or(0);
                         if buf[..n].starts_with(b"GET") {
-                            let waiting = open.notified();
-                            asked.fetch_add(1, Ordering::SeqCst);
-                            waiting.await;
+                            if statuses.fetch_add(1, Ordering::SeqCst) == 0 {
+                                asked.notify_one();
+                                open.notified().await;
+                            }
                         } else {
                             posted.fetch_add(1, Ordering::SeqCst);
                         }
@@ -3119,17 +3133,12 @@ scope['main'](sys.argv[1:])
             s.pending_since = Some(Instant::now());
         }
         let race = async {
-            while asked.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            asked.notified().await;
             // Idle while the check waits: the pending update starts.
             assert!(f.blocks_claims(false).await);
             assert_eq!(posted.load(Ordering::SeqCst), 1, "the update was launched");
-            // Every `/status` the check asks from now on answers.
-            loop {
-                open.notify_waiters();
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            open.notify_one();
+            std::future::pending::<()>().await;
         };
         tokio::select! {
             _ = f.decide() => {}
