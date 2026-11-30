@@ -801,6 +801,8 @@ def _warned_args(c, auto, gate, do, args, key, values):
         said = A._turn_output(values).get("text")
     if not said and do == "assign":
         return args
+    if do == "create_task":  # its own task, warning and all: never a reuse comment that would not carry the line
+        args = {k: v for k, v in args.items() if k != "reuse"}
     return {**args, key: org_rule_check.warned_text(gate, str(said or "")).rstrip()}
 
 

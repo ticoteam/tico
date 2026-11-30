@@ -183,3 +183,13 @@ def test_a_replay_after_the_task_ends_files_nothing_but_a_new_failure_does(api):
     assert [t["id"] for t in tasks(api)] == [first["id"]]
     deliver(api, "2-1-validation-red", red(2, alarm="5115"))
     assert [t["status"] for t in tasks(api)] == ["closed", "open"]
+
+
+def test_a_call_an_org_rule_warns_on_files_its_own_task_with_the_warning(api):
+    """The warning goes on the body (automations._warned_args), which a reuse comment would not carry."""
+    from backend import automations as AU
+
+    args = {"title": "T", "body": "B", "owner": "ops", "reuse": STEP["args"]["reuse"]}
+    warned = AU._warned_args(None, None, {"warn": "Warning: careful."}, "create_task", args, "body", {})
+    assert "reuse" not in warned and warned["body"] == "Warning: careful.\n\nB"
+    assert AU._warned_args(None, None, {}, "create_task", args, "body", {}) == args  # no warning: reuse stays
