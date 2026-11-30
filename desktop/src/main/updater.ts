@@ -13,11 +13,15 @@ const EVERY = 6 * 60 * 60 * 1000;
 
 export class Updater {
   state: UpdateState = { state: 'none' };
+  /** A check is in flight: another waits for the next timer or click. */
+  private checking = false;
 
   constructor(
     readonly enabled: boolean,
     private readonly callLive: () => boolean,
     private readonly changed: () => void,
+    /** Marks the app quitting before the install quits it, so no page's beforeunload can hold the restart. */
+    private readonly quitting: () => void = () => undefined,
   ) {}
 
   start(): void {
@@ -27,6 +31,10 @@ export class Updater {
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => this.set({ state: 'downloading', version: info.version }));
     autoUpdater.on('update-downloaded', (info) => this.set({ state: 'ready', version: info.version }));
+    // No newer release: an earlier error is over. A download under way or a ready update is kept.
+    autoUpdater.on('update-not-available', () => {
+      if (this.state.state === 'error') this.set({ state: 'none' });
+    });
     autoUpdater.on('error', (error) => {
       if (feedMissing(error)) log('info', 'no update feed on the latest release yet');
       else log('warn', `update failed: ${error.message}`);
@@ -38,18 +46,22 @@ export class Updater {
   }
 
   async check(): Promise<void> {
-    if (!this.enabled || this.state.state === 'ready') return;
+    if (!this.enabled || this.checking || this.state.state === 'downloading' || this.state.state === 'ready') return;
+    this.checking = true;
     try {
       await autoUpdater.checkForUpdates();
     } catch (error) {
       // The 'error' event has already logged it and set the state.
       if (!feedMissing(error)) log('warn', `update check failed: ${(error as Error).message}`);
+    } finally {
+      this.checking = false;
     }
   }
 
   restart(): void {
     if (this.state.state !== 'ready') throw new Error('No update is ready.');
     if (this.callLive()) throw new Error('A call is live. Restart after it ends.');
+    this.quitting();
     autoUpdater.quitAndInstall();
   }
 

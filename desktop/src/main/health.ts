@@ -24,13 +24,15 @@ export function classifyHealth(origin: string, status: number, location: string 
   return { ok: false, error: `${hostOf(origin)} did not answer as a Tico server.` };
 }
 
-export async function checkServer(origin: string, fetchImpl: typeof fetch = fetch): Promise<Health> {
+/** `cancel`: the caller no longer wants the answer (the person left the Add company page); the check stops at once. */
+export async function checkServer(origin: string, fetchImpl: typeof fetch = fetch, cancel?: AbortSignal): Promise<Health> {
+  const timeout = AbortSignal.timeout(8000);
   let response: Response;
   try {
     response = await fetchImpl(`${origin}/healthz`, {
       redirect: 'manual',
       credentials: 'omit',
-      signal: AbortSignal.timeout(8000),
+      signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
     });
   } catch {
     return { ok: false, error: `Could not reach ${hostOf(origin)}.` };

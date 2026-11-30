@@ -122,7 +122,8 @@ export function reportCallToDesktop(live: boolean): void {
     Each is sent only when it changed. Signed out keeps the company's stored name and email and clears the count. */
 export function reportToDesktop(s: DesktopSelf): void {
   const t = desktop();
-  if (!t || s.signedIn === null) return;
+  // The small call window's page is not the company's main page: the app takes these only from the main one.
+  if (!t || s.signedIn === null || isCallWindow(window.location.pathname, window.location.search)) return;
   const needs = !s.signedIn ? 0 : s.needs === undefined ? null : Math.max(0, Math.floor(s.needs) || 0);
   if (needs !== null && needs !== told.badge) {
     told.badge = needs;
@@ -205,8 +206,17 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
 export async function openCallWindow(id: string): Promise<void> {
   const t = desktop();
   if (!t) throw new Error('only the desktop app opens a call in its own window');
+  const before = callWin;
   callWin = { id, open: callWin.open };
-  await t.callWindow.open(id);
+  try {
+    await t.callWindow.open(id);
+  } catch (error) {
+    setCallWin(before);
+    throw error;
+  }
+  // What the main process sent while it opened (an older app replacing a window here says 'closed' first, which
+  // forgets the id) is settled now: this call is the one out.
+  setCallWin({ id, open: true });
 }
 
 /** The small window's own controls: keep it above other windows, or close it. */

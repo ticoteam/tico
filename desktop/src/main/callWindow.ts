@@ -16,6 +16,8 @@ export type CallHooks = {
   switchTo(companyId: string, url?: string): void;
   notify(companyId: string, state: CallWindowState): void;
   quitting(): boolean;
+  /** The company's files origin (setFilesOrigin): its user-made pages never load top level here either. */
+  filesOrigin(companyId: string): string | null;
 };
 
 export class CallWindow {
@@ -56,7 +58,8 @@ export class CallWindow {
       const oldOwner = this.owner;
       this.win = null;
       old.destroy();
-      if (oldOwner) this.hooks.notify(oldOwner.id, 'closed');
+      // The same company's page hears only 'open' for the new call: a 'closed' first would clear the call it shows.
+      if (oldOwner && oldOwner.id !== company.id) this.hooks.notify(oldOwner.id, 'closed');
     }
     this.ending = null;
     const mac = process.platform === 'darwin';
@@ -78,12 +81,17 @@ export class CallWindow {
     const url = new URL(`${APP_PATH}call/${encodeURIComponent(callId)}`, company.url);
     url.searchParams.set('window', '1');
     guardNavigation(win.webContents, {
-      context: () => ({ origin: company.url, others: this.hooks.others(company.id), filesOrigin: null }),
+      context: () => ({ origin: company.url, others: this.hooks.others(company.id), filesOrigin: this.hooks.filesOrigin(company.id) }),
       switchTo: (id, to) => this.hooks.switchTo(id, to),
       // the window stays on its call: the company's other pages open in the main window
       rule: (raw, base, ctx) => keepOnCall(raw, base, { ...ctx, companyId: company.id, callPath: url.pathname }),
     });
     win.once('ready-to-show', () => win.show());
+    // A page's beforeunload (the held changes queue) may ask before the person's own close, never when the app ends
+    // the window (Leave, Back to the main window, a removed company) or quits: it would cancel that silently.
+    win.webContents.on('will-prevent-unload', (e) => {
+      if (this.ending || this.hooks.quitting()) e.preventDefault();
+    });
     win.on('close', (e) => {
       if (this.ending || this.hooks.quitting()) return;
       e.preventDefault();
@@ -122,6 +130,22 @@ export class CallWindow {
     if (!this.win || this.win.isDestroyed()) return;
     this.ending = state;
     this.win.close();
+  }
+
+  /**
+   * Ends the window now, with no close and no beforeunload: for a company being removed or signed out, whose session
+   * goes next. Its page hears 'closed' once.
+   */
+  destroy(): void {
+    const win = this.win;
+    const owner = this.owner;
+    if (!win) return;
+    this.win = null;
+    this.owner = null;
+    this.callId = null;
+    this.ending = null;
+    if (!win.isDestroyed()) win.destroy();
+    if (owner) this.hooks.notify(owner.id, 'closed');
   }
 
   setOnTop(on: boolean): void {

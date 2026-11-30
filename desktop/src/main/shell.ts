@@ -69,7 +69,14 @@ export class Shell {
   private readonly entries = new Map<string, Entry>();
   /** Adds still preparing their session, by origin (`addOrigin`). */
   private readonly adding = new Map<string, Promise<C.Company>>();
-  private local: { view: WebContentsView; state: LocalState } | null = null;
+  /** The local view; `state` is null while it is hidden (and unloaded, so its page can do nothing). */
+  private local: { view: WebContentsView; state: LocalState | null } | null = null;
+  /**
+   * Bumped whenever the local page is shown, hidden or left, and at quit: a server check started under an older value
+   * (`addServer`) is aborted and never adds its server.
+   */
+  private localGen = 0;
+  private localAbort: AbortController | null = null;
   private quitting = false;
   private lastBadge = '';
 
@@ -83,6 +90,7 @@ export class Shell {
       switchTo: (id, url) => void this.switchTo(id, url),
       notify: (id, state) => this.notifyCall(id, state),
       quitting: () => this.quitting,
+      filesOrigin: (id) => this.entries.get(id)?.filesOrigin ?? null,
     });
     const first = loadAtStart(
       this.file.companies.map((c) => c.id),
@@ -149,12 +157,21 @@ export class Shell {
       // Windows and Linux have no app without its window: closing it quits (the small call window goes too).
       if (process.platform !== 'darwin' && !this.quitting) app.quit();
     });
-    nativeTheme.on('updated', () => win.setBackgroundColor(background()));
+    nativeTheme.on('updated', () => {
+      if (!win.isDestroyed()) win.setBackgroundColor(background());
+    });
     return win;
   }
 
   setQuitting(): void {
     this.quitting = true;
+    this.bumpLocal();
+    // The last place a page committed is saved now, not by a timer the quit would cut short.
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      this.persist();
+    }
   }
 
   showWindow(): void {
@@ -177,7 +194,7 @@ export class Shell {
   }
 
   private sendFrame(fullscreen: boolean): void {
-    for (const e of this.entries.values()) e.view.webContents.send('frame:fullscreen', fullscreen);
+    for (const e of this.entries.values()) if (!e.view.webContents.isDestroyed()) e.view.webContents.send('frame:fullscreen', fullscreen);
   }
 
   // ------------------------------------------------------------------------------------------------ companies
@@ -239,7 +256,14 @@ export class Shell {
       entry.failed = false;
       if (this.showingUnreachable(company.id)) this.hideLocal();
     });
-    wc.on('dom-ready', () => wc.send('frame:fullscreen', this.win.isFullScreen()));
+    wc.on('dom-ready', () => {
+      if (!wc.isDestroyed() && !this.win.isDestroyed()) wc.send('frame:fullscreen', this.win.isFullScreen());
+    });
+    // A page's beforeunload (the held changes queue) never holds the app's quit or an unload to save memory: Electron
+    // would cancel either silently. A navigation the person started may still ask.
+    wc.on('will-prevent-unload', (e) => {
+      if (this.quitting || !entry.loaded) e.preventDefault();
+    });
     // A new document has no room: whatever call the old one reported is over.
     wc.on('did-navigate', () => (entry.callLive = false));
     wc.on('render-process-gone', (_e, details) => {
@@ -382,7 +406,16 @@ export class Shell {
       this.switchTo(existing.id, signIn);
       return { ok: true };
     }
-    const health = await checkServer(address.origin);
+    this.localAbort?.abort();
+    const cancel = new AbortController();
+    this.localAbort = cancel;
+    const gen = this.localGen;
+    const health = await checkServer(address.origin, undefined, cancel.signal);
+    // The person left the page (another company, Cannot reach, a newer add) or the app is quitting: add nothing.
+    if (gen !== this.localGen || cancel.signal.aborted || this.quitting || this.win.isDestroyed()) {
+      return { ok: false, error: 'The add was cancelled.' };
+    }
+    if (this.localAbort === cancel) this.localAbort = null;
     if (!health.ok) return health;
     await this.addOrigin(address.origin, undefined, true, signIn);
     return { ok: true };
@@ -438,7 +471,8 @@ export class Shell {
       cancelId: 1,
     });
     if (response !== 0 || this.entries.get(id) !== entry) return;
-    if (this.call.belongsTo(id)) this.call.close('closed');
+    // Destroyed, not closed: a close can be held by its page and would outlive the session cleared below.
+    if (this.call.belongsTo(id)) this.call.destroy();
     this.win.contentView.removeChildView(entry.view);
     entry.view.webContents.close();
     this.entries.delete(id);
@@ -471,7 +505,7 @@ export class Shell {
   signingOut(id: string): void {
     const entry = this.entries.get(id);
     if (!entry) return;
-    if (this.call.belongsTo(id)) this.call.close('closed');
+    if (this.call.belongsTo(id)) this.call.destroy();
     entry.needs = 0;
     entry.signedOut = true;
     entry.callLive = false;
@@ -523,7 +557,8 @@ export class Shell {
   private notifyCall(companyId: string, state: CallWindowState): void {
     const entry = this.entries.get(companyId);
     if (entry) this.sendToPage(entry, 'call:state', state);
-    if (state === 'return') this.switchTo(companyId);
+    // a company removed while its call window closed has nothing to go back to
+    if (state === 'return' && entry) this.switchTo(companyId);
   }
 
   /** Tells every page the list changed (each sees itself marked), and updates the badge and the menus. */
@@ -551,11 +586,19 @@ export class Shell {
   }
 
   isLocalPage(wc: WebContents, frameUrl: string | null, isTopFrame: boolean): boolean {
-    if (!this.local || wc.id !== this.local.view.webContents.id || !isTopFrame || !frameUrl) return false;
+    if (!this.local || !this.local.view.getVisible() || wc.id !== this.local.view.webContents.id || !isTopFrame || !frameUrl) return false;
     return frameUrl.split(/[?#]/)[0]!.startsWith(pathToFileURL(LOCAL_DIR).href + '/');
   }
 
+  /** Ends whatever the local page started that has not finished (a server check). */
+  private bumpLocal(): void {
+    this.localGen++;
+    this.localAbort?.abort();
+    this.localAbort = null;
+  }
+
   showLocal(state: LocalState): void {
+    this.bumpLocal();
     if (!this.local) {
       const view = new WebContentsView({
         webPreferences: {
@@ -587,8 +630,14 @@ export class Shell {
     this.local.view.webContents.focus();
   }
 
+  /** Hides the local page and unloads it: a hidden Cannot reach page must not reload a company when the network returns. */
   hideLocal(): void {
-    this.local?.view.setVisible(false);
+    this.bumpLocal();
+    const local = this.local;
+    if (!local?.state) return;
+    local.view.setVisible(false);
+    local.state = null;
+    void local.view.webContents.loadURL('about:blank').catch(() => undefined);
   }
 
   /** What the local page shows: the address to prefill, or which server cannot be reached. */
@@ -604,16 +653,18 @@ export class Shell {
   }
 
   retryLocal(): void {
-    const state = this.local?.state;
+    const state = this.localState;
     if (state?.page !== 'unreachable') return;
     const entry = this.entries.get(state.companyId);
-    if (!entry) return;
+    // only a company still failing and still loaded: never one that came back or was unloaded meanwhile
+    if (!entry?.failed || !entry.loaded) return;
     entry.failed = false;
     this.hideLocal();
     void entry.view.webContents.loadURL(entry.company.lastUrl ?? appUrl(entry.company.url)).catch(() => undefined);
   }
 
   cancelLocal(): void {
+    this.bumpLocal();
     if (this.file.active && this.entries.size) this.switchTo(this.file.active);
   }
 
