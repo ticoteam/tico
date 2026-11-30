@@ -8,7 +8,7 @@ from backend.modules.growth import growth_brief as B
 from backend import hubdb as H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
-from backend.tests.helpers.growth_sizes import ac2_grow, ac2_one_of_each, seo
+from backend.tests.helpers.growth_sizes import AC2_SECONDS, ac2_grow, ac2_one_of_each, seo
 from backend.tests.helpers.task_privacy_reads import traced_get
 
 
@@ -116,9 +116,9 @@ def test_ac1_ac2_the_owner_reads_kpi_months_changes_tests_and_sources_in_one_cal
 
 
 def test_ac2_the_read_does_no_more_work_at_24_months_20_channels_200_tasks(api):
-    """AC-2 asks for the read under a second at this size. Here it is measured as work, which a loaded computer does
-    not change: the read runs as many statements at 24 months, 20 channels and 200 tasks as at one of each. The time
-    itself is scripts/benchmark_growth.py's, on the same data."""
+    """AC-2: the read at 24 months, 20 channels and 200 tasks runs as many statements as at one of each, and answers
+    inside AC-2's own budget of a second. The budget is a kept timing assert (a spec's limit, not a guessed wait);
+    scripts/benchmark_growth.py times the same data over several rounds."""
     ac2_one_of_each(api)
     get(api, "growth/channels/seo")  # each count after a read like it, so a warm cache counts the same in both
     _, small = traced_get(api, "growth/channels/seo", "ana-test")
@@ -127,6 +127,9 @@ def test_ac2_the_read_does_no_more_work_at_24_months_20_channels_200_tasks(api):
     out, large = traced_get(api, "growth/channels/seo", "ana-test")
     assert 0 < large == small, (small, large)
     assert len(out["months"]) == 6
+    started = time.perf_counter()
+    get(api, "growth/channels/seo")
+    assert time.perf_counter() - started < AC2_SECONDS, "AC-2: the channel read answers inside a second"
 
 
 def test_ac3_ac4_no_kpi_says_how_to_link_one_and_no_target_says_whose_it_is(api):
