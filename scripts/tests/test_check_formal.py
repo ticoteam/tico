@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 from pathlib import Path
@@ -10,7 +11,8 @@ import check_formal  # noqa: E402
 # A stand-in for everystate: it answers like everystate -json, `ok` for a .cfg and an invariant break for a
 # .broken.cfg, unless LIE names the config it should answer the other way for or KEPT names the one invariant it checks.
 # A conform exits CONFORM_EXIT, or CONFORM_<trace stem>__<config stem> for that run and config (- and . read as _); at exit
-# 12 it names CONFORM_BREAKS (default Promise) as the invariant the run breaks.
+# 12 it names CONFORM_BREAKS (default Promise) as the invariant the run breaks, and at exit 20 the line REFUSED_AT says
+# (1 by default) as the one it refused.
 FAKE = """#!{python}
 import json, os, sys
 args = sys.argv[1:]
@@ -22,6 +24,8 @@ if args[0] == "conform":
     code = int(os.environ.get(key, os.environ.get("CONFORM_EXIT", "0")))
     if code == 12:
         print(json.dumps({{"status": "invariant", "name": os.environ.get("CONFORM_BREAKS", "Promise")}}))
+    if code == 20:
+        print(json.dumps({{"status": "mismatch", "line": int(os.environ.get("REFUSED_AT", "1"))}}))
     sys.exit(code)
 checked = [line.split()[1:] for line in open(path) if line.startswith("INVARIANTS")][0]
 broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
@@ -68,6 +72,7 @@ def fake(tmp_path):
 def no_real_fixtures(monkeypatch):
     monkeypatch.setattr(check_formal, "FIXTURES", [])
     monkeypatch.setattr(check_formal, "PY_TRACES", [])
+    monkeypatch.setattr(check_formal, "RUST_TRACES", [])
 
 
 def test_the_real_formal_folder_keeps_its_layout(monkeypatch):
@@ -528,7 +533,7 @@ def test_skip_missing_passes_only_what_a_missing_tool_left_out(monkeypatch, caps
     monkeypatch.setattr(check_formal, "find_everystate", lambda offline: ["everystate"])
     left_out = check_formal.Result("backend traces", result, "pytest", missing=result is None)
     results = [check_formal.Result("model", True, "ok"), left_out]
-    monkeypatch.setattr(check_formal, "check", lambda everystate, trace=True: results)
+    monkeypatch.setattr(check_formal, "check", lambda everystate, trace=True, **kw: results)
     assert check_formal.main(["--offline", *flags]) == code
     assert ("SKIP backend traces" in capsys.readouterr().out) == (result is None)
 
@@ -548,6 +553,121 @@ def test_skip_missing_never_passes_a_run_that_timed_out(tmp_path, fake, monkeypa
     monkeypatch.setattr(check_formal, "find_pytest", pytest_here)
     real_check, formal = check_formal.check, spec_dir(tmp_path)
     monkeypatch.setattr(
-        check_formal, "check", lambda everystate, trace: real_check(everystate, trace, formal, tmp_path)
+        check_formal, "check", lambda everystate, trace, **kw: real_check(everystate, trace, formal, tmp_path)
     )
     assert check_formal.main(["--offline", "--skip-missing"]) == code
+
+
+# A stand-in for cargo: `cargo test ... fv_trace` writes each run RUNS names (space-separated <Model>-<run>) to
+# FV_TRACE_DIR and exits CARGO_EXIT.
+FAKE_CARGO = """#!{python}
+import os, sys
+for name in os.environ.get("RUNS", "").split():
+    open(os.path.join(os.environ["FV_TRACE_DIR"], name + ".jsonl"), "w").write("{{}}\\n")
+sys.exit(int(os.environ.get("CARGO_EXIT", "0")))
+"""
+
+RACE = ("Queue", "race", 2, {"Queue.cfg": 0, "Queue.broken.cfg": (20, 4)})
+
+
+@pytest.fixture
+def rust_rig(tmp_path, fake, monkeypatch):
+    """A repository with runner-rs/, PATH holding only the fake everystate (no cargo), and one race run."""
+    (tmp_path / "runner-rs").mkdir()
+    monkeypatch.setenv("PATH", str(Path(fake[0]).parent))
+    monkeypatch.setattr(check_formal, "RUST_TRACES", [RACE])
+    return spec_dir(tmp_path)
+
+
+def with_cargo(tmp_path, monkeypatch, runs="Queue-race"):
+    cargo = Path(os.environ["PATH"]) / "cargo"
+    cargo.write_text(FAKE_CARGO.format(python=sys.executable))
+    cargo.chmod(0o755)
+    monkeypatch.setenv("RUNS", runs)
+
+
+def test_without_cargo_the_runner_runs_are_skipped_and_do_not_fail_the_check(tmp_path, fake, rust_rig):
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True)
+    assert [(r.name, r.ok, r.optional) for r in results[-1:]] == [("runner-rs runs", None, True)]
+    assert "cargo is not installed" in results[-1].detail
+    assert check_formal.exit_status(results) == 0
+
+
+def test_without_cargo_require_rust_makes_the_runner_runs_not_checked(tmp_path, fake, rust_rig):
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True, require_rust=True)
+    assert [(r.name, r.ok, r.optional) for r in results[-1:]] == [("runner-rs runs", None, False)]
+    assert check_formal.exit_status(results) == 2
+
+
+@pytest.mark.parametrize(
+    ("argv", "status"),
+    [([], 0), (["--require-rust"], 2), (["--require-rust", "--skip-missing"], 0), (["--no-rust"], 0)],
+)
+def test_the_command_line_passes_without_cargo_unless_rust_is_required(
+    tmp_path, fake, rust_rig, monkeypatch, capsys, argv, status
+):
+    real = check_formal.check
+    monkeypatch.setattr(check_formal, "find_everystate", lambda offline: fake)
+    monkeypatch.setattr(check_formal, "check", lambda es, **kw: real(es, formal=rust_rig, root=tmp_path, **kw))
+    assert check_formal.main(["--no-trace", *argv]) == status
+    out = capsys.readouterr().out
+    assert ("runner-rs runs" in out) is ("--no-rust" not in argv)
+
+
+def test_with_cargo_each_run_is_conformed_to_each_config_with_its_hidden_steps(tmp_path, fake, rust_rig, monkeypatch):
+    with_cargo(tmp_path, monkeypatch)
+    monkeypatch.setenv("CONFORM_Queue_race__Queue_broken", "20")
+    monkeypatch.setenv("REFUSED_AT", "4")
+    seen = []
+    real = check_formal.run
+
+    def spy(cmd, cwd, env=None, timeout=check_formal.TIMEOUT_S):
+        seen.append([Path(str(part)).name for part in cmd])
+        return real(cmd, cwd, env, timeout)
+
+    monkeypatch.setattr(check_formal, "run", spy)
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True)
+    assert [(r.name, r.ok) for r in results[-2:]] == [
+        ("conform Queue-race.jsonl to Queue (Queue.cfg)", True),
+        ("conform Queue-race.jsonl to Queue (Queue.broken.cfg)", True),
+    ]
+    assert ["cargo", "test", "--locked", "fv_trace", "--", "--test-threads=1"] in seen
+    assert [c[1:5] for c in seen if "conform" in c] == [["conform", "-json", "-hidden", "2"]] * 2
+    assert check_formal.exit_status(results) == 0
+
+
+def test_a_race_run_the_model_of_main_allows_fails(tmp_path, fake, rust_rig, monkeypatch):
+    """A run main's model allows never reached the race: it proves nothing about the fix."""
+    with_cargo(tmp_path, monkeypatch)
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True)
+    assert [r.ok for r in results[-2:]] == [True, False]
+    assert results[-1].detail.startswith("wanted exit 20, got 0")
+
+
+def test_a_race_run_refused_before_the_race_step_fails(tmp_path, fake, rust_rig, monkeypatch):
+    """Refused at another line, the run broke for another reason than the race it is pinned to."""
+    with_cargo(tmp_path, monkeypatch)
+    monkeypatch.setenv("CONFORM_Queue_race__Queue_broken", "20")
+    monkeypatch.setenv("REFUSED_AT", "2")
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True)
+    assert [r.ok for r in results[-2:]] == [True, False]
+    assert results[-1].detail.startswith("refused at line 2, not at line 4")
+
+
+@pytest.mark.parametrize(("exit_code", "runs"), [("101", "Queue-race"), ("0", "")])
+def test_a_failing_or_silent_cargo_run_fails_the_check(tmp_path, fake, rust_rig, monkeypatch, exit_code, runs):
+    with_cargo(tmp_path, monkeypatch, runs)
+    monkeypatch.setenv("CARGO_EXIT", exit_code)
+    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True)
+    assert (results[-1].name, results[-1].ok) == ("runner-rs runs", False)
+    assert f"exited {exit_code}" in results[-1].detail
+    assert check_formal.exit_status(results) == 1
+
+
+def test_each_runner_run_needs_its_model_and_configs(tmp_path, monkeypatch):
+    formal = spec_dir(tmp_path)
+    monkeypatch.setattr(check_formal, "RUST_TRACES", [("Lease", "race", 0, {"Lease.cfg": 0}), RACE])
+    assert check_formal.lint(formal) == [
+        "runner-rs run Lease-race: Lease.tla is missing",
+        "runner-rs run Lease-race: Lease.cfg is missing",
+    ]

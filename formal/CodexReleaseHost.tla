@@ -15,8 +15,19 @@
 (* (NoKillOfActiveAttempt2), and attempt 1 never takes out of the keeper   *)
 (* an entry it did not put there (NoEvictForeignSession), and a process   *)
 (* the keeper holds for the next turn is never stopped under it           *)
-(* (NoParkedProcessKilled).                                                *)
+(* (NoParkedProcessKilled), and a process whose turn is still running is  *)
+(* never parked (NeverParkWhileTurnStillRunning).                          *)
 (*                                                                         *)
+(* Attempt 1's turn (turn1) may still be running when release is called:  *)
+(* a Stop interrupts it, and release waits up to INTERRUPT_WAIT for Codex  *)
+(* to end it, else returns false; a turn nobody interrupted is never      *)
+(* waited for.                                                             *)
+(*                                                                         *)
+(*   Interrupt1  CodexHost::interrupt: turn/interrupt answered             *)
+(*   TurnEnds1   the turn's turn/completed arrives                         *)
+(*   Refuse1     release: a turn running that was not interrupted: false   *)
+(*   GiveUp1     release: INTERRUPT_WAIT passed with the turn still        *)
+(*               running: false                                            *)
 (*   Lose        the attempt's lease is lost (`lost` set)                  *)
 (*   Park1       keeper.put(thread, ...): main parks, then reads `lost`;    *)
 (*               the fix reads `lost` first and parks with put_tracked     *)
@@ -33,9 +44,8 @@
 (*   Fresh2      attempt 2 starts its own process                          *)
 (*   Park2       attempt 2 releases its process to the keeper              *)
 (*                                                                         *)
-(* ApplyFixes = FALSE is main before FV-1. Left out: the retry_stalled /   *)
-(* done_turns guard (NeverParkWhileTurnStillRunning), a check inside       *)
-(* release's turn_running wait.                                            *)
+(* ApplyFixes = FALSE is main before FV-1, which already had the          *)
+(* turn_running wait: NeverParkWhileTurnStillRunning holds in both.        *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -43,12 +53,13 @@ CONSTANTS ApplyFixes
 
 None == "none"
 
-VARIABLES pc1, lost, parked, parkedBy, a2, killed, foreignEvicted
+VARIABLES pc1, turn1, lost, parked, parkedBy, a2, killed, foreignEvicted
 
-vars == <<pc1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
+vars == <<pc1, turn1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
 
 TypeOK ==
   /\ pc1 \in {"running", "parked", "stopping", "releasing", "done"}
+  /\ turn1 \in {"ended", "running", "interrupted"}
   /\ lost \in BOOLEAN
   /\ parked \in {None, "s1", "s2"}
   /\ parkedBy \in {None, "a1", "a2"}
@@ -58,6 +69,7 @@ TypeOK ==
 
 Init ==
   /\ pc1 = "running"
+  /\ turn1 \in {"ended", "running"}
   /\ lost = FALSE
   /\ parked = None
   /\ parkedBy = None
@@ -68,10 +80,10 @@ Init ==
 Lose ==
   /\ ~lost /\ pc1 \in {"running", "parked"}
   /\ lost' = TRUE
-  /\ UNCHANGED <<pc1, parked, parkedBy, a2, killed, foreignEvicted>>
+  /\ UNCHANGED <<pc1, turn1, parked, parkedBy, a2, killed, foreignEvicted>>
 
 Park1 ==
-  /\ pc1 = "running"
+  /\ pc1 = "running" /\ turn1 = "ended"
   /\ IF ApplyFixes /\ lost
      THEN (* lost before parking: nothing is kept, the host is attempt 1's own to stop *)
           /\ pc1' = "stopping"
@@ -81,7 +93,7 @@ Park1 ==
           /\ parkedBy' = "a1"
           /\ foreignEvicted' = (foreignEvicted \/ parkedBy = "a2")
           /\ pc1' = IF ApplyFixes THEN "releasing" ELSE "parked"
-  /\ UNCHANGED <<lost, a2, killed>>
+  /\ UNCHANGED <<turn1, lost, a2, killed>>
 
 (* main only: keeper.release(thread) takes out whatever is kept for the thread, then returns false. *)
 Check1 ==
@@ -93,13 +105,13 @@ Check1 ==
           /\ pc1' = "stopping"
      ELSE /\ pc1' = "done"
           /\ UNCHANGED <<parked, parkedBy, foreignEvicted>>
-  /\ UNCHANGED <<lost, a2, killed>>
+  /\ UNCHANGED <<turn1, lost, a2, killed>>
 
 (* The fix, after put_tracked: a loss in time for the second read. *)
 LoseKept ==
   /\ pc1 = "releasing" /\ ~lost
   /\ lost' = TRUE
-  /\ UNCHANGED <<pc1, parked, parkedBy, a2, killed, foreignEvicted>>
+  /\ UNCHANGED <<pc1, turn1, parked, parkedBy, a2, killed, foreignEvicted>>
 
 (* `if lost { keeper.release_if(thread, id) }; true`: only attempt 1's own entry is stopped, and the caller stops
    nothing more. *)
@@ -111,13 +123,35 @@ ReleaseIf ==
           /\ parkedBy' = None
           /\ killed' = killed \cup {"s1"}
      ELSE UNCHANGED <<parked, parkedBy, killed>>
-  /\ UNCHANGED <<lost, a2, foreignEvicted>>
+  /\ UNCHANGED <<turn1, lost, a2, foreignEvicted>>
+
+Interrupt1 ==
+  /\ pc1 = "running" /\ turn1 = "running"
+  /\ turn1' = "interrupted"
+  /\ UNCHANGED <<pc1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
+
+TurnEnds1 ==
+  /\ turn1 \in {"running", "interrupted"}
+  /\ turn1' = "ended"
+  /\ UNCHANGED <<pc1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
+
+(* `if turn_running { if !interrupted { return false } ... }`: the caller stops the host, turn and all. *)
+Refuse1 ==
+  /\ pc1 = "running" /\ turn1 = "running"
+  /\ pc1' = "stopping"
+  /\ UNCHANGED <<turn1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
+
+(* The wait for an interrupted turn ran out (or the process went): false. *)
+GiveUp1 ==
+  /\ pc1 = "running" /\ turn1 = "interrupted"
+  /\ pc1' = "stopping"
+  /\ UNCHANGED <<turn1, lost, parked, parkedBy, a2, killed, foreignEvicted>>
 
 Stop1 ==
   /\ pc1 = "stopping"
   /\ pc1' = "done"
   /\ killed' = killed \cup {"s1"}
-  /\ UNCHANGED <<lost, parked, parkedBy, a2, foreignEvicted>>
+  /\ UNCHANGED <<turn1, lost, parked, parkedBy, a2, foreignEvicted>>
 
 (* A lane runs one turn at a time (execute.rs): attempt 2 starts once attempt 1 is done or has lost its lease. *)
 NextTurn == lost \/ pc1 = "done"
@@ -127,26 +161,27 @@ Take2 ==
   /\ a2' = "s1"
   /\ parked' = None
   /\ parkedBy' = None
-  /\ UNCHANGED <<pc1, lost, killed, foreignEvicted>>
+  /\ UNCHANGED <<pc1, turn1, lost, killed, foreignEvicted>>
 
 Fresh2 ==
   /\ a2 = "idle" /\ parked = None /\ NextTurn
   /\ a2' = "s2"
-  /\ UNCHANGED <<pc1, lost, parked, parkedBy, killed, foreignEvicted>>
+  /\ UNCHANGED <<pc1, turn1, lost, parked, parkedBy, killed, foreignEvicted>>
 
 Park2 ==
   /\ a2 \in {"s1", "s2"} /\ parked = None /\ a2 \notin killed
   /\ parked' = a2
   /\ parkedBy' = "a2"
   /\ a2' = "released"
-  /\ UNCHANGED <<pc1, lost, killed, foreignEvicted>>
+  /\ UNCHANGED <<pc1, turn1, lost, killed, foreignEvicted>>
 
-Next == Lose \/ Park1 \/ LoseKept \/ ReleaseIf \/ Check1 \/ Stop1 \/ Take2 \/ Fresh2 \/ Park2
+Next == Lose \/ Interrupt1 \/ TurnEnds1 \/ Refuse1 \/ GiveUp1 \/ Park1 \/ LoseKept \/ ReleaseIf \/ Check1 \/ Stop1 \/ Take2 \/ Fresh2 \/ Park2
 
 Spec == Init /\ [][Next]_vars
 
 NoKillOfActiveAttempt2 == a2 \in {"s1", "s2"} => a2 \notin killed
 NoEvictForeignSession == ~foreignEvicted
 NoParkedProcessKilled == parked = None \/ parked \notin killed
+NeverParkWhileTurnStillRunning == (parked = "s1" /\ parkedBy = "a1") => turn1 = "ended"
 
 =============================================================================

@@ -1782,6 +1782,9 @@ mod tests {
     pub(super) type GiveUpGate =
         mpsc::UnboundedSender<(String, Option<tokio::sync::oneshot::Sender<()>>)>;
 
+    /// AcpHostLifecycle's recorded runs (formal/AcpHostLifecycle.tla).
+    mod fv_trace;
+
     /// The shipped Grok manifest's `[acp]`.
     fn grok() -> AcpSpec {
         crate::harness_tools::acp_spec("grok").expect("grok.toml runs on the generic ACP host")

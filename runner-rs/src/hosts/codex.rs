@@ -3164,6 +3164,9 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// CodexReleaseHost's recorded runs (formal/CodexReleaseHost.tla).
+    mod fv_trace;
+
     #[tokio::test]
     async fn every_codex_fixture_gives_the_python_hosts_events() {
         for (path, mut expected) in crate::hosts::fixtures::cases("codex") {
@@ -4582,7 +4585,17 @@ for line in sys.stdin:
         say(answer)
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
-        say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}})
+        done = {"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}}
+        if os.environ.get("FAKE_INTERRUPT_KEEPS"):  # answered, and the turn never ends
+            continue
+        if os.environ.get("FAKE_INTERRUPT_LATE"):  # answered now, the turn ends once the file it names exists
+            def end_when_told(d=done, go=os.environ["FAKE_INTERRUPT_LATE"]):
+                while not os.path.exists(go):
+                    time.sleep(0.01)
+                say(d)
+            threading.Thread(target=end_when_told, daemon=True).start()
+            continue
+        say(done)
     else:
         say({"id": i, "result": {}})
 "#;
