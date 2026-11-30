@@ -150,6 +150,7 @@ def create_app(settings=None):
         openapi_url=None,
     )
     app.state.store, app.state.auth, app.state.execution = store, auth, execution
+    app.state.module_boot = dict(store.module_boot)  # how each optional module runs; the lifespan reads it again
     app.state.onboarding = onboarding  # tests build a picked team as bots
     screen_sessions = _configure_app(
         app,
@@ -477,6 +478,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         from concurrent.futures import ThreadPoolExecutor
 
         store.initialize()
+        # How each optional module runs from this start (backend/module_state.py).
+        app.state.module_boot = dict(store.module_boot)
         from . import lifespan_workers
 
         lifespan_workers.forget(store)  # every worker starts again below: a death recorded before no longer holds
@@ -2515,6 +2518,9 @@ def _install_features(
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
+    from . import module_state
+
+    api_routing.include(app, module_state.router)
     api_routing.include(app, task_caps.router)
     from . import ci_runs
 
