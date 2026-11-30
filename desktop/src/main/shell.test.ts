@@ -419,6 +419,41 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     expect(wc.loadedUrls).toEqual([]);
   });
 
+  it('Try again on a shown Cannot reach page leaves a company that came back meanwhile alone', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    // a quiet retry commits its page; Cannot reach stays until that load finishes
+    wc.emit('did-start-loading');
+    wc.emit('did-navigate', {}, 'https://acme.example/next/tasks', 200, 'OK');
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual([]);
+  });
+
+  it('Try again on a shown Cannot reach page never loads a company that was unloaded', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+    // unloadExtra() never unloads the company on screen; this pins the guard should that ever change
+    (shell as unknown as { entries: Map<string, { loaded: boolean }> }).entries.get('cacme')!.loaded = false;
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual([]);
+  });
+
+  it('Try again on a shown Cannot reach page reloads a company still failing', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual(['https://acme.example/']); // its first page (no place saved yet)
+    expect(shell.localState).toBeNull();
+  });
+
   it('removing or signing out a company destroys its call window before its session is cleared', async () => {
     const shell = makeShell(two());
     vi.spyOn(shell.call, 'belongsTo').mockImplementation((id) => id === 'cbeta');

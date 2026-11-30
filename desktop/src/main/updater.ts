@@ -4,6 +4,7 @@
 // without a `publish` setting); then nothing is ever fetched and the state stays 'none'. The feed is the latest GitHub
 // release's latest-*.yml (electron-builder.yml); a release without one yet is no update, not an error (updateErrors.ts).
 // An unsigned macOS build cannot install updates; its state reads 'error'.
+import { autoUpdater as nativeUpdater } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { UpdateState } from '../bridge';
 import { log } from './log';
@@ -20,7 +21,10 @@ export class Updater {
     readonly enabled: boolean,
     private readonly callLive: () => boolean,
     private readonly changed: () => void,
-    /** Marks the app quitting before the install quits it, so no page's beforeunload can hold the restart. */
+    /**
+     * Marks the app quitting once the install really goes ahead, so no page's beforeunload can hold that quit. Never
+     * earlier: an installer that fails to start leaves the app running, and it must stay usable.
+     */
     private readonly quitting: () => void = () => undefined,
   ) {}
 
@@ -30,6 +34,9 @@ export class Updater {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => this.set({ state: 'downloading', version: info.version }));
+    // electron-updater emits this on Electron's autoUpdater only when the install goes ahead: after the installer
+    // started (Windows, Linux), or from Squirrel.Mac's own quitAndInstall, before any window closes.
+    nativeUpdater.on('before-quit-for-update', () => this.quitting());
     autoUpdater.on('update-downloaded', (info) => this.set({ state: 'ready', version: info.version }));
     // No newer release: an earlier error is over. A download under way or a ready update is kept.
     autoUpdater.on('update-not-available', () => {
@@ -61,7 +68,6 @@ export class Updater {
   restart(): void {
     if (this.state.state !== 'ready') throw new Error('No update is ready.');
     if (this.callLive()) throw new Error('A call is live. Restart after it ends.');
-    this.quitting();
     autoUpdater.quitAndInstall();
   }
 

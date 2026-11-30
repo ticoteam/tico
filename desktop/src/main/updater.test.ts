@@ -22,8 +22,22 @@ const mocks = vi.hoisted(() => {
     ),
     quitAndInstall: vi.fn(),
   };
+  // Electron's own autoUpdater: electron-updater emits 'before-quit-for-update' on it only when the install goes ahead
+  // (BaseUpdater.quitAndInstall after a started installer; Squirrel.Mac's native quitAndInstall).
+  const nativeHandlers = new Map<string, Array<() => void>>();
+  const nativeUpdater = {
+    on(event: string, fn: () => void) {
+      nativeHandlers.set(event, [...(nativeHandlers.get(event) ?? []), fn]);
+      return nativeUpdater;
+    },
+    emit(event: string) {
+      for (const fn of nativeHandlers.get(event) ?? []) fn();
+    },
+  };
   return {
     autoUpdater,
+    nativeUpdater,
+    nativeHandlers,
     handlers,
     finishCheck: () => pending?.resolve(),
     failCheck: (e: unknown) => pending?.reject(e),
@@ -31,6 +45,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('electron-updater', () => ({ autoUpdater: mocks.autoUpdater }));
+vi.mock('electron', () => ({ autoUpdater: mocks.nativeUpdater }));
 
 import { Updater } from './updater';
 
@@ -38,6 +53,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 
 beforeEach(() => {
   mocks.handlers.clear();
+  mocks.nativeHandlers.clear();
   mocks.autoUpdater.checkForUpdates.mockClear();
   mocks.autoUpdater.quitAndInstall.mockClear();
 });
@@ -92,12 +108,25 @@ describe('the updater', () => {
     expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
   });
 
-  it('marks the app quitting before it installs, so no page can hold the restart', async () => {
+  it('marks the app quitting only when the install goes ahead, so no page can hold that quit', () => {
     const quitting = vi.fn();
     const updater = started(false, quitting);
     mocks.autoUpdater.emit('update-downloaded', { version: '0.2.0' });
-    mocks.autoUpdater.quitAndInstall.mockImplementationOnce(() => expect(quitting).toHaveBeenCalled());
     updater.restart();
     expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(quitting).not.toHaveBeenCalled();
+    mocks.nativeUpdater.emit('before-quit-for-update');
+    expect(quitting).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the app usable when the installer never starts', () => {
+    const quitting = vi.fn();
+    const updater = started(false, quitting);
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.2.0' });
+    // electron-updater's install() failed: it resets itself and never quits, so nothing says the app is quitting
+    mocks.autoUpdater.quitAndInstall.mockImplementationOnce(() => undefined);
+    updater.restart();
+    expect(quitting).not.toHaveBeenCalled();
+    expect(updater.state).toEqual({ state: 'ready', version: '0.2.0' });
   });
 });
