@@ -35,6 +35,7 @@ __all__ = [
     "_letters_for_task",
     "_letters_for_thread",
     "TRIGGERS",
+    "OWN_TRIGGERS",
     "_MARKET_TASK",
     "_setup",
     "SETUP_TRIGGERS",
@@ -842,6 +843,8 @@ TRIGGERS: list[Trigger] = [
     ("changes_bot_control_update", "UPDATE", "bot_control", None, _row("bots", "control", "NEW.bot", bot="NEW.bot")),
     ("changes_bot_control_delete", "DELETE", "bot_control", None, _row("bots", "control", "OLD.bot", bot="OLD.bot")),
 ]
+# This module's own triggers, fixed: events builds TRIGGERS from them and the other domains' lists, the same way on a reload.
+OWN_TRIGGERS: tuple[Trigger, ...] = tuple(TRIGGERS)
 
 
 # Setup gaps (backend/setup_gaps.py): a write that may open or close one rings `setup` with the area, and a page that

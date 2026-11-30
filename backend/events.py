@@ -95,6 +95,7 @@ from .events_triggers import (
     _letters_for_task as _letters_for_task,
     _letters_for_thread as _letters_for_thread,
     TRIGGERS as TRIGGERS,
+    OWN_TRIGGERS as OWN_TRIGGERS,
     _MARKET_TASK as _MARKET_TASK,
     _setup as _setup,
     SETUP_TRIGGERS as SETUP_TRIGGERS,
@@ -135,11 +136,10 @@ from .events_thread_triggers import (
     THREAD_TRIGGERS as THREAD_TRIGGERS,
 )
 
-# One list, as before the split: events_triggers' TRIGGERS, extended in place with the other domains' triggers in
-# the order ensure has always installed them (a test patches events.TRIGGERS).
-TRIGGERS.extend(RUNNER_TRIGGERS)
-TRIGGERS.extend(THREAD_TRIGGERS)
-TRIGGERS.extend(SETUP_TRIGGERS)
+# One list, as before the split: events_triggers' TRIGGERS, filled in place with its own triggers and then the other
+# domains' in the order ensure has always installed them (a test patches events.TRIGGERS). Built from the fixed
+# OWN_TRIGGERS rather than extended, so a reload of events assembles the same list again.
+TRIGGERS[:] = [*OWN_TRIGGERS, *RUNNER_TRIGGERS, *THREAD_TRIGGERS, *SETUP_TRIGGERS]
 
 
 def _monotonic():
