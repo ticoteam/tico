@@ -319,7 +319,7 @@ def schedule_appointment(request: Request, body: CalendarAppointmentCreate, deps
         if not channel_hooks.calendar().connected(c, address):
             raise Problem(
                 "not_connected",
-                "Tico can't reach that calendar: connect Google for it in Tools > Settings > Email",
+                "Tico can't reach that calendar: connect Google for it in Library > Tools > Email",
                 403,
                 extra={"kind": "not_connected"},
             )
