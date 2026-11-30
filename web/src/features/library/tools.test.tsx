@@ -206,6 +206,13 @@ const ACTORS = [
 
 const may = { organize_mail: false, send_mail: true, change_calendar: false };
 const google = (o: Partial<GoogleState> = {}): GoogleState => ({ can_admin: true, workspace: null, pending: null, me: null, permissions: may, ...o });
+/** A key Google has not allowed yet, and the signed-in person's mailbox on its domain. */
+const WAITING = { status: 'pending', domain: 'example.test', client_id: '1234567890', delegation_url: 'https://admin.example.test/ManageOauthClients?clientScopeToAdd=1', checked_at: null, last_error: null };
+const ME_BOX = { mailbox: 'alex@example.test', covered_by_workspace: false };
+const NOT_CONNECTED = { configured: true, mailbox: 'alex@example.test', status: 'none', message: null };
+const UNSET = { configured: false, mailbox: 'alex@example.test', status: 'none', message: null };
+/** The filled buttons in a sheet: one at most. */
+const fills = (sheet: HTMLElement) => sheet.querySelectorAll('.btn-fill').length;
 const policy: SendPolicy = {
   mode: 'ask_first',
   what: 'replies_only',
@@ -1014,30 +1021,112 @@ describe('Google', () => {
     ]);
   });
 
-  it('shows a setup command in its dialog only, and never makes one, takes a key or signs in for Tico', async () => {
+  it('makes the setup command in the wizard only, from the domain Tico knows, and never makes one, takes a key or signs in for Tico', async () => {
     const CODE = 'tico google setup --code fake-0000-code';
-    const sent = serve((url) => (url.endsWith('/setup-code') ? { command: CODE, expires_at: '2026-11-19T12:30:00Z' } : google()));
-    queryClient.setQueryData(googleQuery.queryKey, google());
+    const sent = serve((url) => (url.endsWith('/setup-code') ? { command: CODE, expires_at: '2026-11-19T12:30:00Z' } : url === '/api/v2/google' ? google({ me: ME_BOX }) : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, google({ me: ME_BOX }));
     at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Google settings' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Setup command' }));
-    fireEvent.change(await screen.findByLabelText('Domain'), { target: { value: 'example.test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Make' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Workspace' }));
+    const wizard = await screen.findByRole('dialog', { name: 'Connect Workspace' });
+    expect((within(wizard).getByLabelText('Domain') as HTMLInputElement).value).toBe('example.test');
+    fireEvent.click(within(wizard).getByRole('button', { name: 'Make command' }));
     expect(await screen.findByText(CODE)).toBeTruthy();
     expect(list(sent)).toContainEqual(['POST', '/api/v2/google/workspace/setup-code', { domain: 'example.test' }]);
-    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('fake-0000');
+    expect(cached()).not.toContain('fake-0000');
 
-    const before = sent.length;
+    const before = sent.filter((x) => x.method !== 'GET').length;
     expect(await run('tools.googleSetup', { domain: 'example.test' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.uploadGoogleKey', { domain: 'example.test', key: '{"type":"service_account"}' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.connectMyGoogle', {}, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.disconnectGoogle', {}, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.disconnectMyGoogle', {}, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+    expect(await run('tools.setGoogleOAuthApp', { client_id: 'id', client_secret: 'secret' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+    expect(await run('tools.removeGoogleOAuthApp', {}, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     // letters: Tico narrows, never widens
     expect(await run('tools.setIntake', { inbox: 'm1', senders: ['scans@example.test'] }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.setLetterAccess', { type: 'bot', who: 'fern', read: true }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(await run('tools.setLegalMail', { bot: 'fern' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
-    expect(sent.length).toBe(before);
+    expect(sent.filter((x) => x.method !== 'GET').length).toBe(before);
+  });
+
+  it('walks Connect Workspace from the command to Cloud Shell, on to Google Admin when the key lands, and closes once Google accepts it', async () => {
+    const CODE = 'tico google setup --code fake-2222-code';
+    let state = google({ me: ME_BOX });
+    let accepts = false;
+    const sent = serve((url) =>
+      url.endsWith('/setup-code')
+        ? { command: CODE, expires_at: '2026-11-19T12:30:00Z' }
+        : url.endsWith('/check')
+          ? accepts
+            ? { ok: true, message: 'Google accepts this key for this mailbox.' }
+            : { ok: false, message: 'Google has not accepted the authorization yet.' }
+          : url === '/api/v2/google'
+            ? state
+            : undefined,
+    );
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Workspace' }));
+    let wizard = await screen.findByRole('dialog', { name: 'Connect Workspace' });
+    expect(fills(wizard)).toBe(1);
+    fireEvent.click(within(wizard).getByRole('button', { name: 'Make command' }));
+    wizard = await screen.findByRole('dialog', { name: 'Run the setup command' });
+    expect(within(wizard).getByRole('group', { name: 'Setup command' }).textContent).toContain(CODE);
+    expect(within(wizard).getByRole('link', { name: 'Cloud Shell' }).getAttribute('href')).toBe('https://shell.cloud.google.com/');
+    expect(within(wizard).getByRole('status').textContent).toBe('Waiting for the key…');
+    expect(fills(wizard)).toBe(1);
+
+    // The command sends the key: the wizard's next read of the Google state moves it on to Google Admin.
+    state = google({ me: ME_BOX, workspace: WAITING });
+    await act(() => queryClient.invalidateQueries({ queryKey: googleQuery.queryKey }));
+    wizard = await screen.findByRole('dialog', { name: 'Allow example.test in Google' });
+    expect(within(wizard).getByRole('group', { name: 'Client ID' }).textContent).toContain(WAITING.client_id);
+    const admin = within(wizard).getByRole('link', { name: 'Google Admin' });
+    expect(admin.getAttribute('href')).toBe(WAITING.delegation_url);
+    expect(admin.getAttribute('target')).toBe('_blank');
+    expect(within(wizard).getByRole('button', { name: 'Check connection' }).className).not.toContain('btn-fill');
+    expect(fills(wizard)).toBe(1);
+
+    // Back from Google Admin, Check connection is the one filled button; a key Google has not allowed yet says why.
+    fireEvent.click(admin);
+    const check = within(wizard).getByRole('button', { name: 'Check connection' });
+    expect(check.className).toContain('btn-fill');
+    expect(fills(wizard)).toBe(1);
+    fireEvent.click(check);
+    expect((await within(wizard).findByRole('alert')).textContent).toBe('Google has not accepted the authorization yet.');
+    expect(screen.getByRole('dialog', { name: 'Allow example.test in Google' })).toBeTruthy();
+
+    accepts = true;
+    state = google({ me: { ...ME_BOX, covered_by_workspace: true }, workspace: { ...WAITING, status: 'connected' } });
+    fireEvent.click(within(wizard).getByRole('button', { name: 'Check connection' }));
+    expect(await screen.findByText('example.test connected')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Allow example.test in Google' })).toBeNull());
+    expect(await screen.findByText('example.test, connected')).toBeTruthy();
+    expect(list(sent).filter(([, url]) => url === '/api/v2/google/workspace/check')).toEqual([
+      ['POST', '/api/v2/google/workspace/check', {}],
+      ['POST', '/api/v2/google/workspace/check', {}],
+    ]);
+  });
+
+  it('turns to an uploaded key from the wizard, and back to the wizard at Google Admin once it is in', async () => {
+    let state = google({ me: ME_BOX });
+    const sent = serve((url, method) => {
+      if (url.endsWith('/workspace/key') && method === 'POST') {
+        state = google({ me: ME_BOX, workspace: WAITING });
+        return { delegation_url: WAITING.delegation_url };
+      }
+      return url === '/api/v2/google' ? state : undefined;
+    });
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Workspace' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Connect Workspace' })).getByRole('button', { name: 'Upload key' }));
+    const upload = await screen.findByRole('dialog', { name: 'Workspace key' });
+    expect((within(upload).getByLabelText('Domain') as HTMLInputElement).value).toBe('example.test');
+    fireEvent.change(within(upload).getByLabelText('Key (JSON)'), { target: { value: '{"type":"service_account"}' } });
+    fireEvent.click(within(upload).getByRole('button', { name: 'Upload' }));
+    expect(await screen.findByRole('dialog', { name: 'Allow example.test in Google' })).toBeTruthy();
+    expect(list(sent)).toContainEqual(['POST', '/api/v2/google/workspace/key', { domain: 'example.test', key: { type: 'service_account' } }]);
   });
 
   it('uploads a key as JSON, and refuses one that is not JSON', async () => {
@@ -1079,13 +1168,19 @@ describe('Google', () => {
     expect(wsBtn.className).toContain('btn-fill');
     expect(meBtn.className).not.toContain('btn-fill');
 
-    // Inline Workspace button opens the same Setup command dialog without opening the ⋯ menu.
+    // The ⋯ keeps what the lines do not: no second Setup command or Connect your Google beside the inline buttons.
+    fireEvent.click(screen.getByRole('button', { name: 'Google settings' }));
+    expect((await screen.findAllByRole('menuitem')).map((m) => m.textContent)).toEqual(['Upload key']);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
+
+    // Inline Workspace button opens the setup wizard without opening the ⋯ menu.
     fireEvent.click(wsBtn);
     fireEvent.change(await screen.findByLabelText('Domain'), { target: { value: 'example.test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Make' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make command' }));
     expect(await screen.findByText(CODE)).toBeTruthy();
     expect(list(sent)).toContainEqual(['POST', '/api/v2/google/workspace/setup-code', { domain: 'example.test' }]);
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     // Inline personal Google button runs the same tools.connectMyGoogle action.
     fireEvent.click(meBtn);
@@ -1123,6 +1218,105 @@ describe('Google', () => {
     expect(screen.queryByRole('button', { name: 'Connect Workspace' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Google settings' })).toBeTruthy();
+  });
+
+  it('offers Continue setup for a key Google has not allowed yet, first or replacement, opening the wizard at Google Admin', async () => {
+    for (const state of [google({ workspace: WAITING }), google({ workspace: { ...WAITING, status: 'connected', client_id: '1' }, pending: WAITING })]) {
+      serve((url) => (url === '/api/v2/google' ? state : undefined));
+      queryClient.setQueryData(googleQuery.queryKey, state);
+      at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+      const go = await screen.findByRole('button', { name: 'Continue setup' });
+      expect(go.className).toContain('btn-fill');
+      expect(screen.getByText('example.test, waits for google')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Connect Workspace' })).toBeNull();
+      expect(fills(await page('Email'))).toBe(1);
+      fireEvent.click(go);
+      const wizard = await screen.findByRole('dialog', { name: 'Allow example.test in Google' });
+      expect(within(wizard).getByRole('link', { name: 'Google Admin' }).getAttribute('href')).toBe(WAITING.delegation_url);
+      cleanup();
+    }
+  });
+
+  it('checks a failing key from its line', async () => {
+    const failing = google({ workspace: { ...WAITING, status: 'failing', last_error: 'Google refused the key' } });
+    const sent = serve((url) => (url.endsWith('/check') ? { ok: true, message: 'Google accepts this key for this mailbox.' } : url === '/api/v2/google' ? failing : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, failing);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    const check = await screen.findByRole('button', { name: 'Check' });
+    expect(check.className).toContain('btn-fill');
+    expect(screen.getByText('Google refused the key')).toBeTruthy();
+    fireEvent.click(check);
+    await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/google/workspace/check', {}]));
+  });
+
+  it('says a mailbox the Workspace covers is covered, never Not connected, and offers no sign-in for it', async () => {
+    const state = google({ workspace: { ...WAITING, status: 'connected' }, me: { ...ME_BOX, covered_by_workspace: true } });
+    serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? NOT_CONNECTED : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, NOT_CONNECTED);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    expect(await screen.findByText('alex@example.test, covered by Workspace')).toBeTruthy();
+    expect(screen.queryByText('Not connected')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+  });
+
+  it('offers Try again after a failed sign-in, with what went wrong', async () => {
+    const failed = { configured: true, mailbox: 'alex@example.test', status: 'failed', message: 'Google said no' };
+    const sent = serve((url) => (url.endsWith('/mail/google/connect') ? { auth_url: 'https://accounts.example.test/auth' } : url.endsWith('/mail/google') ? failed : google({ can_admin: false })));
+    queryClient.setQueryData(googleQuery.queryKey, google({ can_admin: false }));
+    queryClient.setQueryData(myGoogleQuery.queryKey, failed);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    expect(again.className).toContain('btn-fill');
+    expect(screen.getByText('Google said no')).toBeTruthy();
+    fireEvent.click(again);
+    await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
+  });
+
+  it('saves and removes the Google OAuth app from the ⋯, showing the redirect address to give Google', async () => {
+    const app = { configured: false, source: null, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: null };
+    let state = google({ me: ME_BOX, oauth: app });
+    const sent = serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? UNSET : url.endsWith('/oauth-client') ? { oauth: app } : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    expect(await screen.findByText('Not set up')).toBeTruthy();
+    await pick('Google settings', 'Google OAuth app');
+    const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });
+    expect(within(dialog).getByRole('group', { name: 'Redirect address' }).textContent).toContain(app.redirect_uri);
+    expect(within(dialog).queryByRole('button', { name: 'Remove' })).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText('Client ID'), { target: { value: ' app-id.example.test ' } });
+    fireEvent.change(within(dialog).getByLabelText('Client secret'), { target: { value: 'fake-secret-3333' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Google OAuth app' })).toBeNull());
+    expect(list(sent)).toEqual([['PUT', '/api/v2/google/oauth-client', { client_id: 'app-id.example.test', client_secret: 'fake-secret-3333' }]]);
+    expect(cached()).not.toContain('fake-secret-3333');
+
+    state = google({ me: ME_BOX, oauth: { ...app, configured: true, source: 'settings', client_id: 'app-id.example.test' } });
+    await act(() => queryClient.invalidateQueries({ queryKey: googleQuery.queryKey }));
+    await pick('Google settings', 'Google OAuth app');
+    const again = await screen.findByRole('dialog', { name: 'Google OAuth app' });
+    expect((within(again).getByLabelText('Client ID') as HTMLInputElement).value).toBe('app-id.example.test');
+    fireEvent.click(within(again).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(list(sent).at(-1)).toEqual(['DELETE', '/api/v2/google/oauth-client']));
+
+    // An app the server's environment sets cannot be changed here.
+    cleanup();
+    state = google({ me: ME_BOX, oauth: { ...app, configured: true, source: 'env', client_id: 'env-id' } });
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Google settings' }));
+    await screen.findByRole('menuitem', { name: 'Upload key' });
+    expect(screen.queryByRole('menuitem', { name: 'Google OAuth app' })).toBeNull();
+  });
+
+  it('says a mailbox a waiting key will cover is covered once Workspace connects', async () => {
+    const state = google({ workspace: WAITING, me: ME_BOX });
+    serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? UNSET : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    expect(await screen.findByText('Covered once Workspace connects')).toBeTruthy();
   });
 });
 
@@ -1473,6 +1667,20 @@ describe('the list and the open tool’s states', () => {
     expect(await screen.findByText('No tools yet')).toBeTruthy();
     fireEvent.click(screen.getByText('Add tool', { selector: 'button' }));
     expect(within(await screen.findByRole('group', { name: 'Add by kind' })).getByRole('button', { name: 'API' })).toBeTruthy();
+  });
+
+  it('lists Email while no mailbox is connected, opening its page, and leaves it out once one is', async () => {
+    serve();
+    tools([indexRow({ id: 'api:t1', name: 'Sample API' })]);
+    open('');
+    const email = await screen.findByText('Email', { selector: '.row-title' });
+    expect(email.closest('a')?.getAttribute('href')).toBe('/library/tools?tool=mailbox');
+    expect(screen.getByText('Connect Google mail and calendar')).toBeTruthy();
+    cleanup();
+    tools([indexRow({ id: 'mailbox:sales', kind: 'mailbox', name: 'sales@example.test', detail: 'sales@example.test' })]);
+    open('');
+    expect(await screen.findByText('sales@example.test', { selector: '.row-title' })).toBeTruthy();
+    expect(screen.queryByText('Email', { selector: '.row-title' })).toBeNull();
   });
 
   // A Tools list not shared with you is the router's no-access page (PageFault).

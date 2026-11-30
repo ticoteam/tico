@@ -208,6 +208,15 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal .connect-dev{display:grid;gap:var(--s-2)}
 .modal .connect-dev .fact{height:28px}
 .modal.connect .field input{font-family:var(--font-code);font-size:var(--t-xs)}
+.modal .connect-steps{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3);margin:0;padding:0;list-style:none;counter-reset:step;font-size:var(--t-xs);color:var(--muted)}
+.modal .connect-steps li{counter-increment:step}
+.modal .connect-steps li::before{content:counter(step) ". "}
+.modal .connect-steps li[aria-current="step"]{color:var(--ink);font-weight:var(--w-strong)}
+.modal .connect-copy{display:grid;gap:var(--s-1)}
+.modal .connect-label{font-size:var(--t-xs);color:var(--muted)}
+.modal .connect-wait,.modal .connect-problem{margin:0;font-size:var(--t-xs);color:var(--muted)}
+.modal .connect-problem{color:var(--ink)}
+.modal .connect-link{justify-self:start;font-size:var(--t-xs)}
 
 /* ---------- tools: the list, the open tool beside it ---------- */
 .lib .held{display:grid;place-items:center;flex:none;color:var(--muted)}
