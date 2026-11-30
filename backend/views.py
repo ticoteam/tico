@@ -45,7 +45,7 @@ from . import task_privacy as privacy
 from .usage_records import ran_on
 from . import task_relations as TR
 from . import bot_settings as BS
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .api_answers.conversations import Snapshot
 
 
@@ -3408,6 +3408,9 @@ def install_views(app, store, auth, mutate, task_view):
             "listChangelog",
             "Product updates and agent activity, with your read state; kind=product|activity|all (default all), unread=true, q search, and limit/offset paging. unread_count counts all unread product entries, independently of filters; reading does not acknowledge them.",
             "ChangelogList",
+            responses={
+                "403": error("identity: a person reads the changelog"),
+            },
         ),
     )
     def changelog(
@@ -3494,6 +3497,9 @@ def install_views(app, store, auth, mutate, task_view):
             "markChangelogRead",
             "Acknowledge only supplied product entry ids for the signed-in person. Other people's read state and unseen entries stay unchanged.",
             "ChangelogReadResult",
+            responses={
+                "403": error("identity: a person marks the changelog read"),
+            },
         ),
     )
     def read_changelog(request: Request, body: M.ChangelogRead):

@@ -133,7 +133,16 @@ def register(
 
     @app.post(
         "/api/v2/computers/{rid}/label",
-        **api_v2("Computers", "renameComputer", "Rename a computer: 1 to 100 characters, trimmed; owners and admins"),
+        **api_v2(
+            "Computers",
+            "renameComputer",
+            "Rename a computer: 1 to 100 characters, trimmed; owners and admins",
+            "ComputerRenamed",
+            responses={
+                "404": error("not_found: no such computer, or it was removed"),
+                "403": error("forbidden: only owners and admins rename a computer"),
+            },
+        ),
     )
     def runner_label(request: Request, rid: str, body: M.RunnerLabel):
         """Rename a computer. A cloud machine made again keeps the name. Owners and admins."""
@@ -352,6 +361,10 @@ def register(
             "getBotAccess",
             "Who may see, read and write to a bot (its managers only; docs/permissions.md)",
             "BotAccessView",
+            responses={
+                "403": error("forbidden: only the bot's managers read its access"),
+                "404": error("not_found: no such bot"),
+            },
         ),
     )
     def bot_access_read(request: Request, bot: str, on_behalf_of: str = ""):
@@ -375,6 +388,14 @@ def register(
             "setBotAccess",
             "Set who may see, read and write to a bot; send the revision you read (409 version_conflict otherwise)",
             "BotAccessView",
+            responses={
+                "403": error("forbidden: only the owner, an admin or someone who manages the bot changes its access"),
+                "404": error("not_found: no such bot, or one the caller may not see"),
+                "409": error(
+                    "version_conflict: the bot's settings changed since they were read; refresh and send the new "
+                    "revision. unchanged: that is already who has access"
+                ),
+            },
         ),
     )
     def bot_access_write(request: Request, bot: str, body: M.BotAccess):

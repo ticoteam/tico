@@ -18,7 +18,7 @@ from . import read_cache
 from .auth import validate_identity
 from .store import Problem
 from . import bot_settings as BS
-from .api_contract import KEYLESS, api_v2
+from .api_contract import KEYLESS, api_v2, error
 
 SETTINGS = 'repos_new_bot_default'
 # What New agents get gives a new bot: their own repo, or All repos in use with read or with write.
@@ -1571,7 +1571,16 @@ def install(app, store, service):
             }
 
     @app.get(
-        '/api/v2/repositories', **api_v2("Repositories", "listRepositories", "Team repositories", "RepositoryList")
+        '/api/v2/repositories',
+        **api_v2(
+            "Repositories",
+            "listRepositories",
+            "Team repositories",
+            "RepositoryList",
+            responses={
+                "403": error("forbidden: only people read repositories"),
+            },
+        ),
     )
     def repo_list(request: Request):
         human(request)
@@ -1579,7 +1588,16 @@ def install(app, store, service):
 
     @app.post(
         '/api/v2/repositories/refresh',
-        **api_v2("Repositories", "refreshRepositories", "Refresh from GitHub", "RepositoryList"),
+        **api_v2(
+            "Repositories",
+            "refreshRepositories",
+            "Refresh from GitHub",
+            "RepositoryList",
+            responses={
+                "403": error("forbidden: only the owner and admins refresh repositories"),
+                "502": error("github_repositories: GitHub could not list repositories; retry Refresh"),
+            },
+        ),
     )
     def refresh(request: Request):
         human(request, True)
@@ -1616,7 +1634,16 @@ def install(app, store, service):
 
     @app.put(
         '/api/v2/repositories/settings',
-        **api_v2("Repositories", "setRepositoryDefaults", "New bot repository default", idempotency=KEYLESS),
+        **api_v2(
+            "Repositories",
+            "setRepositoryDefaults",
+            "New bot repository default",
+            "RepositoryDefaults",
+            idempotency=KEYLESS,
+            responses={
+                "403": error("forbidden: only the owner and admins set the default"),
+            },
+        ),
     )
     def settings(request: Request, body: RepoSettings):
         who = human(request, True)
@@ -1628,7 +1655,17 @@ def install(app, store, service):
 
     @app.put(
         '/api/v2/repositories/{owner}/{repo}',
-        **api_v2("Repositories", "updateRepository", "Tick or edit a repository", idempotency=KEYLESS),
+        **api_v2(
+            "Repositories",
+            "updateRepository",
+            "Tick or edit a repository",
+            "RepositoryRow",
+            idempotency=KEYLESS,
+            responses={
+                "403": error("forbidden: only the owner or an admin changes repository access"),
+                "404": error("not_found: no such repository; refresh the list"),
+            },
+        ),
     )
     def update(request: Request, owner: str, repo: str, body: RepoUpdate):
         who = human(request, True)

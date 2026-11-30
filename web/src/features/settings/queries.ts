@@ -1,38 +1,45 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { ApiError, api } from '@/api/client';
+import { ApiError, api, operation, type OperationAnswer } from '@/api/client';
 import type {
   AssistantOkSettingsResult,
   BotTaskChoice,
-  BotTaskModel,
-  BotTaskModelSaved,
-  ChangelogList,
   CloudSupportView,
   DirectoryCredentials,
   DirectoryPlan,
-  DirectorySaved,
-  DirectoryScimToken,
   DirectorySyncResult,
   DirectoryUpdate,
-  DirectoryView as DirectoryViewWire,
-  Health,
-  ModelSubscription,
+  DirectoryView,
+  HealthCheck,
+  HealthComputer,
+  HealthFix,
+  HealthSessionWorktrees,
+  HealthStuck,
   ModelSubscriptionList,
   PlanExit,
-  PlanExitSettings,
   ScreeningModes,
-  SyncRequest,
+  ScreeningView,
   TaskModelSetting,
   Usage,
   UsageFigures,
   UsageLimits,
+  UsagePool,
+  UsageRow,
+  UsageValueRow,
 } from '@/api/schema';
 import { configQuery, keys, pageOwnersQuery, queryClient, quietRoot, QUIET_STALE_MS, write, type PageOwnerRow, type PageOwners } from '@/data';
 import type { TaskCaps } from '@/api/schema';
-import type { ProductRepositoryPreview, ProductRepositoryResult, Repository, RepositoryList } from '@/api/schema';
+import type { BotAccessView, ListedModelSubscription, ProductRepositoryPreview, Repository, RepositoryList } from '@/api/schema';
 import type { Restored } from './leaving';
 
 /* Settings and Usage have no live topic: both are read again after the person's own writes, on reconnect, and when a
-   section opens with data older than a minute. Model sign-ins and provider holds also refresh while they wait. */
+   section opens with data older than a minute. Model sign-ins and provider holds also refresh while they wait.
+   A call whose route is in the v2 contract goes through `operation` (src/api/client.ts), typed by it. Outside the
+   contract, so on `api` and typed here: people and access (kept internal on purpose, test_openapi_v2) with everyone's
+   tokens, the roster's notice switches, Tico updates, page owners, billing, the settings history, a hand-written
+   product update, plan sign-ins and their codes, a plan's usage refresh and try-now, the computers list, revoke,
+   Gateway fallback and enrollment, the providers and the Gateway connection, an agent's restore, co-owners, mail
+   switch and stopped runs, hosted servers, settings search, contact types, Tico support access, the team icon (a file),
+   the ask rules and the setup record. */
 quietRoot('settings');
 quietRoot('usage');
 
@@ -125,7 +132,7 @@ export const removePerson = (pid: string) =>
     key: accessQuery.queryKey,
     optimistic: patchPerson(pid, { left: true }),
     // The access route refuses `left: true` (422); the owner marks someone as left on their profile.
-    send: (idempotencyKey) => api.post(`/api/v2/humans/${enc(pid)}`, { left: true }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { left: true } }, { idempotencyKey }),
   });
 
 /** Add a person, then send the invite when this server can mail one (the old app's two calls). */
@@ -170,46 +177,21 @@ export const setRule = (rule: string, value: boolean) =>
 
 // ---------------------------------------------------------------- directory sync (owner; /api/v2/directory)
 
-export type { DirectoryCredentials };
-
-/** The schema leaves the last sync an open object; these are the fields backend/directory.py writes into it. A saved
-    key is never read back: `credentials` says only whether there is one and its last few characters. */
-export type DirectoryView = Omit<DirectoryViewWire, 'last'> & { last: { at?: string; ok?: boolean; error?: string; held?: boolean } };
+/** A saved key is never read back: `credentials` says only whether there is one and its last few characters. `last`
+    is the last sync's record (backend/directory.py): held, applied, failed or a SCIM push. */
+export type { DirectoryCredentials, DirectoryView };
 
 export type DirectorySource = DirectoryView['source'];
 
-/** One person in a plan (backend/directory.py `plan`); the schema leaves the rows open. */
-export interface DirectoryPlanRow {
-  email: string;
-  name?: string;
-  reason?: string;
-}
-
-type WithRows<T extends { plan: object }> = Omit<T, 'plan'> & {
-  plan: { hash: string } & Record<'adds' | 'updates' | 'restores' | 'leaves' | 'protected' | 'skipped', DirectoryPlanRow[]>;
-};
-
-/** POST /api/v2/directory/preview: what a sync would do. Nothing changes until it is applied. */
-export type DirectoryPreview = WithRows<DirectoryPlan>;
+/** POST /api/v2/directory/preview: what a sync would do, each kind of row with its own fields. Nothing changes until
+    it is applied. */
+export type DirectoryPreview = DirectoryPlan;
 /** POST /api/v2/directory/sync: the plan again, and whether it was applied (`stale`: the directory changed since). */
-export type DirectorySynced = WithRows<DirectorySyncResult>;
+export type DirectorySynced = DirectorySyncResult;
 
 export const directorySyncQuery = queryOptions({
   queryKey: ['settings', 'directory-sync'],
-  queryFn: async ({ signal }) => {
-    const v = await api.get<Partial<DirectoryView>>('/api/v2/directory', { signal });
-    return {
-      source: '',
-      interval_minutes: 360,
-      mass_leave_limit: 10,
-      revision: 0,
-      ...v,
-      last: { ...v.last },
-      filter: { groups: [], org_units: [], domains: [], ...v.filter },
-      credentials: { ...v.credentials },
-      scim: { ...v.scim },
-    } as DirectoryView;
-  },
+  queryFn: ({ signal }) => operation('GET /api/v2/directory', {}, { signal }),
 });
 
 /** `credentials` only when the person typed new ones; they are never read back. */
@@ -217,22 +199,22 @@ export type DirectorySave = Omit<DirectoryUpdate, 'expected_revision'>;
 
 export const saveDirectory = async (body: DirectorySave) => {
   const expected_revision = queryClient.getQueryData(directorySyncQuery.queryKey)?.revision ?? 0;
-  const r = await api.put<DirectorySaved>('/api/v2/directory', { ...body, expected_revision } satisfies DirectoryUpdate);
+  const r = await operation('PUT /api/v2/directory', { body: { ...body, expected_revision } });
   await queryClient.invalidateQueries({ queryKey: directorySyncQuery.queryKey });
   return r;
 };
 
 /** A new SCIM token. It goes back to the press that asked for it and nowhere else: not the cache, not a toast. */
 export const newScimToken = async () => {
-  const r = await api.post<DirectoryScimToken>('/api/v2/directory/scim-token', {});
+  const r = await operation('POST /api/v2/directory/scim-token', { body: {} });
   await queryClient.invalidateQueries({ queryKey: directorySyncQuery.queryKey });
   return r.token;
 };
 
-export const previewDirectory = () => api.post<DirectoryPreview>('/api/v2/directory/preview', {});
+export const previewDirectory = () => operation('POST /api/v2/directory/preview', { body: {} });
 
 export const syncDirectory = async (planHash: string, confirm: boolean) => {
-  const r = await api.post<DirectorySynced>('/api/v2/directory/sync', { confirm, plan_hash: planHash } satisfies SyncRequest);
+  const r = await operation('POST /api/v2/directory/sync', { body: { confirm, plan_hash: planHash } });
   await queryClient.invalidateQueries({ queryKey: directorySyncQuery.queryKey });
   await queryClient.invalidateQueries({ queryKey: accessQuery.queryKey });
   return r;
@@ -257,32 +239,22 @@ export const setPageOwner = (page: string, choice: string) =>
 
 // ---------------------------------------------------------------- your API tokens (the secret is shown once)
 
-export interface PersonalToken {
-  id: string;
-  label: string;
-  created_at: string;
-  last_used_at: string | null;
-  expires_at: string | null;
-  revoked_at: string | null;
-}
+export type PersonalToken = OperationAnswer<'GET /api/v2/me/tokens'>['tokens'][number];
 
 export const tokensQuery = queryOptions({
   queryKey: ['settings', 'tokens'],
-  queryFn: ({ signal }) => api.get<{ tokens: PersonalToken[]; can_create: boolean }>('/api/v2/me/tokens', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/me/tokens', {}, { signal }),
 });
 
 export const createToken = (label: string, days = 90) =>
-  api.post<{ id: string; token: string; label: string; expires_at: string | null }>('/api/v2/me/tokens', {
-    label,
-    expires_in_days: days,
-  });
+  operation('POST /api/v2/me/tokens', { body: { label, expires_in_days: days } });
 
 export const revokeToken = (id: string) =>
   write({
     key: tokensQuery.queryKey,
     optimistic: (v: { tokens: PersonalToken[] } | undefined) =>
       v && { ...v, tokens: v.tokens.map((t) => (t.id === id ? { ...t, revoked_at: new Date().toISOString() } : t)) },
-    send: (idempotencyKey) => api.post(`/api/v2/me/tokens/${enc(id)}/revoke`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/me/tokens/{token_id}/revoke', { path: { token_id: id }, body: {} }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- notifications (POST /api/v2/humans/{id})
@@ -303,23 +275,20 @@ export const setMyNotice = (pid: string, field: 'notify_browser' | 'email_digest
   write({
     key: humansQuery.queryKey,
     optimistic: (v: NoticePerson[] | undefined) => v?.map((p) => (p.id === pid ? { ...p, [field]: on } : p)),
-    send: (idempotencyKey) => api.post(`/api/v2/humans/${enc(pid)}`, { [field]: on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { [field]: on } }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- security
 
-export type ScreenMode = 'off' | 'warn' | 'hold';
-
-/** GET /api/v2/screening (backend/screening.py view): each door's mode and the two detector switches. */
-export interface ScreeningView {
-  modes: Record<string, ScreenMode>;
-  layers: { patterns: boolean; model: boolean };
-  sources: { id: string; name: string }[];
-}
+/** GET /api/v2/screening (backend/screening.py view): each door's mode, the two detector switches and what it caught
+    lately. */
+export type { ScreeningView };
+export type ScreenMode = ScreeningView['modes']['mail'];
+export type ScreenDoor = keyof ScreeningView['modes'];
 
 export const screeningQuery = queryOptions({
   queryKey: ['settings', 'screening'],
-  queryFn: ({ signal }) => api.get<ScreeningView>('/api/v2/screening', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/screening', {}, { signal }),
 });
 
 export const setScreening = (change: ScreeningModes) =>
@@ -334,19 +303,19 @@ export const setScreening = (change: ScreeningModes) =>
         layers: { patterns: patterns ?? v.layers.patterns, model: model ?? v.layers.model },
       };
     },
-    send: (idempotencyKey) => api.put('/api/v2/screening', change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/screening', { body: change }, { idempotencyKey }),
   });
 
 export const supportQuery = queryOptions({
   queryKey: ['settings', 'support'],
-  queryFn: ({ signal }) => api.get<CloudSupportView>('/api/v2/cloud-machines/support', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/cloud-machines/support', {}, { signal }),
 });
 
 export const setSupport = (on: boolean) =>
   write({
     key: supportQuery.queryKey,
     optimistic: (v: CloudSupportView | undefined) => v && { ...v, on },
-    send: (idempotencyKey) => api.put('/api/v2/cloud-machines/support', { on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/cloud-machines/support', { body: { on } }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- your Assistant gives OKs for you (/api/v2/assistant/settings)
@@ -355,14 +324,14 @@ export const setSupport = (on: boolean) =>
     person's own click (false for their Assistant, Agent Ops or a personal token; backend/assistant_oks.py). */
 export const assistantOksQuery = queryOptions({
   queryKey: ['settings', 'assistant-oks'],
-  queryFn: ({ signal }) => api.get<AssistantOkSettingsResult>('/api/v2/assistant/settings', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/assistant/settings', {}, { signal }),
 });
 
 export const setAssistantOks = (on: boolean) =>
   write({
     key: assistantOksQuery.queryKey,
     optimistic: (v: AssistantOkSettingsResult | undefined) => v && { ...v, gives_oks: on },
-    send: (idempotencyKey) => api.post<AssistantOkSettingsResult>('/api/v2/assistant/settings', { gives_oks: on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/assistant/settings', { body: { gives_oks: on } }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- billing (owners and admins; money in micro-dollars)
@@ -406,33 +375,21 @@ export const historyPage = (before = '') =>
 
 export const historyQuery = historyPage();
 
-export interface HealthCheck {
-  id: string;
-  label: string;
-  status: 'ok' | 'info' | 'warn' | 'bad' | string;
-  summary: string;
-  /** What to do about it: the old app's address (`#/settings` + `tab`), an outside page, or only a label. */
-  fixes?: HealthFix[];
-}
-
-export interface HealthFix {
-  label: string;
-  href?: string;
-  tab?: string;
-  click?: string;
-}
+/** A check, and what to do about it (`fixes`): the old app's address (`#/settings` + `tab`), an outside page, or only a
+    label; an unused one is ''. */
+export type { HealthCheck, HealthFix };
 
 export const healthQuery = queryOptions({
   queryKey: ['settings', 'health'],
   queryFn: async ({ signal }) => {
-    const h = await api.get<Health>('/api/v2/health', { signal });
-    return { checked: h.checked, attention: h.attention, checks: h.checks as HealthCheck[], stuck: stuckOf(h), sessions: sessionWorktreesOf(h) };
+    const h = await operation('GET /api/v2/health', {}, { signal });
+    return { checked: h.checked, attention: h.attention, checks: h.checks, stuck: h.stuck, sessions: sessionWorktreesOf(h) };
   },
 });
 
 export const changelogQuery = queryOptions({
   queryKey: ['settings', 'changelog'],
-  queryFn: ({ signal }) => api.get<ChangelogList>('/api/v2/changelog?kind=product&limit=60', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/changelog', { query: { kind: 'product', limit: 60 } }, { signal }),
 });
 
 /** A product update by hand (owner): a title and its bullets. */
@@ -443,16 +400,14 @@ export const addProductUpdate = async (title: string, bullets: string[]) => {
 
 // ---------------------------------------------------------------- model subscriptions (Settings, Providers)
 
-/** The agents on a subscription: the server adds `agents` (S2); until it does there are none to draw. */
-export interface SubscriptionAgent {
-  id: string;
-  name: string;
-  fallback?: boolean;
-}
+/** A plan or key as the list draws it, with what only the list says (`agents` on it, its place in the rotation,
+    whether this person may assign or remove it). */
+export type Subscription = ListedModelSubscription;
+export type SubscriptionAgent = Subscription['agents'][number];
 
 export const subscriptionsQuery = queryOptions({
   queryKey: ['settings', 'subscriptions'],
-  queryFn: ({ signal }) => api.get<ModelSubscriptionList>('/api/v2/model-subscriptions', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/model-subscriptions', {}, { signal }),
   refetchInterval: ({ state }) => {
     let earliest = Infinity;
     for (const { usage } of state.data?.subscriptions ?? []) {
@@ -471,14 +426,11 @@ export const subscriptionsQuery = queryOptions({
   refetchIntervalInBackground: true,
 });
 
-const planExitPath = (person: string) => `/api/v2/model-subscriptions/plan-exits/${enc(person)}` as const;
-
 export const planExitQuery = (person: string) => infiniteQueryOptions({
   queryKey: ['settings', 'plan-exit', person],
   initialPageParam: '',
-  queryFn: ({ signal, pageParam }) => api.get<PlanExitSettings>(
-    pageParam ? `${planExitPath(person)}?after=${enc(pageParam)}` : planExitPath(person), { signal },
-  ),
+  queryFn: ({ signal, pageParam }) =>
+    operation('GET /api/v2/model-subscriptions/plan-exits/{person}', { path: { person }, query: { after: pageParam || undefined } }, { signal }),
   getNextPageParam: (page) => page.next_after ?? undefined,
 });
 
@@ -488,13 +440,12 @@ export const setPlanExit = (person: string, computer: string) => write({
   optimistic: (value: ModelSubscriptionList | undefined) => value,
   settle: (value: ModelSubscriptionList | undefined, exit: PlanExit) =>
     value && { ...value, plan_exits: value.plan_exits?.map((current) => current.person_id === person ? exit : current) },
-  send: (idempotencyKey) => api.put<PlanExit>(planExitPath(person), { runner_id: computer }, { idempotencyKey }),
+  send: (idempotencyKey) =>
+    operation('PUT /api/v2/model-subscriptions/plan-exits/{person}', { path: { person }, body: { runner_id: computer } }, { idempotencyKey }),
 }).then((result) => {
   void queryClient.invalidateQueries({ queryKey: planExitQuery(person).queryKey });
   return result;
 });
-
-export type Subscription = ModelSubscription & { agents?: SubscriptionAgent[] };
 
 export const removeSubscription = (id: string) =>
   write({
@@ -502,7 +453,7 @@ export const removeSubscription = (id: string) =>
     wait: true,
     optimistic: (v: ModelSubscriptionList | undefined) => v && { ...v, subscriptions: v.subscriptions.filter((x) => x.id !== id) },
     // The person has said yes already, so runs on it stop and start fresh without a second question.
-    send: (idempotencyKey) => api.delete(`/api/v2/model-subscriptions/${enc(id)}?confirm=1`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/model-subscriptions/{sid}', { path: { sid: id }, query: { confirm: true } }, { idempotencyKey }),
   }).then((result) => {
     void queryClient.invalidateQueries({ queryKey: keys.team.paidBy() });
     return result;
@@ -523,19 +474,15 @@ export const editSubscription = (id: string, change: { name?: string; owner_id?:
     optimistic: (v: ModelSubscriptionList | undefined) =>
       v && { ...v, subscriptions: v.subscriptions.map((x) => (x.id === id ? { ...x, ...change } : x)) },
     send: (idempotencyKey) =>
-      api.post<ModelSubscription>(
-        `/api/v2/model-subscriptions/${enc(id)}`,
-        change,
-        { idempotencyKey },
-      ),
+      operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: change }, { idempotencyKey }),
   });
 
 /** A key or a token: the secret goes to the server once and is never read back. */
 export const addSubscription = (kind: string, secret: string, name?: string, owner?: string) =>
-  api.post<{ id: string; name?: string }>('/api/v2/model-subscriptions', { kind, secret, ...(name && { name }), ...(owner && { owner_id: owner }) });
+  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner && { owner_id: owner }) } });
 
 export const replaceSubscriptionSecret = (id: string, secret: string, confirm?: boolean) =>
-  api.post<ModelSubscription>(`/api/v2/model-subscriptions/${enc(id)}`, { secret, confirm });
+  operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: { secret, confirm } });
 
 /** A sign-in on a computer (backend/model_login.py). No `id` and `waking`: its computer is starting; ask again. */
 export interface SignIn {
@@ -609,7 +556,7 @@ export const labelComputer = (rid: string, label: string) =>
   write({
     key: computerKeys,
     optimistic: patchComputer(rid, { label }),
-    send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/label`, { label }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/label', { path: { rid }, body: { label } }, { idempotencyKey }),
   });
 
 export const removeComputer = (rid: string) =>
@@ -629,26 +576,14 @@ export const setGatewayFallback = (rid: string, on: boolean) =>
 /** A one-time code a new computer enrolls with: shown once. */
 export const enrollComputer = (operator: string) => api.post<{ code: string }>('/api/v2/enrollments', { operator });
 
-/** GET /api/v2/models: the catalogue (backend/providers.py MODEL_CATALOG) and the providers turned on. */
-export interface CatalogModel {
-  id: string;
-  provider: string;
-  label: string;
-  deprecated?: boolean;
-  runtime?: string;
-  context_tokens?: number | null;
-  /** The harnesses that run it; none listed means any. */
-  harnesses?: string[];
-  efforts?: string[];
-}
+/** GET /api/v2/models: the catalogue (backend/providers.py MODEL_CATALOG) and the providers turned on. A model's
+    `harnesses`: the ones that run it; none listed means any. */
+export type CatalogModel = OperationAnswer<'GET /api/v2/models'>['models'][number];
 
 export const modelsQuery = queryOptions({
   queryKey: ['settings', 'models'],
   queryFn: ({ signal }) =>
-    api.get<{ models: CatalogModel[]; enabled_providers?: string[]; harnesses?: { id: string; name: string; offered?: boolean; external?: boolean }[]; default?: { model?: string } }>(
-      '/api/v2/models',
-      { signal },
-    ),
+    operation('GET /api/v2/models', {}, { signal }),
 });
 
 /** GET /api/v2/providers: the model a new agent uses and the one meetings reply on ('' for each agent's own). */
@@ -693,19 +628,13 @@ export const setDefaults = async (change: { model?: string; meeting?: string }) 
 
 // ---------------------------------------------------------------- agents: retired ones, owners, access, mail, stopped runs
 
-/** An agent as GET /api/v2/bots?include_archived=1 lists it: who may bring a retired one back. */
-export interface BotListed {
-  id?: string;
-  slug?: string;
-  display_name?: string;
-  state?: string;
-  owner_id?: string | null;
-  bot_owners?: { id: string; name?: string; email?: string }[];
-}
+/** An agent as GET /api/v2/bots?include_archived=1 lists it: who may bring a retired one back. `id` is left off an
+    agent the caller may only see. */
+export type BotListed = OperationAnswer<'GET /api/v2/bots'>[number];
 
 export const botsQuery = queryOptions({
   queryKey: ['settings', 'bots'],
-  queryFn: ({ signal }) => api.get<BotListed[]>('/api/v2/bots?include_archived=1', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/bots', { query: { include_archived: '1' } }, { signal }),
 });
 
 export const restoreAgent = (bot: string) =>
@@ -729,26 +658,13 @@ export const setCoOwners = (bot: string, add: string[], remove: string[]) =>
   });
 
 /** Who sees, reads and writes to an agent: everyone, or the people, teams and agents named. */
-export interface Audience {
-  everyone: boolean;
-  people: string[];
-  teams: string[];
-  bots: string[];
-}
-
-export interface BotAccess {
-  bot: string;
-  see: Audience;
-  read: Audience;
-  write: Audience;
-  teams?: { id: string; name: string }[];
-  revision: number;
-}
+export type Audience = BotAccessView['see'];
+export type BotAccess = BotAccessView;
 
 export const botAccessQuery = (bot: string) =>
   queryOptions({
     queryKey: ['settings', 'bot-access', bot],
-    queryFn: ({ signal }) => api.get<BotAccess>(`/api/v2/bots/${enc(bot)}/access`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/access', { path: { bot } }, { signal }),
   });
 
 export const setBotAccess = (bot: string, change: Pick<BotAccess, 'see' | 'read' | 'write'>) => {
@@ -757,7 +673,7 @@ export const setBotAccess = (bot: string, change: Pick<BotAccess, 'see' | 'read'
   return write({
     key,
     optimistic: (v: BotAccess | undefined) => v && { ...v, ...change },
-    send: (idempotencyKey) => api.put(`/api/v2/bots/${enc(bot)}/access`, { ...change, revision }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/bots/{bot}/access', { path: { bot }, body: { ...change, revision } }, { idempotencyKey }),
   });
 };
 
@@ -907,30 +823,23 @@ export type TaskModel = TaskModelSetting;
 /** The model an agent's tasks run on; null runs them on the agent's own model. `warning`: a cheaper pick on an agent
     that sends, spends or publishes, in plain words; it still saves. */
 export const setTaskModel = (bot: string, pick: BotTaskChoice | null, revision: number) =>
-  api.post<BotTaskModelSaved>(`/api/v2/bots/${enc(bot)}/task-model`, { task_model: pick, expected_revision: revision } satisfies BotTaskModel);
+  operation('POST /api/v2/bots/{bot}/task-model', { path: { bot }, body: { task_model: pick, expected_revision: revision } });
 
 // ---------------------------------------------------------------- computers: sleep when idle, hosted servers
 
 /** GET /api/v2/sleep: one setting for the company's hosted server (and, with `runners`, its agents' computers). */
-export interface SleepView {
-  hosted: boolean;
-  managed: boolean;
-  hours: number | null;
-  runners: boolean;
-  blocker?: string | null;
-  active?: boolean;
-}
+export type SleepView = OperationAnswer<'GET /api/v2/sleep'>['sleep'];
 
 export const sleepQuery = queryOptions({
   queryKey: ['settings', 'sleep'],
-  queryFn: async ({ signal }) => (await api.get<{ sleep: SleepView }>('/api/v2/sleep', { signal })).sleep,
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/sleep', {}, { signal })).sleep,
 });
 
 export const setSleep = (change: { hours: number } | { runners: boolean }) =>
   write({
     key: sleepQuery.queryKey,
     optimistic: (v: SleepView | undefined) => v && { ...v, ...change },
-    send: (idempotencyKey) => api.post('/api/v2/sleep', change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/sleep', { body: change }, { idempotencyKey }),
   });
 
 export interface HostedServer {
@@ -981,13 +890,7 @@ export function rangeDays(range: UsageRange, now = new Date()): { from: string; 
   return { from: `${to.slice(0, 8)}01`, to };
 }
 
-export interface UsageRow extends UsageFigures {
-  bot?: string;
-  name?: string;
-  day?: string;
-  value?: string;
-  share?: number;
-}
+export type { UsageRow };
 
 export interface UsageView {
   from: string;
@@ -1002,11 +905,11 @@ function usageView(u: Usage): UsageView {
     from: u.from,
     to: u.to,
     totals: u.totals,
-    rows: (u.rows ?? []) as unknown as UsageRow[],
+    rows: u.rows ?? [],
     choices: {
       departments: u.departments ?? [],
-      dimensions: (u.dimensions ?? {}) as Record<string, string[]>,
-      labels: (u.dimension_labels ?? {}) as Record<string, Record<string, string>>,
+      dimensions: u.dimensions ?? {},
+      labels: u.dimension_labels ?? {},
     },
   };
 }
@@ -1016,15 +919,15 @@ export const usageQuery = (range: UsageRange, group: 'bot' | 'day' | 'model') =>
     queryKey: ['usage', range, group],
     queryFn: async ({ signal }) => {
       const { from, to } = rangeDays(range);
-      const u = await api.get<Usage>(`/api/v2/usage?from=${from}&to=${to}&group=${group}`, { signal });
+      const u = await operation('GET /api/v2/usage', { query: { from, to, group } }, { signal });
       return usageView(u);
     },
   });
 
 export interface AgentUsage {
   totals: UsageFigures;
-  tasks: UsageRow[];
-  models: UsageRow[];
+  tasks: UsageValueRow[];
+  models: UsageValueRow[];
 }
 
 export const agentUsageQuery = (range: UsageRange, bot: string) =>
@@ -1032,14 +935,14 @@ export const agentUsageQuery = (range: UsageRange, bot: string) =>
     queryKey: ['usage', range, 'agent', bot],
     queryFn: async ({ signal }) => {
       const { from, to } = rangeDays(range);
-      const u = await api.get<Usage>(`/api/v2/usage?from=${from}&to=${to}&group=bot&bot=${enc(bot)}`, { signal });
-      return { totals: u.totals, tasks: (u.tasks ?? []) as unknown as UsageRow[], models: (u.models ?? []) as unknown as UsageRow[] } satisfies AgentUsage;
+      const u = await operation('GET /api/v2/usage', { query: { from, to, group: 'bot', bot } }, { signal });
+      return { totals: u.totals, tasks: u.tasks ?? [], models: u.models ?? [] } satisfies AgentUsage;
     },
   });
 
 export const limitsQuery = queryOptions({
   queryKey: ['usage', 'limits'],
-  queryFn: ({ signal }) => api.get<UsageLimits>('/api/v2/usage/limits', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/usage/limits', {}, { signal }),
 });
 
 /** An agent's monthly limit in dollars; null takes it off (the company's default then holds). */
@@ -1053,14 +956,14 @@ export const setLimit = (bot: string, monthly: number | null) =>
       const percent = shown ? Math.round((monthSpent(cur) / shown) * 100) : 0;
       return { ...v, bots: { ...v.bots, [bot]: { ...cur, own_monthly_usd: monthly, monthly_usd: shown, percent } } };
     },
-    send: (idempotencyKey) => api.put(`/api/v2/usage/limits/${enc(bot)}`, { monthly_usd: monthly }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/usage/limits/{bot}', { path: { bot }, body: { monthly_usd: monthly } }, { idempotencyKey }),
   });
 
 export const setDefaultLimit = (monthly: number | null) =>
   write({
     key: limitsQuery.queryKey,
     optimistic: (v: UsageLimits | undefined) => v && { ...v, default: { ...v.default, monthly_usd: monthly } },
-    send: (idempotencyKey) => api.put('/api/v2/usage/limits', { monthly_usd: monthly }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/usage/limits', { body: { monthly_usd: monthly } }, { idempotencyKey }),
   });
 
 /** Whether plan runs count against the limits (the company default's switch); the amounts keep their values. */
@@ -1068,24 +971,19 @@ export const setCountPlanRuns = (on: boolean) =>
   write({
     key: limitsQuery.queryKey,
     optimistic: (v: UsageLimits | undefined) => v && { ...v, default: { ...v.default, count_subscription: on } },
-    send: (idempotencyKey) => api.put('/api/v2/usage/limits', { count_subscription: on }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/usage/limits', { body: { count_subscription: on } }, { idempotencyKey }),
   });
 
 /** Cancel queued automatic wakes and waits; tasks, people's messages and running work stay. */
 export const purgeQueue = (scope: string) =>
-  api.post<{ cancelled: number; kept_people: number; still_running: number }>('/api/v2/usage/queues/purge', { scope });
+  operation('POST /api/v2/usage/queues/purge', { body: { scope } });
 
-export interface TagRow {
-  id: string;
-  key: string;
-  label: string;
-  is_template: boolean;
-}
+export type TagRow = OperationAnswer<'GET /api/v2/tags'>['tags'][number];
 
 export const labelsQuery = queryOptions({
   queryKey: ['settings', 'labels'],
   queryFn: async ({ signal }) =>
-    (await api.get<{ tags: TagRow[] }>('/api/v2/tags?is_template=false', { signal })).tags.filter((t) => !t.is_template),
+    (await operation('GET /api/v2/tags', { query: { is_template: false } }, { signal })).tags.filter((t) => !t.is_template),
 });
 
 // ---------------------------------------------------------------- contacts: types and their fields (/api/v2/entities)
@@ -1198,7 +1096,7 @@ export const forgetPerson = (pid: string) =>
     key: accessQuery.queryKey,
     wait: true,
     optimistic: (v: AccessView | undefined) => v && { ...v, people: v.people.filter((p) => p.id !== pid) },
-    send: (idempotencyKey) => api.delete(`/api/v2/humans/${enc(pid)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/humans/{pid}', { path: { pid } }, { idempotencyKey }),
   });
 
 /** Add a person and send no email: the old app's plain Add. */
@@ -1222,20 +1120,13 @@ export const revokeAnyToken = (id: string) => {
   return write({
     key: [allTokensQuery.queryKey, tokensQuery.queryKey],
     optimistic: gone,
-    send: (idempotencyKey) => api.post(`/api/v2/me/tokens/${enc(id)}/revoke`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/me/tokens/{token_id}/revoke', { path: { token_id: id }, body: {} }, { idempotencyKey }),
   });
 };
 
 // Screening: what it caught lately (on GET /api/v2/screening).
 
-export interface ScreeningCaught {
-  at?: string;
-  action: 'held' | 'warned';
-  source?: string | null;
-  score?: number | null;
-  task?: string | null;
-}
-export type ScreeningFull = ScreeningView & { recent?: ScreeningCaught[] };
+export type ScreeningCaught = ScreeningView['recent'][number];
 
 // Tico support signs in for a while, from one of the person's own open requests (backend/modules/support/support_access.py).
 
@@ -1306,16 +1197,20 @@ export const stopSupportAccess = (sid: string) =>
 /** PNG, JPEG or WebP up to 1 MB, sent as the file itself (owner; backend/team_icon.py). */
 export const setTeamIcon = (file: Blob) => api.post<{ url: string }>('/api/v2/team/icon', file);
 
-export type Repo = Repository & { archived?: boolean };
+export type Repo = Repository;
 export type ProductRepoPreview = ProductRepositoryPreview;
-export type RepoList = Omit<RepositoryList, 'repositories'> & { repositories: Repo[] };
+export type RepoList = RepositoryList;
 
 export const repositoriesQuery = queryOptions({
   queryKey: ['settings', 'repositories'],
-  queryFn: ({ signal }) => api.get<RepoList>('/api/v2/repositories', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/repositories', {}, { signal }),
 });
 
-const repoPath = (name: string) => name.split('/').map(enc).join('/');
+/** `owner/repo` as the route's two path parts. */
+const repoPath = (name: string) => {
+  const [owner = '', ...rest] = name.split('/');
+  return { owner, repo: rest.join('/') };
+};
 
 /** Put a repository in use or take it out, or change its setup command (blank hands it back to tico.json). */
 export const setRepo = (name: string, change: { enabled?: boolean; setup_command?: string }) =>
@@ -1323,34 +1218,30 @@ export const setRepo = (name: string, change: { enabled?: boolean; setup_command
     key: repositoriesQuery.queryKey,
     optimistic: (v: RepoList | undefined) =>
       v && { ...v, repositories: v.repositories.map((r) => (r.full_name === name ? { ...r, ...change } : r)) },
-    send: (idempotencyKey) => api.put(`/api/v2/repositories/${repoPath(name)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/repositories/{owner}/{repo}', { path: repoPath(name), body: change }, { idempotencyKey }),
   });
 
 export const setNewAgentRepos = (value: 'own' | 'read' | 'all') =>
   write({
     key: repositoriesQuery.queryKey,
     optimistic: (v: RepoList | undefined) => v && { ...v, new_bot_default: value },
-    send: (idempotencyKey) => api.put('/api/v2/repositories/settings', { new_bot_default: value }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/repositories/settings', { body: { new_bot_default: value } }, { idempotencyKey }),
   });
 
 export const refreshRepos = () =>
   write({
     key: repositoriesQuery.queryKey,
     optimistic: (v: RepoList | undefined) => v,
-    send: (idempotencyKey) => api.post<RepoList>('/api/v2/repositories/refresh', {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/repositories/refresh', {}, { idempotencyKey }),
   });
 
 /** What a new private repository would be, before it is made (owner; spends nothing). */
 export const previewRepo = (name: string) =>
-  api.get<ProductRepositoryPreview>(`/api/v2/github/product-repos/preview?name=${enc(name)}`);
+  operation('GET /api/v2/github/product-repos/preview', { query: { name } });
 
 export const createRepo = (p: ProductRepositoryPreview) =>
-  api.post<ProductRepositoryResult>('/api/v2/github/product-repos', {
-    org: p.org,
-    name: p.name,
-    visibility: p.visibility,
-    auto_init: p.auto_init,
-    confirmed: true,
+  operation('POST /api/v2/github/product-repos', {
+    body: { org: p.org, name: p.name, visibility: p.visibility, auto_init: p.auto_init, confirmed: true },
   });
 
 // ---- gap wave: usage filters, pools and task caps; history pages; billing months; Gateway checks ----
@@ -1371,14 +1262,19 @@ function whereParams(w: UsageWhere): URLSearchParams {
   return q;
 }
 
+/** The range and the filters set, in the order whereParams writes them (an empty one left out). */
+const whereQuery = (w: UsageWhere) => ({
+  ...rangeDays(w.range),
+  department: w.filter?.department || undefined,
+  model: w.filter?.model || undefined,
+});
+
 export const usageWhereQuery = (w: UsageWhere, group: 'bot' | 'day' | 'model') =>
   narrowed(w)
     ? queryOptions({
         queryKey: ['usage', 'where', whereParams(w).toString(), group],
         queryFn: async ({ signal }) => {
-          const q = whereParams(w);
-          q.set('group', group);
-          const u = await api.get<Usage>(`/api/v2/usage?${q}`, { signal });
+          const u = await operation('GET /api/v2/usage', { query: { ...whereQuery(w), group } }, { signal });
           return usageView(u);
         },
       })
@@ -1389,10 +1285,8 @@ export const agentUsageWhereQuery = (w: UsageWhere, bot: string) =>
     ? queryOptions({
         queryKey: ['usage', 'where', whereParams(w).toString(), 'agent', bot],
         queryFn: async ({ signal }) => {
-          const q = whereParams(w);
-          q.set('bot', bot);
-          const u = await api.get<Usage>(`/api/v2/usage?${q}`, { signal });
-          return { totals: u.totals, tasks: (u.tasks ?? []) as unknown as UsageRow[], models: (u.models ?? []) as unknown as UsageRow[] } satisfies AgentUsage;
+          const u = await operation('GET /api/v2/usage', { query: { ...whereQuery(w), bot } }, { signal });
+          return { totals: u.totals, tasks: u.tasks ?? [], models: u.models ?? [] } satisfies AgentUsage;
         },
       })
     : agentUsageQuery(w.range, bot);
@@ -1404,32 +1298,17 @@ interface UsageChoices {
   labels: Record<string, Record<string, string>>;
 }
 
-/** A combined limit: the whole company's, or a team's (its spend counts every agent under it). */
-export interface UsagePool {
-  name?: string;
-  parent?: string | null;
-  monthly_usd: number | null;
-  month_spent: number | null;
-  /** What it has spent in each window, capped or not: {month: usd, ...}. */
-  spent?: Record<string, number>;
-  percent: number;
-  blocked: string | null;
-  may_edit?: boolean;
-}
+/** A combined limit: the whole company's, or a team's (its spend counts every agent under it). `spent`: what it has
+    spent in each window, capped or not. */
+export type { UsagePool };
 
 /** An agent's or pool's spend this month, capped or not: `month_spent` is set only under a monthly limit. */
 export const monthSpent = (x: { spent?: Record<string, number> | null; month_spent: number | null }) => x.spent?.month ?? x.month_spent ?? 0;
 
-export interface UsagePools {
-  company: UsagePool | null;
-  groups: Record<string, UsagePool>;
-}
+export type UsagePools = NonNullable<UsageLimits['pools']>;
 
 /** The limits read's `pools`: null for someone who leads nothing and is no administrator. */
-export function poolsOf(v: UsageLimits | undefined): UsagePools | null {
-  const p = v?.pools as Partial<UsagePools> | null | undefined;
-  return p ? { company: p.company ?? null, groups: p.groups ?? {} } : null;
-}
+export const poolsOf = (v: UsageLimits | undefined): UsagePools | null => v?.pools ?? null;
 
 /** A pool's monthly limit in dollars; null takes it off. `scope`: 'company' or a team's group id. */
 export const setPoolLimit = (scope: string, monthly: number | null) =>
@@ -1442,16 +1321,18 @@ export const setPoolLimit = (scope: string, monthly: number | null) =>
       const group = p.groups[scope];
       const next: UsagePools =
         scope === 'company' ? { ...p, company: p.company && fix(p.company) } : group ? { ...p, groups: { ...p.groups, [scope]: fix(group) } } : p;
-      return { ...v, pools: next as unknown as Record<string, unknown> };
+      return { ...v, pools: next };
     },
     send: (idempotencyKey) =>
-      api.put(scope === 'company' ? '/api/v2/usage/pools/company' : `/api/v2/usage/pools/groups/${enc(scope)}`, { monthly_usd: monthly }, { idempotencyKey }),
+      scope === 'company'
+        ? operation('PUT /api/v2/usage/pools/company', { body: { monthly_usd: monthly } }, { idempotencyKey })
+        : operation('PUT /api/v2/usage/pools/groups/{group}', { path: { group: scope }, body: { monthly_usd: monthly } }, { idempotencyKey }),
   });
 
 /** Caps on the tasks one teammate sends another a day (`bot:<slug>` / `person:<id>`), with today's count. */
 export const taskCapsQuery = queryOptions({
   queryKey: ['usage', 'task-caps'],
-  queryFn: ({ signal }) => api.get<TaskCaps>('/api/v2/task-caps', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/task-caps', {}, { signal }),
 });
 
 /** null removes the cap; 0 blocks the pair. An agent's own change comes back as an approval a person decides. */
@@ -1468,8 +1349,8 @@ export const setTaskCap = (sender: string, receiver: string, perDay: number | nu
     },
     send: (idempotencyKey) =>
       perDay == null
-        ? api.delete(`/api/v2/task-caps?sender=${enc(sender)}&receiver=${enc(receiver)}`, { idempotencyKey })
-        : api.put('/api/v2/task-caps', { sender, receiver, per_day: perDay }, { idempotencyKey }),
+        ? operation('DELETE /api/v2/task-caps', { query: { sender, receiver } }, { idempotencyKey })
+        : operation('PUT /api/v2/task-caps', { body: { sender, receiver, per_day: perDay } }, { idempotencyKey }),
   });
 
 /** One day's charges. */
@@ -1546,35 +1427,14 @@ export const resetAsk = () =>
   });
 
 /** An agent with queued work that is not starting, or left in setup (backend/health.py `_stuck`). */
-export interface StuckAgent {
-  bot: string;
-  name: string;
-  reason: string;
-  why: string;
-  oldest?: string | null;
-}
+export type StuckAgent = HealthStuck;
 
 /** One bot's session worktrees on one computer (backend/health.py `_session_worktrees`, on the computer's disk row). */
-export interface SessionWorktrees {
-  computer: string;
-  label: string;
-  bot: string;
-  name: string;
-  count: number;
-  bytes: number;
-}
-
-type HealthComputer = { id: string; label: string; disk?: { session_worktrees?: unknown } | null };
+export type SessionWorktrees = HealthSessionWorktrees & { computer: string; label: string };
 
 /** Every computer's session worktrees, each bot on it largest first, as Health reports them to an administrator. */
-export const sessionWorktreesOf = (h: { computers?: unknown } | undefined): SessionWorktrees[] =>
-  (Array.isArray(h?.computers) ? (h.computers as HealthComputer[]) : []).flatMap((c) =>
-    (Array.isArray(c.disk?.session_worktrees) ? (c.disk.session_worktrees as Omit<SessionWorktrees, 'computer' | 'label'>[]) : []).map(
-      (row) => ({ ...row, computer: c.id, label: c.label }),
-    ),
-  );
-
-export const stuckOf = (h: { stuck?: unknown } | undefined): StuckAgent[] => (Array.isArray(h?.stuck) ? (h.stuck as StuckAgent[]) : []);
+export const sessionWorktreesOf = (h: { computers?: HealthComputer[] } | undefined): SessionWorktrees[] =>
+  (h?.computers ?? []).flatMap((c) => (c.disk?.session_worktrees ?? []).map((row) => ({ ...row, computer: c.id, label: c.label ?? c.id })));
 
 /** The changelog a page at a time (60 entries), from `offset`. */
 export const changelogPage = (offset: number) =>
@@ -1582,11 +1442,11 @@ export const changelogPage = (offset: number) =>
     ? changelogQuery
     : queryOptions({
         queryKey: ['settings', 'changelog', 'page', offset],
-        queryFn: ({ signal }) => api.get<ChangelogList>(`/api/v2/changelog?kind=product&limit=60&offset=${offset}`, { signal }),
+        queryFn: ({ signal }) => operation('GET /api/v2/changelog', { query: { kind: 'product', limit: 60, offset } }, { signal }),
       });
 
 /** Acknowledge product entries for this person. The list is not read again: what was New stays marked for this visit. */
-export const markChangelogRead = (ids: string[]) => api.post<{ unread_count: number }>('/api/v2/changelog/read', { ids });
+export const markChangelogRead = (ids: string[]) => operation('POST /api/v2/changelog/read', { body: { ids } });
 
 // ---------------------------------------------------------------- company name (GET/PUT /api/v2/setup, owner)
 

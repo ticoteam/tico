@@ -2,7 +2,7 @@
 """The answers of the Model subscriptions routes (backend/openapi_v2.py gathers them)."""
 
 from ..api_contract import ref
-from ._base import NUM_N, SCHEMAS, items, obj
+from ._base import ACTORS, NUM_N, SCHEMAS, items, merge, obj
 
 # Written out, not imported from backend.model_subscriptions: that module's imports would put every route's schema
 # behind it in the test map (scripts/pr_checks.py). test_antigravity_plan checks both match KINDS and RUNTIMES.
@@ -93,32 +93,25 @@ SCHEMAS['ModelSubscription'] = obj(
                 {'type': 'null'},
             ]
         },
+        'usage_refresh': {
+            'anyOf': [
+                obj(
+                    {
+                        'state': {'enum': ['requested', 'succeeded', 'failed', 'unavailable', 'expired']},
+                        'requested_at': 's',
+                    }
+                ),
+                {'type': 'null'},
+            ],
+            'description': "The last usage read asked of the plan's computer (Refresh), or null when never asked",
+        },
+        'available': {'type': 'boolean', 'description': 'Whether the credential can be selected now'},
         'added_by': 's',
         'added_by_name': 's',
-        'can_remove': 'b',
-        'removal_agents': {
-            'type': 'integer',
-            'description': "Readable agents whose Paid by would be cleared by removal, for viewers who can remove it",
-        },
-        'can_assign': {
-            'type': 'boolean',
-            'description': 'Whether the viewer may assign this provider to an agent they manage',
-        },
         'owner_id': 's',
         'owner_name': 's',
         'created_at': 's',
         'updated_at': 's',
-        'order': {'type': ['integer', 'null']},
-        'in_use_on': items({'type': 'string'}),
-        'available': {'type': 'boolean', 'description': 'Whether the credential can be selected now'},
-        'next_in_rotation': {
-            'type': 'boolean',
-            'description': "An agent using another plan from this pool can use this plan next",
-        },
-        'agents': {
-            **items(obj({'id': 's', 'name': 's', 'fallback': 'b'}, required=['id', 'name', 'fallback'])),
-            'description': "Agents the viewer can read whose Paid by selects this provider or its pool for the tool",
-        },
         'expired': 'b',
         'reconnect_by': 'n',
     },
@@ -142,9 +135,44 @@ SCHEMAS['ModelSubscription'] = obj(
         'owner_name',
         'created_at',
         'updated_at',
-        'order',
-        'in_use_on',
+        'usage_refresh',
+        'available',
     ],
+)
+
+# A plan as the list shows it: the single answer, and where it stands among the viewer's agents and its pool.
+SCHEMAS['ListedModelSubscription'] = merge(
+    SCHEMAS['ModelSubscription'],
+    obj(
+        {
+            'can_remove': 'b',
+            'can_assign': {
+                'type': 'boolean',
+                'description': 'Whether the viewer may assign this provider to an agent they manage',
+            },
+            'order': {
+                'type': ['integer', 'null'],
+                'description': "Its place in its owner's pool for its tool; null when it is not an available plan",
+            },
+            'place': {
+                'type': ['integer', 'null'],
+                'description': "Its place among all its owner's available plans, every tool; null otherwise",
+            },
+            'in_use_on': {**items('s'), 'description': 'The computers running a turn on it now'},
+            'next_in_rotation': {
+                'type': 'boolean',
+                'description': 'An agent using another plan from this pool can use this plan next',
+            },
+            'agents': {
+                **items(obj({'id': 's', 'name': 's', 'fallback': 'b'})),
+                'description': 'Agents the viewer can read whose Paid by selects this provider or its pool',
+            },
+        }
+    ),
+    removal_agents={
+        'type': 'integer',
+        'description': 'Readable agents whose Paid by would be cleared by removal, for viewers who can remove it',
+    },
 )
 
 _PLAN_EXIT = {
@@ -166,8 +194,13 @@ SCHEMAS['PlanExitSettings'] = obj(
 
 SCHEMAS['ModelSubscriptionList'] = obj(
     {
-        'subscriptions': items(ref('ModelSubscription')),
-        'plan_exits': items(ref('PlanExit')),
+        'subscriptions': items(ref('ListedModelSubscription')),
+        'plan_exits': {
+            **items(ref('PlanExit')),
+            'description': 'Each personal plan pool\'s exit computer; empty when no saved plan has an owner',
+        },
+        'connect': {**items(_SUB_KIND), 'description': 'The kinds a person can Connect now: a computer can sign in'},
+        'actors': ACTORS,
         'kinds': items(
             obj(
                 {
@@ -183,7 +216,7 @@ SCHEMAS['ModelSubscriptionList'] = obj(
             )
         ),
     },
-    required=['subscriptions', 'kinds'],
+    required=['subscriptions', 'kinds', 'plan_exits', 'connect'],
 )
 
 SCHEMAS['ModelSubscriptionDeleted'] = obj(
@@ -244,4 +277,24 @@ SCHEMAS['AgentSubscriptionList'] = obj(
         },
     },
     required=['subscriptions'],
+)
+
+# The 409 `confirm_restart` of a reconnect or a removal (model_subscriptions._confirm and remove): the shared error with
+# what would stop, so the page can say it before the person confirms. `agents` comes with a removal only: the agents
+# the caller may read whose Paid by it clears.
+SCHEMAS['ConfirmRestartProblem'] = obj(
+    {
+        'error': obj(
+            {
+                'code': {'enum': ['confirm_restart']},
+                'detail': 's',
+                'retryable': 'b',
+                'running': 'i',
+                'sessions': 'i',
+                'computers': 'i',
+                'agents': items(obj({'bot': 's', 'runtime': _RUNTIME})),
+            },
+            required=['code', 'detail', 'running', 'sessions', 'computers'],
+        )
+    }
 )

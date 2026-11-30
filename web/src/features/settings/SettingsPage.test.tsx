@@ -2,6 +2,7 @@ import { CancelledError, notifyManager, QueryClientProvider } from '@tanstack/re
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { DirectoryView } from '@/api/schema';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
@@ -29,6 +30,8 @@ import {
   type AccessView,
 } from './queries';
 import { SettingsPage } from './SettingsPage';
+import { listedPlan, plansList } from './subscriptionFixture';
+import type { Subscription } from './queries';
 
 // jsdom has no layout: the list draws every row, and End stands for reaching its end.
 vi.mock('@/kit/VirtualList', () => ({
@@ -55,12 +58,25 @@ function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | 
     const method = init?.method ?? 'GET';
     if (method === 'GET') read.push(String(url));
     else sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = (await reply(String(url), method)) ?? ok({});
+    const r = (await reply(String(url), method)) ?? (String(url) === '/api/v2/directory' ? ok(NO_DIRECTORY) : ok({}));
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
+
+/** No directory connected, as the server answers it: every field there, at its empty value. */
+const NO_DIRECTORY: DirectoryView = {
+  source: '',
+  confirmed: false,
+  credentials: { entra: { configured: false, hint: '' }, google: { configured: false, hint: '' } },
+  filter: { domains: [], groups: [], org_units: [] },
+  interval_minutes: 360,
+  last: {},
+  mass_leave_limit: 10,
+  revision: 0,
+  scim: { created_at: '', enabled: false, url: '' },
+};
 
 /** `load`: the route's loader; what it throws goes to the router's error component (the app's is the shell's PageFault). */
 function show(node: ReactNode, at: string, load?: () => Promise<unknown>) {
@@ -147,7 +163,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings', () => {
   it('ignores results for the previous search while new words settle', async () => {
-    serve(() => ({ status: 200, body: ACCESS }));
+    serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     queryClient.setQueryData(settingsCatalogQuery('billing').queryKey, [
       { key: 'plan', name: 'Billing plan', card: '#/settings/billing' },
@@ -322,7 +338,7 @@ describe('A model sign-in @s746', () => {
           : { status: 404, body: { detail: 'not_found' } },
     );
     const kind = { connect: true, paste: true, help: '', kind: 'codex_login' as const, label: 'ChatGPT plan', owned: true, runtime: 'codex' as const, secret_label: 'auth.json' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
@@ -343,7 +359,7 @@ describe('A model sign-in @s746', () => {
       if (url.endsWith('/logins/l1')) return ok({ ...waiting, code_sent: codeSent });
     });
     const kind = { connect: true, paste: true, help: '', kind: 'claude_token' as const, label: 'Claude plan', owned: true, runtime: 'claude' as const, secret_label: 'Setup token' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Claude plan/ }));
@@ -367,7 +383,7 @@ describe('A model sign-in @s746', () => {
       if (url.endsWith('/logins/l1')) return ok(waiting);
     });
     const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -385,7 +401,7 @@ describe('A model sign-in @s746', () => {
   ] as const)('an Antigravity plan says why it waits and never offers Paste', async (reply, said) => {
     serve((url, method) => (method === 'POST' && url.endsWith('/connect') ? reply : undefined));
     const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -460,8 +476,8 @@ describe('Settings › Account › API tokens', () => {
 
 describe('Settings › People › the owner', () => {
   const MINE: AccessView = { ...ACCESS, people: ACCESS.people.map((p) => (p.id === 'p2' ? { ...p, sign_in: true } : p)) };
-  const held = (url: string, method: string): Reply =>
-    method === 'POST' ? { status: 409, body: { error: { code: 'version_conflict', detail: 'Changed' } } } : url.startsWith('/api/v2/access') ? { status: 200, body: MINE } : { status: 200, body: {} };
+  const held = (url: string, method: string): Reply | undefined =>
+    method === 'POST' ? { status: 409, body: { error: { code: 'version_conflict', detail: 'Changed' } } } : url.startsWith('/api/v2/access') ? { status: 200, body: MINE } : undefined;
 
   it('Make owner needs the email typed, keeps no admin unless chosen, and sends the hand-over @s753', async () => {
     serve(held);
@@ -505,7 +521,10 @@ describe('Settings › Computers › when idle', () => {
   it('the computers-sleep switch sends at once @s705', async () => {
     serve((url) => (url === '/api/v2/operations' ? ok({ computers: [] }) : { status: 404, body: { detail: 'not_found' } }));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
-    queryClient.setQueryData(sleepQuery.queryKey, { hosted: true, managed: false, hours: 2, runners: false });
+    queryClient.setQueryData(sleepQuery.queryKey, {
+      ...{ active: false, blocker: '', idle_since: null, last_error: '', last_request: null, layout: null, minutes: 120, source: 'owner', wake_at: null },
+      ...{ hosted: true, managed: false, hours: 2, runners: false },
+    } as const);
     show(<SettingsPage section="computers" />, '/settings/computers', () => loadSection(queryClient, 'computers'));
     const sw = await screen.findByRole('switch', { name: "Agents' computers sleep too" });
     fireEvent.click(sw);
@@ -516,9 +535,9 @@ describe('Settings › Computers › when idle', () => {
 describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
-    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, runtime: 'claude' as const, secret_label: '' };
-    const plan = { id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', status: 'working', in_use_on: [], owner_id: 'human:p2', owner_name: 'Ben Sample' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan] } as never);
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample' });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
@@ -542,9 +561,9 @@ describe('Settings › Providers › a subscription', () => {
 
   it("a Claude plan's reset credits show on its row and in its facts", async () => {
     serve((url) => (url.startsWith('/api/v2/access') ? ok(ACCESS) : { status: 404, body: { detail: 'not_found' } }));
-    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, runtime: 'claude' as const, secret_label: '' };
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
     const ends = '2031-03-04T10:00:00+00:00';
-    const usage = {
+    const usage: NonNullable<Subscription['usage']> = {
       window: 'week', used_pct: 40, cost_usd_month: null, resets_at: null,
       reset_credits: {
         available: 3,
@@ -552,11 +571,11 @@ describe('Settings › Providers › a subscription', () => {
         options: [{ kind: 'session', count: 1, expires_at: null }, { kind: 'weekly', count: 2, expires_at: ends }],
       },
     };
-    const plan = { id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', runtime: 'claude', status: 'working', in_use_on: [], owner_id: 'human:p2', owner_name: 'Ben Sample', usage };
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample', usage });
     const bare = { ...plan, id: 's2', name: 'Plan Two', usage: { ...usage, reset_credits: undefined } };
     // No percentage to show (its week reset since the read): the reason, and still its credits.
     const unread = { ...plan, id: 's3', name: 'Plan Three', usage: { ...usage, window: null, used_pct: null, reason: 'Waiting for a computer to report' } };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan, bare, unread] } as never);
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan, bare, unread] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
@@ -576,7 +595,8 @@ describe('Settings › Providers › a subscription', () => {
 describe('Settings › Security', () => {
   it('a detector switch sends at once; Tico may turn one on but not off, nor open Tico support @s1079', async () => {
     serve();
-    queryClient.setQueryData(screeningQuery.queryKey, { modes: { webhook: 'hold', mail: 'warn' }, layers: { patterns: true, model: true }, sources: [] });
+    const modes = { document: 'hold', slack: 'hold', watcher: 'hold', webhook: 'hold', mail: 'warn' } as const;
+    queryClient.setQueryData(screeningQuery.queryKey, { modes, defaults: modes, layers: { patterns: true, model: true }, model: true, sources: [], recent: [] });
     show(<SettingsPage section="security" />, '/settings/security');
     fireEvent.click(await screen.findByRole('switch', { name: 'Patterns' }));
     await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/screening', method: 'PUT', body: { patterns: false } }));
@@ -647,7 +667,7 @@ describe('Settings › Providers @s710', () => {
     ['agents', 'alpha', 'agents', false],
     ['agents', 'computer:studio', 'agents', false],
   ])('routes the %s bookmark for %s to %s with a cached list %s', async (section, open, expected, cached) => {
-    if (cached) queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [] });
+    if (cached) queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
     serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: [{ id: planId }, { id: '5ed13d77db8942a390a6cd51a8d977f1' }] }) : undefined);
     const root = createRootRoute();
     const beforeLoad = settingsRoute.options.beforeLoad!;
@@ -671,7 +691,7 @@ describe('Settings › Providers @s710', () => {
 
   it('keeps Gateway limits in Providers and computer switches in the computer panel', async () => {
     serve();
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
     queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Studio', online: true, gateway_fallback: false }]);
     show(<SettingsPage section="providers" />, '/settings/providers', () => loadSection(queryClient, 'providers'));
     const gateway = await screen.findByRole('region', { name: 'Tico Gateway' });

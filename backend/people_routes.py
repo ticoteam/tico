@@ -21,7 +21,7 @@ from . import routing
 from . import teammate_access
 from . import turns as turn_work
 from . import views
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .api_answers.conversations import ConversationList, MessagePage
 
 
@@ -32,6 +32,15 @@ def register(app, auth, mutate, settings, store, visual_view):
             "Team chart",
             "removePerson",
             "Remove a left person with no history for good (owner only); anyone with history stays as left",
+            "PersonRemoved",
+            responses={
+                "403": error("forbidden: only the owner removes someone"),
+                "404": error("not_found: no such person"),
+                "409": error(
+                    "has_history: the person has history, so they stay as left. not_removable: they are not marked left yet "
+                    "or come from directory sync; detail says which"
+                ),
+            },
         ),
     )
     def person_remove(request: Request, pid: str):
@@ -359,7 +368,16 @@ def register_profile(app, auth, delegated_identity, mutate, settings, store, vis
 
     @app.post(
         "/api/v2/humans/{pid}",
-        **api_v2("Team chart", "updatePerson", "Edit a person's profile or reports_to", "PersonProfile"),
+        **api_v2(
+            "Team chart",
+            "updatePerson",
+            "Edit a person's profile or reports_to",
+            "PersonProfile",
+            responses={
+                "403": error("forbidden: you cannot edit this person, or move them there"),
+                "404": error("not_found: no such person, or reports-to person"),
+            },
+        ),
     )
     def person_update(request: Request, pid: str, body: M.PersonUpdate):
         caller = request.state.identity

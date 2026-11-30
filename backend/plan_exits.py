@@ -532,7 +532,7 @@ def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
             "getPlanExit",
             "Read the exit for a person's plan pool",
             "PlanExitSettings",
-            responses=errors,
+            responses={**errors, "403": error("forbidden: only a person reads the company's subscriptions")},
         ),
     )
     def get_exit(request: Request, person: ID, after: str = Query("", max_length=200)) -> Row:

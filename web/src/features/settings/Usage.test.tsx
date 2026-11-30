@@ -8,7 +8,8 @@ import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { agentsQuery } from '@/features/team/exports';
 import { Toasts } from '@/kit/Toast';
-import { agentUsageQuery, limitsQuery, taskCapsQuery, usageQuery } from './queries';
+import type { UsageLimitView } from '@/api/schema';
+import { agentUsageQuery, limitsQuery, taskCapsQuery, usageQuery, type UsagePool } from './queries';
 import { loadUsage } from './routing';
 import { UsagePage } from './Usage';
 
@@ -57,15 +58,17 @@ async function pick(box: HTMLElement, name: RegExp) {
 }
 
 const NO_USAGE_CHOICES = { departments: [], dimensions: {}, labels: {} };
-const FIG = { runs: 0, input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 0, est_cost_usd: 0, subscription_equiv_usd: 0, low_estimate_runs: 0, unpriced_runs: 0 };
+const FIG = { share: 0, runs: 0, input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 0, est_cost_usd: 0, subscription_equiv_usd: 0, low_estimate_runs: 0, unpriced_runs: 0 };
 const NONE = { daily_usd: null, hourly_usd: null, per_30m_usd: null, weekly_usd: null };
+const SPENT = { '30m': 0, hour: 0, day: 0, week: 0, month: 0 };
 const LIM = {
   ...NONE,
   blocked: null,
   blocked_by: null,
   monthly_usd: 10,
   month_spent: 2,
-  spent: { month: 2 },
+  spent: { ...SPENT, month: 2 },
+  '30m_spent': null,
   day_spent: null,
   hour_spent: null,
   week_spent: null,
@@ -76,9 +79,15 @@ const LIM = {
   own_hourly_usd: null,
   own_per_30m_usd: null,
   own_weekly_usd: null,
-  source: {},
-};
-const pool = (o: Record<string, unknown>) => ({ monthly_usd: null, month_spent: 0, percent: 0, blocked: null, spent: {}, ...o });
+  source: { daily: null, hourly: null, monthly: 'bot', per_30m: null, weekly: null },
+  pools: [],
+} satisfies UsageLimitView;
+const pool = (o: Partial<UsagePool>): UsagePool => ({
+  ...NONE,
+  ...{ monthly_usd: null, month_spent: 0, '30m_spent': null, hour_spent: null, day_spent: null, week_spent: null, percent: 0, blocked: null },
+  ...o,
+  spent: { ...SPENT, ...o.spent },
+});
 const POOLS = {
   company: pool({ monthly_usd: 500, month_spent: 100, percent: 20 }),
   groups: {
@@ -97,7 +106,7 @@ const DIRECTORY = {
 };
 
 function seedLimits() {
-  queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: LIM }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, may_edit_default: true, pools: POOLS });
+  queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: LIM }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: POOLS });
 }
 
 beforeAll(() => {
@@ -130,7 +139,7 @@ describe('Usage', () => {
   it('a limit row says when an agent is paused @s1087', async () => {
     serve();
     const lim = { ...LIM, blocked: 'monthly' as const, month_spent: 10, percent: 100 };
-    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: lim }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, may_edit_default: true, pools: null });
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: lim }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: null });
     show(<UsagePage search={{ view: 'limits' }} />, '/company/usage?view=limits');
     const row = await screen.findByTitle('builder');
     expect(within(row).getByText('Paused')).toBeTruthy();
@@ -159,7 +168,7 @@ describe('Usage › an agent, opened', () => {
 describe('Usage › Set limit', () => {
   it('an agent’s limit opens its dialog and saves dollars a month; Tico cannot change it @s1114', async () => {
     serve();
-    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: LIM }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, may_edit_default: true, pools: null });
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: LIM }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: null });
     show(<UsagePage search={{ view: 'limits', open: 'builder' }} />, '/company/usage?view=limits&open=builder');
     fireEvent.click(await screen.findByRole('button', { name: /^Limit\$/ }));
     const dlg = await screen.findByRole('dialog', { name: 'Monthly limit for builder' });
@@ -223,9 +232,9 @@ describe('Usage › Limits: company, teams, Add limit, the panel', () => {
   it('a row with no limit shows what it really spent this month', async () => {
     serve();
     // month_spent is set only under a monthly limit; spent.month is the real figure, capped or not
-    const company = pool({ month_spent: null, spent: { month: 2168 } });
-    const free = { ...LIM, monthly_usd: null, own_monthly_usd: null, month_spent: null, percent: 0, spent: { month: 37 } };
-    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: free }, default: { ...NONE, monthly_usd: null, count_subscription: false }, may_edit_default: true, pools: { company, groups: {} } });
+    const company = pool({ month_spent: null, spent: { ...SPENT, month: 2168 } });
+    const free = { ...LIM, monthly_usd: null, own_monthly_usd: null, month_spent: null, percent: 0, spent: { ...SPENT, month: 37 } };
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: free }, default: { ...NONE, monthly_usd: null, count_subscription: false }, leads: [], may_edit_default: true, pools: { company, groups: {} } });
     queryClient.setQueryData(['directory'], DIRECTORY);
     show(<UsagePage search={{ view: 'limits' }} />, '/company/usage?view=limits');
     expect((await screen.findByTitle('Sample Co')).querySelector('.u-used')?.textContent).toBe('$2,168');
@@ -309,7 +318,7 @@ describe('Usage › Limits: company, teams, Add limit, the panel', () => {
 
 describe('Usage › Limits, clear the automatic queue @s1115', () => {
   beforeEach(() =>
-    queryClient.setQueryData(limitsQuery.queryKey, { bots: {}, default: { ...NONE, monthly_usd: null, count_subscription: false }, may_edit_default: true, pools: null }),
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: {}, default: { ...NONE, monthly_usd: null, count_subscription: false }, leads: [], may_edit_default: true, pools: null }),
   );
 
   it('asks first, then clears; Tico cannot', async () => {

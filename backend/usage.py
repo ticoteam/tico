@@ -22,7 +22,7 @@ from . import providers, queue_purge, usage_limits, views
 from .store import H, P, Problem
 from .usage_records import RUNS
 from .subscription_identity import usage_label
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 
 # A subscription run is its computer's subscription; a run with no lease (from before leases) names only its profile.
 DIMENSIONS = {
@@ -466,6 +466,9 @@ def install(app, store, auth, mutate, settings):
             "getUsageLimits",
             "The team default limit and each bot's hourly, daily, weekly and monthly limits with this period's spend, for the bots the caller may see usage for; for the owner and bot administrators also the team's and each group's combined limits (a lead who is not an administrator gets the groups it leads and those below)",
             "UsageLimits",
+            responses={
+                "403": error("forbidden: usage is for people"),
+            },
         ),
     )
     def limits(request: Request):
@@ -500,6 +503,9 @@ def install(app, store, auth, mutate, settings):
             "setUsageDefault",
             "The default limit for bots with none of their own, in estimated USD (empty is no limit), and whether subscription runs count toward every limit (owner and bot administrators)",
             "UsageDefaultView",
+            responses={
+                "403": error("forbidden: only the owner and bot administrators set the default"),
+            },
         ),
     )
     def set_default(request: Request, body: M.UsageDefault):
@@ -542,6 +548,9 @@ def install(app, store, auth, mutate, settings):
             "setTeamUsageLimit",
             "A limit on every bot's estimated spend together, per hour, day, week and month; null removes a field, one left out stays. Over it, no bot takes a new job (owner and bot administrators)",
             "UsagePoolLimit",
+            responses={
+                "403": error("forbidden: only the owner and administrators set team limits"),
+            },
         ),
     )
     def set_company_pool(request: Request, body: M.UsageLimit):
@@ -555,6 +564,10 @@ def install(app, store, auth, mutate, settings):
             "setGroupUsageLimit",
             "A limit on the estimated spend of a group's bots together, nested groups included; null removes a field, one left out stays. Over it, none of them takes a new job (owner and bot administrators; also the lead of the group or one above it, within the parent group's limit)",
             "UsagePoolLimit",
+            responses={
+                "403": error("forbidden: only the owner, administrators and the group's leads set group limits"),
+                "404": error("not_found: no such group"),
+            },
         ),
     )
     def set_group_pool(request: Request, group: str, body: M.UsageLimit):
@@ -568,6 +581,10 @@ def install(app, store, auth, mutate, settings):
             "purgeAutomaticQueue",
             "Cancel queued automatic wakes and waits for the whole team (scope company) or one group and the groups under it (scope group:<id>). Tasks stay on their current step. Messages from people, and Tico's notices of a person's own act, stay queued. A run that has already started finishes (owner and bot administrators)",
             "QueuePurgeResult",
+            responses={
+                "403": error("forbidden: only the owner and bot administrators purge the queue"),
+                "404": error("not_found: no such group"),
+            },
         ),
     )
     def purge_queue(request: Request, body: M.QueuePurge):
@@ -594,6 +611,12 @@ def install(app, store, auth, mutate, settings):
             "setBotUsageLimit",
             "A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; empty follows the team default. Owner and administrators, the person who runs the bot within the team default, and a group lead for the bots in the group and those below. A bot over a limit takes no new job until the period turns over or the limit is raised",
             "BotUsageLimit",
+            responses={
+                "403": error(
+                    "forbidden: not the bot's owner, administrator or group lead; limit: above the team default"
+                ),
+                "404": error("not_found: no such bot"),
+            },
         ),
     )
     def set_limit(request: Request, bot: str, body: M.UsageLimit):
@@ -625,6 +648,17 @@ def install(app, store, auth, mutate, settings):
                 "7 for group=hour",
                 "group": "How rows are grouped: bot (default), day, hour (each UTC hour of the window up to now, empty "
                 "ones as zeros), routine, task, harness, model, effort or subscription",
+                "department": "Only the bots of this team (department)",
+                "bot": "One bot (its id or slug): its daily series, top routines, top 10 tasks and models instead of rows",
+                "bots": "Only these bots: slugs or ids, comma separated",
+                **{
+                    key: f"Only the runs with this {key} (a value from `dimensions`; __unknown__: not recorded)"
+                    for key in DIMENSIONS
+                },
+            },
+            responses={
+                "403": error("forbidden: usage is for people, and one bot's usage for its owners and administrators"),
+                "404": error("not_found: no such bot (the bot filter)"),
             },
         ),
     )
@@ -635,6 +669,11 @@ def install(app, store, auth, mutate, settings):
         bot: str | None = None,
         start: str | None = Query(None, alias="from"),
         end: str | None = Query(None, alias="to"),
+        bots: str | None = None,
+        harness: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        subscription: str | None = None,
     ):
         """Estimated model spend per bot, per day, per hour, per routine, per task (its top TOP_TASKS by spend) or per
         dimension over `from`..`to` (UTC dates, or UTC times for an exact window; default the last seven days); `bots`
@@ -646,7 +685,8 @@ def install(app, store, auth, mutate, settings):
         if group not in GROUPS:
             raise Problem("group", "group must be one of: " + ", ".join(GROUPS), 422)
         first, last = window(start, end, None if bot else group)
-        filters = {key: request.query_params[key] for key in DIMENSIONS if request.query_params.get(key)}
+        asked = {"harness": harness, "model": model, "effort": effort, "subscription": subscription}
+        filters = {key: value for key, value in asked.items() if value}
         # One snapshot: the budget nodes, roster and spend each bot's limit reads are read once for every row.
         with store.read_transaction() as c:
             allowed = usage_bots(c, auth, who)
@@ -709,11 +749,7 @@ def install(app, store, auth, mutate, settings):
                     "tasks_more": {"count": len(rest), **rest_figures},
                     "models": models,
                 }
-            only = {
-                (H.resolve_bot(c, s) or {}).get("id", s)
-                for s in (s.strip() for s in (request.query_params.get("bots") or "").split(","))
-                if s
-            }
+            only = {(H.resolve_bot(c, s) or {}).get("id", s) for s in (s.strip() for s in (bots or "").split(",")) if s}
             slugs = {s for s in allowed if (not department or depts.get(s) == department) and (not only or s in only)}
             total = totals(query(c, "'all'", "", slugs, first, last, filters))
             if group == "bot":

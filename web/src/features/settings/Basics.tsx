@@ -31,7 +31,6 @@ import {
   assistantOksQuery,
   supportAccessQuery,
   type AccessFull,
-  type ScreeningFull,
   directorySyncQuery,
   humansQuery,
   pageOwnersQuery,
@@ -45,6 +44,7 @@ import {
   type DirectorySynced,
   type DirectoryView,
   type PageOwnerRow,
+  type ScreenDoor,
   type ScreenMode,
 } from './queries';
 
@@ -846,10 +846,10 @@ export function Security() {
   const screening = useQuery(screeningQuery);
   const support = useQuery(supportQuery);
   const letIn = useQuery({ ...supportAccessQuery, retry: false });
-  const v = screening.data as ScreeningFull | undefined;
+  const v = screening.data;
   if (!v) return null;
   // One choice for every door but mail, which has its own.
-  const others = Object.keys(v.modes).filter((d) => d !== 'mail');
+  const others = (Object.keys(v.modes) as ScreenDoor[]).filter((d) => d !== 'mail');
   return (
     <>
       <Section name="Screening" target="setting:screening">

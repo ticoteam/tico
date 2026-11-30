@@ -820,9 +820,10 @@ class TaskCapProposal(TypedDict):
     id: str
     sender: str
     receiver: str
-    per_day: int
-    status: str
+    per_day: int | None  # null: a proposal to remove the cap
+    status: Literal["pending"]
     proposed_by: str
+    proposed_by_name: NotRequired[str]  # added by the answer's names pass (backend/names.py) for a known actor
     created_at: str
 
 
@@ -833,10 +834,20 @@ class TaskCaps(TypedDict):
 
 
 @answer
+class TaskCapSet(TypedDict):
+    sender: str
+    receiver: str
+    per_day: int | None  # null: the cap was removed
+
+
+@answer
 class TaskCapWrite(TypedDict):
-    cap: dict[str, Any]
-    approval: str
-    status: str
+    """The cap as set or removed; a bot's own change is not applied yet: `approval` names the OK a person decides and
+    `status` is pending."""
+
+    cap: TaskCapSet
+    approval: NotRequired[str]
+    status: NotRequired[Literal["pending"]]
 
 
 @answer

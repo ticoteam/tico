@@ -24,6 +24,7 @@ import {
   type Subscription,
 } from './queries';
 import { SettingsPage, hitHref } from './SettingsPage';
+import { listedPlan, plansList } from './subscriptionFixture';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -74,6 +75,8 @@ const ROWS = [
   { id: 'a1', slug: 'alpha', harness: 'claude', resolved_runtime: 'claude', model: 'model-one', resolved_model_label: 'Model One', revision: 3, can_manage: true, machine: { generation: 7 } },
   { id: 'b2', slug: 'beta', harness: 'codex', resolved_runtime: 'codex', model: 'model-one', resolved_model_label: 'Model One', revision: 5, can_manage: true, machine: { generation: 2 } },
 ];
+/** An agent the caller may see, read and change. */
+const SEES = { see: true, read: true, write: true };
 const MODELS = {
   models: [
     { id: 'model-one', provider: 'anthropic', label: 'Model One', harnesses: ['claude'] },
@@ -94,11 +97,11 @@ beforeEach(() => {
   queryClient.setQueryData(['me'], { id: 'human:p1', email: 'ana@example.test', role: 'owner', slug: null });
   queryClient.setQueryData(['directory'], { actors: ACTORS, byId: Object.fromEntries(ACTORS.map((a) => [a.id, a])) });
   queryClient.setQueryData(['config'], { company_name: 'Sample Co', owner_email: 'owner@example.test', version: '0.0.1', app_name: 'Tico', public_url: '' });
-  queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [] });
+  queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
   queryClient.setQueryData(agentsQuery.queryKey, ROWS);
   queryClient.setQueryData(modelsQuery.queryKey, MODELS);
-  queryClient.setQueryData(limitsQuery.queryKey, { bots: {}, default: { count_subscription: false, daily_usd: null, hourly_usd: null, monthly_usd: null, per_30m_usd: null, weekly_usd: null }, may_edit_default: true, pools: null });
-  queryClient.setQueryData(botsQuery.queryKey, [{ id: 'c3', slug: 'gamma', display_name: 'Gamma Agent', state: 'archived', owner_id: 'p1' }]);
+  queryClient.setQueryData(limitsQuery.queryKey, { bots: {}, default: { count_subscription: false, daily_usd: null, hourly_usd: null, monthly_usd: null, per_30m_usd: null, weekly_usd: null }, leads: [], may_edit_default: true, pools: null });
+  queryClient.setQueryData(botsQuery.queryKey, [{ id: 'c3', slug: 'gamma', display_name: 'Gamma Agent', state: 'archived', owner_id: 'p1', access: SEES, owners: [] }]);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -244,6 +247,7 @@ describe('Settings › Agents', () => {
     queryClient.setQueryData(limitsQuery.queryKey, {
       bots: { alpha: { monthly_usd: 120, own_monthly_usd: 120, percent: 10, month_spent: 12, blocked: null, may_edit: true } as never },
       default: { count_subscription: false, daily_usd: null, hourly_usd: null, monthly_usd: null, per_30m_usd: null, weekly_usd: null },
+      leads: [],
       may_edit_default: true,
       pools: null,
     });
@@ -291,11 +295,11 @@ describe('Settings › Providers', () => {
 
   it('keeps foreign picks visible and disabled, and saves the chosen tool or Not set immediately', async () => {
     const mine = { ...plan, owner_name: 'Zoe', can_assign: true };
-    const catalog = { kinds: [claude], subscriptions: [
+    const catalog = plansList({ kinds: [claude], subscriptions: [
       { ...plan, id: 'other', owner_id: 'human:p2', owner_name: 'Abe', name: 'Other plan', can_assign: false },
       { ...mine, id: 'key', name: 'My key', kind: 'anthropic_key' as const },
       { ...mine, id: 'codex', name: 'Codex plan', runtime: 'codex' as const, kind: 'codex_login' as const },
-    ] };
+    ] });
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     let subscriptions: Record<string, { kind: string; person?: string; subscription_id?: string } | null> = {
       claude: { kind: 'pool', person: 'human:p2' },
@@ -349,7 +353,7 @@ describe('Settings › Providers', () => {
   });
 
   it('shows the removal impact before confirming and refreshes cached agent picks', async () => {
-    const catalog = { kinds: [], subscriptions: [{ ...plan, removal_agents: 1 }] };
+    const catalog = plansList({ kinds: [], subscriptions: [{ ...plan, removal_agents: 1 }] });
     const payer = [...keys.team.paidBy(), 'a1', false];
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     queryClient.setQueryData(payer, { subscriptions: { claude: { kind: 'plan', subscription_id: plan.id } } });
@@ -363,12 +367,12 @@ describe('Settings › Providers', () => {
     expect(sent).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(queryClient.getQueryState(payer)?.isInvalidated).toBe(true));
-    expect(sent).toEqual([{ url: `/api/v2/model-subscriptions/${plan.id}?confirm=1`, method: 'DELETE', body: null }]);
+    expect(sent).toEqual([{ url: `/api/v2/model-subscriptions/${plan.id}?confirm=true`, method: 'DELETE', body: null }]);
   });
 
   it('shows who paid the last turn independently of the selected pool', async () => {
     const at = '2026-11-22T01:00:00Z';
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [claude], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [] }));
     serve((url) => url.startsWith(payerPath) ? ok({
       can_edit: false, subscriptions: { claude: { kind: 'pool', person: 'human:p1' } },
       last_turn: { payers: ['Acme plan'], at, waits: [] },
@@ -392,10 +396,11 @@ describe('Settings › Providers', () => {
   });
 
   it('adds Claude from the kinds the server lists and offers a setup token when Connect is offline', async () => {
-    const catalog = {
-      kinds: [claude, { ...claude, kind: 'toString', label: 'Unknown plan' }],
+    const catalog = plansList({
+      // A kind this app does not know (a newer server's): outside the contract on purpose, so typed by hand.
+      kinds: [claude, { ...claude, kind: 'toString' as (typeof claude)['kind'], label: 'Unknown plan' }],
       subscriptions: [],
-    };
+    });
     queryClient.setQueryData([...subscriptionsQuery.queryKey], catalog);
     let save!: (reply: Reply) => void;
     const pending = new Promise<Reply>((resolve) => { save = resolve; });
@@ -425,16 +430,16 @@ describe('Settings › Providers', () => {
     expect(await screen.findByText('Work plan connected')).toBeTruthy();
   });
 
-  const plan: Subscription = {
+  const plan = listedPlan({
     id: 'plan-1', kind: 'claude_login', label: 'Claude plan', name: 'Work plan',
     in_use_on: [], computers: [], owner_id: 'human:p1', owner_name: 'Ana Test', added_by: 'human:p1', added_by_name: 'Ana Test',
     status: 'needs_reconnect', status_at: null, status_detail: '', expired: false, runtime: 'claude', preview: '', usage: null,
     order: null, revision: 1, created_at: '', updated_at: '',
-  };
+  });
   const restart = { status: 409, body: { error: { code: 'confirm_restart', detail: '2 running runs will stop and start again', running: 2 } } };
 
   it('reconnects the selected plan only after confirming the restart', async () => {
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [claude], subscriptions: [plan] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [plan] }));
     const url = '/api/v2/model-subscriptions/connect';
     serve((path) => {
       if (path !== url) return;
@@ -455,7 +460,7 @@ describe('Settings › Providers', () => {
   });
 
   it('pasting during Reconnect updates the same plan and waits for restart approval', async () => {
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [claude], subscriptions: [plan] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [plan] }));
     const url = `/api/v2/model-subscriptions/${plan.id}`;
     let save!: (reply: Reply) => void;
     const pending = new Promise<Reply>((resolve) => { save = resolve; });
@@ -483,7 +488,7 @@ describe('Settings › Providers', () => {
   });
 
   it.each(['offline', 'runner_version'])('carries restart approval into paste when sign-in returns %s', async (code) => {
-    const catalog = { kinds: [claude], subscriptions: [plan] };
+    const catalog = plansList({ kinds: [claude], subscriptions: [plan] });
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     serve((url, method) => {
       if (url.endsWith('/connect')) {
@@ -507,7 +512,7 @@ describe('Settings › Providers', () => {
   });
 
   it('warns before opening sign-in on someone else’s computer and waits for cancellation before paste', async () => {
-    const catalog = { kinds: [claude], subscriptions: [plan] };
+    const catalog = plansList({ kinds: [claude], subscriptions: [plan] });
     const login = { id: 'login-1', runner_id: 'r1', state: 'waiting', url: 'https://example.test/sign-in' };
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     let finishCancel!: (reply: Reply) => void;
@@ -537,7 +542,7 @@ describe('Settings › Providers', () => {
   it('follows a sign-in that queues after the computer wake deadline until the server ends it', async () => {
     vi.useFakeTimers();
     try {
-      queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [claude], subscriptions: [plan] });
+      queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [plan] }));
       let finishStart!: (reply: Reply) => void;
       const pending = new Promise<Reply>((resolve) => { finishStart = resolve; });
       let expired = false;
@@ -566,7 +571,7 @@ describe('Settings › Providers', () => {
   });
 
   it('cancels a sign-in queued after the dialog was dismissed', async () => {
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [plan] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [plan] }));
     let finishStart!: (reply: Reply) => void;
     const pending = new Promise<Reply>((resolve) => { finishStart = resolve; });
     const connect = '/api/v2/model-subscriptions/connect';
@@ -589,7 +594,7 @@ describe('Settings › Providers', () => {
   it.each(['member', 'admin'])('shows Add and controls for another pool according to the %s role', async (role) => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'person', slug: null });
     const key = { ...claude, kind: 'anthropic_key' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, owned: false };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [claude, key], subscriptions: [{ ...plan, can_remove: false }] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude, key], subscriptions: [{ ...plan, can_remove: false }] }));
     serve((url) => url === '/api/v2/access'
       ? role === 'admin' ? ok({ you: role, people: [{ id: 'p1', name: 'Ana Test', sign_in: true, left: false }] }) : { status: 403, body: { error: { code: 'forbidden' } } }
       : undefined);
@@ -613,7 +618,7 @@ describe('Settings › Providers', () => {
   });
 
   it('does not offer a paste write when another sign-in is already in progress', async () => {
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [plan] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [plan] }));
     serve((url) => url.endsWith('/connect')
       ? { status: 409, body: { error: { code: 'state', detail: 'Someone else is connecting' } } } : undefined);
     show(<SettingsPage section="providers" open={plan.id} />, '/settings/providers?open=plan-1');
@@ -625,7 +630,7 @@ describe('Settings › Providers', () => {
 
   it('replaces a company key in place after restart confirmation', async () => {
     const key = { ...plan, id: 'key-1', name: 'Company key', kind: 'anthropic_key' as const, owner_id: '', status: 'working' as const };
-    const catalog = { kinds: [], subscriptions: [key] };
+    const catalog = plansList({ kinds: [], subscriptions: [key] });
     const path = '/api/v2/model-subscriptions/key-1';
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     serve((url, method) => {
@@ -655,7 +660,7 @@ describe('Settings › Providers', () => {
       { ...plan, name: 'My plan', agents: [shared] },
       { ...plan, id: 'mine2', name: 'My other plan', agents: [shared] },
     ];
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: rows });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: rows }));
     serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: rows }) : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
     const mine = await screen.findByRole('region', { name: 'Your pool' });
@@ -717,7 +722,7 @@ describe('Settings › Providers', () => {
         usage: { used_pct: 100, window: 'week', cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' },
       },
     ];
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: rows });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: rows }));
     serve((url, method) => {
       if (url === '/api/v2/model-subscriptions') return ok({ kinds: [], subscriptions: rows });
       if (method === 'POST' && url.endsWith('/usage-refresh')) return ok({ queued: true });
@@ -753,9 +758,9 @@ describe('Settings › Providers', () => {
     const office = { id: 'r1', label: 'Office Mac' };
     const studio = { id: 'r2', label: 'Studio Mac' };
     let exit = { person_id: 'p1', runner_id: office.id, runner_label: office.label, generation: 1, can_change: true };
-    const catalog = () => ({ kinds: [], subscriptions: [plan, other], plan_exits: [
+    const catalog = () => (plansList({ kinds: [], subscriptions: [plan, other], plan_exits: [
       exit, { person_id: 'p2', runner_id: null, runner_label: null, generation: 0, can_change: false },
-    ] });
+    ] }));
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog());
     serve((url, method) => {
       if (url === catalogPath) return ok(catalog());
@@ -791,7 +796,7 @@ describe('Settings › Providers', () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'member' });
     const exitPath = '/api/v2/model-subscriptions/plan-exits/p1';
     const exit = { person_id: 'p1', runner_id: 'r1', runner_label: 'Office Mac', generation: 1, can_change: true };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [plan], plan_exits: [exit] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [plan], plan_exits: [exit] }));
     let refuse = true;
     serve((url) => (url === exitPath ? (refuse ? { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } } : ok({ ...exit, computers: [{ id: 'r1', label: 'Office Mac' }], next_after: null })) : undefined));
     show(<SettingsPage section="providers" />, '/settings/providers');
@@ -807,9 +812,9 @@ describe('Settings › Providers', () => {
   it('lets members edit their own plan limit from the menu and read other plans’ limits', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'member' });
     let mine = { ...plan, max_live_turns: 20 };
-    const other = { ...mine, id: 'other', name: 'Other plan', owner_id: 'human:p2', owner_name: 'Ben Sample' };
+    const other = { ...mine, id: 'other', name: 'Other plan', owner_id: 'human:p2', owner_name: 'Ben Sample', can_remove: false };
     const key = { ...plan, id: 'key', name: 'My key', kind: 'anthropic_key' as const };
-    const catalog = () => ({ kinds: [], subscriptions: [mine, other, key] });
+    const catalog = () => (plansList({ kinds: [], subscriptions: [mine, other, key] }));
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog());
     serve((url, method) => {
       if (url === '/api/v2/model-subscriptions') return ok(catalog());
@@ -850,10 +855,10 @@ describe('Settings › Providers', () => {
   });
 
   it('identifies fallback agents in the expanded provider row and counts them', async () => {
-    const catalog = { kinds: [], subscriptions: [{ ...plan, agents: [
+    const catalog = plansList({ kinds: [], subscriptions: [{ ...plan, agents: [
       { id: 'a1', name: 'Alpha Agent', fallback: false },
       { id: 'b2', name: 'Beta Agent', fallback: true },
-    ] }] };
+    ] }] });
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
     serve((url) => url === '/api/v2/model-subscriptions' ? ok(catalog) : undefined);
     show(<SettingsPage section="providers" open={plan.id} />, '/settings/providers?open=plan-1');
@@ -880,7 +885,7 @@ describe('Settings › Providers', () => {
       { ...base, id: 'ready', name: 'Ready plan', order: 2, usage: { ...lowUsage, resets_at: null } },
       { ...base, id: 'next', name: 'Spare', order: 3, next_in_rotation: true },
     ];
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: rows });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: rows }));
     serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: rows }) : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
     await screen.findByRole('region', { name: 'Your pool' });
@@ -907,7 +912,7 @@ describe('Settings › Providers', () => {
   });
 
   it('shows the empty state inside Your pool and holds Add while the key is saving', async () => {
-    const catalog = { subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] };
+    const catalog = plansList({ subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] });
     let finish!: (reply: Reply) => void;
     const pending = new Promise<Reply>((resolve) => { finish = resolve; });
     queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
@@ -1486,7 +1491,7 @@ describe('Settings search', () => {
 describe('Settings › Agents › an opened agent', () => {
   const EVERY = { everyone: true, people: [], teams: [], bots: [] };
   const PEOPLE = [...ACTORS, { id: 'human:p2', kind: 'person', name: 'Ben Sample', hue: 4 }];
-  const agent = (id: string, slug: string, name: string) => ({ id, slug, display_name: name, state: 'active', owner_id: 'human:p1', bot_owners: [] });
+  const agent = (id: string, slug: string, name: string) => ({ id, slug, display_name: name, state: 'active' as const, owner_id: 'human:p1', bot_owners: [], access: SEES, owners: [] });
   /** Alpha opened; `teams` are the groups its access may name, `stopped` its stopped runs. */
   const open = ({ teams, stopped = [] }: { teams?: { id: string; name: string }[]; stopped?: unknown[] } = {}) => {
     queryClient.setQueryData(['directory'], { actors: PEOPLE, byId: Object.fromEntries(PEOPLE.map((a) => [a.id, a])) });

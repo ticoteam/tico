@@ -56,8 +56,14 @@ def undeclared(value, schema, root, where="$"):
     found = []
     if isinstance(value, dict):
         named = {k: sub for o in options for k, sub in o.get("properties", {}).items()}
+        # A map ({id: entry}) declares its entries by additionalProperties: each key is declared, its own fields looked at.
+        entry = next(
+            (o["additionalProperties"] for o in options if isinstance(o.get("additionalProperties"), dict)), None
+        )
         for key, item in value.items():
-            if key not in named:
+            if key not in named and entry is not None:
+                found += undeclared(item, entry, root, where + "." + key)
+            elif key not in named:
                 found.append(where + "." + key)
             else:
                 found += undeclared(item, named[key], root, where + "." + key)
@@ -69,3 +75,18 @@ def undeclared(value, schema, root, where="$"):
             else:
                 found += undeclared(item, typed, root, "%s[%d]" % (where, i))
     return found
+
+
+def refused(document, operation, response, status, code):
+    """`response` is the refusal `operation` publishes: its status is declared, its body answers that status's schema,
+    and its error code is `code`. A refusal the contract leaves out fails here, though the route works."""
+    ops = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
+    assert response.status_code == status, (operation, response.status_code, response.text[:400])
+    body = response.json()
+    assert body["error"]["code"] == code, (operation, body)
+    declared = ops[operation]["responses"].get(str(status))
+    assert declared is not None, (operation, f"{status} is not declared", sorted(ops[operation]["responses"]))
+    schema = declared["content"]["application/json"]["schema"]
+    problem = conforms(body, schema, document)
+    assert problem is None, (operation, problem, response.text[:400])
+    return body["error"]

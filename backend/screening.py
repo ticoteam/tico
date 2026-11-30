@@ -42,7 +42,7 @@ from clients import judge as J
 from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
 from .models import Contract
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 
 log = logging.getLogger("tico.screening")
 # How long a screening waits for the model's answer: Jev's one 8 s try, then a little for the company's model.
@@ -967,6 +967,8 @@ def install(app, store, auth, mutate):
             "Screening",
             "getScreening",
             "Each door's mode, the two detector switches, the defaults, whether a decision model answers and the newest holds and warnings, never their text (an owner or an admin)",
+            "ScreeningView",
+            responses={"403": error("forbidden: only an owner or an admin sees or changes screening")},
         ),
     )
     def screening_view(request: Request):
@@ -981,6 +983,8 @@ def install(app, store, auth, mutate):
             "Screening",
             "setScreening",
             "Change door modes (off, warn, hold; mail off or warn) and the patterns and model switches; an owner or an admin",
+            "ScreeningView",
+            responses={"403": error("forbidden: only an owner or an admin sees or changes screening")},
         ),
     )
     def screening_save(request: Request, body: ScreeningModes):
