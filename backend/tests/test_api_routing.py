@@ -311,6 +311,40 @@ MOVED = (
     "thread_api",
     "web_routes",
 )
+# backend/modules/ route modules whose install closures became module routers (no-install-closure, wave 2).
+MOVED += (
+    "modules.channels.calendar.calendar_api",
+    "modules.channels.calls.call_follow_ups",
+    "modules.channels.calls.call_notes",
+    "modules.channels.calls.calls",
+    "modules.channels.calls.granola_mcp",
+    "modules.channels.calls.live_meetings",
+    "modules.channels.calls.meeting_importers",
+    "modules.channels.calls.meeting_items",
+    "modules.channels.calls.meeting_review",
+    "modules.channels.calls.meeting_task_links",
+    "modules.channels.mail.email_sending",
+    "modules.channels.mail.letters",
+    "modules.channels.mail.mailboxes",
+    "modules.channels.mail.mail",
+    "modules.channels.mail.mail_settings",
+    "modules.channels.mail.postal_mail",
+    "modules.channels.slack.slack_app",
+    "modules.channels.slack.slack_bots",
+    "modules.channels.slack.slack_channels",
+    "modules.channels.slack.slack_threads",
+    "modules.feedback.feedback",
+    "modules.growth.growth_computed",
+    "modules.growth.growth_core",
+    "modules.growth.growth_customers",
+    "modules.growth.growth_finance",
+    "modules.growth.growth_numbers",
+    "modules.growth.growth",
+    "modules.growth.growth_segments",
+    "modules.market.market_strategy",
+    "modules.support.support_access",
+    "modules.support.support",
+)
 
 
 def test_moved_route_modules_answer_from_module_handlers(api):
