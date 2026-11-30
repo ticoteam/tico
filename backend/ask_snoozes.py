@@ -165,12 +165,13 @@ router = api_routing.router()
 )
 def needs_snooze(request: Request, body: AskSnooze, deps: Injected) -> dict[str, Any]:
     """Snooze one ask for yourself: it leaves your Needs you until `until`, and stays in everyone else's."""
+    auth: Any = deps.auth
     who = request.state.identity
     person(who)
     until = until_of(body.until)  # a bad date is refused before anything is read
 
     def run(c: Any) -> dict[str, Any]:
-        return snooze(c, deps.auth, who, body.id, until)
+        return snooze(c, auth, who, body.id, until)
 
     return deps.mutate(request, body, run)
 
@@ -202,10 +203,12 @@ def needs_unsnooze(request: Request, body: AskUnsnooze, deps: Injected) -> dict[
 def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
     """The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`,
     and when the first one comes back (`next`)."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     person(who)
-    with deps.store.read_transaction() as c:
-        items = _needs(c, deps.auth, who, snoozed="only")
+    with store.read_transaction() as c:
+        items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
         # nothing it held comes back.
         return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}
