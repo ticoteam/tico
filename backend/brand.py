@@ -20,8 +20,10 @@ import re
 from fastapi import Request
 from pydantic import ValidationError
 
+from . import api_routing
 from . import hubdb as H
 from . import models as M
+from .deps import Injected
 from .store import Problem
 
 SECTIONS = ("name", "positioning", "voice", "tone", "words", "naming", "visual", "claims", "examples")
@@ -286,78 +288,99 @@ def apply_proposal(c, actor, payload):
 
 
 # ----------------------------------------------------------------------------- routes
-def install(app, store, auth, mutate):
-    def reader(who):
-        auth.domain(who)
+def _reader(auth, who):
+    auth.domain(who)
 
-    def editor(who):
-        auth.domain(who)
-        if admin(auth, who):
-            return
-        if who.role == "bot":
-            raise Problem(
-                "propose_instead",
-                "A bot proposes a change to the brand draft and an admin confirms it: "
-                "tico proposal create --kind brand_draft",
-                403,
-            )
-        raise Problem("forbidden", "Only the owner or an admin writes the brand draft and publishes it", 403)
 
-    @app.get("/api/v2/brand")
-    def brand_show(request: Request):
-        """The published brand page, its versions, and for an admin the draft."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return view(c, admin(auth, who))
+def _editor(auth, who):
+    auth.domain(who)
+    if admin(auth, who):
+        return
+    if who.role == "bot":
+        raise Problem(
+            "propose_instead",
+            "A bot proposes a change to the brand draft and an admin confirms it: "
+            "tico proposal create --kind brand_draft",
+            403,
+        )
+    raise Problem("forbidden", "Only the owner or an admin writes the brand draft and publishes it", 403)
 
-    @app.get("/api/v2/brand/versions/{n}")
-    def brand_one_version(request: Request, n: int):
-        """One published version, whole."""
-        reader(request.state.identity)
-        with store.read() as c:
-            row = published(c, n)
-        if not row:
-            raise Problem("not_found", f"There is no brand version {n}", 404)
-        return row
 
-    @app.get("/api/v2/brand/summary")
-    def brand_summary(request: Request):
-        """The brand page in about 300 characters, as growth-facing bots read it: {n, text}."""
-        reader(request.state.identity)
-        with store.read() as c:
-            current = published(c)
-            return {"n": (current or {}).get("n", 0), "text": summary_text(c, current)}
+router = api_routing.router()
 
-    @app.put("/api/v2/brand/draft")
-    def brand_write_draft(request: Request, body: M.PageDraft):
-        """Owner or admin: merge sections into the brand draft (null removes one). A bot proposes instead (kind
-        brand_draft)."""
-        who = request.state.identity
 
-        def work(c):
-            editor(who)
-            merge(c, who.actor, body.sections, body.revision)
-            return view(c, True)
+@router.get("/api/v2/brand")
+def brand_show(request: Request, deps: Injected):
+    """The published brand page, its versions, and for an admin the draft."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return view(c, admin(auth, who))
 
-        return mutate(request, body, work)
 
-    @app.post("/api/v2/brand/publish")
-    def brand_do_publish(request: Request, body: M.PagePublish):
-        """Owner or admin: the brand draft becomes the next version."""
-        who = request.state.identity
+@router.get("/api/v2/brand/versions/{n}")
+def brand_one_version(request: Request, n: int, deps: Injected):
+    """One published version, whole."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        row = published(c, n)
+    if not row:
+        raise Problem("not_found", f"There is no brand version {n}", 404)
+    return row
 
-        def work(c):
-            editor(who)
-            publish(c, who.actor, body.note)
-            return view(c, True)
 
-        return mutate(request, body, work)
+@router.get("/api/v2/brand/summary")
+def brand_summary(request: Request, deps: Injected):
+    """The brand page in about 300 characters, as growth-facing bots read it: {n, text}."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        current = published(c)
+        return {"n": (current or {}).get("n", 0), "text": summary_text(c, current)}
 
-    @app.post("/api/v2/brand/check")
-    def brand_check(request: Request, body: M.PageCheck):
-        """Every brand rule the text breaks: avoided words, wrong name spellings, claims the brand never makes."""
-        reader(request.state.identity)
-        with store.read() as c:
-            current = published(c)
-        return {"n": (current or {}).get("n", 0), "hits": check((current or {}).get("body") or {}, body.text)}
+
+@router.put("/api/v2/brand/draft")
+def brand_write_draft(request: Request, body: M.PageDraft, deps: Injected):
+    """Owner or admin: merge sections into the brand draft (null removes one). A bot proposes instead (kind
+    brand_draft)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _editor(auth, who)
+        merge(c, who.actor, body.sections, body.revision)
+        return view(c, True)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/brand/publish")
+def brand_do_publish(request: Request, body: M.PagePublish, deps: Injected):
+    """Owner or admin: the brand draft becomes the next version."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _editor(auth, who)
+        publish(c, who.actor, body.note)
+        return view(c, True)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/brand/check")
+def brand_check(request: Request, body: M.PageCheck, deps: Injected):
+    """Every brand rule the text breaks: avoided words, wrong name spellings, claims the brand never makes."""
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        current = published(c)
+    return {"n": (current or {}).get("n", 0), "hits": check((current or {}).get("body") or {}, body.text)}
