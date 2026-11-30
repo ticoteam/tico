@@ -144,7 +144,7 @@ def _stored(c: sqlite3.Connection) -> dict[str, Any]:
         return {}
     try:
         value = json.loads(row[0])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # RecursionError: nested past the parser's limit
         log.warning("registry_metadata %r is not JSON; every module reads as on", KEY)
         return {}
     if not isinstance(value, dict):

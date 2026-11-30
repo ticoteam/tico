@@ -54,6 +54,7 @@ def test_a_damaged_entry_reads_as_on_and_the_start_still_succeeds(company):
         json.dumps([1, 2]),
         json.dumps({"finance": {"state": "sideways", "off_at_restart": False}}),
         json.dumps({"finance": {"state": "off", "off_at_restart": 1}}),
+        "[" * 100_000 + "]" * 100_000,  # nested past the parser's recursion limit
     ):
         with company.transaction() as c:
             c.execute(
