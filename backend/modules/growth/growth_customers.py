@@ -44,9 +44,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Request
 
+from ... import api_routing
 from ... import brand as _brand_untyped
 from ... import hubdb as _hubdb_untyped
 from ... import models as M
+from ...deps import Injected
 from ...store import Problem
 
 H: Any = _hubdb_untyped
@@ -449,35 +451,41 @@ def loads(c: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
     return found
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Callable[..., Any]) -> None:
-    del store  # the writes go through mutate, which holds the store
+def _editor(auth: Any, who: Any, what: str) -> None:
+    auth.domain(who)
+    if not admin(auth, who):
+        raise Problem("forbidden", f"Only the owner or an admin {what}", 403)
 
-    def editor(who: Any, what: str) -> None:
-        auth.domain(who)
-        if not admin(auth, who):
-            raise Problem("forbidden", f"Only the owner or an admin {what}", 403)
 
-    @app.post("/api/v2/growth/customers")
-    def growth_customers_load(request: Request, body: M.GrowthCustomersLoad) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner or admin: load customer facts, as CSV text (`csv`) or rows (`rows`). The load replaces every customer
-        this source gave before; nothing is loaded when any rule refuses it, and the refusal names the rule and the
-        column, never a value."""
-        who = request.state.identity
+router = api_routing.router()
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            editor(who, "loads customer facts")
-            headers, rows = rows_from_body(body)
-            return load(c, who.actor, headers, rows)
 
-        return mutate(request, body, work)
+@router.post("/api/v2/growth/customers")
+def growth_customers_load(request: Request, body: M.GrowthCustomersLoad, deps: Injected) -> Any:
+    """Owner or admin: load customer facts, as CSV text (`csv`) or rows (`rows`). The load replaces every customer
+    this source gave before; nothing is loaded when any rule refuses it, and the refusal names the rule and the
+    column, never a value."""
+    auth: Any = deps.auth
+    mutate: Any = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/growth/customers/delete")
-    def growth_customers_delete(request: Request, body: M.Empty) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner or admin: delete every customer fact at once; the figures fall back to typed values."""
-        who = request.state.identity
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        _editor(auth, who, "loads customer facts")
+        headers, rows = rows_from_body(body)
+        return load(c, who.actor, headers, rows)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            editor(who, "deletes customer facts")
-            return delete_all(c, who.actor)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
+
+@router.post("/api/v2/growth/customers/delete")
+def growth_customers_delete(request: Request, body: M.Empty, deps: Injected) -> Any:
+    """Owner or admin: delete every customer fact at once; the figures fall back to typed values."""
+    auth: Any = deps.auth
+    mutate: Any = deps.mutate
+    who = request.state.identity
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        _editor(auth, who, "deletes customer facts")
+        return delete_all(c, who.actor)
+
+    return mutate(request, body, work)

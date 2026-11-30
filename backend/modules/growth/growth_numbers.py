@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from fastapi import Request
 
 from . import growth as G
+from ... import api_routing
 from . import growth_line as GL
 from . import growth_setup as GS
 from ... import hubdb as H
@@ -38,6 +39,7 @@ from ... import models as M
 from ...brand import admin
 from ...store import Problem
 from ...api_contract import api_v2
+from ...deps import Injected
 
 MONTHS_DEFAULT, MONTHS_MIN, MONTHS_MAX = 12, 1, 24
 MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -311,45 +313,52 @@ def numbers(c, auth, who, months, hidden, until=None, with_line=False):
     return out
 
 
-def install(app, store, auth, mutate):
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/growth/numbers",
+    **api_v2(
+        "KPIs",
+        "getGrowthNumbers",
+        "The Growth page's numbers: the newest months (1 to 24, default 12) up to `month` (YYYY-MM, default the newest "
+        "with numbers), every channel's and the total's CAC, LTV and retention, revenue and margin per month (null "
+        "where not recorded), the KPI tree with each KPI's last 24 readings, the marketing tests that started or "
+        "finished, newest first, and `line`: that month joined source to KPI as the page draws it (null with no channel)",
+        "GrowthNumbers",
+    ),
+)
+def growth_numbers(request: Request, deps: Injected, months: int = MONTHS_DEFAULT, month: str | None = None):
+    """The Growth page's numbers: the months, every channel's and the total's CAC, LTV, retention, revenue and
+    margin, the KPI tree with its last readings, the marketing ideas whose test started or that finished, and the
+    Growth line for the last month (backend/modules/growth/growth_line.py). `months`: the newest 1 to 24 months; `month`
+    (YYYY-MM): the last month read, default the newest with numbers."""
     from ...goal_routes import _hidden_owners
 
-    @app.get(
-        "/api/v2/growth/numbers",
-        **api_v2(
-            "KPIs",
-            "getGrowthNumbers",
-            "The Growth page's numbers: the newest months (1 to 24, default 12) up to `month` (YYYY-MM, default the newest "
-            "with numbers), every channel's and the total's CAC, LTV and retention, revenue and margin per month (null "
-            "where not recorded), the KPI tree with each KPI's last 24 readings, the marketing tests that started or "
-            "finished, newest first, and `line`: that month joined source to KPI as the page draws it (null with no channel)",
-            "GrowthNumbers",
-        ),
-    )
-    def growth_numbers(request: Request, months: int = MONTHS_DEFAULT, month: str | None = None):
-        """The Growth page's numbers: the months, every channel's and the total's CAC, LTV, retention, revenue and
-        margin, the KPI tree with its last readings, the marketing ideas whose test started or that finished, and the
-        Growth line for the last month (backend/modules/growth/growth_line.py). `months`: the newest 1 to 24 months; `month`
-        (YYYY-MM): the last month read, default the newest with numbers."""
-        who = request.state.identity
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if not MONTHS_MIN <= months <= MONTHS_MAX:
+        raise Problem("validation", "months is between 1 and 24", 422)
+    if month is not None and not MONTH_RE.fullmatch(month):
+        raise Problem("validation", "month is YYYY-MM", 422)
+    with store.read() as c:
+        out = numbers(c, auth, who, months, _hidden_owners(c, auth, who), until=month, with_line=True)
+    return GS.attach(store, auth, who, out, seen=True)
+
+
+@router.post("/api/v2/growth/line/used")
+def growth_line_used(request: Request, body: M.GrowthLineUse, deps: Injected):
+    """A person or bot opened a number's trace (`trace`) or selected a source (`source`) on the Growth line:
+    counted once per day each, for the share of Growth's weekly viewers who use it."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        if not MONTHS_MIN <= months <= MONTHS_MAX:
-            raise Problem("validation", "months is between 1 and 24", 422)
-        if month is not None and not MONTH_RE.fullmatch(month):
-            raise Problem("validation", "month is YYYY-MM", 422)
-        with store.read() as c:
-            out = numbers(c, auth, who, months, _hidden_owners(c, auth, who), until=month, with_line=True)
-        return GS.attach(store, auth, who, out, seen=True)
+        GL.used(c, who.actor, body.use)
+        return {"ok": True}
 
-    @app.post("/api/v2/growth/line/used")
-    def growth_line_used(request: Request, body: M.GrowthLineUse):
-        """A person or bot opened a number's trace (`trace`) or selected a source (`source`) on the Growth line:
-        counted once per day each, for the share of Growth's weekly viewers who use it."""
-        who = request.state.identity
-
-        def work(c):
-            auth.domain(who)
-            GL.used(c, who.actor, body.use)
-            return {"ok": True}
-
-        return mutate(request, body, work)
+    return mutate(request, body, work)

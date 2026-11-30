@@ -2284,15 +2284,22 @@ def _install_features(
     from .brand import install as install_brand
 
     install_brand(app, store, auth, mutate)
-    from .modules.growth.growth import install as install_growth
+    from .modules.growth import growth, growth_computed, growth_core, growth_customers
+    from .modules.growth import growth_segments as SEG
 
-    install_growth(app, store, auth, mutate)  # channels, sources, cohorts, unit economics, KPIs
-    from .modules.growth.growth_numbers import install as install_growth_numbers
+    # channels, sources, cohorts, unit economics, KPIs; first the routes Growth's own build on
+    api_routing.include(app, growth_customers.router)  # customer facts in: load, delete
+    api_routing.include(app, SEG.router)  # who the team sells to
+    api_routing.include(app, growth_computed.router)  # cohorts computed from them
+    api_routing.include(app, growth_core.router)  # cohort rows, costs and the one read
+    api_routing.include(app, growth.router)
+    from .modules.growth import growth_numbers
 
-    install_growth_numbers(app, store, auth, mutate)  # the Growth page's numbers and the Growth line
-    from .modules.growth.growth_finance import install as install_growth_finance
+    api_routing.include(app, growth_numbers.router)  # the Growth page's numbers and the Growth line
+    from .modules.growth import growth_finance
 
-    install_growth_finance(app, store, auth)  # Finance ad spend source: the campaign mapping step
+    growth_finance.wire(app)
+    api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
     from .strategy_setup import install as install_strategy_setup
 
     install_strategy_setup(app, store, auth, mutate)
