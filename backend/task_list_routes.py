@@ -895,6 +895,10 @@ def readers(auth):
         value["readers"] = H.task_readers(row) if value["private"] else []
         if not value.get("occurrence"):
             value.pop("occurrence", None)  # only a due-date routine's task has one: a board of 500 carries none
+        if value.get("routine"):
+            value["routine"] = True
+        else:
+            value.pop("routine", None)  # present only on housekeeping (H.task_create): most rows are not
         return value
 
     def task_view(row, c=None, visible_sql="1", who=None):

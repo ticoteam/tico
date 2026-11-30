@@ -1634,6 +1634,7 @@ def task_create(
     trigger_source: Any = None,
     routine: Any = False,
     routine_for: Any = None,
+    housekeeping: Any = False,
     same: Any = None,
     occurrence: Any = None,
     occurrence_step: Any = None,
@@ -1664,6 +1665,10 @@ def task_create(
     `top`.
     `number` keeps an imported task's number: a mover's (`mover`), and free.
     `routine` is an automation's own run: a Monitor or Reviewer takes it as its own work.
+    `housekeeping` is upkeep the server files for a bot on a person's rights (an auto dream, backend/dream_auto.py):
+    Tico is its requester (`requester_actor` may then be Tico), while `actor` still files and routes it. A bot's
+    `routine` or `housekeeping` task is stored as routine (`tasks.routine`), so lists can keep it quiet; a task for a
+    person never is. Only server code passes either: no request body reaches them.
     `unassigned` enters it with no assignee: `owner` is still its requester and reach, but a stage owned by the task's
     assignee has nobody, and its pipeline's manager is woken to pick one (a handoff, backend/stage_effects.py).
     `occurrence` is the marker of a due-date routine's occurrence, "<automation_id>:<due_on>": each day's task is its
@@ -1750,7 +1755,10 @@ def task_create(
         H.refuse(
             conn, actor, 'lint', 'Write a public title to publish this task; its internal title and body stay private'
         )
-    if requester_actor is not None:
+    keeps_house = bool(housekeeping) and H.is_bot(target)
+    if requester_actor is not None and requester_actor == H.TICO_ACTOR and keeps_house:
+        requester = requester_actor  # nobody asked for it: the server's own upkeep
+    elif requester_actor is not None:
         # Tico may attribute server-filed work to a person; a bot may attribute only its own verified work, or
         # a person's own ask, checked against the message they sent (`requester_said`: app.filed_for).
         if (
@@ -1926,14 +1934,16 @@ def task_create(
             "occurrence_step": occurrence_step or None,
             "rule_due_id": (rule_due_id or None) if occurrence else None,
             "entity_id": entity_id or "",
+            "routine": int(keeps_house or (bool(routine) and H.is_bot(target))),
         }
         conn.execute(
             "INSERT INTO tasks (id, title, body, requester_id, owner_id, status, due_at, "
             "conversation_id, created_at, updated_at, done_at, closed_at, closed_by_id, note, lane, rank, "
-            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id) VALUES "
+            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id, routine) VALUES "
             "(:id, :title, :body, :requester_id, :owner_id, :status, :due_at, "
             ":conversation_id, :created_at, :updated_at, :done_at, :closed_at, :closed_by_id, :note, "
-            ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id)",
+            ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id, "
+            ":routine)",
             row,
         )
         H._building(conn, row["id"])  # its first stage is part of task.created, not a change

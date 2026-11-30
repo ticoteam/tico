@@ -257,6 +257,10 @@ SCHEMAS.update(
                 "owner_id": "n",
                 "assignee_id": "n",
                 "requester_id": "n",
+                "routine": {
+                    "type": "boolean",
+                    "description": "Present and true only on server-set housekeeping a bot was given that nobody asked for (an auto dream, a routine's own turn)",
+                },
                 "entity_id": "s",
                 "due_at": "n",
                 "turn": {"oneOf": [ref("TaskWait"), {"type": "null"}]},
