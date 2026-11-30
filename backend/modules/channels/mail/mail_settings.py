@@ -14,6 +14,8 @@ import re
 from fastapi import Request
 
 from backend import models as M
+from backend import api_routing
+from backend.deps import Injected
 from backend.store import H, Problem
 
 ADDRESS = re.compile(r"^[^\s@<>\",;()\[\]\\]{1,64}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.[a-z]{2,24}$")
@@ -81,58 +83,66 @@ def update(c, auth, who, bot, body):
     return view(c, bot)
 
 
-def install(app, store, auth, mutate):
-    @app.get("/api/v2/bots/{bot}/mail-settings")
-    def read(request: Request, bot: str):
-        """The bot's own mail sending setting, for the bot itself (its mail connector) or a person who may read it."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            if who.actor != "bot:" + bot:
-                if who.role not in ("owner", "human"):
-                    raise Problem("forbidden", "Only the bot itself or a person reads its mail setting", 403)
-                auth.require_read(c, who, bot)
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            found = view(c, bot)
-            from .email_sending import effective
+router = api_routing.router()
 
-            found["sending_policy"] = effective(c, bot=bot)
-            # What Tico may do in Tools is the company's own switch over every bot's: with Send mail off
-            # every send is refused (backend/modules/channels/mail/mailbox_access.py caps `send`), and the bot reads sending as off.
-            # Organize mail and Change calendar gate Tico's other writes the same way, whichever credential it holds.
-            from backend.google_workspace import permissions
 
-            may = permissions(c)
+@router.get("/api/v2/bots/{bot}/mail-settings")
+def read(request: Request, bot: str, deps: Injected):
+    """The bot's own mail sending setting, for the bot itself (its mail connector) or a person who may read it."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        if who.actor != "bot:" + bot:
+            if who.role not in ("owner", "human"):
+                raise Problem("forbidden", "Only the bot itself or a person reads its mail setting", 403)
+            auth.require_read(c, who, bot)
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        found = view(c, bot)
+        from .email_sending import effective
+
+        found["sending_policy"] = effective(c, bot=bot)
+        # What Tico may do in Tools is the company's own switch over every bot's: with Send mail off
+        # every send is refused (backend/modules/channels/mail/mailbox_access.py caps `send`), and the bot reads sending as off.
+        # Organize mail and Change calendar gate Tico's other writes the same way, whichever credential it holds.
+        from backend.google_workspace import permissions
+
+        may = permissions(c)
+        found.update(
+            company_send=may["send_mail"],
+            company_organize=may["organize_mail"],
+            company_calendar=may["change_calendar"],
+        )
+        if who.actor == "bot:" + bot and not found["company_send"]:
+            found["outbound_send"] = False
+        from backend import lifecycle
+
+        if who.actor == "bot:" + bot and lifecycle.is_onboarding(c, bot):
+            # An onboarding bot sends nothing (backend/lifecycle.py): the send queue refuses every message it
+            # queues, and its connector reads sending as off and `onboarding`.
             found.update(
-                company_send=may["send_mail"],
-                company_organize=may["organize_mail"],
-                company_calendar=may["change_calendar"],
+                {
+                    "set": True,
+                    "outbound_send": False,
+                    "forward_to": [],
+                    "onboarding": True,
+                    "updated_by": "onboarding, until a person above it marks onboarding complete",
+                }
             )
-            if who.actor == "bot:" + bot and not found["company_send"]:
-                found["outbound_send"] = False
-            from backend import lifecycle
+        return found
 
-            if who.actor == "bot:" + bot and lifecycle.is_onboarding(c, bot):
-                # An onboarding bot sends nothing (backend/lifecycle.py): the send queue refuses every message it
-                # queues, and its connector reads sending as off and `onboarding`.
-                found.update(
-                    {
-                        "set": True,
-                        "outbound_send": False,
-                        "forward_to": [],
-                        "onboarding": True,
-                        "updated_by": "onboarding, until a person above it marks onboarding complete",
-                    }
-                )
-            return found
 
-    @app.post("/api/v2/bots/{bot}/mail-settings")
-    def write(request: Request, bot: str, body: M.MailSettingsUpdate):
-        """Turn a bot's sending without approval on or off: a person only. It sets the bot's sending policy mode."""
-        who = request.state.identity
-        require_person(who, bot)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        return mutate(request, body, lambda c: update(c, auth, who, bot, body))
+@router.post("/api/v2/bots/{bot}/mail-settings")
+def write(request: Request, bot: str, body: M.MailSettingsUpdate, deps: Injected):
+    """Turn a bot's sending without approval on or off: a person only. It sets the bot's sending policy mode."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    require_person(who, bot)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    return mutate(request, body, lambda c: update(c, auth, who, bot, body))
