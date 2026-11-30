@@ -2136,9 +2136,9 @@ def install_github_app(app, settings, store):
     service = app.state.github_app = GitHubApp(settings, store, getattr(app.state, "vault", None))
     store.github_app = service  # the Check health step reads the App's health for the Health page (no network)
 
-    from . import repositories as R
+    from . import api_routing, repositories as R
 
-    R.install(app, store, service)
+    api_routing.include(app, R.router)
     from .github_reviews import ReviewerApp, install_reviews
 
     reviewer = app.state.github_reviewer_app = ReviewerApp(settings, store, service)

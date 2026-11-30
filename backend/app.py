@@ -2277,7 +2277,7 @@ def _install_features(
     turn_work.install(app, store, auth)
     from . import run_view
 
-    run_view.install(app, store, auth)
+    api_routing.include(app, run_view.router)
     from . import documents
 
     api_routing.include(app, documents.router)
@@ -2405,7 +2405,7 @@ def _install_features(
     tool_proxy.install(app, store)
     from . import rule_links
 
-    rule_links.install(app, store, auth)  # Rules › Links: each way out and its checked writes
+    api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
     from . import mcp_connect
 
     mcp_connect.install(app, store)  # Tools: remote MCP servers, by token or OAuth sign-in
@@ -2465,7 +2465,7 @@ def _install_features(
     heartbeat_screen.install(app, store, auth, mutate)
     from . import rules as wake_rules_api
 
-    wake_rules_api.install(app, store, auth)  # the event catalog; wake rules are automations now
+    api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
     turn_budgets.install(app, store, auth, mutate, settings_admin)
     from . import automations
 
@@ -2647,9 +2647,9 @@ def _install_features(
     from .goal_routes import install as install_goal_routes
 
     install_goal_routes(app, store, auth, mutate, settings)
-    from .replay import install as install_replay
+    from . import replay
 
-    install_replay(app, store, auth)
+    api_routing.include(app, replay.router)
     from . import history_log
 
     history_log.install(app, store, auth)

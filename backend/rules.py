@@ -49,9 +49,13 @@ import logging
 import sqlite3
 from typing import NamedTuple, Optional
 
+from fastapi import Request
+
+from . import api_routing
 from . import event_catalog as CAT, hubdb as H, templating, tico_notices, task_trigger_rules as TTR
 from .migrations import renames
 from .api_contract import api_v2
+from .deps import Injected
 
 log = logging.getLogger(__name__)
 
@@ -1632,22 +1636,23 @@ def view(row, conn=None):
     }
 
 
-def install(app, store, auth):
-    """The event catalog. Wake rules are edited as "What wakes" automations (backend/automations.py); this module only
-    decides by them."""
-    from fastapi import Request
+# The event catalog. Wake rules are edited as "What wakes" automations (backend/automations.py); this module only
+# decides by them.
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/event-types",
-        **api_v2(
-            "Events",
-            "listEventTypes",
-            "Every named event with its description, version and an example payload (`group` narrows it)",
-            "EventTypeList",
-        ),
-    )
-    def event_types(request: Request, group: str | None = None):
-        """Every event Tico names, with a plain description and an example payload (`data`): what automations and
-        outgoing webhooks read. Nothing secret."""
-        auth.domain(request.state.identity)
-        return {"items": CAT.listing(group)}
+
+@router.get(
+    "/api/v2/event-types",
+    **api_v2(
+        "Events",
+        "listEventTypes",
+        "Every named event with its description, version and an example payload (`group` narrows it)",
+        "EventTypeList",
+    ),
+)
+def event_types(request: Request, deps: Injected, group: str | None = None):
+    """Every event Tico names, with a plain description and an example payload (`data`): what automations and
+    outgoing webhooks read. Nothing secret."""
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    return {"items": CAT.listing(group)}
