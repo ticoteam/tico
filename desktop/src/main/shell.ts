@@ -67,6 +67,8 @@ export class Shell {
   readonly call: CallWindow;
   private file: C.CompaniesFile;
   private readonly entries = new Map<string, Entry>();
+  /** Adds still preparing their session, by origin (`addOrigin`). */
+  private readonly adding = new Map<string, Promise<C.Company>>();
   private local: { view: WebContentsView; state: LocalState } | null = null;
   private quitting = false;
   private lastBadge = '';
@@ -337,11 +339,24 @@ export class Shell {
    * `at` is that first page (a local copy's sign-in link), shown in place of the app's.
    */
   async addOrigin(origin: string, beforeLoad?: (company: C.Company) => Promise<void>, show = true, at?: string): Promise<C.Company> {
+    // One add per origin at a time: an add that arrives while another prepares its session (a Cloud sign-in copying
+    // cookies) waits for it and shows that prepared company, instead of committing an unprepared one first.
+    const pending = this.adding.get(origin);
+    if (pending) {
+      await pending.catch(() => undefined);
+      return this.addOrigin(origin, beforeLoad, show, at);
+    }
     const existing = C.findByOrigin(this.file, origin);
     if (existing) {
       if (show) this.switchTo(existing.id, at);
       return existing;
     }
+    const adding = this.addNew(origin, beforeLoad, show, at).finally(() => this.adding.delete(origin));
+    this.adding.set(origin, adding);
+    return adding;
+  }
+
+  private async addNew(origin: string, beforeLoad: ((company: C.Company) => Promise<void>) | undefined, show: boolean, at?: string): Promise<C.Company> {
     const candidate = C.addCompany(this.file, origin, C.companyId(randomBytes(8).toString('hex'))).company;
     if (beforeLoad) await beforeLoad(candidate);
     const added = C.addCompany(this.file, origin, candidate.id);

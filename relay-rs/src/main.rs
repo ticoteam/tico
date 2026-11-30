@@ -98,6 +98,9 @@ struct Hub {
     /// Python sent `stop` with browser-exit usage still unacknowledged: its lease stays for heartbeats only until it
     /// has collected that usage (or the lease lapses), so the last bytes before a stop aren't lost.
     stopping: bool,
+    /// The relay process is shutting down (a signal): no exit link is admitted again, whatever lease Python starts
+    /// during the drain. Nothing clears it.
+    shutdown: bool,
 }
 impl Hub {
     fn new() -> Self {
@@ -112,7 +115,13 @@ impl Hub {
             reports: BTreeMap::new(),
             exits: exit::Exits::default(),
             stopping: false,
+            shutdown: false,
         }
+    }
+    /// The process got its stop signal: latch it, then close every screen, tunnel and link.
+    fn shut_down(&mut self) {
+        self.shutdown = true;
+        self.close_all(Close::new(1012, "relay stopped"));
     }
     fn valid(&self, lease: &str) -> bool {
         self.lease
@@ -919,10 +928,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, routes)
         .with_graceful_shutdown(async move {
             stopping().await;
-            app.hub
-                .lock()
-                .unwrap()
-                .close_all(Close::new(1012, "relay stopped"));
+            app.hub.lock().unwrap().shut_down();
             // Python collects the last browser-exit usage in its next heartbeats (every 2 s) and acknowledges it in the
             // one after; the control listener keeps serving until then, so a restart doesn't refill an exit's cap.
             let deadline = Instant::now() + DRAIN;
