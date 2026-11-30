@@ -401,8 +401,9 @@ class Calls:
     def importer_error(self, code: str) -> str:
         return str(_meeting_importers.ERROR_TEXT.get(code, ""))
 
-    def install_importers(self, app: Any, store: Any, auth: Any, execution: Any, mutate: Any, importer: Any) -> None:
-        _meeting_importers.install_meeting_importers(app, store, auth, execution, mutate, importer)
+    def importer_routes(self, app: Any, importer: Any) -> Any:
+        _meeting_importers.wire(app, importer)
+        return _meeting_importers.router
 
     def turn_config(
         self,

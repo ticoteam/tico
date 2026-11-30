@@ -2314,9 +2314,10 @@ def _install_features(
     from . import team_icon
 
     api_routing.include(app, team_icon.router)
-    from .modules.channels.calls.meeting_items import install_meeting_items
+    from .modules.channels.calls import meeting_items
 
-    install_meeting_items(app, store, mutate, task_create, auth)
+    meeting_items.wire(app, task_create)
+    api_routing.include(app, meeting_items.router)
     pipeline_judges.install(app, store, mutate, auth)
     from . import stage_rules
 
@@ -2327,9 +2328,9 @@ def _install_features(
     from . import screen_actions
 
     screen_actions.install(app, store)
-    from .modules.channels.calls.meeting_task_links import install as install_meeting_task_links
+    from .modules.channels.calls import meeting_task_links
 
-    install_meeting_task_links(app, store, auth, mutate)
+    api_routing.include(app, meeting_task_links.router)
     from . import connectors, google_connect
 
     google_connect.install(app, store, mutate)
@@ -2340,12 +2341,13 @@ def _install_features(
     from .imports import install_imports
 
     install_imports(app, store, auth, execution, mutate)
-    from .modules.channels.calls.granola_mcp import install_granola
+    from .modules.channels.calls import granola_mcp
 
-    install_granola(app)
-    from .modules.channels.calls.meeting_review import install_meeting_review
+    granola_mcp.wire(app)
+    api_routing.include(app, granola_mcp.router)
+    from .modules.channels.calls import meeting_review
 
-    install_meeting_review(app, store, auth, mutate)
+    api_routing.include(app, meeting_review.router)
     from .credentials import install_credentials
 
     install_credentials(app, store, delegate=delegated_identity, propose=propose_card)

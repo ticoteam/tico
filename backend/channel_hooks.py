@@ -458,8 +458,8 @@ class Calls(Protocol):
         """The words for an importer's error code, or ''."""
         ...
 
-    def install_importers(self, app: Any, store: Any, auth: Any, execution: Any, mutate: Any, importer: Any) -> None:
-        """The meeting importers' routes (backend/imports.py installs them)."""
+    def importer_routes(self, app: Any, importer: Any) -> Any:
+        """The meeting importers' router, its importer check kept on the app (backend/imports.py adds its routes)."""
         ...
 
     # Live meetings and voice calls on a runner (execution, fleet_runner_routes).
