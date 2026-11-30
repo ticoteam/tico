@@ -1,9 +1,7 @@
 """Existing frontend read models over cloud records. Never import the local hub server."""
 
-import hashlib
 import json
 from copy import deepcopy
-import os
 import re
 from datetime import timezone
 from math import ceil
@@ -13,7 +11,7 @@ import yaml
 from fastapi import Query, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
-from clients import gateway, sessions
+from clients import sessions
 
 from . import access as Access
 from . import cloud_access, start_places
@@ -27,17 +25,14 @@ from . import visuals
 from . import login_holds, needs_cache, needs_lane, providers, runner_versions, runs
 from .runs import LIVE as LIVE_RUN_STATES
 from . import personal_tokens, profiles, rooms, team_rules, turns, wake_presets
-from . import bot_rows, holds, run_triggers
+from . import run_triggers
 
 from . import read_cache, roster_clock
 from .store import (
     H,
     P,
-    SNAPSHOT_BACKUP_ROWS,
     Problem,
-    bot_readiness,
     encode,
-    message_page,
     readiness_document,
     repo_url,
 )
@@ -55,7 +50,7 @@ DOC_BOT = "doc-updater"  # the documentation agent: docs questions and doc PR re
 STRATEGY_BOT = "strategy-owner"
 
 
-def runner_version_supported(value):
+def runner_version_supported(value: Any):
     match = re.search(r"(?:^|\s)(\d+)\.(\d+)\.(\d+)(?:\s|$)", str(value or ""))
     return bool(match and tuple(map(int, match.groups())) >= MIN_RUNNER_VERSION)
 
@@ -289,7 +284,7 @@ def team_services(c, who, auth):
     ]
 
 
-def roster(c, shared=False):
+def roster(c: Any, shared: Any = False):
     return read_cache.value(c, ("roster",), lambda: _roster(c), shared)
 
 
