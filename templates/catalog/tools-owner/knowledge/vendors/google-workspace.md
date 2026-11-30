@@ -2,7 +2,7 @@
 
 Docs: https://developers.google.com/workspace/guides/create-credentials, https://developers.google.com/gmail/api/auth/scopes, https://developers.google.com/workspace/guides/configure-mcp-servers (checked 2026-11-16)
 
-Tico has its own built-in Google mail and calendar connection (worktree `docs/mail.md`). Use it first: Tools > Settings > Email.
+Tico has its own built-in Google mail and calendar connection (worktree `docs/mail.md`). Use it first: Library > Tools > Email (`/library/tools?tool=mailbox`).
 - **Whole Workspace**: a Workspace admin runs one Cloud Shell command from Tico (makes a service account, turns on Gmail and Calendar, sends the key to Tico), then in Google Admin authorizes the client id and scopes Tico shows (domain-wide delegation, an admin clicks Authorize). Or upload a key file made by hand.
 - **Connect your account**: one person signs in with Google (**Connect Google**).
 - Tico asks only read scopes (`gmail.readonly`, `calendar.readonly`) unless an admin turns on Organize, Send or Change calendar.
