@@ -86,3 +86,29 @@ def test_write_level_is_the_pages_narrowed_by_the_bots_verbs():
     assert I.write_level(["read", "refund"], "approval") == "approval"
     assert I.write_level(["read", "refund"], "never") == "never"
     assert I.write_level([], "allowed") == "never"
+
+
+def test_tool_show_on_a_declared_tool_without_a_shipped_page_includes_owner_and_renders(api):
+    """A bot-declared tool with no shipped integration page (such as jira) returns `owner` and a resolved `owner_id`
+    from GET /api/v2/tools/{service}, and `tico tool show` renders it without KeyError: 'owner'."""
+    from clients.commands.tools import integration_text
+
+    configure(api)
+    machine = runner(api)
+    assign(api, machine, "ops")
+    tools = [
+        {
+            "service": "jira",
+            "identity": "Acme Jira",
+            "can": ["read", "create"],
+            "env": "JIRA_API_TOKEN",
+            "credential": "present",
+        }
+    ]
+    assert report(api, machine, "ops", tools).status_code == 200
+    page = get(api, "tools/jira")
+    assert page["service"] == "jira"
+    assert page["owner"] == "owner"
+    assert page["owner_id"] == "Ana"
+    rendered = integration_text(page)
+    assert "(jira, api, writes: allowed, owner: owner)" in rendered

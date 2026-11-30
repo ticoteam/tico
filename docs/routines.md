@@ -172,7 +172,7 @@ the block.
 
 ## Inbox templates
 
-A new inbox can start from one of four templates: Founder, Support, Sales and Blank. `tico automation templates` lists
+A new inbox can start from one of five templates: Founder, Support, Sales, Team inbox (for bot-owned shared inboxes) and Blank. `tico automation templates` lists
 them, and `tico automation template <id> --owner <ref> --inbox <address>` fills one in for an owner. The fill is a flow
 like any other: its roles (`legal_lead`, `support_lead`, ...) are resolved on the org chart, and what the owner cannot
 use is taken out. A role goes to the first active bot on the chart that can take the work: one that is still onboarding,

@@ -44,7 +44,7 @@ tico token create --label "release script" --days 30    # a signed-in browser se
 tico token list --all        # everyone's (owner and admins, signed-in browser only)
 ```
 
-A token lists and revokes its person's own tokens. Making a token takes a signed-in browser (**Settings > Computers >
+A token lists and revokes its person's own tokens. Making a token takes a signed-in browser (**Settings > Account >
 API tokens**, or **Connect an external agent**), so a leaked token cannot extend its own life; from a token,
 `tico token create` prints that refusal. A token made there is shown once; give it to `tico auth add --with-token`
 or save it to a 600 file for `--token-file`.

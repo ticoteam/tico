@@ -6,7 +6,7 @@ API, made as you, so the server decides what you may do; a refusal is printed as
 
 ## Connect
 
-You need the company's address and a personal token (Settings > Computers > API tokens, or
+You need the company's address and a personal token (Settings > Account > API tokens, or
 [Connect an external agent](connect-an-agent.md)). Keep the token in a file and point at the file, so it never sits on
 a command line or in a log:
 

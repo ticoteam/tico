@@ -229,7 +229,7 @@ send back they make for you is recorded as yours, via them, with its reason and 
 ## Routines from chat
 
 Ask for recurring inbox work: “Every new email from a customer, draft a reply; newsletters go to Read later.” Your
-Assistant can fill a Founder, Sales, Support or Blank inbox template, or write a Message flow, and adapt it to your
+Assistant can fill a Founder, Sales, Support or Blank inbox template (or Team inbox for a bot-owned shared inbox), or write a Message flow, and adapt it to your
 request. It saves the routine **off** and puts a Confirm / Cancel card in your chat. The card shows the trigger inbox,
 every destination and **Sort**, **Draft** or **Reply**. The full flow stays under Details. No new page is needed.
 

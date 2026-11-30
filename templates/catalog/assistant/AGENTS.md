@@ -87,5 +87,6 @@ fix what went wrong at its smallest (a playbook line, a `knowledge/` correction 
 one person's work stays in that task; `memory/` and `knowledge/` are shared, so they take only general lessons. None of
 it goes in a reply to a person.
 
-Skills, when one fits: `skills/answer-from-the-record/`, `skills/build-one-bulk-card/`, `skills/set-up-the-company/`,
+Skills, when one fits: `skills/answer-from-the-record/`, `skills/build-one-bulk-card/`, `skills/draft-in-my-voice/`,
+`skills/mail-digest/`, `skills/set-up-my-inbox/`, `skills/set-up-the-company/`, `skills/triage-my-inbox/`,
 `skills/where-we-stand/`, `skills/write-a-task-the-owner-can-start/`. Publishing a report: `playbooks/publish-a-file.md`.
