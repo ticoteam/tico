@@ -1,16 +1,19 @@
 """Thread-scoped native goals, delivered through the conversation's existing job queue."""
 
 import json
-from typing import Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from fastapi import Request
 from pydantic import Field
 
-from . import models as M, providers
+from . import api_routing, models as M, providers
 from .store import H, Problem, bot_readiness, readiness_document, encode
 from . import bot_settings as BS
 from . import read_cache
 from .api_contract import api_v2
+from .deps import Injected
 from .api_answers.conversations import ChatGoalResult
 
 TICO_COMMANDS = [
@@ -264,35 +267,58 @@ def task_goal_ended(c, goal, task_id, status, note):
             H.attempt(c, H.task_done, row["owner_id"], task_id, (note or "Goal met.")[:4000], row["version"])
 
 
-def install(app, store, auth, mutate, send):
-    @app.get(
-        "/api/v2/conversations/{cid}/goal",
-        **api_v2("Conversations", "getChatGoal", "Read the pinned goal and commands", ChatGoalResult),
-    )
-    def read(request: Request, cid: str):
-        with store.read() as c:
-            conv = auth.conversation(c, request.state.identity, cid)
-            bot, supported, commands = capabilities(c, auth, conv)
-            if bot:
-                auth.require_read(c, request.state.identity, bot)
-            return {"goal": current(c, cid), "supported": supported, "commands": commands}
+@dataclass(frozen=True)
+class Services:
+    send: Callable[..., Any]
 
-    @app.post(
-        "/api/v2/conversations/{cid}/goal",
-        **api_v2("Conversations", "setChatGoal", "Set, edit, pause, resume or clear a native goal", ChatGoalResult),
-    )
-    def write(request: Request, cid: str, body: GoalAction):
-        def work(c):
-            who = request.state.identity
-            # A goal is words the conversation's readers see: a private meeting's run sets none (the same check as a
-            # message).
-            from . import task_privacy
 
-            task_privacy.require_destination(c, who, who.actor, cid, {})
-            goal = set_goal(c, auth, who, cid, body.action, body.objective, send)
-            return {"goal": goal}
+def wire(app: Any, *, send: Callable[..., Any]) -> None:
+    """The message sender a goal's write uses, kept on the app where the old install call stood."""
+    app.state.chat_goals_services = Services(send=send)
 
-        return mutate(request, body, work)
+
+def _services(request: Request) -> Services:
+    return request.app.state.chat_goals_services
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/conversations/{cid}/goal",
+    **api_v2("Conversations", "getChatGoal", "Read the pinned goal and commands", ChatGoalResult),
+)
+def read(request: Request, cid: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        conv = auth.conversation(c, request.state.identity, cid)
+        bot, supported, commands = capabilities(c, auth, conv)
+        if bot:
+            auth.require_read(c, request.state.identity, bot)
+        return {"goal": current(c, cid), "supported": supported, "commands": commands}
+
+
+@router.post(
+    "/api/v2/conversations/{cid}/goal",
+    **api_v2("Conversations", "setChatGoal", "Set, edit, pause, resume or clear a native goal", ChatGoalResult),
+)
+def write(request: Request, cid: str, body: GoalAction, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    send = _services(request).send
+
+    def work(c):
+        who = request.state.identity
+        # A goal is words the conversation's readers see: a private meeting's run sets none (the same check as a
+        # message).
+        from . import task_privacy
+
+        task_privacy.require_destination(c, who, who.actor, cid, {})
+        goal = set_goal(c, auth, who, cid, body.action, body.objective, send)
+        return {"goal": goal}
+
+    return mutate(request, body, work)
 
 
 def may_direct(c, who, task):

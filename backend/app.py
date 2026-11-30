@@ -239,7 +239,8 @@ def _configure_app(
 
     from .modules.demo import demo_billing
 
-    billing_routes.register(app, admin_only, auth, mutate, settings, store, demo_billing)
+    billing_routes.wire(app, admin_only=admin_only, demo_billing=demo_billing)
+    api_routing.include(app, billing_routes.router)
 
     access_routes.register_people(
         admin_only,
@@ -2233,9 +2234,10 @@ def _install_features(
     from . import skill_runtime
 
     skill_runtime.install(app, store, execution, mutate)  # company skills a runner stages, and their use
-    from .chat_goals import install as install_chat_goals
+    from . import chat_goals
 
-    install_chat_goals(app, store, auth, mutate, send)
+    chat_goals.wire(app, send=send)
+    api_routing.include(app, chat_goals.router)
     from .bot_task_tabs import install as install_bot_task_tabs
 
     install_bot_task_tabs(app, store, auth, mutate, settings, task_views)
@@ -2449,7 +2451,8 @@ def _install_features(
     task_caps.install(app, store, auth, mutate)
     from . import ci_runs
 
-    ci_runs.install(app, store, auth, mutate)  # CI build time: a builder's remote-run permit, a ticket's extension
+    ci_runs.wire(app)
+    api_routing.include(app, ci_runs.router)  # CI build time: a builder's remote-run permit, a ticket's extension
     from . import org_rules
 
     # Org rule checks first: their /api/v2/rules/stats and /check come before org_rules' /api/v2/rules/{rule_id}.
@@ -2545,9 +2548,7 @@ def _install_features(
     install_learned(app, store, auth, mutate)
     from . import assistant_share
 
-    assistant_share.install(
-        app, store, auth, mutate
-    )  # bots a person lets view their Assistant chat (docs/assistant.md)
+    api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
     from . import assistant_oks
 
     api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
@@ -2656,9 +2657,10 @@ def _install_features(
     from .shared_bots import install as install_branches
 
     install_branches(app, store, auth, mutate, settings_admin, execution)
-    from .bot_copy import install as install_bot_copy
+    from . import bot_copy
 
-    install_bot_copy(app, store, auth, mutate, settings_admin, place_now)
+    bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
+    api_routing.include(app, bot_copy.router)
     # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
     # `skills/suggestions` are not skill names.
     from .skill_usage import install as install_skill_usage
