@@ -26,12 +26,16 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 
-from . import learnings, suggestions, updates
+from fastapi import Request
+
+from . import api_routing, learnings, suggestions, updates
+from . import models as M
 from .maintenance_steps import check_health, clean_up, collect, dream, learn, suggest, update
 from .store import H, Problem
 from .updates import START_HOUR, ZONE
 from . import sources as SRC
 from .api_contract import api_v2
+from .deps import Injected
 
 LOG = logging.getLogger("tico.maintenance")
 REGISTRY_KEY = "maintenance"  # registry_metadata: the run's schedule, pause and monthly cap
@@ -751,82 +755,92 @@ def may_change(auth, who):
         raise Problem("forbidden", "Only an owner or an admin changes Maintenance", 403)
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get(
-        "/api/v2/maintenance",
-        **api_v2(
-            "Health",
-            "getMaintenance",
-            "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, Learn's seven-day stats, the last run, the live run, the next run, and whether the viewer may change it",
-            "Maintenance",
-        ),
-    )
-    def maintenance(request: Request):
-        """The Maintenance run: its schedule, pause and monthly cap, each step with its switch, "How often" and cursor,
-        the last run, the live run, the next run, and `can_change` for this viewer. Any signed-in person reads it."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return listing(c, store.settings, auth, who)
+@router.get(
+    "/api/v2/maintenance",
+    **api_v2(
+        "Health",
+        "getMaintenance",
+        "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, Learn's seven-day stats, the last run, the live run, the next run, and whether the viewer may change it",
+        "Maintenance",
+    ),
+)
+def maintenance(request: Request, deps: Injected):
+    """The Maintenance run: its schedule, pause and monthly cap, each step with its switch, "How often" and cursor,
+    the last run, the live run, the next run, and `can_change` for this viewer. Any signed-in person reads it."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return listing(c, store.settings, auth, who)
 
-    @app.patch(
-        "/api/v2/maintenance",
-        **api_v2(
-            "Health",
-            "saveMaintenance",
-            "The owner or an admin: change the schedule, the pause or the monthly cap, and each step's switch, how often it runs or its number of bots. Only what is sent changes",
-            "Maintenance",
-        ),
-    )
-    def maintenance_save(request: Request, body: M.MaintenanceUpdate):
-        """Change the run's schedule, pause or monthly cap, and each step's switch, "How often" or number of bots. Only
-        what is sent changes. An owner or an admin."""
-        who = request.state.identity
-        may_change(auth, who)
 
-        def work(c):
-            save_settings(c, who.actor, body.schedule, body.paused, body.monthly_cap_usd)
-            for change in body.steps or []:
-                save_step(c, who.actor, change.model_dump())
+@router.patch(
+    "/api/v2/maintenance",
+    **api_v2(
+        "Health",
+        "saveMaintenance",
+        "The owner or an admin: change the schedule, the pause or the monthly cap, and each step's switch, how often it runs or its number of bots. Only what is sent changes",
+        "Maintenance",
+    ),
+)
+def maintenance_save(request: Request, body: M.MaintenanceUpdate, deps: Injected):
+    """Change the run's schedule, pause or monthly cap, and each step's switch, "How often" or number of bots. Only
+    what is sent changes. An owner or an admin."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    may_change(auth, who)
 
-        mutate(request, body, work)
-        with store.read() as c:
-            return listing(c, store.settings, auth, who)
+    def work(c):
+        save_settings(c, who.actor, body.schedule, body.paused, body.monthly_cap_usd)
+        for change in body.steps or []:
+            save_step(c, who.actor, change.model_dump())
 
-    @app.get(
-        "/api/v2/maintenance/runs",
-        **api_v2(
-            "Health",
-            "listMaintenanceRuns",
-            "Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`",
-            "MaintenanceRuns",
-        ),
-    )
-    def maintenance_runs(request: Request, limit: int = 25, before: str | None = None):
-        """Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return runs(c, limit, before)
+    mutate(request, body, work)
+    with store.read() as c:
+        return listing(c, store.settings, auth, who)
 
-    @app.post(
-        "/api/v2/maintenance/run",
-        **api_v2(
-            "Health",
-            "runMaintenance",
-            "The owner or an admin: run now, every step or only `step`, due by the same rules as a scheduled run; a run already live is returned instead of a second one",
-            "MaintenanceRunStarted",
-        ),
-    )
-    def maintenance_run(request: Request, body: M.MaintenanceRunRequest):
-        """Run now: one run, due by the same rules as a scheduled one. `step` runs only that step, even when it is not due. A run already live is
-        returned instead of a second, and a repeat of the same Idempotency-Key returns the run that key made. `started` is false in either case.
-        An owner or an admin."""
-        who = request.state.identity
-        may_change(auth, who)
-        run, started = run_now(store, auth, who.actor, body.step, key=request.headers.get("idempotency-key"))
-        return {"run": run, "started": started}
+
+@router.get(
+    "/api/v2/maintenance/runs",
+    **api_v2(
+        "Health",
+        "listMaintenanceRuns",
+        "Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`",
+        "MaintenanceRuns",
+    ),
+)
+def maintenance_runs(request: Request, deps: Injected, limit: int = 25, before: str | None = None):
+    """Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return runs(c, limit, before)
+
+
+@router.post(
+    "/api/v2/maintenance/run",
+    **api_v2(
+        "Health",
+        "runMaintenance",
+        "The owner or an admin: run now, every step or only `step`, due by the same rules as a scheduled run; a run already live is returned instead of a second one",
+        "MaintenanceRunStarted",
+    ),
+)
+def maintenance_run(request: Request, body: M.MaintenanceRunRequest, deps: Injected):
+    """Run now: one run, due by the same rules as a scheduled one. `step` runs only that step, even when it is not due. A run already live is
+    returned instead of a second, and a repeat of the same Idempotency-Key returns the run that key made. `started` is false in either case.
+    An owner or an admin."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    may_change(auth, who)
+    run, started = run_now(store, auth, who.actor, body.step, key=request.headers.get("idempotency-key"))
+    return {"run": run, "started": started}

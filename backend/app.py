@@ -2330,12 +2330,12 @@ def _install_features(
     from . import strategy_setup
 
     api_routing.include(app, strategy_setup.router)
-    from .lenses import install as install_lenses
+    from . import lenses
 
-    install_lenses(app, store, auth, mutate)
-    from .listening import install as install_listening
+    api_routing.include(app, lenses.router)
+    from . import listening
 
-    install_listening(app, store, auth, mutate)
+    api_routing.include(app, listening.router)
     from . import archive
 
     api_routing.include(app, archive.router)
@@ -2462,7 +2462,7 @@ def _install_features(
     from . import maintenance, system_routines
 
     api_routing.include(app, system_routines.router)
-    maintenance.install(app, store, auth, mutate)
+    api_routing.include(app, maintenance.router)
     from . import heartbeat as heartbeat_screen
 
     heartbeat_screen.install(app, store, auth, mutate)
@@ -2574,9 +2574,9 @@ def _install_features(
 
     dream.wire(app, task_create, cap_before_preflight)
     api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
-    from .learnings import install as install_learnings
+    from . import learnings
 
-    install_learnings(app, store, auth, mutate)
+    api_routing.include(app, learnings.router)
     from .learned import install as install_learned
 
     install_learned(app, store, auth, mutate)
@@ -2643,12 +2643,10 @@ def _install_features(
     from .assistant import install as install_assistant
 
     install_assistant(app, store, auth, mutate, onboarding)
-    from .librarian import install as install_librarian
+    from . import librarian, librarian_setup
 
-    install_librarian(app, store, auth, mutate, onboarding)
-    from .librarian_setup import install as install_librarian_setup
-
-    install_librarian_setup(app, store, auth, mutate)
+    api_routing.include(app, librarian.router)
+    api_routing.include(app, librarian_setup.router)
     from . import goal_routes
 
     api_routing.include(app, goal_routes.router)
@@ -2772,9 +2770,9 @@ def _install_features(
     from .watchers import install as install_watchers
 
     install_watchers(app, store, auth, execution, mutate)
-    from .maintenance_health import install as install_health
+    from . import maintenance_health
 
-    install_health(app, store, auth, mutate, settings)
+    api_routing.include(app, maintenance_health.router)
     from .general_manager import install as install_general_manager
 
     install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
