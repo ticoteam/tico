@@ -893,7 +893,7 @@ impl CodexHost {
                 .0
                 .tokens
                 .as_ref()
-                .map(|dir| std::fs::read_to_string(dir.join("lease-token")))
+                .map(|dir| read_lease_token(&dir.join("lease-token")))
             {
                 Some(Ok(token)) => Some(token).filter(|token| !token.is_empty()),
                 Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -3092,6 +3092,25 @@ fn steer_turn_over(message: &str) -> bool {
     ]
     .iter()
     .any(|m| message.contains(m))
+}
+
+/// The most a `lease-token` file may hold; a token is far shorter.
+const LEASE_TOKEN_MAX: usize = 4096;
+
+/// Read a `lease-token` file, refusing one longer than [`LEASE_TOKEN_MAX`] without reading it whole.
+fn read_lease_token(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(LEASE_TOKEN_MAX as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > LEASE_TOKEN_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the token file is too long to be a token",
+        ));
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -5789,6 +5808,10 @@ while True:
         assert!(host.start().await.is_err());
         assert!(!host.alive());
         std::fs::remove_dir(&file).unwrap();
+        // Nor one whose token file is too big to be a token: it is refused before it is read whole.
+        std::fs::write(&file, vec![b'x'; LEASE_TOKEN_MAX + 1]).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
         host.stop_and_reap().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
