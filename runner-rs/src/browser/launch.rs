@@ -360,6 +360,36 @@ impl Launched {
     }
 }
 
+impl Drop for Launched {
+    fn drop(&mut self) {
+        kill_group(&mut self.child);
+    }
+}
+
+/// Kill Chrome and every helper process in its process group (`process_group(0)`), only while the child has not been
+/// reaped so its pgid cannot have been recycled.
+fn kill_group(child: &mut tokio::process::Child) {
+    if matches!(child.try_wait(), Ok(None)) {
+        if let Some(pid) = child.id() {
+            // SAFETY: Chrome was spawned with `process_group(0)`, so its pid is its process group id, and it has not
+            // been reaped yet.
+            unsafe { libc::kill(-(pid as libc::c_int), libc::SIGKILL) };
+        }
+        let _ = child.start_kill();
+    }
+}
+
+/// Kills the spawned Chrome process group if `start()` is dropped/cancelled before returning `Launched`.
+struct StartupChild(Option<tokio::process::Child>);
+
+impl Drop for StartupChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            kill_group(&mut child);
+        }
+    }
+}
+
 fn tail(lines: &Mutex<std::collections::VecDeque<String>>) -> String {
     lines
         .lock()
@@ -470,6 +500,7 @@ async fn start(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
     // SAFETY: only async-signal-safe calls (umask, dup2, prctl) between fork and exec.
     unsafe {
@@ -497,14 +528,15 @@ async fn start(
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| Refused::Other(format!("cannot start Chrome ({e})")))?;
+    let mut child = StartupChild(Some(
+        cmd.spawn()
+            .map_err(|e| Refused::Other(format!("cannot start Chrome ({e})")))?,
+    ));
     drop((child_in, child_out));
     let stderr = Arc::new(Mutex::new(std::collections::VecDeque::new()));
     let sandbox_said = Arc::new(AtomicBool::new(false));
     let mut reader = None;
-    if let Some(err) = child.stderr.take() {
+    if let Some(err) = child.0.as_mut().and_then(|c| c.stderr.take()) {
         let (keep, said) = (stderr.clone(), sandbox_said.clone());
         reader = Some(tokio::spawn(async move {
             use tokio::io::AsyncBufReadExt;
@@ -538,8 +570,10 @@ async fn start(
             .trim_start_matches("Chrome/")
             .to_string(),
         Err(e) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            if let Some(mut c) = child.0.take() {
+                kill_group(&mut c);
+                let _ = c.wait().await;
+            }
             // The whole of stderr, so a message that came just before the exit is seen.
             if let Some(r) = reader {
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
@@ -557,14 +591,15 @@ async fn start(
         }
     };
     Ok(Launched {
-        child,
+        child: child.0.take().expect("child still held"),
         browser,
         version,
         stderr,
     })
 }
 
-/// Close Chrome so it writes its profile (cookies, the open page) for the next start; killed if it will not.
+/// Close Chrome so it writes its profile (cookies, the open page) for the next start; its whole process group is
+/// killed and reaped if it will not.
 pub async fn close(launched: &mut Launched) {
     let _ = launched
         .browser
@@ -574,7 +609,7 @@ pub async fn close(launched: &mut Launched) {
         .await
         .is_err()
     {
-        let _ = launched.child.start_kill();
+        kill_group(&mut launched.child);
         let _ = launched.child.wait().await;
     }
 }
@@ -791,6 +826,76 @@ mod tests {
         .unwrap();
         clear_orphan(&dir);
         assert!(std::fs::symlink_metadata(dir.join("SingletonLock")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn launch_spawns_in_own_process_group_and_drop_kills_entire_group() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-chrome-pg-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-chrome");
+        let helper_pid_file = dir.join("helper.pid");
+        // Fake Chrome speaking NUL-delimited CDP over fd 3/4, spawning a background helper process in its group.
+        crate::util::write_script(
+            &exe,
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+if "--version" in sys.argv:
+    print("Chromium 156.0.0.0")
+    sys.exit(0)
+helper = subprocess.Popen(["/bin/sleep", "60"])
+with open({helper_pid:?}, "w") as f:
+    f.write(str(helper.pid))
+buf = b""
+while True:
+    chunk = os.read(3, 4096)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\0" in buf:
+        raw, buf = buf.split(b"\0", 1)
+        msg = json.loads(raw.decode())
+        if msg.get("method") == "Browser.getVersion":
+            reply = json.dumps({{"id": msg["id"], "result": {{"product": "Chrome/156.0.0.0"}}}}).encode() + b"\0"
+            os.write(4, reply)
+time.sleep(60)
+"#,
+                helper_pid = helper_pid_file.display().to_string(),
+            ),
+        );
+        let launched = launch(&exe, &dir.join("profile"), None).await.unwrap();
+        let pid = launched.child.id().unwrap() as libc::pid_t;
+        // Verify Chrome leads its own process group (`process_group(0)`).
+        let pgid = unsafe { libc::getpgid(pid) };
+        assert_eq!(pgid, pid, "Chrome must be spawned in its own process group");
+        let helper_pid: libc::pid_t = std::fs::read_to_string(&helper_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::getpgid(helper_pid) },
+            pid,
+            "helper child should inherit Chrome's process group"
+        );
+        assert_eq!(unsafe { libc::kill(helper_pid, 0) }, 0);
+
+        // Dropping `Launched` must SIGKILL the entire process group, killing the helper child too.
+        drop(launched);
+        let by = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < by {
+            if unsafe { libc::kill(helper_pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(
+            unsafe { libc::kill(helper_pid, 0) },
+            0,
+            "dropping Launched must kill Chrome helper processes in its process group"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

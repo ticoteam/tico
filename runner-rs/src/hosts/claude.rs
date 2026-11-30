@@ -1282,6 +1282,9 @@ struct Inner {
     /// Called each time a turn's pipe has just been published (ordering tests).
     #[cfg(test)]
     pipe_opened: Option<Arc<dyn Fn(&ClaudeHost) + Send + Sync>>,
+    /// Called during `sweep` before deciding whether to keep `live` (ordering tests).
+    #[cfg(test)]
+    during_sweep: Option<Arc<dyn Fn(&ClaudeHost) + Send + Sync>>,
 }
 
 /// A tool call reported as started, kept until its end is reported once.
@@ -2160,6 +2163,16 @@ impl ClaudeHost {
         text: &str,
         effort: Option<&str>,
     ) -> Result<String, HostError> {
+        self.start_turn_with(thread_id, text, effort, vec![])
+    }
+
+    fn start_turn_with(
+        &self,
+        thread_id: &str,
+        text: &str,
+        effort: Option<&str>,
+        carried: Vec<String>,
+    ) -> Result<String, HostError> {
         let turn = uuid::Uuid::new_v4().to_string();
         // Read before the turn takes the lock: a long transcript is read back a chunk at a time. A kept process
         // counts its own spend.
@@ -2257,8 +2270,10 @@ impl ClaudeHost {
             text.to_string(),
             effort.map(String::from),
         );
-        let reader =
-            tokio::spawn(async move { host.read_loop(live, warm, tid, t2, text, effort).await });
+        let reader = tokio::spawn(async move {
+            host.read_loop(live, warm, tid, t2, text, effort, carried)
+                .await
+        });
         self.inner().reader = Some(reader);
         Ok(turn)
     }
@@ -2346,6 +2361,7 @@ impl ClaudeHost {
     }
 
     /// Reads the turn's stream from `live`, a process kept from an earlier turn when `warm`, until the turn is over.
+    #[allow(clippy::too_many_arguments)]
     async fn read_loop(
         &self,
         mut live: Live,
@@ -2354,10 +2370,12 @@ impl ClaudeHost {
         turn: String,
         mut text: String,
         effort: Option<String>,
+        carried: Vec<String>,
     ) {
         let mut recovered = false;
-        // What a restarted session is told after its prompt: the follow-ups the missing one never read.
-        let mut requeued: Vec<String> = vec![];
+        // What the turn starts with behind its prompt (a goal turn's task prompt), and on a restarted session the
+        // follow-ups the missing one never read.
+        let mut requeued: Vec<String> = carried;
         // Each Claude process of the turn (a restored session has two): the groups and scopes it left.
         let mut launched: Vec<(u32, Option<String>)> = vec![];
         // A kept process's turns all carry the mark it was started with.
@@ -2574,7 +2592,21 @@ impl ClaudeHost {
                 live.spare = true;
                 0
             } else {
-                live.exit_code().await
+                match tokio::time::timeout(CLOSE_WAIT, live.exit_code()).await {
+                    Ok(code) => code,
+                    Err(_) => {
+                        let revoked = live
+                            .tokens
+                            .as_ref()
+                            .is_none_or(|t| revoke(&t.join("lease-token")));
+                        live.stopper.terminate(if revoked {
+                            STOP_TIMEOUT
+                        } else {
+                            Duration::ZERO
+                        });
+                        live.exit_code().await
+                    }
+                }
             };
             // Killed on its wait, after its answer: the turn completed.
             let rc = if kept && rc == -libc::SIGKILL { 0 } else { rc };
@@ -2681,17 +2713,40 @@ impl ClaudeHost {
             }
             self.sweep(&tid, &turn, &mark, &launched, held.then_some(&live))
                 .await;
-            if held {
-                // Given back before the turn is reported over, so the attempt's release finds it.
-                let mut inner = self.inner();
-                live.session = inner.threads.get(&tid).and_then(|t| t.session_id.clone());
-                // A result with no count (a stop's) leaves the last one standing.
-                if let Some(cost) = inner.pipe.as_ref().and_then(|p| p.cost.clone()) {
-                    live.cost = Some(cost);
+            #[cfg(test)]
+            {
+                let hook = self.inner().during_sweep.clone();
+                if let Some(hook) = hook {
+                    hook(self);
                 }
-                if let Some(old) = inner.live.replace(live) {
-                    drop(inner);
-                    tokio::spawn(async move { old.stop().await });
+            }
+            if held {
+                // Given back before the turn is reported over, so the attempt's release finds it. Re-check under the
+                // lock: an interrupt or stop during `sweep` closed stdin and signalled the process, so stop it instead
+                // of parking a dying `Live`.
+                let stop_live = {
+                    let mut inner = self.inner();
+                    let still_keep = !inner.interrupted.contains(&turn)
+                        && inner.up
+                        && inner.pipe.as_ref().is_none_or(|p| !p.shut);
+                    if still_keep {
+                        live.session = inner.threads.get(&tid).and_then(|t| t.session_id.clone());
+                        // A result with no count (a stop's) leaves the last one standing.
+                        if let Some(cost) = inner.pipe.as_ref().and_then(|p| p.cost.clone()) {
+                            live.cost = Some(cost);
+                        }
+                        if let Some(old) = inner.live.replace(live) {
+                            drop(inner);
+                            tokio::spawn(async move { old.stop().await });
+                        }
+                        None
+                    } else {
+                        Some(live)
+                    }
+                };
+                if let Some(mut live) = stop_live {
+                    live.key = None;
+                    live.stop().await;
                 }
             }
             self.finish(&tid, &turn, result, rc, &tail, failure);
@@ -3528,16 +3583,14 @@ impl ClaudeHost {
                 "this Claude Code cannot take a goal and a prompt in one turn",
             ));
         }
-        let turn = self.start_goal(thread_id, "set", objective, effort)?;
-        // Part of the turn's input, not a steer: it must not cut the goal's first step short.
-        if let Err(HostError::SteerRefused(_)) = self.write_in(thread_id, &turn, text, None) {
-            // Only a turn that ended at once refuses it: the goal holds, and the task's next turn brings its prompt.
-            log(&format!(
-                "claude[{}]: the task prompt missed the goal turn",
-                self.0.bot
-            ));
-        }
-        Ok(turn)
+        // Carried straight into `open_pipe` so it is queued behind `/goal` under one lock, never racing pipe startup
+        // and never steering the goal's first step short.
+        self.start_turn_with(
+            thread_id,
+            &format!("/goal {objective}"),
+            effort,
+            vec![text.to_string()],
+        )
     }
 
     /// Goal records this session's transcript gained since the turn began (Claude writes some only there). A pass
@@ -8297,6 +8350,220 @@ mod resume_tests {
             tail_lines(&path, 19).unwrap(),
             (vec!["third".to_string()], false)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn start_goal_turn_delivers_task_prompt_behind_goal_without_pipe_race() {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-goal-turn-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude");
+        // Reads two stdin lines (the `/goal` line and the carried task prompt), logs them, echoes their uuids, and
+        // completes the turn.
+        crate::util::write_script(
+            &path,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+if len(sys.argv) > 1 and sys.argv[1] == "--version":
+    print("2.1.296 (Claude Code)")
+    sys.exit(0)
+if len(sys.argv) > 1 and sys.argv[1] == "--help":
+    print("  --autocompact <tokens>")
+    sys.exit(0)
+seen = []
+for _ in range(2):
+    line = sys.stdin.readline()
+    if not line:
+        break
+    msg = json.loads(line)
+    seen.append(msg)
+    print(json.dumps({"type": "user", "isReplay": True, "uuid": msg["uuid"], "message": msg["message"]}), flush=True)
+with open("stdin.jsonl", "w") as f:
+    for m in seen:
+        f.write(json.dumps(m) + "\n")
+print(json.dumps({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "text", "text": "On it."}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "On it.", "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
+sys.stdin.read()
+"#,
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings
+            .env
+            .insert("PATH".into(), "/usr/bin:/bin:/usr/local/bin".into());
+        let thread = host.start_thread(&settings);
+        host.start_goal_turn(&thread, "Ship it", "Do the work", None)
+            .unwrap();
+        let mut got = vec![];
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        assert!(
+            got.iter()
+                .any(|e| e["kind"] == "turn_completed" && e["status"] == "completed"),
+            "{got:?}"
+        );
+        let read: Vec<Value> = std::fs::read_to_string(dir.join("stdin.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(read.len(), 2, "{read:?}");
+        assert_eq!(read[0]["message"]["content"][0]["text"], "/goal Ship it");
+        assert_eq!(read[1]["message"]["content"][0]["text"], "Do the work");
+        assert!(
+            read[1].get("priority").is_none(),
+            "carried prompt must not be a steer priority"
+        );
+        host.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn non_kept_read_loop_terminates_claude_that_stays_alive_after_stdout_eof() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-eof-hang-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude");
+        // Emits a result, closes stdout, and stays alive ignoring stdin EOF until SIGTERM.
+        crate::util::write_script(
+            &path,
+            r#"#!/bin/sh
+case "$1" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac
+echo $$ > pid
+trap 'echo termed > termed; exit 0' TERM
+IFS= read -r _
+printf '{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"Done","usage":{"input_tokens":1,"output_tokens":1}}\n'
+exec 1>&-
+while true; do sleep 0.1; done
+"#,
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "hello", None).unwrap();
+        let mut got = vec![];
+        let finished = tokio::time::timeout(CLOSE_WAIT + Duration::from_secs(5), async {
+            while let Some(ev) = rx.recv().await {
+                let idle = ev["kind"] == "status" && ev["state"] == "idle";
+                got.push(ev);
+                if idle {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(finished.is_ok(), "non-kept read_loop hung on stdout EOF");
+        assert!(
+            dir.join("termed").exists(),
+            "read_loop should terminate lingering process after CLOSE_WAIT"
+        );
+        host.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn interrupt_during_sweep_does_not_park_dying_live_in_keeper() {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-sweep-int-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude");
+        crate::util::write_script(
+            &path,
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys
+if len(sys.argv) > 1 and sys.argv[1] == "--version":
+    print("2.1.296 (Claude Code)")
+    sys.exit(0)
+if len(sys.argv) > 1 and sys.argv[1] == "--help":
+    print("  --autocompact <tokens>")
+    sys.exit(0)
+with open("pid", "w") as f:
+    f.write(str(os.getpid()))
+def bye(*_):
+    with open("stopped", "w") as f:
+        f.write("yes")
+    os._exit(0)
+signal.signal(signal.SIGTERM, bye)
+line = sys.stdin.readline()
+msg = json.loads(line)
+sid = "sess-sweep-1"
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+print(json.dumps({"type": "user", "isReplay": True, "uuid": msg["uuid"], "session_id": sid, "message": msg["message"]}), flush=True)
+print(json.dumps({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Done", "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
+sys.stdin.read()
+with open("stopped", "w") as f:
+    f.write("eof")
+"#,
+        );
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 4));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::with_keeper(
+            "acme",
+            vec![path.display().to_string()],
+            tx,
+            Some(keeper.clone()),
+        );
+        host.start().await.unwrap();
+        host.inner().during_sweep = Some(Arc::new(|h: &ClaudeHost| {
+            let (tid, turn) = h.inner().turn.clone().unwrap();
+            h.interrupt(&tid, &turn);
+        }));
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings
+            .env
+            .insert("PATH".into(), "/usr/bin:/bin:/usr/local/bin".into());
+        settings.env.insert("HUB_TOKEN".into(), "tok-1".into());
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "hello", None).unwrap();
+        let mut got = vec![];
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        assert!(
+            host.inner().live.is_none(),
+            "interrupted Live must not be stored in inner.live"
+        );
+        host.release(true, None).await;
+        assert_eq!(
+            keeper.count(),
+            0,
+            "release must not park an interrupted process in Keeper"
+        );
+        assert!(
+            dir.join("stopped").exists(),
+            "interrupted Live must be stopped"
+        );
+        host.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
