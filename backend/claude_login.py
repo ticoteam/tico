@@ -42,18 +42,25 @@ a few days before (`login_expires_at`).
 
 import json
 import random
+import sqlite3
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable, Iterable
-from typing import Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from fastapi import Request
 from pydantic import AfterValidator, Field, SecretStr
 
 from clients import harness_manifests as _manifests
 
+from . import api_routing
 from . import hubdb as _hubdb
 from . import models as M, plan_exits
+from .deps import Injected
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 Row = dict[str, Any]
 H: Any = _hubdb  # untyped helpers: their rows are `Row`
@@ -1291,59 +1298,71 @@ def poll(c: Any, vault: Any, runner_id: str, body: "Poll", write: bool = True) -
     }
 
 
-def install(app: Any, store: Any) -> None:
-    """Runner routes. Not through `mutate`: a login or token is kept in no request receipt."""
+def _runner_only(c: Any, who: Any) -> None:
+    if (
+        who.role != "runner"
+        or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+    ):
+        raise Problem("forbidden", "Only a registered computer may send this", 403)
 
-    def runner_only(c: Any, who: Any) -> None:
-        if (
-            who.role != "runner"
-            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-        ):
-            raise Problem("forbidden", "Only a registered computer may send this", 403)
 
-    @app.post("/api/v2/runner-claude-logins")
-    def runner_poll(request: Request, body: Poll) -> Row:
-        who = request.state.identity
-        # Every computer polls every few minutes and most polls change nothing: answered from a read snapshot, off the
-        # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
-        # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
-        vault = app.state.vault
-        for first in (True, False):
-            with store.read_transaction() as c:
-                runner_only(c, who)
-                try:
-                    result = poll(c, vault, who.runner_id, body, write=False)
-                    if store.plan_exit_current(c):
-                        return result
-                    break  # cutover committed while this read was open; decide again under the writer lock
-                except _Write as why:
-                    key = why.key
-            # The vault's key not in memory yet (a restart): loaded here, outside the write lock (KMS), so neither the
-            # read again nor the write path below loads it under the lock.
-            if not first or getattr(vault.cipher, "cached", True) is not None:
-                break
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+# Runner routes. Not through `mutate`: a login or token is kept in no request receipt.
+router = api_routing.router()
+
+
+@router.post("/api/v2/runner-claude-logins")
+def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
+    store = deps.store
+    who = request.state.identity
+    # Every computer polls every few minutes and most polls change nothing: answered from a read snapshot, off the
+    # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
+    # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
+    vault = _vault(request)
+    for first in (True, False):
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+            _runner_only(c, who)
             try:
-                vault.cipher.prepare(store)
-            except Exception:
-                if key:
-                    raise  # the poll hands a plan's value out: refused as the write path would refuse it, unlocked
-                break  # the write path loads it, and refuses as it always has
-            if not key:
-                break  # a write is due anyway: under the lock, with the key now in memory
-        with store.transaction() as c:
-            runner_only(c, who)
-            return poll(c, vault, who.runner_id, body)
+                result = poll(c, vault, who.runner_id, body, write=False)
+                if store.plan_exit_current(c):  # pyright: ignore[reportUnknownMemberType] - Store.plan_exit_current is untyped
+                    return result
+                break  # cutover committed while this read was open; decide again under the writer lock
+            except _Write as why:
+                key = why.key
+        # The vault's key not in memory yet (a restart): loaded here, outside the write lock (KMS), so neither the
+        # read again nor the write path below loads it under the lock.
+        if not first or getattr(vault.cipher, "cached", True) is not None:  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType] - Vault.cipher is set untyped
+            break
+        try:
+            vault.cipher.prepare(store)  # pyright: ignore[reportUnknownMemberType] - Vault.cipher is set untyped
+        except Exception:
+            if key:
+                raise  # the poll hands a plan's value out: refused as the write path would refuse it, unlocked
+            break  # the write path loads it, and refuses as it always has
+        if not key:
+            break  # a write is due anyway: under the lock, with the key now in memory
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return poll(c, vault, who.runner_id, body)
 
-    @app.post("/api/v2/runner-claude-logins/{sid}/refreshed")
-    def runner_refreshed(request: Request, sid: str, body: RefreshResult) -> Row:
-        who = request.state.identity
-        with store.transaction() as c:
-            runner_only(c, who)
-            return refresh_result(c, app.state.vault, who.runner_id, sid, body)
 
-    @app.post("/api/v2/runner-claude-logins/{sid}/usage")
-    def runner_usage(request: Request, sid: str, body: UsageResult) -> Any:
-        who = request.state.identity
-        with store.transaction() as c:
-            runner_only(c, who)
-            return usage_result(c, who.runner_id, sid, body)
+@router.post("/api/v2/runner-claude-logins/{sid}/refreshed")
+def runner_refreshed(request: Request, sid: str, body: RefreshResult, deps: Injected) -> Row:
+    store = deps.store
+    who = request.state.identity
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return refresh_result(c, _vault(request), who.runner_id, sid, body)
+
+
+@router.post("/api/v2/runner-claude-logins/{sid}/usage")
+def runner_usage(request: Request, sid: str, body: UsageResult, deps: Injected) -> Any:
+    store = deps.store
+    who = request.state.identity
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return usage_result(c, who.runner_id, sid, body)

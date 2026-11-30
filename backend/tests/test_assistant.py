@@ -801,3 +801,19 @@ def test_a_question_the_old_lookups_answered_starts_a_bot_turn(api, text):
     said = say(api, text)
     assert "reply" not in said and "fast" not in said
     assert post(api, "jobs/claim", {}, token=r["token"])["attempt"] is not None
+
+
+def test_the_assistant_routes_keep_the_settings_they_were_set_up_with(api):
+    """The Assistant's routes read the store's settings once, where their routes were added, as the old install's
+    closure did: settings swapped on the store later are not the ones they answer with."""
+    from dataclasses import replace
+
+    store = api.app.state.store
+    kept = store.settings
+    store.settings = replace(kept, assistant_name='Other')
+    try:
+        answer = api.get('/api/v2/assistant', headers=headers())
+    finally:
+        store.settings = kept
+    assert answer.status_code == 200, answer.text
+    assert answer.json()['name'] == kept.assistant_name

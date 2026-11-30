@@ -1097,7 +1097,7 @@ def team_statuses(c, after=""):
 
 
 def wire(app: FastAPI) -> None:
-    """Tools > Settings > Email's Workspace routes. Installed after install_credentials, so the vault is there to seal with.
+    """Tools > Settings > Email's Workspace routes. Installed after credentials.wire, so the vault is there to seal with.
     None of them goes through `mutate`: each one checks its own rights (an admin, or a setup code)."""
     use_vault(app.state.vault)
 

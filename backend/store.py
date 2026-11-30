@@ -1207,7 +1207,7 @@ class Store:
             break
         c.store_token = self.token  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.pool_file = identity  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
-        # The server's file reader as the app has it configured now (media.install_media): work that holds only the
+        # The server's file reader as the app has it configured now (media.wire): work that holds only the
         # connection reads a company page's logo through it, so one saved in the company's own places is found.
         c.burst_rehome = burst  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.blobs = self.blobs

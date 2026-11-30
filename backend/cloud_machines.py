@@ -106,8 +106,9 @@ import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -120,6 +121,14 @@ from .computers import mark_revoked
 from .store import H, Problem, digest, encode
 from . import bot_settings as BS
 from .api_contract import api_v2, error
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .config import Settings
+    from .deps import Deps
+    from .execution import Execution
+    from .store import Store
 
 # Split out by task 5041 (M-5a). cloud_machines re-exports every name, so `cloud_machines.Manager` and
 # `from .cloud_machines import waiting` callers are unchanged; the modules import nothing from cloud_machines at
@@ -2167,249 +2176,294 @@ CLOUD_SUPPORT_ERRORS = {
 }
 
 
-def install(app, settings, store, auth, execution, mutate):
+def wire(app, settings: "Settings", store: "Store", execution: "Execution") -> None:
+    """The cloud machines' manager on `app` (`app.state.cloud_machines`, started by the lifespan), where the old install
+    call stood: it reads the app's vault when it needs one, and tells onboarding when a cloud machine is offered."""
     service = Manager(store, settings, execution)
     service.vault_of = lambda: getattr(app.state, "vault", None)
     onboarding = getattr(app.state, "onboarding", None)
     service.on_offered = onboarding.on_cloud_offered if onboarding is not None else None
     app.state.cloud_machines = service
+    app.state.cloud_machines_services = Services(service=service, execution=execution)
 
-    def support_state(on=None, revision=None, idempotency_key=None):
-        # Read the current gateway key, and release the database before waiting for HQ. No local switch is kept.
-        with store.read() as c:
-            cloud = cloud_company(c, settings)
-            hq = service.hq(c) if cloud else None
-        if cloud:
-            if hq is None:
-                raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502)
-            try:
-                return {"available": True, **hq.support(on, revision=revision, idempotency_key=idempotency_key)}
-            except Refused as exc:
-                if exc.status == 409 and exc.code == "stale_revision":
-                    raise Problem(
-                        "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": exc.on}
-                    ) from None
-                if exc.status != 404 or exc.code != "not_cloud":
-                    raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502) from None
-        if on is not None:
-            raise Problem("not_cloud", "Tico support on cloud machines is not available here", 404)
-        return {"available": False, "on": None, "machines": []}
 
-    @app.get(
-        "/api/v2/cloud-machines/support",
-        response_model=CloudSupportView,
-        **api_v2(
-            "Computers",
-            "getCloudMachineSupport",
-            "Read Tico support's cloud-machine switch and helper states from HQ; unavailable off Tico Cloud",
-            description=CLOUD_SUPPORT_DESCRIPTION,
-            responses=CLOUD_SUPPORT_ERRORS,
-        ),
-    )
-    def cloud_machine_support(request: Request):
-        """The switch and each machine's helper state, read from HQ every time. Unavailable off Tico Cloud.
-        Signed-in people only; demo and rehearsal never contact HQ."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human"):
-            raise Problem("forbidden", "Only people see Tico support on cloud machines", 403)
-        return support_state()
+@dataclass(frozen=True)
+class Services:
+    """The manager and the execution the routes were set up with, kept as the old install's closure kept them."""
 
-    @app.put(
-        "/api/v2/cloud-machines/support",
-        response_model=CloudSupportView,
-        **api_v2(
-            "Computers",
-            "setCloudMachineSupport",
-            "Let Tico support reach the company's cloud machines, or stop it; owner only",
-            description=CLOUD_SUPPORT_DESCRIPTION,
-            responses={
-                **CLOUD_SUPPORT_ERRORS,
-                "404": error("not_cloud: cloud-machine support is not available"),
-            },
-        ),
-    )
-    def cloud_machine_support_set(request: Request, body: CloudSupportChange):
-        """Let Tico support reach this company's cloud machines, or stop it, at HQ. Owner only; support sessions
-        cannot change their own access. Retries keep the same revision; HQ refuses a change older than its latest."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role != "owner" or who.support:
-            raise Problem("forbidden", "Only the owner changes Tico support on cloud machines", 403)
-        # One manager belongs to one company. Order its writes through HQ and their receipts, so a delayed enable
-        # cannot overtake a disable. Reads and the database writer remain free while HQ answers.
-        with service.support_lock:
-            return change_support(request, body, who)
+    service: Manager
+    execution: "Execution"
 
-    def change_support(request, body, who):
-        claimed = False
 
-        def claim(c):
-            nonlocal claimed
-            if body.on:
-                cloud_access.require_unlocked(store)
-            previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
-            # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
-            revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (SUPPORT_REVISION_KEY, str(revision)),
-            )
-            claimed = True
-            return {"pending": True, "revision": revision}
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.cloud_machines_services
+    return services
 
-        def result(answer):
-            if answer.get("error") == "stale_revision":
-                raise Problem(
-                    "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": answer["on"]}
-                )
-            return answer
 
-        # Reserve through the same receipt helper as other v2 writes, then release its transaction before HQ.
-        # A lost HQ answer leaves its revision in the receipt: HQ can refuse a retry older than a later disable.
-        receipt = mutate(request, body, claim)
-        if not claimed:
-            if not receipt.get("pending"):
-                return result(receipt)
-            if body.on:
-                cloud_access.require_unlocked(store)
-        revision = receipt.get("revision")
-        if type(revision) is not int or not 0 < revision < 2**63:
-            # Receipts from before revisions cannot be retried safely after a newer choice.
-            raise Problem("hq_unconfirmed", "Could not confirm the change at Tico HQ. Read the switch again.", 409)
+def _service(request: Request) -> Manager:
+    return _services(request).service
+
+
+def _support_state(
+    store: "Store", settings: "Settings", service: Manager, on=None, revision=None, idempotency_key=None
+):
+    # Read the current gateway key, and release the database before waiting for HQ. No local switch is kept.
+    with store.read() as c:
+        cloud = cloud_company(c, settings)
+        hq = service.hq(c) if cloud else None
+    if cloud:
+        if hq is None:
+            raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502)
         try:
-            # HQ allows only 1-200 printable characters without spaces; a digest keeps any key core accepts stable and valid.
-            hq_key = "core-" + hashlib.sha256(request.headers["idempotency-key"].encode()).hexdigest()
-            answer = support_state(body.on, revision=revision, idempotency_key=hq_key)
-        except Problem as exc:
-            if exc.code != "stale_revision":
-                raise
-            answer = {"error": "stale_revision", "on": exc.extra["on"]}
+            return {"available": True, **hq.support(on, revision=revision, idempotency_key=idempotency_key)}
+        except Refused as exc:
+            if exc.status == 409 and exc.code == "stale_revision":
+                raise Problem(
+                    "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": exc.on}
+                ) from None
+            if exc.status != 404 or exc.code != "not_cloud":
+                raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502) from None
+    if on is not None:
+        raise Problem("not_cloud", "Tico support on cloud machines is not available here", 404)
+    return {"available": False, "on": None, "machines": []}
 
-        def finish(c):
-            c.execute(
-                "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
-                (encode(answer), who.actor, request.url.path, request.headers["idempotency-key"]),
-            )
-            if answer.get("error") != "stale_revision":
-                H.event(c, who.actor, "access.rules_updated", "", {"after": {"cloud_machine_support": answer["on"]}})
 
-        store.write(who, finish)
-        return result(answer)
+router = api_routing.router()
 
-    @app.get("/api/v2/cloud-machines")
-    def cloud_machine_sizes(request: Request):
-        """Whether bots here may run on cloud machines, the sizes HQ offers (CPUs, memory, `disk_gb`, its customer price
-        per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
-        `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
-        run there). `offered` false off Tico Cloud."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not offered(c, settings):
-                return {"offered": False, "sizes": [], "caps": {}, "shared": None}
-            return {
-                "offered": True,
-                "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
-                "caps": listed_caps(c),
-                "shared": shared_view(c),
-            }
 
-    @app.post("/api/v2/cloud-machines/shared")
-    def cloud_machine_shared_set(request: Request, body: SharedChange):
-        """The shared cloud machine's `size` (a running one restarts at it once its turns finish), `always_on`,
-        `pause_minutes` (5 to 1440) and `grow_storage` (the company's: also each own machine's until its bot chooses).
-        Owners and admins only."""
-        who = request.state.identity
-        auth.domain(who)
+@router.get(
+    "/api/v2/cloud-machines/support",
+    response_model=CloudSupportView,
+    **api_v2(
+        "Computers",
+        "getCloudMachineSupport",
+        "Read Tico support's cloud-machine switch and helper states from HQ; unavailable off Tico Cloud",
+        description=CLOUD_SUPPORT_DESCRIPTION,
+        responses=CLOUD_SUPPORT_ERRORS,
+    ),
+)
+def cloud_machine_support(request: Request, deps: Injected):
+    """The switch and each machine's helper state, read from HQ every time. Unavailable off Tico Cloud.
+    Signed-in people only; demo and rehearsal never contact HQ."""
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Only people see Tico support on cloud machines", 403)
+    return _support_state(deps.store, deps.settings, _service(request))
 
-        def run(c):
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-            return {
-                "shared": change_shared(c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage),
-                **note_field(c, body.size),
-            }
 
-        return mutate(request, body, run)
+@router.put(
+    "/api/v2/cloud-machines/support",
+    response_model=CloudSupportView,
+    **api_v2(
+        "Computers",
+        "setCloudMachineSupport",
+        "Let Tico support reach the company's cloud machines, or stop it; owner only",
+        description=CLOUD_SUPPORT_DESCRIPTION,
+        responses={
+            **CLOUD_SUPPORT_ERRORS,
+            "404": error("not_cloud: cloud-machine support is not available"),
+        },
+    ),
+)
+def cloud_machine_support_set(request: Request, body: CloudSupportChange, deps: Injected):
+    """Let Tico support reach this company's cloud machines, or stop it, at HQ. Owner only; support sessions
+    cannot change their own access. Retries keep the same revision; HQ refuses a change older than its latest."""
+    auth, service = deps.auth, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    if who.role != "owner" or who.support:
+        raise Problem("forbidden", "Only the owner changes Tico support on cloud machines", 403)
+    # One manager belongs to one company. Order its writes through HQ and their receipts, so a delayed enable
+    # cannot overtake a disable. Reads and the database writer remain free while HQ answers.
+    with service.support_lock:
+        return _change_support(deps, service, request, body, who)
 
-    @app.delete("/api/v2/cloud-machines/shared")
-    def cloud_machine_shared_delete(request: Request):
-        """Delete the shared cloud machine (its disk) and the computer it was, to replace a broken one: a member's next
-        work makes a new one. Its size, Always on and Pause after stay. Owners and admins only."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not auth.bot_admin(who):
-                raise Problem("forbidden", "Only owners and admins delete the shared cloud machine", 403)
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-        return remove(service, who, auth, SHARED, request, mutate)
 
-    @app.post("/api/v2/bots/{bot}/cloud-machine")
-    def cloud_machine_set(bot: str, request: Request, body: Change):
-        """Where the bot runs and how: `mode` cloud puts it on a cloud machine (another computer is chosen with a
-        machine transition), `placement` on the shared one or its own; its own machine's `size` (a running one
-        restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
-        pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
-        with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "cloud_machine": change(
-                    c,
-                    execution,
-                    who,
-                    _known(c, bot),
-                    body.mode,
-                    body.size,
-                    body.always_on,
-                    body.placement,
-                    body.pause_minutes,
-                    body.grow_storage,
-                ),
-                **note_field(c, body.size),
-            },
+def _change_support(deps: "Deps", service: Manager, request: Request, body, who):
+    store, mutate = deps.store, deps.mutate
+    claimed = False
+
+    def claim(c):
+        nonlocal claimed
+        if body.on:
+            cloud_access.require_unlocked(store)
+        previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
+        # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
+        revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (SUPPORT_REVISION_KEY, str(revision)),
         )
+        claimed = True
+        return {"pending": True, "revision": revision}
 
-    @app.delete("/api/v2/bots/{bot}/cloud-machine")
-    def cloud_machine_delete(bot: str, request: Request):
-        """Delete the bot's own cloud machine (its disk) and the computer it was, once the bot runs elsewhere."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = _known(c, bot)
-            if not (auth.bot_admin(who) or auth.bot_manager(c, who, bot)):
-                raise Problem("forbidden", "You do not manage this bot's computer", 403)
-        return remove(service, who, auth, bot, request, mutate)
+    def result(answer):
+        if answer.get("error") == "stale_revision":
+            raise Problem("stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": answer["on"]})
+        return answer
 
-    @app.post("/api/v2/bots/{bot}/cloud-machine/wake")
-    def cloud_machine_wake(bot: str, request: Request):
-        """Wake now: wake the bot's stopped cloud machine once more for work a wake already ran nothing for (#3967).
-        Those who manage the bot only. `woken` false: there was no spent wake to forget (it is up, or held for
-        another reason the status names)."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.transaction() as c:
-            bot = _known(c, bot)
-            manage(c, auth, who, bot)
-            return {"woken": asked_again(c, bot)}
+    # Reserve through the same receipt helper as other v2 writes, then release its transaction before HQ.
+    # A lost HQ answer leaves its revision in the receipt: HQ can refuse a retry older than a later disable.
+    receipt = mutate(request, body, claim)
+    if not claimed:
+        if not receipt.get("pending"):
+            return result(receipt)
+        if body.on:
+            cloud_access.require_unlocked(store)
+    revision = receipt.get("revision")
+    if type(revision) is not int or not 0 < revision < 2**63:
+        # Receipts from before revisions cannot be retried safely after a newer choice.
+        raise Problem("hq_unconfirmed", "Could not confirm the change at Tico HQ. Read the switch again.", 409)
+    try:
+        # HQ allows only 1-200 printable characters without spaces; a digest keeps any key core accepts stable and valid.
+        hq_key = "core-" + hashlib.sha256(request.headers["idempotency-key"].encode()).hexdigest()
+        answer = _support_state(store, deps.settings, service, body.on, revision=revision, idempotency_key=hq_key)
+    except Problem as exc:
+        if exc.code != "stale_revision":
+            raise
+        answer = {"error": "stale_revision", "on": exc.extra["on"]}
 
-    @app.post("/api/v2/bots/{bot}/cloud-machine/replace")
-    def cloud_machine_replace(bot: str, request: Request):
-        """Replace a bot's own cloud machine and disk. Its settings stay; its next work makes a fresh machine.
-        Those who manage the bot only. Wait for its current turn to finish."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = _known(c, bot)
-            manage(c, auth, who, bot)
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-        return remove(service, who, auth, bot, request, mutate, replace=True)
+    def finish(c):
+        c.execute(
+            "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+            (encode(answer), who.actor, request.url.path, request.headers["idempotency-key"]),
+        )
+        if answer.get("error") != "stale_revision":
+            H.event(c, who.actor, "access.rules_updated", "", {"after": {"cloud_machine_support": answer["on"]}})
+
+    store.write(who, finish)
+    return result(answer)
+
+
+@router.get("/api/v2/cloud-machines")
+def cloud_machine_sizes(request: Request, deps: Injected):
+    """Whether bots here may run on cloud machines, the sizes HQ offers (CPUs, memory, `disk_gb`, its customer price
+    per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
+    `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
+    run there). `offered` false off Tico Cloud."""
+    store, auth, settings = deps.store, deps.auth, deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        if not offered(c, settings):
+            return {"offered": False, "sizes": [], "caps": {}, "shared": None}
+        return {
+            "offered": True,
+            "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
+            "caps": listed_caps(c),
+            "shared": shared_view(c),
+        }
+
+
+@router.post("/api/v2/cloud-machines/shared")
+def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
+    """The shared cloud machine's `size` (a running one restarts at it once its turns finish), `always_on`,
+    `pause_minutes` (5 to 1440) and `grow_storage` (the company's: also each own machine's until its bot chooses).
+    Owners and admins only."""
+    auth, mutate, settings = deps.auth, deps.mutate, deps.settings
+    who = request.state.identity
+    auth.domain(who)
+
+    def run(c):
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+        return {
+            "shared": change_shared(c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage),
+            **note_field(c, body.size),
+        }
+
+    return mutate(request, body, run)
+
+
+@router.delete("/api/v2/cloud-machines/shared")
+def cloud_machine_shared_delete(request: Request, deps: Injected):
+    """Delete the shared cloud machine (its disk) and the computer it was, to replace a broken one: a member's next
+    work makes a new one. Its size, Always on and Pause after stay. Owners and admins only."""
+    store, auth, mutate, settings, service = deps.store, deps.auth, deps.mutate, deps.settings, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        if not auth.bot_admin(who):
+            raise Problem("forbidden", "Only owners and admins delete the shared cloud machine", 403)
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+    return remove(service, who, auth, SHARED, request, mutate)
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine")
+def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
+    """Where the bot runs and how: `mode` cloud puts it on a cloud machine (another computer is chosen with a
+    machine transition), `placement` on the shared one or its own; its own machine's `size` (a running one
+    restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
+    pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
+    with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
+    auth, mutate = deps.auth, deps.mutate
+    execution = _services(request).execution
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "cloud_machine": change(
+                c,
+                execution,
+                who,
+                _known(c, bot),
+                body.mode,
+                body.size,
+                body.always_on,
+                body.placement,
+                body.pause_minutes,
+                body.grow_storage,
+            ),
+            **note_field(c, body.size),
+        },
+    )
+
+
+@router.delete("/api/v2/bots/{bot}/cloud-machine")
+def cloud_machine_delete(bot: str, request: Request, deps: Injected):
+    """Delete the bot's own cloud machine (its disk) and the computer it was, once the bot runs elsewhere."""
+    store, auth, mutate, service = deps.store, deps.auth, deps.mutate, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = _known(c, bot)
+        if not (auth.bot_admin(who) or auth.bot_manager(c, who, bot)):
+            raise Problem("forbidden", "You do not manage this bot's computer", 403)
+    return remove(service, who, auth, bot, request, mutate)
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine/wake")
+def cloud_machine_wake(bot: str, request: Request, deps: Injected):
+    """Wake now: wake the bot's stopped cloud machine once more for work a wake already ran nothing for (#3967).
+    Those who manage the bot only. `woken` false: there was no spent wake to forget (it is up, or held for
+    another reason the status names)."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.transaction() as c:
+        bot = _known(c, bot)
+        manage(c, auth, who, bot)
+        return {"woken": asked_again(c, bot)}
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine/replace")
+def cloud_machine_replace(bot: str, request: Request, deps: Injected):
+    """Replace a bot's own cloud machine and disk. Its settings stay; its next work makes a fresh machine.
+    Those who manage the bot only. Wait for its current turn to finish."""
+    store, auth, mutate, settings, service = deps.store, deps.auth, deps.mutate, deps.settings, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = _known(c, bot)
+        manage(c, auth, who, bot)
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+    return remove(service, who, auth, bot, request, mutate, replace=True)
 
 
 def _known(c, bot):

@@ -32,10 +32,14 @@ import json
 import logging
 import threading
 import weakref
-from typing import Any, Callable, cast
+from typing import Annotated, Any, Callable, cast
+
+from fastapi import Request
+from pydantic import Field
 
 from clients import judge as J_
 
+from . import api_routing
 from . import files as files_
 from . import judge as judge_
 from . import needs_lane as needs_lane_
@@ -48,6 +52,8 @@ from . import views as views_
 from .decision_slots import NEUTRAL, Calls
 from .store import H as H_
 from .api_contract import api_v2
+from .deps import Injected
+from .models import Contract
 
 Row = dict[str, Any]
 Writer = Callable[[str, str], Any]
@@ -446,30 +452,27 @@ def opinions(store: Any, auth: Any, who: Any, ids: list[str]) -> Row:
     return {"opinions": list(out.values())}
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from typing import Annotated
+class FlowOpinionsAsk(Contract):
+    items: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=MAX_ITEMS)
 
-    from fastapi import Request
-    from pydantic import Field
 
-    from .models import Contract
+# `POST /api/v2/flow/opinions`, added by `api_routing.include(app, router)`.
+router = api_routing.router()
 
-    class FlowOpinionsAsk(Contract):
-        items: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=MAX_ITEMS)
 
-    @app.post(
-        "/api/v2/flow/opinions",
-        **api_v2(
-            "Needs you",
-            "getFlowOpinions",
-            "Tico's opinion on each ask in Flow's set (`items`: the Needs-you ids of asks, at most 30), one entry per id in order: `ready` with `score` (0-100, to sort by, never shown); `pending` while it is worked out: ask again for those; `none` when there is none, including any id that is not an ask on the caller's own Needs you. Answers at once, never waits on a model and changes no task. One opinion per ask, shared by everyone the ask waits on, for 24 hours or until the ask changes",
-            "FlowOpinions",
-        ),
-    )
-    async def flow_opinions(request: Request, body: FlowOpinionsAsk) -> Row:
-        """Tico's opinion on each ask in Flow's set (`items`: Needs-you ids, at most 30): `ready` with a score to sort
-        by; `pending` while it is worked out (ask again for those); `none` when there is none. Never waits on a model,
-        and changes no task."""
-        who = request.state.identity
-        views.human_only(who)
-        return await needs_lane.run(request.app, opinions, store, auth, who, body.items)
+@router.post(
+    "/api/v2/flow/opinions",
+    **api_v2(
+        "Needs you",
+        "getFlowOpinions",
+        "Tico's opinion on each ask in Flow's set (`items`: the Needs-you ids of asks, at most 30), one entry per id in order: `ready` with `score` (0-100, to sort by, never shown); `pending` while it is worked out: ask again for those; `none` when there is none, including any id that is not an ask on the caller's own Needs you. Answers at once, never waits on a model and changes no task. One opinion per ask, shared by everyone the ask waits on, for 24 hours or until the ask changes",
+        "FlowOpinions",
+    ),
+)
+async def flow_opinions(request: Request, body: FlowOpinionsAsk, deps: Injected) -> Row:
+    """Tico's opinion on each ask in Flow's set (`items`: Needs-you ids, at most 30): `ready` with a score to sort
+    by; `pending` while it is worked out (ask again for those); `none` when there is none. Never waits on a model,
+    and changes no task."""
+    who = request.state.identity
+    views.human_only(who)
+    return await needs_lane.run(request.app, opinions, deps.store, deps.auth, who, body.items)

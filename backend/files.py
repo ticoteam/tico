@@ -20,16 +20,18 @@ import secrets
 import sqlite3
 import tempfile
 from collections import defaultdict, namedtuple
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import quote, unquote, urlsplit
 
-from fastapi import Query, Request
+from fastapi import FastAPI, Query, Request
 from pydantic import Field
 
+from . import api_routing
 from . import models as M
 from .auth import Identity
 from .blobs import register
@@ -42,7 +44,13 @@ from . import read_cache
 from . import task_privacy as privacy
 from . import task_wakes
 from .api_contract import api_v2, error
+from .deps import Injected
 from clients import bot_files as BF
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .blobs import Blobs
+    from .store import Store
 
 LOG = logging.getLogger("tico.files")
 # Why Files.serve answered 404, one word each (logged, never sent: every refusal answers the same).
@@ -3181,288 +3189,319 @@ MENTIONS_DESCRIPTION = (
 )
 
 
-def install_files(app, store, auth, blobs, mutate):
+@dataclass(frozen=True)
+class Services:
+    """What this app's file routes use, set by `wire` (media.wire calls it in create_app)."""
+
+    files: "Files"
+
+
+def wire(app: FastAPI, store: "Store", auth: "Auth", blobs: "Blobs", mutate: Callable[..., Any]) -> "Files":
+    """The app's Files, and the library, pages, page apps and signings made with it, in that order. create_app
+    includes their routes: `router` (PATCH /api/v2/files/{fid}, before the library's DELETE), the library's,
+    file_details', the pages', the page apps', then `late_router` and the signings'."""
     from . import file_reviews
 
     file_reviews.AUTH = auth  # an OK's giver is checked against the file at the OK, its use and its verdict
     files = Files(app, store, auth, blobs, mutate)
     app.state.files = files
-
-    # Before the library's DELETE /api/v2/files/{fid}: the API document lists a path's methods in this order.
-    @app.patch(
-        "/api/v2/files/{fid}",
-        **api_v2(
-            "Files",
-            "editBotFile",
-            "Change a file's title or task, remove it from the list (archive) or promote it bot-wide (owner and bot administrators)",
-            "BotFileResult",
-        ),
-    )
-    def edit(request: Request, fid: str, body: FileEdit):
-        return files.edit(request, fid, body)
-
-    # Before media.py's GET /api/v2/files/{bid}, which would otherwise take /api/v2/files/search.
-    file_library.install_library(app, store, auth, files)
-    from . import api_routing
-
-    api_routing.include(app, file_details.router)
-    from . import page_apps, pages
+    app.state.files_services = Services(files=files)
+    file_library.wire(app, store, auth, files)
+    from . import file_signings, page_apps, pages
 
     pages.wire(app, store=store, auth=auth, files=files)
-    api_routing.include(app, pages.router)
     page_apps.wire(app, store=store, auth=auth, files=files, pages=app.state.pages)
-    api_routing.include(app, page_apps.router)  # the page apps' routes after the pages' own
-    upload_doc = {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
-                "application/json": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string"},
-                            "text": {"type": "string"},
-                            "content_base64": {"type": "string"},
-                            "title": {"type": "string"},
-                            "task": {"type": "string"},
-                            "scope": {"enum": ["task", "bot"]},
-                            "from": {"type": "string", "description": "The file this one was made from"},
-                        },
-                    }
-                },
-            },
-        }
-    }
-
-    @app.post(
-        "/api/v2/files/uploads",
-        **api_v2(
-            "Files",
-            "uploadBotFile",
-            "A bot (or its computer) publishes a file: raw bytes with the fields in the query, or JSON text/content_base64",
-            "BotFileResult",
-            openapi_extra=upload_doc,
-        ),
-    )
-    async def upload(request: Request):
-        """A bot (or the computer running its turn) publishes a file. Raw bytes with the fields in
-        the query, or JSON with text or content_base64. Up to 25 MB raw, 2 MB as JSON. Video and audio
-        streams up to the server's upload limit (features.file_media_stream)."""
-        if raw_media(request):
-            return await files.publish_stream(request, request.state.identity, dict(request.query_params))
-        fields, data = files.read_input(
-            request.headers.get("content-type", ""), await request.body(), request.query_params
-        )
-        return await asyncio.to_thread(files.publish, request, request.state.identity, fields, data)
-
-    @app.post(
-        "/api/v2/files/imports",
-        **api_v2(
-            "Files",
-            "importFile",
-            "Bytes the bot's computer copied from an S3 object; a changed etag is a new version",
-            "BotFileResult",
-            openapi_extra=upload_doc,
-        ),
-    )
-    async def imported(request: Request):
-        """Bytes the bot's computer copied from an S3 object (`tico file import`), with its `source`
-        (s3://bucket/key) and `etag`. A changed etag is a new version. Video and audio stream, as uploads do."""
-        if raw_media(request, imported=True):
-            return await files.publish_stream(
-                request, request.state.identity, dict(request.query_params), imported=True
-            )
-        fields, data = files.read_input(
-            request.headers.get("content-type", ""), await request.body(), request.query_params
-        )
-        if not fields.get("source"):
-            raise Problem("validation", "Say the s3:// source", 422)
-        return await asyncio.to_thread(files.publish, request, request.state.identity, fields, data, imported=True)
-
-    @app.post(
-        "/api/v2/files/links",
-        **api_v2(
-            "Files",
-            "addFileLink",
-            "Register or touch an https document (Google, Notion, Figma, any site); Tico keeps the address only",
-            "BotFileResult",
-        ),
-    )
-    def links(request: Request, body: LinkBody):
-        """Register or touch an https document (Google, Notion, Figma, anything). Tico stores the
-        address only: it never fetches the document or holds a provider token."""
-        return files.link(request, body)
-
-    @app.post("/api/v2/files/dates")
-    def file_dates(request: Request, body: FileDates):
-        """When files the bot's computer already published were written, by digest and without their bytes."""
-        return files.dates(request, body)
-
-    @app.get(
-        "/api/v2/bots/{bot}/files",
-        **api_v2(
-            "Files",
-            "listBotFiles",
-            "A bot's files the caller may see, newest activity first, with the visible total; limit and cursor page; q (every word, in the name, text or path), kind (a Library kind: page, document, image, data, media, other; each file's library_kind, not its stored kind) narrow the same list. media=1 is the agent page's Made recently instead: its newest limit stored images and videos on tasks the caller may read, uncounted (total null), unpaged and has_more false",
-            "BotFileList",
-        ),
-    )
-    def bot_files(
-        request: Request,
-        bot: str,
-        limit: int = 20,
-        cursor: str = "",
-        q: Annotated[str, Query(max_length=200)] = "",
-        kind: str = "",
-        media: bool = False,
-    ):
-        if media:
-            return files.made_recently(request.state.identity, bot, max(1, min(limit, LIST_MAX)))
-        return files.listing(request.state.identity, bot, max(1, min(limit, LIST_MAX)), cursor, q=q, kind=kind)
-
-    @app.get(
-        "/api/v2/bots/{bot}/files/mentions",
-        **api_v2(
-            "Files",
-            "resolveBotFileMentions",
-            "The bot's files that the paths and names it wrote name (m, up to 60): each name that is exactly one file the caller may see, keyed by the name as sent; any other name is absent",
-            "BotFileMentions",
-            description=MENTIONS_DESCRIPTION,
-            parameters={
-                "m": "A path or file name as the bot wrote it; repeat for each (m=a&m=b), at most 60. Values are "
-                "trimmed, a repeat counts once, and one over 300 characters is ignored. Before matching, "
-                "\\ becomes / and a leading ./ is dropped; the answer keeps the value as sent (trimmed)"
-            },
-            responses={"404": error("not_found: no such bot, or one the caller may not see")},
-        ),
-    )
-    def bot_file_mentions(
-        request: Request, bot: str, m: Annotated[list[str] | None, Query(max_length=MENTIONS_MAX)] = None
-    ):
-        return files.mentions(request.state.identity, bot, m or [])
-
-    @app.patch(
-        "/api/v2/files/{fid}/versions/{number}",
-        **api_v2("Files", "editFileVersion", "Edit a version's note or question as its author", "VersionReview"),
-    )
-    def edit_version(request: Request, fid: str, number: int, body: M.FileVersionEdit):
-        who = request.state.identity
-
-        def current_task(c):
-            row = c.execute("SELECT task_id FROM bot_files WHERE id=?", (fid,)).fetchone()
-            if not row:
-                row = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchone()
-            if not row or not row["task_id"]:
-                raise Problem("not_found", "Task file not found", 404)
-            auth.task(c, who, row["task_id"])
-            return row["task_id"]
-
-        mutate(
-            request,
-            body,
-            lambda c: edit_file_version(c, auth, who, current_task(c), fid, number, body),
-            check=current_task,
-        )
-        # A retry preserves the edit but reads current message provenance, including projected answers.
-        with store.read() as c:
-            current_task(c)
-            return version_review(c, fid, number, actor=privacy.actor(who))
-
-    @app.get("/api/v2/file-approvals")
-    def file_approved(
-        request: Request,
-        file: str = "",
-        version: int | None = None,
-        path: str = "",
-        digest: str = "",
-        by: str = "human",
-    ):
-        """Whether this exact file version is approved (`tico file approved`): by file id and version (the current one
-        without), or by a path in the bot's checkout and the SHA-256 of its bytes now; `by` whose verdicts count."""
-        from . import file_reviews
-
-        if version is not None and version < 1 or digest and not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise Problem("validation", "version is 1 or more and digest is a SHA-256 in hex", 422)
-        with store.read() as c:
-            return file_reviews.approved(
-                c,
-                auth,
-                request.state.identity,
-                fid=file or None,
-                version=version,
-                path=path.replace("\\", "/").strip("/") or None,
-                digest=digest or None,
-                by=by,
-            )
-
-    @app.post("/api/v2/file-reviews")
-    def file_review(request: Request, body: M.FileReview):
-        """A verdict given directly (`tico file review`): a bot reviewing another bot's file, or a person."""
-        from . import file_reviews
-
-        who = request.state.identity
-        path = (body.path or "").replace("\\", "/").strip("/") or None
-        return mutate(
-            request,
-            body,
-            lambda c: file_reviews.review(
-                c,
-                auth,
-                who,
-                fid=body.file,
-                version=body.version,
-                path=path,
-                digest=body.digest,
-                task=body.task,
-                verdict=body.verdict,
-                note=body.note.strip(),
-            ),
-        )
-
-    @app.get(
-        "/api/v2/files/{fid}/activity",
-        **api_v2("Files", "listFileActivity", "A file's append-only activity, newest first", "FileActivity"),
-    )
-    def activity(request: Request, fid: str):
-        return files.activity_log(request.state.identity, fid)
-
-    @app.get(
-        "/api/v2/files/{fid}/info",
-        **api_v2(
-            "Files",
-            "getBotFile",
-            "One file as its bot's Files list shows it (404 when the viewer cannot see it)",
-            "BotFileShown",
-        ),
-    )
-    def info(request: Request, fid: str):
-        return files.info(request.state.identity, fid)
-
-    @app.get(
-        "/api/v2/files/{fid}/versions",
-        **api_v2("Files", "listFileVersions", "A file's versions, newest first", "FileVersions"),
-    )
-    def versions(request: Request, fid: str):
-        return files.versions(request.state.identity, fid)
-
-    @app.head("/api/v2/files/{fid}/versions/{number}", include_in_schema=False)
-    @app.get(
-        "/api/v2/files/{fid}/versions/{number}",
-        **api_v2(
-            "Files",
-            "getFileVersion",
-            "The bytes of one version (a download, never a storage address)",
-            answer={
-                "description": "The file's bytes (application/octet-stream, sent as an attachment)",
-                "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
-            },
-        ),
-    )
-    def version_bytes(request: Request, fid: str, number: int):
-        return files.serve(request.state.identity, fid, number, request=request)
-
-    from . import file_signings
-
-    file_signings.install(app, store, auth, blobs, files, mutate)
+    file_signings.wire(app, blobs, files)
     return files
+
+
+def _files(request: Request) -> "Files":
+    services: Services = request.app.state.files_services
+    return services.files
+
+
+router = api_routing.router()
+# The files' routes after the library's, file_details', the pages' and the page apps' (create_app includes them).
+late_router = api_routing.router()
+
+
+# Before the library's DELETE /api/v2/files/{fid}: the API document lists a path's methods in this order.
+@router.patch(
+    "/api/v2/files/{fid}",
+    **api_v2(
+        "Files",
+        "editBotFile",
+        "Change a file's title or task, remove it from the list (archive) or promote it bot-wide (owner and bot administrators)",
+        "BotFileResult",
+    ),
+)
+def edit(request: Request, fid: str, body: FileEdit):
+    return _files(request).edit(request, fid, body)
+
+
+upload_doc = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "text": {"type": "string"},
+                        "content_base64": {"type": "string"},
+                        "title": {"type": "string"},
+                        "task": {"type": "string"},
+                        "scope": {"enum": ["task", "bot"]},
+                        "from": {"type": "string", "description": "The file this one was made from"},
+                    },
+                }
+            },
+        },
+    }
+}
+
+
+@late_router.post(
+    "/api/v2/files/uploads",
+    **api_v2(
+        "Files",
+        "uploadBotFile",
+        "A bot (or its computer) publishes a file: raw bytes with the fields in the query, or JSON text/content_base64",
+        "BotFileResult",
+        openapi_extra=upload_doc,
+    ),
+)
+async def upload(request: Request):
+    """A bot (or the computer running its turn) publishes a file. Raw bytes with the fields in
+    the query, or JSON with text or content_base64. Up to 25 MB raw, 2 MB as JSON. Video and audio
+    streams up to the server's upload limit (features.file_media_stream)."""
+    if raw_media(request):
+        return await _files(request).publish_stream(request, request.state.identity, dict(request.query_params))
+    fields, data = _files(request).read_input(
+        request.headers.get("content-type", ""), await request.body(), request.query_params
+    )
+    return await asyncio.to_thread(_files(request).publish, request, request.state.identity, fields, data)
+
+
+@late_router.post(
+    "/api/v2/files/imports",
+    **api_v2(
+        "Files",
+        "importFile",
+        "Bytes the bot's computer copied from an S3 object; a changed etag is a new version",
+        "BotFileResult",
+        openapi_extra=upload_doc,
+    ),
+)
+async def imported(request: Request):
+    """Bytes the bot's computer copied from an S3 object (`tico file import`), with its `source`
+    (s3://bucket/key) and `etag`. A changed etag is a new version. Video and audio stream, as uploads do."""
+    if raw_media(request, imported=True):
+        return await _files(request).publish_stream(
+            request, request.state.identity, dict(request.query_params), imported=True
+        )
+    fields, data = _files(request).read_input(
+        request.headers.get("content-type", ""), await request.body(), request.query_params
+    )
+    if not fields.get("source"):
+        raise Problem("validation", "Say the s3:// source", 422)
+    return await asyncio.to_thread(
+        _files(request).publish, request, request.state.identity, fields, data, imported=True
+    )
+
+
+@late_router.post(
+    "/api/v2/files/links",
+    **api_v2(
+        "Files",
+        "addFileLink",
+        "Register or touch an https document (Google, Notion, Figma, any site); Tico keeps the address only",
+        "BotFileResult",
+    ),
+)
+def links(request: Request, body: LinkBody):
+    """Register or touch an https document (Google, Notion, Figma, anything). Tico stores the
+    address only: it never fetches the document or holds a provider token."""
+    return _files(request).link(request, body)
+
+
+@late_router.post("/api/v2/files/dates")
+def file_dates(request: Request, body: FileDates):
+    """When files the bot's computer already published were written, by digest and without their bytes."""
+    return _files(request).dates(request, body)
+
+
+@late_router.get(
+    "/api/v2/bots/{bot}/files",
+    **api_v2(
+        "Files",
+        "listBotFiles",
+        "A bot's files the caller may see, newest activity first, with the visible total; limit and cursor page; q (every word, in the name, text or path), kind (a Library kind: page, document, image, data, media, other; each file's library_kind, not its stored kind) narrow the same list. media=1 is the agent page's Made recently instead: its newest limit stored images and videos on tasks the caller may read, uncounted (total null), unpaged and has_more false",
+        "BotFileList",
+    ),
+)
+def bot_files(
+    request: Request,
+    bot: str,
+    limit: int = 20,
+    cursor: str = "",
+    q: Annotated[str, Query(max_length=200)] = "",
+    kind: str = "",
+    media: bool = False,
+):
+    if media:
+        return _files(request).made_recently(request.state.identity, bot, max(1, min(limit, LIST_MAX)))
+    return _files(request).listing(request.state.identity, bot, max(1, min(limit, LIST_MAX)), cursor, q=q, kind=kind)
+
+
+@late_router.get(
+    "/api/v2/bots/{bot}/files/mentions",
+    **api_v2(
+        "Files",
+        "resolveBotFileMentions",
+        "The bot's files that the paths and names it wrote name (m, up to 60): each name that is exactly one file the caller may see, keyed by the name as sent; any other name is absent",
+        "BotFileMentions",
+        description=MENTIONS_DESCRIPTION,
+        parameters={
+            "m": "A path or file name as the bot wrote it; repeat for each (m=a&m=b), at most 60. Values are "
+            "trimmed, a repeat counts once, and one over 300 characters is ignored. Before matching, "
+            "\\ becomes / and a leading ./ is dropped; the answer keeps the value as sent (trimmed)"
+        },
+        responses={"404": error("not_found: no such bot, or one the caller may not see")},
+    ),
+)
+def bot_file_mentions(
+    request: Request, bot: str, m: Annotated[list[str] | None, Query(max_length=MENTIONS_MAX)] = None
+):
+    return _files(request).mentions(request.state.identity, bot, m or [])
+
+
+@late_router.patch(
+    "/api/v2/files/{fid}/versions/{number}",
+    **api_v2("Files", "editFileVersion", "Edit a version's note or question as its author", "VersionReview"),
+)
+def edit_version(request: Request, fid: str, number: int, body: M.FileVersionEdit, deps: Injected):
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    who = request.state.identity
+
+    def current_task(c):
+        row = c.execute("SELECT task_id FROM bot_files WHERE id=?", (fid,)).fetchone()
+        if not row:
+            row = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchone()
+        if not row or not row["task_id"]:
+            raise Problem("not_found", "Task file not found", 404)
+        auth.task(c, who, row["task_id"])
+        return row["task_id"]
+
+    mutate(
+        request,
+        body,
+        lambda c: edit_file_version(c, auth, who, current_task(c), fid, number, body),
+        check=current_task,
+    )
+    # A retry preserves the edit but reads current message provenance, including projected answers.
+    with store.read() as c:
+        current_task(c)
+        return version_review(c, fid, number, actor=privacy.actor(who))
+
+
+@late_router.get("/api/v2/file-approvals")
+def file_approved(
+    request: Request,
+    deps: Injected,
+    file: str = "",
+    version: int | None = None,
+    path: str = "",
+    digest: str = "",
+    by: str = "human",
+):
+    """Whether this exact file version is approved (`tico file approved`): by file id and version (the current one
+    without), or by a path in the bot's checkout and the SHA-256 of its bytes now; `by` whose verdicts count."""
+    from . import file_reviews
+
+    if version is not None and version < 1 or digest and not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Problem("validation", "version is 1 or more and digest is a SHA-256 in hex", 422)
+    with deps.store.read() as c:
+        return file_reviews.approved(
+            c,
+            deps.auth,
+            request.state.identity,
+            fid=file or None,
+            version=version,
+            path=path.replace("\\", "/").strip("/") or None,
+            digest=digest or None,
+            by=by,
+        )
+
+
+@late_router.post("/api/v2/file-reviews")
+def file_review(request: Request, body: M.FileReview, deps: Injected):
+    """A verdict given directly (`tico file review`): a bot reviewing another bot's file, or a person."""
+    from . import file_reviews
+
+    who = request.state.identity
+    path = (body.path or "").replace("\\", "/").strip("/") or None
+    return deps.mutate(
+        request,
+        body,
+        lambda c: file_reviews.review(
+            c,
+            deps.auth,
+            who,
+            fid=body.file,
+            version=body.version,
+            path=path,
+            digest=body.digest,
+            task=body.task,
+            verdict=body.verdict,
+            note=body.note.strip(),
+        ),
+    )
+
+
+@late_router.get(
+    "/api/v2/files/{fid}/activity",
+    **api_v2("Files", "listFileActivity", "A file's append-only activity, newest first", "FileActivity"),
+)
+def activity(request: Request, fid: str):
+    return _files(request).activity_log(request.state.identity, fid)
+
+
+@late_router.get(
+    "/api/v2/files/{fid}/info",
+    **api_v2(
+        "Files",
+        "getBotFile",
+        "One file as its bot's Files list shows it (404 when the viewer cannot see it)",
+        "BotFileShown",
+    ),
+)
+def info(request: Request, fid: str):
+    return _files(request).info(request.state.identity, fid)
+
+
+@late_router.get(
+    "/api/v2/files/{fid}/versions",
+    **api_v2("Files", "listFileVersions", "A file's versions, newest first", "FileVersions"),
+)
+def versions(request: Request, fid: str):
+    return _files(request).versions(request.state.identity, fid)
+
+
+@late_router.head("/api/v2/files/{fid}/versions/{number}", include_in_schema=False)
+@late_router.get(
+    "/api/v2/files/{fid}/versions/{number}",
+    **api_v2(
+        "Files",
+        "getFileVersion",
+        "The bytes of one version (a download, never a storage address)",
+        answer={
+            "description": "The file's bytes (application/octet-stream, sent as an attachment)",
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        },
+    ),
+)
+def version_bytes(request: Request, fid: str, number: int):
+    return _files(request).serve(request.state.identity, fid, number, request=request)

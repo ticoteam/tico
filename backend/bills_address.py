@@ -20,14 +20,17 @@ import hashlib
 import re
 import sqlite3
 import urllib.parse
+from contextlib import AbstractContextManager
 from email.utils import getaddresses
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from .auth import validate_identity
+from .deps import Injected
 from .models import Contract
 from .store import H, Problem
 from .api_contract import KEYLESS, api_v2
@@ -278,37 +281,41 @@ class BillsAddress(Contract):
     address: str | None = Field(default=None, max_length=200)
 
 
-def install(app, store, auth):
-    @app.put(
-        "/api/v2/finance/bills-address",
-        **api_v2(
-            "Finance",
-            "setFinanceBillsAddress",
-            "Set the email address vendors send bills to, or clear it with null (owner or admin). inbox_id is the Email & Phone inbox that receives it, else null: mail to it never reaches Tico and uploads still work",
-            "FinanceBillsAddress",
-            idempotency=KEYLESS,
-        ),
-    )
-    def bills_address_set(request: Request, body: BillsAddress):
-        """Set the bills email vendors send bills to (`address`), or clear it (`null`). Owner or admin. `inbox_id` says
-        which Tico address receives it; null means mail to it never reaches Tico, and uploads still work."""
-        import uuid
-        from .finance import actions as FA
+# `PUT /api/v2/finance/bills-address` (owner or admin), added by `api_routing.include(app, router)`.
+router = api_routing.router()
 
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human") or auth.company_role(who) not in ("owner", "admin"):
-            raise Problem("forbidden", "Only the owner or an admin sets the bills address", 403)
-        with store.transaction() as c:
-            validate_identity(c, who)
-            done = FA.act(
-                c, who.actor, "bills_address_set", {"address": body.address or ""}, uuid.uuid4().hex
-            )  # each PUT is its own request
-            if done.status != "committed":
-                raise Problem(
-                    done.code or "validation",
-                    done.reason or "The bills address was not set",
-                    403 if done.code == "denied" else 422,
-                )
-            H.event(c, who.actor, "finance.bills_address", bills_email(c) or "", {})
-            return view(c)
+
+@router.put(
+    "/api/v2/finance/bills-address",
+    **api_v2(
+        "Finance",
+        "setFinanceBillsAddress",
+        "Set the email address vendors send bills to, or clear it with null (owner or admin). inbox_id is the Email & Phone inbox that receives it, else null: mail to it never reaches Tico and uploads still work",
+        "FinanceBillsAddress",
+        idempotency=KEYLESS,
+    ),
+)
+def bills_address_set(request: Request, body: BillsAddress, deps: Injected):
+    """Set the bills email vendors send bills to (`address`), or clear it (`null`). Owner or admin. `inbox_id` says
+    which Tico address receives it; null means mail to it never reaches Tico, and uploads still work."""
+    import uuid
+    from .finance import actions as FA
+
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human") or auth.company_role(who) not in ("owner", "admin"):
+        raise Problem("forbidden", "Only the owner or an admin sets the bills address", 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        done = FA.act(
+            c, who.actor, "bills_address_set", {"address": body.address or ""}, uuid.uuid4().hex
+        )  # each PUT is its own request
+        if done.status != "committed":
+            raise Problem(
+                done.code or "validation",
+                done.reason or "The bills address was not set",
+                403 if done.code == "denied" else 422,
+            )
+        H.event(c, who.actor, "finance.bills_address", bills_email(c) or "", {})
+        return view(c)

@@ -69,7 +69,7 @@ from .census import Census
 from .providers import MODEL_BY_ID
 from .settings_admin import SettingsAdmin
 from .readiness import absolute as absolute_link
-from .credential_cards import install_credential_cards
+from . import credential_cards
 from .github import PATH as GITHUB_WEBHOOK_PATH
 from .github_app import CALLBACK_PATH as GITHUB_APP_CALLBACK_PATH
 from .triggers import PATH as TRIGGER_HOOK_PATH
@@ -2231,12 +2231,14 @@ def _install_features(
     wire_tags(app, task_views=task_views)
     api_routing.include(app, tags_router)
     # One stream of live events for people's pages (backend/events.py).
-    from .events import install as install_events, install_runner as install_runner_events
+    from . import events
 
-    install_events(app, store, auth, task_views, task_view)
+    events.wire(app, store, task_views, task_view)
+    api_routing.include(app, events.router)
     app.state.task_view = task_view  # for the events' read in tests (backend/tests/test_payload_budgets.py)
     # And one for each computer, in place of its polls (runner-rs/src/events.rs).
-    install_runner_events(app, store, execution)
+    events.wire_runner(app, store, execution)
+    api_routing.include(app, events.runner_router)
 
     roadmaps.wire(app, mover=mover)
     api_routing.include(app, roadmaps.internal_router)
@@ -2292,9 +2294,10 @@ def _install_features(
     from . import documents
 
     api_routing.include(app, documents.router)
-    from .docs import install_docs
+    from . import docs
 
-    install_docs(app, store, auth, mutate)
+    docs.wire(app, store, auth, mutate)
+    api_routing.include(app, docs.router)
     from . import context_search
 
     api_routing.include(app, context_search.router)
@@ -2349,9 +2352,19 @@ def _install_features(
     from . import archive
 
     api_routing.include(app, archive.router)
-    from .media import install_media
+    from . import file_details, file_library, file_signings, files, media, page_apps, pages
 
-    install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
+    # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
+    # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
+    media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    api_routing.include(app, files.router)
+    api_routing.include(app, file_library.router)
+    api_routing.include(app, file_details.router)
+    api_routing.include(app, pages.router)
+    api_routing.include(app, page_apps.router)  # the page apps' routes after the pages' own
+    api_routing.include(app, files.late_router)
+    api_routing.include(app, file_signings.router)
+    api_routing.include(app, media.router)
     from . import downloads
 
     downloads.wire(app)
@@ -2399,9 +2412,10 @@ def _install_features(
     from .modules.channels.calls import meeting_review
 
     api_routing.include(app, meeting_review.router)
-    from .credentials import install_credentials
+    from . import credentials
 
-    install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
+    credentials.wire(app, store, delegate=delegated_identity, propose=propose_card)
+    api_routing.include(app, credentials.router)
     from . import api_tools
 
     api_routing.include(app, api_tools.router)  # Tools: API tools, their keys and levels, and the tool index
@@ -2428,7 +2442,8 @@ def _install_features(
     api_routing.include(app, mcp_connect.router)  # Tools: remote MCP servers, by token or OAuth sign-in
     from . import browser_commands
 
-    browser_commands.install(app, store, auth, mutate)  # website tools' browser: bots' verbs, computers, live view
+    browser_commands.wire(app, store)
+    api_routing.include(app, browser_commands.router)  # website tools' browser: bots' verbs, computers, live view
     from .finance import actions as finance_vault
 
     finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
@@ -2438,12 +2453,13 @@ def _install_features(
     api_routing.include(app, google_workspace.router)
     from . import web_push
 
-    web_push.wire(app)  # after install_credentials: the VAPID key is sealed with the vault
+    web_push.wire(app)  # after credentials.wire: the VAPID key is sealed with the vault
     api_routing.include(app, web_push.router)
     from .modules.channels.mail import mailboxes
 
     api_routing.include(app, mailboxes.router)
-    install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
+    credential_cards.wire(app, app.state.vault, AGENT_OPS, delegated_identity, settings_admin._manager)
+    api_routing.include(app, credential_cards.router)
     from . import company_storage
 
     company_storage.wire(app)
@@ -2466,7 +2482,7 @@ def _install_features(
     api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
-    flow_opinions.install(app, store, auth)
+    api_routing.include(app, flow_opinions.router)
     from . import flow_ping
 
     api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
@@ -2490,9 +2506,12 @@ def _install_features(
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
     turn_budgets.wire(app, settings_admin=settings_admin)
     api_routing.include(app, turn_budgets.router)
-    from . import automations
+    from . import automation_overview, automations
 
-    automations.install(app, store, auth, mutate)
+    automations.wire(app, store)
+    api_routing.include(app, automations.router)
+    api_routing.include(app, automation_overview.router)  # /runs and /stats, before /{aid} reads them as ids
+    api_routing.include(app, automations.late_router)
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
@@ -2550,7 +2569,7 @@ def _install_features(
     finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
     from .entities import routes as entity_routes
 
-    entity_routes.install(app, store, auth, mutate)  # Contacts: `tico contacts` (backend/entities/routes.py)
+    api_routing.include(app, entity_routes.router)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
     api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
@@ -2559,7 +2578,7 @@ def _install_features(
     finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
     from . import bills_address
 
-    bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
+    api_routing.include(app, bills_address.router)  # the bills address: emailed bills become draft bills
     api_routing.include(app, outcome_stats.router)
     from .modules.channels.calls import live_meetings
 
@@ -2581,9 +2600,10 @@ def _install_features(
     from . import messaging
 
     api_routing.include(app, messaging.router)
-    from .integrations import install_integrations
+    from . import integrations
 
-    install_integrations(app, store, auth, mutate)
+    integrations.wire(app, store)
+    api_routing.include(app, integrations.router)
     from . import memory_history
     from .memory_history import MAX_REPORT_BYTES
 
@@ -2665,9 +2685,10 @@ def _install_features(
     api_routing.include(app, health.router)
     flight.wire(app)
     api_routing.include(app, flight.router)
-    from .assistant import install as install_assistant
+    from . import assistant
 
-    install_assistant(app, store, auth, mutate, onboarding)
+    assistant.wire(app, onboarding)
+    api_routing.include(app, assistant.router)
     from . import librarian, librarian_setup
 
     api_routing.include(app, librarian.router)
@@ -2748,7 +2769,7 @@ def _install_features(
     model_subscriptions.wire(app)
     api_routing.include(app, plan_exits.router)
     api_routing.include(app, model_subscriptions.router)
-    claude_login.install(app, store)
+    api_routing.include(app, claude_login.router)
     from . import groups
 
     api_routing.include(app, groups.router)
@@ -2787,9 +2808,10 @@ def _install_features(
 
     sleep_idle.wire(app, settings=settings, store=store, auth=auth)
     api_routing.include(app, sleep_idle.router)
-    from .cloud_machines import install as install_cloud_machines
+    from . import cloud_machines
 
-    install_cloud_machines(app, settings, store, auth, execution, mutate)
+    cloud_machines.wire(app, settings, store, execution)
+    api_routing.include(app, cloud_machines.router)
     from . import compute_pool
 
     api_routing.include(app, compute_pool.router)
@@ -2821,9 +2843,10 @@ def _install_features(
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
     api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
-    from .browser_exit import install as install_browser_exit
+    from . import browser_exit
 
-    install_browser_exit(app, store, auth, mutate, execution, screen_sessions, app.state.vault)
+    browser_exit.wire(app, execution=execution, sessions=screen_sessions, vault=app.state.vault)
+    api_routing.include(app, browser_exit.router)
 
     api_routing.include(app, web_routes.router)  # /next before anything else could answer it (backend/web_routes.py)
     api_routing.include(app, brand_icons.router)

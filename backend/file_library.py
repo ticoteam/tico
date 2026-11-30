@@ -24,9 +24,12 @@ import json
 import logging
 import secrets
 import sqlite3
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
+from . import api_routing
 from . import file_details
 from . import html_convert
 from . import manual
@@ -35,6 +38,11 @@ from . import names
 from . import visuals
 from .store import H, Problem
 from .api_contract import api_v2
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .files import Files
+    from .store import Store
 
 LOG = logging.getLogger("tico.files")
 
@@ -939,104 +947,123 @@ def _failed(exc):
     LOG.warning("Library files pass failed; trying again", exc_info=exc)
 
 
-def install_library(app, store, auth, files):
-    """GET /api/v2/files and /api/v2/files/search must be registered before media.py's GET /api/v2/files/{bid}."""
+@dataclass(frozen=True)
+class Services:
+    """What this app's library routes use, set by `wire` (files.wire calls it)."""
+
+    library: Library
+
+
+def wire(app: FastAPI, store: "Store", auth: "Auth", files: "Files") -> Library:
+    """The app's Library, made after the app's Files (files.wire). create_app includes `router` before media.py's
+    GET /api/v2/files/{bid}, which would otherwise take /api/v2/files and /api/v2/files/search."""
     library = Library(app, store, auth, files)
     app.state.library = library
-
-    @app.get(
-        "/api/v2/files",
-        **api_v2(
-            "Files",
-            "listFiles",
-            "Library › Files: every file the caller may see, newest activity first, filtered by kind, bot, team, task, tag, date, pinned or archived; paged and byte-capped, no totals",
-            "FileLibrary",
-        ),
-    )
-    def listing(
-        request: Request,
-        kind: str = "",
-        bot: str = "",
-        team: str = "",
-        task: str = "",
-        linked: str = "",
-        role: str = "",
-        writer: str = "",
-        tag: str = "",
-        since: str = "",
-        until: str = "",
-        pinned: bool = False,
-        archived: bool = False,
-        limit: int = 50,
-        cursor: str = "",
-    ):
-        """Library › Files: every file the caller may see, newest activity first. Paged and byte-capped; no totals."""
-        return library.listing(
-            request.state.identity,
-            kind=kind,
-            bot=bot,
-            team=team,
-            task=task,
-            linked=linked,
-            role=role,
-            writer=writer,
-            tag=tag[:200],
-            since=since,
-            until=until,
-            pinned=pinned,
-            archived=archived,
-            limit=max(1, min(limit, LIST_MAX)),
-            cursor=cursor,
-        )
-
-    @app.get(
-        "/api/v2/files/search",
-        **api_v2(
-            "Files",
-            "searchFiles",
-            "Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt; a tag alone lists its files",
-            "FileSearch",
-        ),
-    )
-    def search(
-        request: Request,
-        q: str = "",
-        limit: int = 20,
-        kind: str = "",
-        linked: str = "",
-        role: str = "",
-        writer: str = "",
-        tag: str = "",
-        page_kind: str = "",
-        stale: bool = False,
-    ):
-        """Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt;
-        a tag alone lists its files, newest first."""
-        return library.search(
-            request.state.identity,
-            q[:500],
-            max(1, min(limit, SEARCH_MAX)),
-            kind=kind,
-            linked=linked,
-            role=role,
-            writer=writer,
-            tag=tag[:200],
-            page_kind=page_kind,
-            stale=stale,
-        )
-
-    @app.delete(
-        "/api/v2/files/{fid}",
-        **api_v2(
-            "Files",
-            "deleteFile",
-            "The owner deletes a file for good: every version's bytes leave storage; activity keeps who and when",
-            "FileDeleted",
-        ),
-    )
-    async def delete(request: Request, fid: str):
-        """The owner deletes a file for good: every version's bytes leave storage. Its activity keeps that it was
-        deleted, by whom and when."""
-        return await asyncio.to_thread(library.delete, request, fid)
-
+    app.state.file_library_services = Services(library=library)
     return library
+
+
+def _library(request: Request) -> Library:
+    services: Services = request.app.state.file_library_services
+    return services.library
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/files",
+    **api_v2(
+        "Files",
+        "listFiles",
+        "Library › Files: every file the caller may see, newest activity first, filtered by kind, bot, team, task, tag, date, pinned or archived; paged and byte-capped, no totals",
+        "FileLibrary",
+    ),
+)
+def listing(
+    request: Request,
+    kind: str = "",
+    bot: str = "",
+    team: str = "",
+    task: str = "",
+    linked: str = "",
+    role: str = "",
+    writer: str = "",
+    tag: str = "",
+    since: str = "",
+    until: str = "",
+    pinned: bool = False,
+    archived: bool = False,
+    limit: int = 50,
+    cursor: str = "",
+):
+    """Library › Files: every file the caller may see, newest activity first. Paged and byte-capped; no totals."""
+    return _library(request).listing(
+        request.state.identity,
+        kind=kind,
+        bot=bot,
+        team=team,
+        task=task,
+        linked=linked,
+        role=role,
+        writer=writer,
+        tag=tag[:200],
+        since=since,
+        until=until,
+        pinned=pinned,
+        archived=archived,
+        limit=max(1, min(limit, LIST_MAX)),
+        cursor=cursor,
+    )
+
+
+@router.get(
+    "/api/v2/files/search",
+    **api_v2(
+        "Files",
+        "searchFiles",
+        "Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt; a tag alone lists its files",
+        "FileSearch",
+    ),
+)
+def search(
+    request: Request,
+    q: str = "",
+    limit: int = 20,
+    kind: str = "",
+    linked: str = "",
+    role: str = "",
+    writer: str = "",
+    tag: str = "",
+    page_kind: str = "",
+    stale: bool = False,
+):
+    """Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt;
+    a tag alone lists its files, newest first."""
+    return _library(request).search(
+        request.state.identity,
+        q[:500],
+        max(1, min(limit, SEARCH_MAX)),
+        kind=kind,
+        linked=linked,
+        role=role,
+        writer=writer,
+        tag=tag[:200],
+        page_kind=page_kind,
+        stale=stale,
+    )
+
+
+@router.delete(
+    "/api/v2/files/{fid}",
+    **api_v2(
+        "Files",
+        "deleteFile",
+        "The owner deletes a file for good: every version's bytes leave storage; activity keeps who and when",
+        "FileDeleted",
+    ),
+)
+async def delete(request: Request, fid: str):
+    """The owner deletes a file for good: every version's bytes leave storage. Its activity keeps that it was
+    deleted, by whom and when."""
+    return await asyncio.to_thread(_library(request).delete, request, fid)

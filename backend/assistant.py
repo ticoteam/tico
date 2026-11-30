@@ -17,14 +17,21 @@ import asyncio
 import json
 import re
 import secrets
+import sqlite3
 import unicodedata
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote
 
 import httpx
 from fastapi import Request
 
+from . import api_routing
 from . import page_owners
 from . import strategy_bot
 from . import models as M
@@ -34,6 +41,15 @@ from . import rooms
 from .store import H, Problem, digest
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
+from .deps import Deps, Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .auth import Auth
+    from .config import Settings
+    from .onboarding import Onboarding
+    from .store import Store
 
 RUNNING_TTL_S = 120  # a confirm that has not settled in two minutes failed
 CONFIRM_TTL_H = 24  # a proposal nobody confirmed for a day is not run
@@ -2069,159 +2085,825 @@ class Internal:
 
 
 # ------------------------------------------------------------------ the routes
-def install(app, store, auth, mutate, onboarding):
+@dataclass(frozen=True)
+class Services:
+    """What the Assistant's routes use that is not in `deps`, kept on the app where the old install call stood."""
+
+    onboarding: "Onboarding"
+    settings: "Settings"  # the store's settings when the routes were set up, as the old install read them once
+
+
+# The Assistant's routes, added by `api_routing.include(app, router)` after `wire(app, onboarding)`.
+router = api_routing.router()
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.assistant_services
+    return services
+
+
+def _settings(request: Request) -> "Settings":
+    """The app's settings as the old install read them, once, where its call stood (`store.settings`)."""
+    return _services(request).settings
+
+
+def _person(request: Request, settings: "Settings"):
+    who = request.state.identity
+    if who.role not in ("owner", "human"):
+        raise Problem("identity", "The " + settings.assistant_name + " is for people", 403)
+    return who
+
+
+def _own(request: Request, settings: "Settings"):
+    who = _person(request, settings)
+    if who.via:
+        raise Problem("forbidden", "Only the person can do this, not the " + settings.assistant_name, 403)
+    return who
+
+
+def _view(app: "FastAPI", settings: "Settings", c, who, room):
+    from .views import conversation_snapshot
+
+    snap = (
+        conversation_snapshot(c, room["id"], settings=settings)
+        if room
+        else {"messages": [], "execution": None, "has_more": False, "next_before": None}
+    )
+    visuals.for_reader(app, settings, c, who, snap["messages"])
+    ids = [m["refs"]["action"] for m in snap["messages"] if isinstance(m.get("refs"), dict) and m["refs"].get("action")]
+    pending = [
+        action_view(dict(r), c)
+        for r in c.execute(
+            "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' ORDER BY created_at", (who.actor,)
+        )
+    ]
+    info = availability(c, settings, who)
+    earlier = earlier_chat(c, settings, who)
+    return {
+        **info,
+        "room_id": room["id"] if room else None,
+        "messages": snap["messages"],
+        "has_more": snap["has_more"],
+        "next_before": snap["next_before"],
+        "execution": snap["execution"],
+        "actions": actions_for(c, who.actor, ids),
+        "pending": pending,
+        "earlier": earlier,
+    }
+
+
+@router.get(
+    "/api/v2/assistant",
+    **api_v2(
+        "Assistant",
+        "getAssistant",
+        "The caller's Assistant (the Strategy Owner, for the owner): their private room id, whether it is on, the recent messages and what waits for their OK",
+        "Assistant",
+    ),
+)
+def assistant(request: Request, deps: Injected):
+    """The caller's own chat: their Assistant room, the owner's included."""
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+    # Every chat load: read first, and take the write lock only when a confirm is overdue or the room needs
+    # opening.
+    with store.read() as c:
+        create = availability(c, settings, who)["available"]
+        room = find_room(c, who.actor)
+        ready = bool(room) or not create
+        if ready and not _expiring(c):
+            return _view(request.app, settings, c, who, room)
+    with store.transaction() as c:
+        _expire(c)
+        room = chat_room(c, settings, who, create=availability(c, settings, who)["available"])
+    with store.read() as c:
+        return _view(request.app, settings, c, who, room)
+
+
+def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):
+    """The bot this person's chat posts to, refusing a chat that is off or is not theirs."""
+    info = availability(c, settings, who)
+    if not info["available"]:
+        raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
+    auth.require_write(c, who, info["bot"])
+    return info["bot"]
+
+
+def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text):
+    """The org rule check of a person's message to their Assistant, outside the write, as `chat` checks one to a
+    bot: the chat is its place (`where:` rules), the bot its destination. Held, nothing is written (`assistant_say`).
+    None when no rule is in force, so nothing is read or called."""
     from . import org_rule_check
 
-    settings = store.settings
+    if not text:
+        return None
+    with store.read() as c:
+        if not org_rule_check.in_force(c):
+            return None
+        room = find_room(c, who.actor)
+    room_id = (room or {}).get("id") or ""
+    judge: Callable[..., Any] | None = app.state.judge
+    return org_rule_check.preflight(
+        store,
+        judge,
+        who,
+        "assistant_message",
+        text,
+        ["bot:" + bot],
+        place=lambda c, author, recipients: org_rule_check.place_for(c, author, recipients, room_id),
+    )
 
-    def person(request):
-        who = request.state.identity
-        if who.role not in ("owner", "human"):
-            raise Problem("identity", "The " + settings.assistant_name + " is for people", 403)
-        return who
 
-    def own(request):
-        who = person(request)
-        if who.via:
-            raise Problem("forbidden", "Only the person can do this, not the " + settings.assistant_name, 403)
-        return who
+def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, rc, uploads=None, titles=()):
+    """One person's message to their Assistant, as the route and Send anyway write it: the org rule check's verdict
+    first (held: nothing is written and the hold is the answer), then the message with its files. `uploads` are the
+    files' digests, sizes and names, kept already; a replay carries them, so Send anyway attaches the same files.
+    Its bot turn answers it."""
+    from . import org_rule_check
 
-    def view(c, who, room):
-        from .views import conversation_snapshot
+    titles = list(titles or [])
+    gate = org_rule_check.apply(
+        c, rc, text, {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles}
+    )
+    if gate and gate.get("held"):
+        return org_rule_check.held_answer(c, who, gate, auth=auth)
+    message = H.say(
+        c,
+        who.actor,
+        "bot:" + bot,
+        org_rule_check.warned_text(gate, text) if gate else text,
+        conversation_id=room["id"],
+        kind="say",
+        refs=refs,
+        make_page="make_page" in refs,
+    )
+    if uploads is not None:
+        message = _uploads(app).attach(c, who, bot, message, uploads, titles)
+    return {"message": message, **org_rule_check.answer(gate)}
 
-        snap = (
-            conversation_snapshot(c, room["id"], settings=settings)
-            if room
-            else {"messages": [], "execution": None, "has_more": False, "next_before": None}
+
+def _uploads(app: "FastAPI") -> SimpleNamespace:
+    """The app's chat uploads (backend/media.py `app.state.uploads`)."""
+    uploads: SimpleNamespace = app.state.uploads
+    return uploads
+
+
+def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None):
+    settings = _settings(request)
+    page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
+
+    def work(c):
+        bot = _chat_bot_for(deps.auth, settings, c, who)
+        room = chat_room(c, settings, who)
+        refs = {"assistant": True}
+        if getattr(body, "place", None) == "updates":
+            refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
+        if body.from_page is not None:
+            refs["from_page"] = body.from_page  # the page it was written on (runner-rs prompt.rs `from_page`)
+        elif (page := body.page) and page.path.startswith("#/"):
+            refs["page"] = {"path": page.path, "title": page.title}  # the old app's, read without from_page
+        return _assistant_say(
+            request.app, deps.auth, c, who, bot, room, body.text, refs, rc, uploads, getattr(body, "titles", None) or []
         )
-        visuals.for_reader(app, settings, c, who, snap["messages"])
-        ids = [
-            m["refs"]["action"] for m in snap["messages"] if isinstance(m.get("refs"), dict) and m["refs"].get("action")
-        ]
-        pending = [
-            action_view(dict(r), c)
-            for r in c.execute(
-                "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' ORDER BY created_at", (who.actor,)
-            )
-        ]
-        info = availability(c, settings, who)
-        earlier = earlier_chat(c, settings, who)
-        return {
-            **info,
-            "room_id": room["id"] if room else None,
-            "messages": snap["messages"],
-            "has_more": snap["has_more"],
-            "next_before": snap["next_before"],
-            "execution": snap["execution"],
-            "actions": actions_for(c, who.actor, ids),
-            "pending": pending,
-            "earlier": earlier,
-        }
 
-    @app.get(
-        "/api/v2/assistant",
-        **api_v2(
-            "Assistant",
-            "getAssistant",
-            "The caller's Assistant (the Strategy Owner, for the owner): their private room id, whether it is on, the recent messages and what waits for their OK",
-            "Assistant",
+    if uploads is not None:
+        return _uploads(request.app).write(request, body, uploads, work)
+    return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/assistant/messages",
+    **api_v2(
+        "Assistant",
+        "sendAssistantMessage",
+        "Say something to the Assistant. It is a turn of the assistant bot, shown as `execution` on GET /api/v2/assistant. `place: updates` is handed the recent updates the caller may read",
+        "AssistantSent",
+    ),
+)
+async def assistant_message(request: Request, body: M.AssistantMessage, deps: Injected):
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+
+    def read():
+        with store.read() as c:
+            return availability(c, settings, who)
+
+    info = await asyncio.to_thread(read)
+    if not info["available"]:
+        raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
+    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, info["bot"], body.text)
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, None, rc)
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/make-page",
+    **api_v2(
+        "Tasks",
+        "makeTaskPage",
+        "Ask the caller's Assistant to make and pin a task page with their normal rights; 409 at 60 pins",
+        "AssistantSent",
+    ),
+)
+async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected):
+    from .pages import Pages
+
+    store, auth, settings = deps.store, deps.auth, _settings(request)
+    who = _own(request, settings)
+    text = body.text.strip()
+    if not text:
+        raise Problem("validation", "Say what page to make", 422)
+
+    def admit():
+        with store.read() as c:
+            task = auth.task(c, who, auth.resolve_task(c, who, tid))
+            Pages.require_pin_space(c, task["id"])
+            return task["id"], _chat_bot_for(auth, settings, c, who)
+
+    task, bot = await asyncio.to_thread(admit)
+    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, text)
+
+    def work(c):
+        auth.task(c, who, task)
+        Pages.require_pin_space(c, task)
+        bot = _chat_bot_for(auth, settings, c, who)
+        return _assistant_say(
+            request.app,
+            auth,
+            c,
+            who,
+            bot,
+            chat_room(c, settings, who),
+            text,
+            {"assistant": True, "make_page": {"task": task}, "delivery": "queue"},
+            rc,
+        )
+
+    return await asyncio.to_thread(deps.mutate, request, body, work)
+
+
+@router.get(
+    "/api/v2/tasks/{tid}/make-page",
+    **api_v2(
+        "Tasks",
+        "getTaskMakePage",
+        "The caller's latest Make page request: making, made, failed or update_required",
+        TaskMakePage,
+    ),
+)
+def make_page_status(request: Request, tid: str, deps: Injected):
+    """Only the requester's latest Make page request, including after a reconnect or another chat turn."""
+    store, auth = deps.store, deps.auth
+    who = _own(request, _settings(request))
+    with store.read_transaction() as c:
+        task = auth.task(c, who, auth.resolve_task(c, who, tid))
+        room = find_room(c, who.actor)
+        row = c.execute(
+            "SELECT m.id,m.conversation_id,j.bot_id,j.state,a.state AS attempt_state,a.lease_until "
+            "FROM messages m LEFT JOIN jobs j ON j.message_id=m.id "
+            "LEFT JOIN attempts a ON a.id=j.attempt_id WHERE m.conversation_id=? "
+            "AND m.sender_id=? AND m.deleted_at IS NULL AND json_extract(m.refs,'$.assistant')=1 "
+            "AND json_extract(m.refs,'$.make_page.task')=? ORDER BY m.rowid DESC LIMIT 1",
+            ((room or {}).get("id"), who.actor, task["id"]),
+        ).fetchone()
+        if not row:
+            return {"make_page": None}
+        # Publish and pin commit together. Later unlinking or archiving keeps a successful request successful.
+        made = c.execute(
+            "SELECT 1 FROM bot_files f JOIN pages p ON p.file_id=f.id "
+            "WHERE f.scope=? "
+            "AND EXISTS (SELECT 1 FROM bot_file_activity v JOIN attempts a ON a.id=v.attempt_id "
+            "JOIN jobs j ON j.id=a.job_id WHERE v.file_id=f.id AND j.message_id=? "
+            "AND v.action IN ('created','modified','published')) LIMIT 1",
+            ("task:" + task["id"], row["id"]),
+        ).fetchone()
+        active = (
+            row["state"] == "queued"
+            or row["state"] in ("leased", "running")
+            and row["attempt_state"] in ("leased", "running")
+            and str(row["lease_until"] or "") > H.now()
+        )
+        state = "made" if made else "making" if active else "failed"
+        return {"make_page": {"message_id": row["id"], "conversation_id": row["conversation_id"], "state": state}}
+
+
+# Files and pictures in a person's own Assistant chat (the Ask panel, the Assistant page), stored on the message like
+# any bot chat's, in their room's conversation.
+@router.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
+async def assistant_upload(request: Request, deps: Injected):
+    store, auth, settings = deps.store, deps.auth, _settings(request)
+    who = _own(request, settings)
+
+    def admit(body):
+        # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
+        page_owners.check_from({"from_page": body.from_page})
+        with store.read() as c:
+            _chat_bot_for(auth, settings, c, who)
+
+    body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
+
+    def bot_of():
+        with store.read() as c:
+            return _chat_bot_for(auth, settings, c, who)
+
+    bot = await asyncio.to_thread(bot_of)
+    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, body.text)
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc)
+
+
+@router.post(
+    "/api/v2/assistant/turn-on",
+    **api_v2(
+        "Assistant",
+        "turnOnAssistant",
+        "Owner only: restore the archived assistant, or add it from the catalog, and activate it",
+    ),
+)
+def turn_on(request: Request, body: M.Empty, deps: Injected):
+    settings = _settings(request)
+    onboarding = _services(request).onboarding
+    who = _person(request, settings)
+    if who.via and not who.confirmed:  # the owner's own click, or their tap on a Confirm card
+        raise Problem("forbidden", "Only the person can do this, not the " + settings.assistant_name, 403)
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner turns the " + settings.assistant_name + " on", 403)
+    return deps.mutate(request, body, lambda c: onboarding.turn_on_assistant(c, who))
+
+
+@router.post(
+    "/api/v2/assistant/actions",
+    **api_v2(
+        "Assistant",
+        "proposeAssistantAction",
+        "Propose one operation for the caller to confirm (what the assistant's `tico assistant propose` calls)",
+        "AssistantActionResult",
+    ),
+)
+def propose(request: Request, body: M.AssistantAction, deps: Injected):
+    settings, auth = _settings(request), deps.auth
+    caller = request.state.identity
+    # The Assistant's own background run (its daily sweep: a routine of the Assistant bot, so `via` is never
+    # "assistant") may put a card in one person's own Assistant chat, with `for`: as that person's card, proposed by
+    # the Assistant, never approving anything. The person is resolved the way their own chat turn is (`chat_person`):
+    # an unknown, gone or suspended person is refused before any room is made, and the role is their real one.
+    background = body.for_person is not None and caller.role not in ("owner", "human")
+    if background:
+        if H.actor_id(caller.actor) != settings.assistant_bot or not H.is_human(body.for_person):
+            raise Problem(
+                "forbidden",
+                "Only the " + settings.assistant_name + " puts a card in a person's chat, and only for that person",
+                403,
+            )
+    else:
+        caller_person = _person(request, settings)
+        if body.for_person not in (None, caller_person.actor):
+            raise Problem(
+                "forbidden",
+                "Only the " + settings.assistant_name + " puts a card in someone else's chat, "
+                "and only from its own background run",
+                403,
+            )
+
+    def work(c):
+        if background:
+            from dataclasses import replace
+
+            found = auth.chat_person(c, body.for_person, settings.assistant_bot)
+            if not found:
+                raise Problem("not_found", "No active person " + body.for_person + " to put a card in the chat of", 404)
+            # The card is the person's own; it is not a turn of theirs, so it carries no citation of its own.
+            who = replace(found, via="", task_actor="", attempt_id="", runner_id="")
+        else:
+            who = caller_person
+        if normalize_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
+            raise Problem("forbidden", "Only the owner may confirm a chart-model re-org", 403)
+        if normalize_path(body.path) in (
+            "/api/v2/chat/" + settings.assistant_bot,
+            "/api/v2/chat/" + strategy_bot.SLUG,
+        ) or not valid_operation(body.method, body.path, settings):
+            raise Problem(
+                "operation",
+                "That is not something the "
+                + settings.assistant_name
+                + " can propose: it is not on the list of routes a person confirms (never tokens, "
+                "sign-in, enrollment or this assistant)",
+                422,
+            )
+        if background:
+            sent = c.execute(
+                "SELECT count(*) FROM assistant_actions WHERE owner=? AND proposer='assistant' AND created_at>=?",
+                (who.actor, H.shift(H.now(), seconds=-86400)),
+            ).fetchone()[0]
+            if sent >= MAX_BACKGROUND_PER_DAY:
+                raise Problem(
+                    "too_many",
+                    "The " + settings.assistant_name + " has put enough cards in this person's chat today",
+                    429,
+                )
+        room = chat_room(c, settings, who)
+        return create_proposal(
+            c,
+            settings,
+            who,
+            room,
+            "assistant",
+            body.summary,
+            body.method,
+            body.path,
+            body.body,
+            request.headers.get("x-tico-on-behalf-of"),
+            routes=request.app.routes,
+        )
+
+    return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/assistant/morning",
+    **api_v2(
+        "Assistant",
+        "sendAssistantMorning",
+        "The Assistant's background run only: one morning message for a person, in their own Assistant chat, as the Assistant (no card). Once a company day per person: a second is 409 already_sent_today; one naming the same `items` as the last is 409 same_as_last",
+    ),
+)
+def morning(request: Request, body: M.AssistantMorning, deps: Injected):
+    """The Assistant's one morning message to a person: what they can do today to move their goals, in their own
+    Assistant chat, as the Assistant. No card and nothing to confirm. Only the Assistant bot's background run may
+    send it, for an active person, and once a company day per person: a second one that day is refused
+    `409 already_sent_today`, whatever the caller sends."""
+    settings, auth = _settings(request), deps.auth
+    caller = request.state.identity
+    assistant_run = H.is_bot(caller.actor) and H.actor_id(caller.actor) == settings.assistant_bot
+    if not assistant_run or not H.is_human(body.for_person):
+        raise Problem(
+            "forbidden",
+            "Only the " + settings.assistant_name + " sends a person their morning message, "
+            "from its own background run, and only to that person",
+            403,
+        )
+
+    def work(c):
+        found = auth.chat_person(c, body.for_person, settings.assistant_bot)
+        if not found:
+            raise Problem("not_found", "No active person " + body.for_person + " to send a morning message to", 404)
+        day, next_at = morning_day()
+        sent = c.execute(
+            "SELECT 1 FROM messages WHERE recipient_id=? AND sender_id=? AND kind='say' AND "
+            "json_extract(refs,'$." + MORNING_KEY + "')=? LIMIT 1",
+            (found.actor, "bot:" + settings.assistant_bot, day),
+        ).fetchone()
+        if sent:
+            raise Problem(
+                "already_sent_today",
+                "The " + settings.assistant_name + " has already sent this person "
+                "their morning message today; the next can go at " + next_at + " (midnight, "
+                "company time)",
+                409,
+                extra={"next_at": next_at},
+            )
+        items = morning_items(body.items)
+        if items and items == last_morning_items(c, found.actor):
+            raise Problem(
+                "same_as_last",
+                "This morning message names the same items as the last one this person was sent; nothing was sent",
+                409,
+            )
+        room = chat_room(c, settings, found)
+        message = H._write_message(
+            c,
+            "bot:" + settings.assistant_bot,
+            found.actor,
+            body.body,
+            room,
+            "say",
+            {"assistant": True, MORNING_KEY: day},
+            None,
+            None,
+            delivered_at=H.now(),
+        )
+        H.event(
+            c,
+            found.actor,
+            "assistant.morning",
+            message["id"],
+            {"day": day, "by": caller.actor, "chars": len(body.body), **({"items": items} if items else {})},
+        )
+        return {"message_id": message["id"], "conversation_id": room["id"], "day": day, "next_at": next_at}
+
+    return deps.mutate(request, body, work)
+
+
+def _expiring(c):
+    return c.execute(
+        "SELECT 1 FROM assistant_actions WHERE status='running' AND running_since<? LIMIT 1",
+        (H.shift(H.now(), seconds=-RUNNING_TTL_S),),
+    ).fetchone()
+
+
+def _expire(c):
+    """A confirm that never settled (a restart, a dropped connection) fails after two minutes."""
+    c.execute(
+        "UPDATE assistant_actions SET status='failed', decided_at=?, confirm_hash=NULL, result=? "
+        "WHERE status='running' AND running_since<?",
+        (
+            H.now(),
+            json.dumps({"status_code": 0, "error": "It did not finish; ask again"}),
+            H.shift(H.now(), seconds=-RUNNING_TTL_S),
         ),
     )
-    def assistant(request: Request):
-        """The caller's own chat: their Assistant room, the owner's included."""
-        who = own(request)
-        # Every chat load: read first, and take the write lock only when a confirm is overdue or the room needs
-        # opening.
-        with store.read() as c:
-            create = availability(c, settings, who)["available"]
-            room = find_room(c, who.actor)
-            ready = bool(room) or not create
-            if ready and not expiring(c):
-                return view(c, who, room)
-        with store.transaction() as c:
-            expire(c)
-            room = chat_room(c, settings, who, create=availability(c, settings, who)["available"])
-        with store.read() as c:
-            return view(c, who, room)
 
-    def chat_bot_for(c, who):
-        """The bot this person's chat posts to, refusing a chat that is off or is not theirs."""
-        info = availability(c, settings, who)
-        if not info["available"]:
-            raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
-        auth.require_write(c, who, info["bot"])
-        return info["bot"]
 
-    def assistant_checks(who, bot, text):
-        """The org rule check of a person's message to their Assistant, outside the write, as `chat` checks one to a
-        bot: the chat is its place (`where:` rules), the bot its destination. Held, nothing is written (`assistant_say`).
-        None when no rule is in force, so nothing is read or called."""
-        if not text:
-            return None
-        with store.read() as c:
-            if not org_rule_check.in_force(c):
-                return None
-            room = find_room(c, who.actor)
-        room_id = (room or {}).get("id") or ""
-        return org_rule_check.preflight(
-            store,
-            app.state.judge,
-            who,
-            "assistant_message",
-            text,
-            ["bot:" + bot],
-            place=lambda c, author, recipients: org_rule_check.place_for(c, author, recipients, room_id),
+def _load(c, who, aid):
+    row = c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()
+    if not row or row["owner"] != who.actor:
+        raise Problem("not_found", "No such proposal", 404)  # nobody else's is visible
+    return dict(row)
+
+
+@router.get(
+    "/api/v2/assistant/actions/{aid}",
+    **api_v2("Assistant", "getAssistantAction", "One proposal and how it ended", "AssistantActionResult"),
+)
+def action_show(request: Request, aid: str, deps: Injected):
+    who = _person(request, _settings(request))
+    with deps.store.read() as c:
+        return {"action": action_view(_load(c, who, aid), c)}
+
+
+def _settle(store: "Store", settings: "Settings", aid, who, status, result, note):
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        c.execute(
+            "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL WHERE id=?",
+            (status, H.now(), json.dumps(result), aid),
         )
+        row = _load(c, who, aid)
+        room = H.conversation(c, row["conversation_id"]) if row["conversation_id"] else None
+        if room and note:
+            H._write_message(
+                c,
+                "bot:" + speaker(c, settings, room, row.get("proposer") or "assistant"),
+                who.actor,
+                note,
+                room,
+                "say",
+                {"assistant": True, "action_result": aid},
+                None,
+                None,
+                delivered_at=H.now(),
+            )
+        return {"action": action_view(row, c)}
 
-    def assistant_say(c, who, bot, room, text, refs, rc, uploads=None, titles=()):
-        """One person's message to their Assistant, as the route and Send anyway write it: the org rule check's verdict
-        first (held: nothing is written and the hold is the answer), then the message with its files. `uploads` are the
-        files' digests, sizes and names, kept already; a replay carries them, so Send anyway attaches the same files.
-        Its bot turn answers it."""
-        titles = list(titles or [])
-        gate = org_rule_check.apply(
-            c, rc, text, {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles}
+
+@router.post(
+    "/api/v2/assistant/actions/{aid}/cancel",
+    **api_v2("Assistant", "cancelAssistantAction", "Drop a proposal; it never runs", "AssistantActionResult"),
+)
+def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
+    who = _own(request, _settings(request))
+
+    def work(c):
+        row = _load(c, who, aid)
+        if row["status"] != "pending":
+            raise Problem("state", "This proposal is already " + row["status"], 409)
+        c.execute("UPDATE assistant_actions SET status='canceled', decided_at=? WHERE id=?", (H.now(), aid))
+        H.event(c, who.actor, "assistant.action.canceled", aid, {})
+        return {"action": action_view(_load(c, who, aid), c)}
+
+    return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/assistant/actions/{aid}/withdraw",
+    **api_v2(
+        "Assistant",
+        "withdrawAssistantAction",
+        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead",
+        "AssistantActionResult",
+    ),
+)
+def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps: Injected):
+    """Any signed-in teammate (a person or a bot) takes back a card that is still waiting: it never runs, and the
+    card owner's chat says who withdrew it, with the reason if given. Confirming stays the owner's own click."""
+    settings = _settings(request)
+    who = request.state.identity
+    if not teammate(who):
+        raise Problem("forbidden", "Only people and bots of the company can withdraw a proposal", 403)
+
+    def work(c):
+        row = c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()
+        if not row:
+            raise Problem("not_found", "No such proposal", 404)
+        if row["status"] != "pending":
+            raise Problem("state", "This proposal is already " + row["status"], 409)
+        reason = " ".join(str(body.reason or "").split())[:300]
+        who_name = (
+            H.actor_name(c, who.actor)
+            if who.actor.startswith("human:")
+            else (H.resolve_bot(c, who.actor.removeprefix("bot:")) or {}).get("display_name")
+            or who.actor.removeprefix("bot:")
         )
-        if gate and gate.get("held"):
-            return org_rule_check.held_answer(c, who, gate, auth=auth)
-        message = H.say(
+        c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), aid))
+        H.event(
             c,
             who.actor,
-            "bot:" + bot,
-            org_rule_check.warned_text(gate, text) if gate else text,
-            conversation_id=room["id"],
-            kind="say",
-            refs=refs,
-            make_page="make_page" in refs,
+            "assistant.action.withdrawn",
+            aid,
+            {"summary": row["summary"][:200], "reason": reason, "owner": row["owner"]},
         )
-        if uploads is not None:
-            message = app.state.uploads.attach(c, who, bot, message, uploads, titles)
-        return {"message": message, **org_rule_check.answer(gate)}
+        room = H.conversation(c, row["conversation_id"]) if row["conversation_id"] else None
+        if room and not room.get("closed_at"):
+            # Said by the proposing bot (the Assistant in its own room), to the card's owner.
+            said = who_name + " withdrew that card, so nothing will run." + (" " + reason if reason else "")
+            H._write_message(
+                c,
+                "bot:" + speaker(c, settings, room, row["proposer"] or "assistant"),
+                row["owner"],
+                said,
+                room,
+                "say",
+                {"assistant": True, "action_result": aid},
+                None,
+                None,
+                delivered_at=H.now(),
+            )
+        return {
+            "action": action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
+        }
 
-    def post_message_sync(request, body, who, uploads=None, rc=None):
-        page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
+    return deps.mutate(request, body, work)
 
-        def work(c):
-            bot = chat_bot_for(c, who)
-            room = chat_room(c, settings, who)
-            refs = {"assistant": True}
-            if getattr(body, "place", None) == "updates":
-                refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
-            if body.from_page is not None:
-                refs["from_page"] = body.from_page  # the page it was written on (runner-rs prompt.rs `from_page`)
-            elif (page := body.page) and page.path.startswith("#/"):
-                refs["page"] = {"path": page.path, "title": page.title}  # the old app's, read without from_page
-            return assistant_say(c, who, bot, room, body.text, refs, rc, uploads, getattr(body, "titles", None) or [])
 
-        if uploads is not None:
-            return app.state.uploads.write(request, body, uploads, work)
-        return mutate(request, body, work)
+@router.get(
+    "/api/v2/assistant/proposals",
+    **api_v2(
+        "Assistant",
+        "listAssistantProposals",
+        "The Confirm cards still waiting for their owner, to find one to withdraw: filter by proposer and/or owner",
+    ),
+)
+def proposals(request: Request, deps: Injected, proposer: str = "", owner: str = ""):
+    """The Confirm cards still waiting, newest first, so a teammate can find one to withdraw: summary and what it
+    does, with its id, owner and proposer. Filter by `proposer` (`botops`, `assistant`) and/or `owner` (a person's id)."""
+    who = request.state.identity
+    if not teammate(who):
+        raise Problem("forbidden", "Only people and bots of the company can list proposals", 403)
+    # A card the Assistant made in someone's private Assistant chat is listed to that person only: its words came
+    # from a private conversation. Cards bots propose (Agent Ops) are team work, listed to every teammate.
+    sql, args = (
+        "SELECT * FROM assistant_actions WHERE status='pending' AND (owner=? OR coalesce(proposer,'assistant')!='assistant')",
+        [who.actor],
+    )
+    if proposer:
+        sql += " AND proposer=?"
+        args.append(proposer)
+    if owner:
+        sql += " AND owner=?"
+        args.append(owner)
+    with deps.store.read() as c:
+        rows = c.execute(sql + " ORDER BY created_at DESC LIMIT 100", args).fetchall()
+        return {
+            "actions": [
+                {
+                    "id": r["id"],
+                    "owner": r["owner"],
+                    "proposer": r["proposer"],
+                    "summary": r["summary"],
+                    "description": r["description"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+        }
+
+
+@router.post(
+    "/api/v2/assistant/actions/{aid}/confirm",
+    **api_v2(
+        "Assistant",
+        "confirmAssistantAction",
+        "The person's own click: runs the proposal as them, once. Never callable by the assistant or a personal token",
+        "AssistantActionResult",
+    ),
+)
+async def action_confirm(request: Request, aid: str, deps: Injected, body: M.AssistantConfirm | None = None):
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+    if who.via_token:
+        raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
+    secret = secrets.token_urlsafe(24)
+    drop = sorted(set(body.drop)) if body else []
+
+    def claim():
+        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+            _expire(c)
+            row = _load(c, who, aid)
+            if row["status"] != "pending":
+                raise Problem("state", "This proposal is already " + row["status"], 409)
+            if row["created_at"] < H.shift(H.now(), hours=-CONFIRM_TTL_H):
+                # Recorded here, raised after the transaction commits (raising inside it rolls it back).
+                c.execute("UPDATE assistant_actions SET status='expired', decided_at=? WHERE id=?", (H.now(), aid))
+                return None
+            if drop or str(row.get("proposer") or "").startswith("page:"):
+                # A page card names only the rows it runs, dropped or not, and stops offering drops.
+                keep_rows(c, row, drop)
+            # Only the run that holds this secret (the in-process call below) is "confirmed".
+            c.execute(
+                "UPDATE assistant_actions SET status='running', decided_at=?, running_since=?, "
+                "confirm_hash=? WHERE id=?",
+                (H.now(), H.now(), digest(secret), aid),
+            )
+            H.event(
+                c,
+                who.actor,
+                "assistant.action.confirmed",
+                aid,
+                {"summary": row["summary"][:200], "method": row["method"], "path": row["path"]},
+            )
+            # A card stored before its task change was made runnable (`runnable`) still runs, read as it is now.
+            sent = json.loads(row["body"] or "{}")
+            path = row["path"]
+            if path == BATCH_PATH and isinstance(sent, dict) and isinstance(sent.get("actions"), list):
+                sent = {"actions": [runnable_step(c, s) if isinstance(s, dict) else s for s in sent["actions"]]}
+            else:
+                path, sent = runnable(c, row["method"], path, sent)
+            # Stored as it runs: the route checks the call against the card it was confirmed from.
+            c.execute("UPDATE assistant_actions SET path=?, body=? WHERE id=?", (path, json.dumps(sent), aid))
+            return {**row, "path": path, "body": json.dumps(sent)}
+
+    row = await asyncio.to_thread(claim)
+    if row is None:
+        raise Problem("expired", "This proposal is more than a day old; ask again", 409)
+    ok, result = False, {"status_code": 0, "error": "It did not finish; ask again"}
+    shown = None
+    try:
+        path = normalize_path(row["path"])
+        if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
+            raise Problem("operation", "This proposal is not on the list of routes a person confirms", 422)
+        api = Internal(request)
+        api.headers["x-tico-assistant-action"] = aid + "." + secret
+        sent = json.loads(row["body"] or "{}") if row["method"] != "DELETE" else None
+        if isinstance(sent, dict):
+            sent = {k: v for k, v in sent.items() if k not in PERSON_ONLY_FIELDS}  # a card stored before the check
+        if path == BATCH_PATH:
+            # Each step through its own route, as the person; one that fails is reported and the rest still run.
+            items = []
+            for i, step in enumerate(batch_steps(sent, row.get("proposer") or "assistant")):
+                try:
+                    response = await api.call(
+                        step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}"
+                    )
+                    items.append({"path": step["path"], **outcome(response)})
+                except httpx.HTTPError as exc:
+                    items.append(
+                        {"path": step["path"], "status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
+                    )
+            failed = [item for item in items if item["error"]]
+            ok = len(failed) < len(items)
+            result = {
+                "status_code": failed[0]["status_code"] if failed and not ok else 200,
+                "error": (
+                    f"{len(failed)} of {len(items)} did not go through: " + "; ".join(item["error"] for item in failed)
+                )[:300]
+                if failed
+                else None,
+                "items": items,
+            }
+        else:
+            response = await api.call(row["method"], path, body=sent, key="assistant-" + aid)
+            result = outcome(response)
+            ok = result["error"] is None
+            if ok and path in SHOWN_ONCE:
+                shown = shown_once(response, SHOWN_ONCE[path])
+    except Problem as exc:
+        result = {"status_code": exc.status, "error": exc.detail[:300]}
+    except httpx.HTTPError as exc:
+        result = {"status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
+    finally:
+        note = (
+            ("Done: " + row["summary"] + (". " + result["error"] if result.get("error") else ""))
+            if ok
+            else ("That did not go through: " + str(result["error"])[:300])
+        )
+        # Off the event loop; the thread finishes the write even if the client went away.
+        out = await asyncio.to_thread(_settle, store, settings, aid, who, "done" if ok else "failed", result, note)
+    # A one-time value (a computer's code) goes to the person who tapped, in this answer only: never stored on the
+    # card, in its result or in the chat, where the bot that proposed it could read it.
+    return {**out, "shown_once": shown} if shown else out
+
+
+def wire(app: "FastAPI", onboarding: "Onboarding") -> None:
+    """Where the old install call stood: the Assistant's services on the app, Send anyway's replay of a held message to
+    the Assistant, and `app.state.assistant_propose` (a Confirm card for a setting the person asked for)."""
+    from . import org_rule_check
+
+    deps: Deps = app.state.deps
+    auth, settings = deps.auth, deps.store.settings
+    app.state.assistant_services = Services(onboarding=onboarding, settings=settings)
 
     @org_rule_check.replayer("assistant_message")
     def assistant_replay(c, who, hold, replay, ingest, gate=None):
         """Send anyway's write: the person's message to their Assistant, as the person, with its files (kept already).
         It is posted without a quick answer; its turn answers it."""
-        bot = chat_bot_for(c, who)
+        bot = _chat_bot_for(auth, settings, c, who)
         if "bot:" + bot != replay.get("to"):
             raise Problem(
                 "changed", "Your " + settings.assistant_name + " changed since the message was held; send it again", 409
@@ -2232,7 +2914,9 @@ def install(app, store, auth, mutate, onboarding):
 
             task = auth.task(c, who, target["task"])
             Pages.require_pin_space(c, task["id"])
-        return assistant_say(
+        return _assistant_say(
+            app,
+            auth,
             c,
             who,
             bot,
@@ -2243,312 +2927,6 @@ def install(app, store, auth, mutate, onboarding):
             replay.get("uploads"),
             replay.get("titles") or [],
         )
-
-    @app.post(
-        "/api/v2/assistant/messages",
-        **api_v2(
-            "Assistant",
-            "sendAssistantMessage",
-            "Say something to the Assistant. It is a turn of the assistant bot, shown as `execution` on GET /api/v2/assistant. `place: updates` is handed the recent updates the caller may read",
-            "AssistantSent",
-        ),
-    )
-    async def assistant_message(request: Request, body: M.AssistantMessage):
-        who = own(request)
-
-        def read():
-            with store.read() as c:
-                return availability(c, settings, who)
-
-        info = await asyncio.to_thread(read)
-        if not info["available"]:
-            raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
-        rc = await asyncio.to_thread(assistant_checks, who, info["bot"], body.text)
-        return await asyncio.to_thread(post_message_sync, request, body, who, None, rc)
-
-    @app.post(
-        "/api/v2/tasks/{tid}/make-page",
-        **api_v2(
-            "Tasks",
-            "makeTaskPage",
-            "Ask the caller's Assistant to make and pin a task page with their normal rights; 409 at 60 pins",
-            "AssistantSent",
-        ),
-    )
-    async def make_page(request: Request, tid: str, body: M.MakePage):
-        from .pages import Pages
-
-        who = own(request)
-        text = body.text.strip()
-        if not text:
-            raise Problem("validation", "Say what page to make", 422)
-
-        def admit():
-            with store.read() as c:
-                task = auth.task(c, who, auth.resolve_task(c, who, tid))
-                Pages.require_pin_space(c, task["id"])
-                return task["id"], chat_bot_for(c, who)
-
-        task, bot = await asyncio.to_thread(admit)
-        rc = await asyncio.to_thread(assistant_checks, who, bot, text)
-
-        def work(c):
-            auth.task(c, who, task)
-            Pages.require_pin_space(c, task)
-            bot = chat_bot_for(c, who)
-            return assistant_say(
-                c,
-                who,
-                bot,
-                chat_room(c, settings, who),
-                text,
-                {"assistant": True, "make_page": {"task": task}, "delivery": "queue"},
-                rc,
-            )
-
-        return await asyncio.to_thread(mutate, request, body, work)
-
-    @app.get(
-        "/api/v2/tasks/{tid}/make-page",
-        **api_v2(
-            "Tasks",
-            "getTaskMakePage",
-            "The caller's latest Make page request: making, made, failed or update_required",
-            TaskMakePage,
-        ),
-    )
-    def make_page_status(request: Request, tid: str):
-        """Only the requester's latest Make page request, including after a reconnect or another chat turn."""
-        who = own(request)
-        with store.read_transaction() as c:
-            task = auth.task(c, who, auth.resolve_task(c, who, tid))
-            room = find_room(c, who.actor)
-            row = c.execute(
-                "SELECT m.id,m.conversation_id,j.bot_id,j.state,a.state AS attempt_state,a.lease_until "
-                "FROM messages m LEFT JOIN jobs j ON j.message_id=m.id "
-                "LEFT JOIN attempts a ON a.id=j.attempt_id WHERE m.conversation_id=? "
-                "AND m.sender_id=? AND m.deleted_at IS NULL AND json_extract(m.refs,'$.assistant')=1 "
-                "AND json_extract(m.refs,'$.make_page.task')=? ORDER BY m.rowid DESC LIMIT 1",
-                ((room or {}).get("id"), who.actor, task["id"]),
-            ).fetchone()
-            if not row:
-                return {"make_page": None}
-            # Publish and pin commit together. Later unlinking or archiving keeps a successful request successful.
-            made = c.execute(
-                "SELECT 1 FROM bot_files f JOIN pages p ON p.file_id=f.id "
-                "WHERE f.scope=? "
-                "AND EXISTS (SELECT 1 FROM bot_file_activity v JOIN attempts a ON a.id=v.attempt_id "
-                "JOIN jobs j ON j.id=a.job_id WHERE v.file_id=f.id AND j.message_id=? "
-                "AND v.action IN ('created','modified','published')) LIMIT 1",
-                ("task:" + task["id"], row["id"]),
-            ).fetchone()
-            active = (
-                row["state"] == "queued"
-                or row["state"] in ("leased", "running")
-                and row["attempt_state"] in ("leased", "running")
-                and str(row["lease_until"] or "") > H.now()
-            )
-            state = "made" if made else "making" if active else "failed"
-            return {"make_page": {"message_id": row["id"], "conversation_id": row["conversation_id"], "state": state}}
-
-    # Files and pictures in a person's own Assistant chat (the Ask panel, the Assistant page), stored on the message like
-    # any bot chat's, in their room's conversation.
-    @app.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
-    async def assistant_upload(request: Request):
-        who = own(request)
-
-        def admit(body):
-            # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
-            page_owners.check_from({"from_page": body.from_page})
-            with store.read() as c:
-                chat_bot_for(c, who)
-
-        body, uploads = await app.state.uploads.form(request, M.AssistantUpload, admit)
-
-        def bot_of():
-            with store.read() as c:
-                return chat_bot_for(c, who)
-
-        bot = await asyncio.to_thread(bot_of)
-        rc = await asyncio.to_thread(assistant_checks, who, bot, body.text)
-        return await asyncio.to_thread(post_message_sync, request, body, who, uploads, rc)
-
-    @app.post(
-        "/api/v2/assistant/turn-on",
-        **api_v2(
-            "Assistant",
-            "turnOnAssistant",
-            "Owner only: restore the archived assistant, or add it from the catalog, and activate it",
-        ),
-    )
-    def turn_on(request: Request, body: M.Empty):
-        who = person(request)
-        if who.via and not who.confirmed:  # the owner's own click, or their tap on a Confirm card
-            raise Problem("forbidden", "Only the person can do this, not the " + settings.assistant_name, 403)
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner turns the " + settings.assistant_name + " on", 403)
-        return mutate(request, body, lambda c: onboarding.turn_on_assistant(c, who))
-
-    @app.post(
-        "/api/v2/assistant/actions",
-        **api_v2(
-            "Assistant",
-            "proposeAssistantAction",
-            "Propose one operation for the caller to confirm (what the assistant's `tico assistant propose` calls)",
-            "AssistantActionResult",
-        ),
-    )
-    def propose(request: Request, body: M.AssistantAction):
-        caller = request.state.identity
-        # The Assistant's own background run (its daily sweep: a routine of the Assistant bot, so `via` is never
-        # "assistant") may put a card in one person's own Assistant chat, with `for`: as that person's card, proposed by
-        # the Assistant, never approving anything. The person is resolved the way their own chat turn is (`chat_person`):
-        # an unknown, gone or suspended person is refused before any room is made, and the role is their real one.
-        background = body.for_person is not None and caller.role not in ("owner", "human")
-        if background:
-            if H.actor_id(caller.actor) != settings.assistant_bot or not H.is_human(body.for_person):
-                raise Problem(
-                    "forbidden",
-                    "Only the " + settings.assistant_name + " puts a card in a person's chat, and only for that person",
-                    403,
-                )
-        else:
-            caller_person = person(request)
-            if body.for_person not in (None, caller_person.actor):
-                raise Problem(
-                    "forbidden",
-                    "Only the " + settings.assistant_name + " puts a card in someone else's chat, "
-                    "and only from its own background run",
-                    403,
-                )
-
-        def work(c):
-            if background:
-                from dataclasses import replace
-
-                found = auth.chat_person(c, body.for_person, settings.assistant_bot)
-                if not found:
-                    raise Problem(
-                        "not_found", "No active person " + body.for_person + " to put a card in the chat of", 404
-                    )
-                # The card is the person's own; it is not a turn of theirs, so it carries no citation of its own.
-                who = replace(found, via="", task_actor="", attempt_id="", runner_id="")
-            else:
-                who = caller_person
-            if normalize_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
-                raise Problem("forbidden", "Only the owner may confirm a chart-model re-org", 403)
-            if normalize_path(body.path) in (
-                "/api/v2/chat/" + settings.assistant_bot,
-                "/api/v2/chat/" + strategy_bot.SLUG,
-            ) or not valid_operation(body.method, body.path, settings):
-                raise Problem(
-                    "operation",
-                    "That is not something the "
-                    + settings.assistant_name
-                    + " can propose: it is not on the list of routes a person confirms (never tokens, "
-                    "sign-in, enrollment or this assistant)",
-                    422,
-                )
-            if background:
-                sent = c.execute(
-                    "SELECT count(*) FROM assistant_actions WHERE owner=? AND proposer='assistant' AND created_at>=?",
-                    (who.actor, H.shift(H.now(), seconds=-86400)),
-                ).fetchone()[0]
-                if sent >= MAX_BACKGROUND_PER_DAY:
-                    raise Problem(
-                        "too_many",
-                        "The " + settings.assistant_name + " has put enough cards in this person's chat today",
-                        429,
-                    )
-            room = chat_room(c, settings, who)
-            return create_proposal(
-                c,
-                settings,
-                who,
-                room,
-                "assistant",
-                body.summary,
-                body.method,
-                body.path,
-                body.body,
-                request.headers.get("x-tico-on-behalf-of"),
-                routes=request.app.routes,
-            )
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/assistant/morning",
-        **api_v2(
-            "Assistant",
-            "sendAssistantMorning",
-            "The Assistant's background run only: one morning message for a person, in their own Assistant chat, as the Assistant (no card). Once a company day per person: a second is 409 already_sent_today; one naming the same `items` as the last is 409 same_as_last",
-        ),
-    )
-    def morning(request: Request, body: M.AssistantMorning):
-        """The Assistant's one morning message to a person: what they can do today to move their goals, in their own
-        Assistant chat, as the Assistant. No card and nothing to confirm. Only the Assistant bot's background run may
-        send it, for an active person, and once a company day per person: a second one that day is refused
-        `409 already_sent_today`, whatever the caller sends."""
-        caller = request.state.identity
-        assistant_run = H.is_bot(caller.actor) and H.actor_id(caller.actor) == settings.assistant_bot
-        if not assistant_run or not H.is_human(body.for_person):
-            raise Problem(
-                "forbidden",
-                "Only the " + settings.assistant_name + " sends a person their morning message, "
-                "from its own background run, and only to that person",
-                403,
-            )
-
-        def work(c):
-            found = auth.chat_person(c, body.for_person, settings.assistant_bot)
-            if not found:
-                raise Problem("not_found", "No active person " + body.for_person + " to send a morning message to", 404)
-            day, next_at = morning_day()
-            sent = c.execute(
-                "SELECT 1 FROM messages WHERE recipient_id=? AND sender_id=? AND kind='say' AND "
-                "json_extract(refs,'$." + MORNING_KEY + "')=? LIMIT 1",
-                (found.actor, "bot:" + settings.assistant_bot, day),
-            ).fetchone()
-            if sent:
-                raise Problem(
-                    "already_sent_today",
-                    "The " + settings.assistant_name + " has already sent this person "
-                    "their morning message today; the next can go at " + next_at + " (midnight, "
-                    "company time)",
-                    409,
-                    extra={"next_at": next_at},
-                )
-            items = morning_items(body.items)
-            if items and items == last_morning_items(c, found.actor):
-                raise Problem(
-                    "same_as_last",
-                    "This morning message names the same items as the last one this person was sent; nothing was sent",
-                    409,
-                )
-            room = chat_room(c, settings, found)
-            message = H._write_message(
-                c,
-                "bot:" + settings.assistant_bot,
-                found.actor,
-                body.body,
-                room,
-                "say",
-                {"assistant": True, MORNING_KEY: day},
-                None,
-                None,
-                delivered_at=H.now(),
-            )
-            H.event(
-                c,
-                found.actor,
-                "assistant.morning",
-                message["id"],
-                {"day": day, "by": caller.actor, "chars": len(body.body), **({"items": items} if items else {})},
-            )
-            return {"message_id": message["id"], "conversation_id": room["id"], "day": day, "next_at": next_at}
-
-        return mutate(request, body, work)
 
     def propose_setting(c, who, method, path, data, summary, asked=None, what=None):
         """A setting the person asked their Assistant for that needs their own click: a Confirm card in their chat
@@ -2575,293 +2953,3 @@ def install(app, store, auth, mutate, onboarding):
         }
 
     app.state.assistant_propose = propose_setting
-
-    def expiring(c):
-        return c.execute(
-            "SELECT 1 FROM assistant_actions WHERE status='running' AND running_since<? LIMIT 1",
-            (H.shift(H.now(), seconds=-RUNNING_TTL_S),),
-        ).fetchone()
-
-    def expire(c):
-        """A confirm that never settled (a restart, a dropped connection) fails after two minutes."""
-        c.execute(
-            "UPDATE assistant_actions SET status='failed', decided_at=?, confirm_hash=NULL, result=? "
-            "WHERE status='running' AND running_since<?",
-            (
-                H.now(),
-                json.dumps({"status_code": 0, "error": "It did not finish; ask again"}),
-                H.shift(H.now(), seconds=-RUNNING_TTL_S),
-            ),
-        )
-
-    def load(c, who, aid):
-        row = c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()
-        if not row or row["owner"] != who.actor:
-            raise Problem("not_found", "No such proposal", 404)  # nobody else's is visible
-        return dict(row)
-
-    @app.get(
-        "/api/v2/assistant/actions/{aid}",
-        **api_v2("Assistant", "getAssistantAction", "One proposal and how it ended", "AssistantActionResult"),
-    )
-    def action_show(request: Request, aid: str):
-        who = person(request)
-        with store.read() as c:
-            return {"action": action_view(load(c, who, aid), c)}
-
-    def settle(aid, who, status, result, note):
-        with store.transaction() as c:
-            c.execute(
-                "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL WHERE id=?",
-                (status, H.now(), json.dumps(result), aid),
-            )
-            row = load(c, who, aid)
-            room = H.conversation(c, row["conversation_id"]) if row["conversation_id"] else None
-            if room and note:
-                H._write_message(
-                    c,
-                    "bot:" + speaker(c, settings, room, row.get("proposer") or "assistant"),
-                    who.actor,
-                    note,
-                    room,
-                    "say",
-                    {"assistant": True, "action_result": aid},
-                    None,
-                    None,
-                    delivered_at=H.now(),
-                )
-            return {"action": action_view(row, c)}
-
-    @app.post(
-        "/api/v2/assistant/actions/{aid}/cancel",
-        **api_v2("Assistant", "cancelAssistantAction", "Drop a proposal; it never runs", "AssistantActionResult"),
-    )
-    def action_cancel(request: Request, aid: str, body: M.Empty):
-        who = own(request)
-
-        def work(c):
-            row = load(c, who, aid)
-            if row["status"] != "pending":
-                raise Problem("state", "This proposal is already " + row["status"], 409)
-            c.execute("UPDATE assistant_actions SET status='canceled', decided_at=? WHERE id=?", (H.now(), aid))
-            H.event(c, who.actor, "assistant.action.canceled", aid, {})
-            return {"action": action_view(load(c, who, aid), c)}
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/assistant/actions/{aid}/withdraw",
-        **api_v2(
-            "Assistant",
-            "withdrawAssistantAction",
-            "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead",
-            "AssistantActionResult",
-        ),
-    )
-    def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw):
-        """Any signed-in teammate (a person or a bot) takes back a card that is still waiting: it never runs, and the
-        card owner's chat says who withdrew it, with the reason if given. Confirming stays the owner's own click."""
-        who = request.state.identity
-        if not teammate(who):
-            raise Problem("forbidden", "Only people and bots of the company can withdraw a proposal", 403)
-
-        def work(c):
-            row = c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()
-            if not row:
-                raise Problem("not_found", "No such proposal", 404)
-            if row["status"] != "pending":
-                raise Problem("state", "This proposal is already " + row["status"], 409)
-            reason = " ".join(str(body.reason or "").split())[:300]
-            who_name = (
-                H.actor_name(c, who.actor)
-                if who.actor.startswith("human:")
-                else (H.resolve_bot(c, who.actor.removeprefix("bot:")) or {}).get("display_name")
-                or who.actor.removeprefix("bot:")
-            )
-            c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), aid))
-            H.event(
-                c,
-                who.actor,
-                "assistant.action.withdrawn",
-                aid,
-                {"summary": row["summary"][:200], "reason": reason, "owner": row["owner"]},
-            )
-            room = H.conversation(c, row["conversation_id"]) if row["conversation_id"] else None
-            if room and not room.get("closed_at"):
-                # Said by the proposing bot (the Assistant in its own room), to the card's owner.
-                said = who_name + " withdrew that card, so nothing will run." + (" " + reason if reason else "")
-                H._write_message(
-                    c,
-                    "bot:" + speaker(c, settings, room, row["proposer"] or "assistant"),
-                    row["owner"],
-                    said,
-                    room,
-                    "say",
-                    {"assistant": True, "action_result": aid},
-                    None,
-                    None,
-                    delivered_at=H.now(),
-                )
-            return {
-                "action": action_view(
-                    dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c
-                )
-            }
-
-        return mutate(request, body, work)
-
-    @app.get(
-        "/api/v2/assistant/proposals",
-        **api_v2(
-            "Assistant",
-            "listAssistantProposals",
-            "The Confirm cards still waiting for their owner, to find one to withdraw: filter by proposer and/or owner",
-        ),
-    )
-    def proposals(request: Request, proposer: str = "", owner: str = ""):
-        """The Confirm cards still waiting, newest first, so a teammate can find one to withdraw: summary and what it
-        does, with its id, owner and proposer. Filter by `proposer` (`botops`, `assistant`) and/or `owner` (a person's id)."""
-        who = request.state.identity
-        if not teammate(who):
-            raise Problem("forbidden", "Only people and bots of the company can list proposals", 403)
-        # A card the Assistant made in someone's private Assistant chat is listed to that person only: its words came
-        # from a private conversation. Cards bots propose (Agent Ops) are team work, listed to every teammate.
-        sql, args = (
-            "SELECT * FROM assistant_actions WHERE status='pending' AND (owner=? OR coalesce(proposer,'assistant')!='assistant')",
-            [who.actor],
-        )
-        if proposer:
-            sql += " AND proposer=?"
-            args.append(proposer)
-        if owner:
-            sql += " AND owner=?"
-            args.append(owner)
-        with store.read() as c:
-            rows = c.execute(sql + " ORDER BY created_at DESC LIMIT 100", args).fetchall()
-            return {
-                "actions": [
-                    {
-                        "id": r["id"],
-                        "owner": r["owner"],
-                        "proposer": r["proposer"],
-                        "summary": r["summary"],
-                        "description": r["description"],
-                        "created_at": r["created_at"],
-                    }
-                    for r in rows
-                ]
-            }
-
-    @app.post(
-        "/api/v2/assistant/actions/{aid}/confirm",
-        **api_v2(
-            "Assistant",
-            "confirmAssistantAction",
-            "The person's own click: runs the proposal as them, once. Never callable by the assistant or a personal token",
-            "AssistantActionResult",
-        ),
-    )
-    async def action_confirm(request: Request, aid: str, body: M.AssistantConfirm | None = None):
-        who = own(request)
-        if who.via_token:
-            raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
-        secret = secrets.token_urlsafe(24)
-        drop = sorted(set(body.drop)) if body else []
-
-        def claim():
-            with store.transaction() as c:
-                expire(c)
-                row = load(c, who, aid)
-                if row["status"] != "pending":
-                    raise Problem("state", "This proposal is already " + row["status"], 409)
-                if row["created_at"] < H.shift(H.now(), hours=-CONFIRM_TTL_H):
-                    # Recorded here, raised after the transaction commits (raising inside it rolls it back).
-                    c.execute("UPDATE assistant_actions SET status='expired', decided_at=? WHERE id=?", (H.now(), aid))
-                    return None
-                if drop or str(row.get("proposer") or "").startswith("page:"):
-                    # A page card names only the rows it runs, dropped or not, and stops offering drops.
-                    keep_rows(c, row, drop)
-                # Only the run that holds this secret (the in-process call below) is "confirmed".
-                c.execute(
-                    "UPDATE assistant_actions SET status='running', decided_at=?, running_since=?, "
-                    "confirm_hash=? WHERE id=?",
-                    (H.now(), H.now(), digest(secret), aid),
-                )
-                H.event(
-                    c,
-                    who.actor,
-                    "assistant.action.confirmed",
-                    aid,
-                    {"summary": row["summary"][:200], "method": row["method"], "path": row["path"]},
-                )
-                # A card stored before its task change was made runnable (`runnable`) still runs, read as it is now.
-                sent = json.loads(row["body"] or "{}")
-                path = row["path"]
-                if path == BATCH_PATH and isinstance(sent, dict) and isinstance(sent.get("actions"), list):
-                    sent = {"actions": [runnable_step(c, s) if isinstance(s, dict) else s for s in sent["actions"]]}
-                else:
-                    path, sent = runnable(c, row["method"], path, sent)
-                # Stored as it runs: the route checks the call against the card it was confirmed from.
-                c.execute("UPDATE assistant_actions SET path=?, body=? WHERE id=?", (path, json.dumps(sent), aid))
-                return {**row, "path": path, "body": json.dumps(sent)}
-
-        row = await asyncio.to_thread(claim)
-        if row is None:
-            raise Problem("expired", "This proposal is more than a day old; ask again", 409)
-        ok, result = False, {"status_code": 0, "error": "It did not finish; ask again"}
-        shown = None
-        try:
-            path = normalize_path(row["path"])
-            if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
-                raise Problem("operation", "This proposal is not on the list of routes a person confirms", 422)
-            api = Internal(request)
-            api.headers["x-tico-assistant-action"] = aid + "." + secret
-            sent = json.loads(row["body"] or "{}") if row["method"] != "DELETE" else None
-            if isinstance(sent, dict):
-                sent = {k: v for k, v in sent.items() if k not in PERSON_ONLY_FIELDS}  # a card stored before the check
-            if path == BATCH_PATH:
-                # Each step through its own route, as the person; one that fails is reported and the rest still run.
-                items = []
-                for i, step in enumerate(batch_steps(sent, row.get("proposer") or "assistant")):
-                    try:
-                        response = await api.call(
-                            step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}"
-                        )
-                        items.append({"path": step["path"], **outcome(response)})
-                    except httpx.HTTPError as exc:
-                        items.append(
-                            {"path": step["path"], "status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
-                        )
-                failed = [item for item in items if item["error"]]
-                ok = len(failed) < len(items)
-                result = {
-                    "status_code": failed[0]["status_code"] if failed and not ok else 200,
-                    "error": (
-                        f"{len(failed)} of {len(items)} did not go through: "
-                        + "; ".join(item["error"] for item in failed)
-                    )[:300]
-                    if failed
-                    else None,
-                    "items": items,
-                }
-            else:
-                response = await api.call(row["method"], path, body=sent, key="assistant-" + aid)
-                result = outcome(response)
-                ok = result["error"] is None
-                if ok and path in SHOWN_ONCE:
-                    shown = shown_once(response, SHOWN_ONCE[path])
-        except Problem as exc:
-            result = {"status_code": exc.status, "error": exc.detail[:300]}
-        except httpx.HTTPError as exc:
-            result = {"status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
-        finally:
-            note = (
-                ("Done: " + row["summary"] + (". " + result["error"] if result.get("error") else ""))
-                if ok
-                else ("That did not go through: " + str(result["error"])[:300])
-            )
-            # Off the event loop; the thread finishes the write even if the client went away.
-            out = await asyncio.to_thread(settle, aid, who, "done" if ok else "failed", result, note)
-        # A one-time value (a computer's code) goes to the person who tapped, in this answer only: never stored on the
-        # card, in its result or in the chat, where the bot that proposed it could read it.
-        return {**out, "shown_once": shown} if shown else out

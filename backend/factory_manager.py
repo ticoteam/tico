@@ -2,24 +2,22 @@
 """The Factory Manager's run log, read only: GET /api/v2/factories/{factory_id}/manager.
 
 Its pass is gone with the old engine: every item it found read the old pipeline tables (a pipeline manager that stopped,
-the stage with the most cards over their limit, a handoff with no intake). Nothing writes the log now. The route stays
-only until app.py stops installing it; then this module goes.
+the stage with the most cards over their limit, a handoff with no intake). Nothing writes the log now, and no app adds
+its route (`router` is included nowhere); this module goes next.
 """
 
-from typing import TYPE_CHECKING, Any
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import Any, cast
 
-from . import hubdb
+from fastapi import Request
+
+from . import api_routing, hubdb
+from .deps import Injected
+from .store import Problem
 
 # hubdb is untyped: its functions are Any here, not partially unknown.
 H: Any = hubdb
-
-if TYPE_CHECKING:
-    import sqlite3
-    from collections.abc import Callable
-
-    from fastapi import FastAPI
-
-    from .auth import Auth
 
 
 def view(c: "sqlite3.Connection", factory_id: str) -> dict[str, Any] | None:
@@ -54,20 +52,18 @@ def view(c: "sqlite3.Connection", factory_id: str) -> dict[str, Any] | None:
     }
 
 
-def install(app: "FastAPI", store: Any, mutate: "Callable[..., Any]", auth: "Auth") -> None:
-    """GET /api/v2/factories/{factory_id}/manager: the Factory Manager's run log (read only)."""
-    from fastapi import Request
+# Included nowhere, as the old install was called nowhere: the app serves no such route.
+router = api_routing.router()
 
-    from .store import Problem
 
-    @app.get("/api/v2/factories/{factory_id}/manager")
-    def factory_manager_read(request: Request, factory_id: str) -> dict[str, Any]:
-        """The factory's Factory Manager: its last pass, its run log with errors first, and its actions."""
-        who = request.state.identity
-        if who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "People and bots read the Factory Manager", 403)
-        with store.read() as c:
-            out = view(c, factory_id)
-        if out is None:
-            raise Problem("not_found", "No such factory", 404)
-        return out
+@router.get("/api/v2/factories/{factory_id}/manager")
+def factory_manager_read(request: Request, factory_id: str, deps: Injected) -> dict[str, Any]:
+    """The factory's Factory Manager: its last pass, its run log with errors first, and its actions."""
+    who = request.state.identity
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "People and bots read the Factory Manager", 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", deps.store.read()) as c:
+        out = view(c, factory_id)
+    if out is None:
+        raise Problem("not_found", "No such factory", 404)
+    return out

@@ -92,32 +92,32 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 16,
-                    "endColumn": 28,
+                    "startColumn": 12,
+                    "endColumn": 24,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportOperatorIssue",
                 "range": {
-                    "startColumn": 37,
-                    "endColumn": 74,
+                    "startColumn": 43,
+                    "endColumn": 80,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 22,
-                    "endColumn": 35,
+                    "startColumn": 18,
+                    "endColumn": 31,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportOptionalSubscript",
                 "range": {
-                    "startColumn": 68,
-                    "endColumn": 72,
+                    "startColumn": 64,
+                    "endColumn": 68,
                     "lineCount": 1
                 }
             }

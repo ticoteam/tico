@@ -783,7 +783,7 @@ class SourceEdit(LinkEdit):
 
 
 def wire(app, docs):
-    """The app's Sources, made once per app where the old install stood (backend/docs.py `install_docs`): the indexing
+    """The app's Sources, made once per app where the old install stood (backend/docs.py `wire`): the indexing
     loop and the routes below read it from `app.state.doc_sources`."""
     sources = Sources(app, docs)
     app.state.doc_sources = sources
