@@ -1,6 +1,7 @@
 """A person's OK of a Finance action in tests, as the OK route gives it: their own click on its preview
 (backend/task_asks.py). A test then hands the outcome to Finance itself (`FA.approval_decided`), the way the scheduler's
-sweep does, so `give` keeps the OK's own step (task_asks.ON_OK) from running it first."""
+sweep does, so `give` puts a step that does nothing in place of the OK's own (task_asks.ON_OK) to keep it from running
+it first: a Finance OK with no step at all is refused (task_asks.STEP_REQUIRED)."""
 
 import pytest
 
@@ -15,8 +16,8 @@ def give(c, person, requirement_id):
     assert found, requirement_id
     shown = task_asks.show(c, person, str(requirement_id), found["content"], own_click=True)
     with pytest.MonkeyPatch.context() as patch:
-        patch.delitem(task_asks.ON_OK, "finance", raising=False)
-        task_asks.give_ok(c, person, str(requirement_id), shown, own_click=True)
+        patch.setitem(task_asks.ON_OK, "finance", lambda conn, grant, ctx: None)
+        task_asks.give_ok(c, person, str(requirement_id), shown, own_click=True, ctx=task_asks.Context())
 
 
 def send_back(c, person, requirement_id):
