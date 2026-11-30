@@ -1953,6 +1953,34 @@ def test_send_anyway_refuses_an_automation_whose_actor_changed(ruled):
     assert sql(api, "SELECT id FROM tasks WHERE title='Palette'") == []
 
 
+def test_a_reuse_comment_is_checked_with_the_task_it_may_be_written_instead_of(ruled):
+    """A create_task with `reuse` may write its comment on an open task rather than file one: the check reads it."""
+    api, _ = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    reuse = {"keys": ["alarm:5115"], "comment": "Our favorite color is red."}
+    step = {
+        "id": "t",
+        "type": "action",
+        "do": "create_task",
+        "args": {"owner": "ana", "title": "Palette", "body": "Plain words.", "reuse": reuse},
+    }
+    aid = post(
+        api,
+        "automations",
+        {"name": "File", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": [step]},
+    )["id"]
+    with api.app.state.store.transaction() as c:  # the break's open task, filed by an earlier run
+        old = H.task_create(c, "bot:ops", "Palette, first failure", "Run 1", "human:ana")
+        c.execute("INSERT INTO automation_task_keys VALUES(?,?,'alarm','5115')", (aid, old["id"]))
+    post(api, f"automations/{aid}/run", {})
+    [hold] = sql(api, "SELECT id FROM org_rule_holds WHERE operation='automation'")
+    assert sql(api, "SELECT id FROM tasks WHERE title='Palette'") == []
+    # Sent anyway, it does what was approved: files its task, never a comment on the open one.
+    assert send_anyway(api, hold["id"])["hold"]["state"] == "sent"
+    assert len(sql(api, "SELECT id FROM tasks WHERE title='Palette'")) == 1
+    assert sql(api, "SELECT id FROM messages WHERE body LIKE '%favorite color is red%'") == []
+
+
 def test_public_task_text_is_checked_for_the_whole_company(ruled):
     api, judge = ruled
     rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "with": {"people": ["cara"]}})

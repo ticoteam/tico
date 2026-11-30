@@ -851,9 +851,10 @@ def replay_step(c, bot, hold, replay, ingest, gate=None):
             "Who this automation acts as changed since it was held; it stays held. Run it again to check it.",
             409,
         )
-    args = _warned_args(
-        c, auto, gate, replay["do"], replay["args"], _rule_key(replay["do"], replay["args"]), replay["values"]
-    )
+    args = replay["args"]
+    if replay["do"] == "create_task":  # what was approved is a new task, never a comment on one chosen at replay
+        args = {k: v for k, v in args.items() if k != "reuse"}
+    args = _warned_args(c, auto, gate, replay["do"], args, _rule_key(replay["do"], args), replay["values"])
     chain, via = CHAIN.set(tuple(auto["chain"])), H.VIA.set("automation:" + row["id"])
     try:
         return _warned_run(c, auto, replay["run"], gate, replay["do"], args, replay["values"], step=replay.get("step"))
@@ -1063,6 +1064,9 @@ class HubServices:
         if not keys:
             return "", None
         text = "\n\n".join(str(args[k]) for k in keys if args.get(k))
+        reuse = args.get("reuse") if do == "create_task" else None
+        if isinstance(reuse, dict) and reuse.get("comment"):  # what it writes on an open task instead of filing one
+            text = "\n\n".join(filter(None, (text, str(reuse["comment"]))))
         if do == "post_update" and not text:
             text = str(A._turn_output(values).get("text") or "")
         if do == "assign" and args.get("owner"):
