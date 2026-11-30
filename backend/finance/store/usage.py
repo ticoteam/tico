@@ -115,12 +115,14 @@ def extend_hold(c: sqlite3.Connection, hold_id: str, expires_at: str) -> int:
 
 
 def released_run_hold(c: sqlite3.Connection, source_id: str) -> Any:
-    """The run hold for `source_id` that expiry released, newest first."""
-    return c.execute(
-        "SELECT * FROM fin_holds WHERE source='run' AND source_id=? AND status='released' "
-        "ORDER BY released_at DESC, id DESC LIMIT 1",
+    """The run hold for `source_id` that expiry released, when it is the job's newest run hold and was never settled. A
+    hold placed after it (a lapsed run its computer brought back) stands for the run instead, and a hold freed after it
+    settled (its posting billed nothing) has counted already: either way, nothing settles late."""
+    newest = c.execute(
+        "SELECT * FROM fin_holds WHERE source='run' AND source_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (source_id,),
     ).fetchone()
+    return newest if newest and newest["status"] == "released" and newest["settled_at"] is None else None
 
 
 def resettle(c: sqlite3.Connection, hold_id: str, amount: int, at: str) -> int:
