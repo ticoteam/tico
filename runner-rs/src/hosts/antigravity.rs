@@ -874,15 +874,29 @@ fn home_for(settings: &Settings) -> Result<String, HostError> {
 struct Proc {
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
+    /// The `lease-token` file it reads HUB_TOKEN from, blanked before terminating.
+    lease: PathBuf,
 }
 
 impl Proc {
-    /// SIGTERM to the group, SIGKILL after STOP_GRACE, then until it has gone: whatever it was given (its home, its
-    /// TMPDIR, the turn's folder) is not removed while it runs.
+    /// Blank `lease-token` before signalling the process; remove it and return false if blanking failed so the caller
+    /// escalates to immediate SIGKILL.
+    fn revoke(&self) -> bool {
+        crate::warm::write_token_for(&self.lease, "", None) || {
+            let _ = std::fs::remove_file(&self.lease);
+            false
+        }
+    }
+
+    /// Blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if blanking failed),
+    /// then until it has gone: whatever it was given (its home, its TMPDIR, the turn's folder) is not removed while it
+    /// runs.
     async fn reap(&self) {
         let mut exited = self.exited.clone();
         if exited.borrow().is_none() {
-            self.stopper.terminate(STOP_GRACE);
+            let revoked = self.revoke();
+            self.stopper
+                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
         }
         let _ = exited.wait_for(|e| e.is_some()).await;
     }
@@ -1219,6 +1233,7 @@ impl Session for Agent {
     fn kill(&self) -> crate::keeper::Kill {
         let proc = self.proc.clone();
         Arc::new(move || {
+            let _ = proc.revoke();
             proc.stopper.terminate(Duration::ZERO);
             let mut exited = proc.exited.clone();
             Box::pin(async move {
@@ -1235,7 +1250,10 @@ impl Session for Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         if self.proc.exited.borrow().is_none() {
-            self.proc.stopper.terminate(STOP_GRACE);
+            let revoked = self.proc.revoke();
+            self.proc
+                .stopper
+                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
         }
         let _ = std::fs::remove_dir_all(&self.tokens);
     }
@@ -2015,7 +2033,11 @@ impl AntigravityHost {
             let _ = done.send(Some(code));
         });
         Ok(Agent {
-            proc: Proc { stopper, exited },
+            proc: Proc {
+                stopper,
+                exited,
+                lease: tokens.join("lease-token"),
+            },
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
                 stdout: acp::Reader::new(stdout),
@@ -2130,31 +2152,34 @@ impl AntigravityHost {
         };
         let (model, effort) = model_effort(&settings, effort)?;
         let (agent, warm) = self.agent(thread_id, &settings).await?;
-        let taken = {
-            let inner = self.inner();
-            !inner.up || inner.turn.is_some()
+        let unused = {
+            let mut inner = self.inner();
+            if !inner.up || inner.turn.is_some() {
+                Some(agent)
+            } else {
+                inner.flagged = false;
+                inner.cancelled = false;
+                inner.proc = Some(agent.proc.clone());
+                inner.turn = Some(turn.clone());
+                let host = self.clone();
+                let (tid, id, text) = (thread_id.to_string(), turn.clone(), text.to_string());
+                inner.reader = Some(tokio::spawn(async move {
+                    host.run(&tid, &id, &text, (&model, &effort), agent, warm)
+                        .await
+                }));
+                let _ = inner.tx.send(event(
+                    "status",
+                    Some(thread_id),
+                    Some(&turn),
+                    json!({"state": "active"}),
+                ));
+                None
+            }
         };
-        if taken {
+        if let Some(agent) = unused {
             agent.stop().await;
             return Err(busy());
         }
-        let mut inner = self.inner();
-        inner.flagged = false;
-        inner.cancelled = false;
-        inner.proc = Some(agent.proc.clone());
-        inner.turn = Some(turn.clone());
-        let host = self.clone();
-        let (tid, id, text) = (thread_id.to_string(), turn.clone(), text.to_string());
-        inner.reader = Some(tokio::spawn(async move {
-            host.run(&tid, &id, &text, (&model, &effort), agent, warm)
-                .await
-        }));
-        let _ = inner.tx.send(event(
-            "status",
-            Some(thread_id),
-            Some(&turn),
-            json!({"state": "active"}),
-        ));
         Ok(turn)
     }
 
@@ -5771,5 +5796,69 @@ for line in sys.stdin:
         assert!(!last.warm());
         assert_eq!(rig.runs().len(), 2);
         last.stop().await;
+    }
+
+    #[tokio::test]
+    async fn proc_reap_blanks_lease_token_before_sigterm() {
+        let dir =
+            std::env::temp_dir().join(format!("agy-revoke-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lease = dir.join("lease-token");
+        assert!(crate::warm::write_token_for(&lease, "secret-agy-tok", None));
+        let script = dir.join("fake-agy");
+        let ready = dir.join("ready");
+        let at_term = dir.join("at-term");
+        crate::util::write_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, signal, time
+def on_term(*_):
+    with open({out:?}, "w") as f:
+        f.write(open({lease:?}).read())
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+with open({ready:?}, "w") as f:
+    f.write("ok")
+while True:
+    time.sleep(0.1)
+"#,
+                out = at_term.display().to_string(),
+                lease = lease.display().to_string(),
+                ready = ready.display().to_string(),
+            ),
+        );
+        let mut cmd = tokio::process::Command::new(&script);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        super::super::new_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let (stopper, exited_rx) = super::super::own(child);
+        let (done, exited) = watch::channel(None);
+        tokio::spawn(async move {
+            let code = match exited_rx.await {
+                Ok(status) => super::super::return_code(&status),
+                Err(_) => -1,
+            };
+            let _ = done.send(Some(code));
+        });
+        let by = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < by, "fake agy did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let proc = Proc {
+            stopper,
+            exited,
+            lease,
+        };
+        proc.reap().await;
+        assert_eq!(
+            std::fs::read_to_string(&at_term).unwrap(),
+            "",
+            "antigravity Proc::reap must blank lease-token before SIGTERM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,6 +5,8 @@ transaction and retried; inbox events belong to their connection; older snapshot
 
 import time
 
+import pytest
+
 from backend.credentials import Vault
 from backend.finance import banking, sync
 from backend.finance.mercury import Answer
@@ -649,3 +651,47 @@ def test_an_undone_card_change_does_not_ring_the_bank_worker(books, monkeypatch)
         assert act(c, OWNER, "card_freeze", {"card_id": card_id}).status == "failed"
         assert c.execute("SELECT status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "active"
     assert sync.BELL.rung == rung
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+def test_disconnected_mercury_connection_is_not_resurrected_by_inflight_sync_or_failed(books, fail_read):
+    """A Mercury connection disconnected while a sync pass is in flight stays disconnected with no next_sync_at
+    and no spurious sync_failed event, whether the pass finishes cleanly, hits an API error, or calls _failed."""
+    fake = FakeMercury()
+    cid = str(connect(books, fake)["connection_id"])
+    real_accounts = fake.accounts
+    disconnected = False
+
+    def disconnect_mid_sync():
+        nonlocal disconnected
+        if not disconnected:
+            disconnected = True
+            with books.transaction() as c:
+                assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).status == "committed"
+        if fail_read:
+            return Answer(500, {"message": "mercury down"})
+        return real_accounts()
+
+    fake.accounts = disconnect_mid_sync  # type: ignore[method-assign]
+    rung = sync.BELL.rung
+    assert sync.connection(books, None, cid, make=lambda _t: fake, at=HOURS[0]) == "gone"
+    assert sync.BELL.rung == rung
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )
+    sync._failed(books, cid, "late failure", HOURS[1], "active")
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )

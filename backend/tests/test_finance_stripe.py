@@ -1849,3 +1849,45 @@ def test_the_loop_steps_everything_after_a_ring_or_a_sweep(books, monkeypatch):
     monkeypatch.setattr(sync, "BELL", Ringing(halt, 6))
     sync._loop(books, None, False, None, halt)
     assert flags == [False, True, True, False, False, True]  # full, short, short, rung, a SWEEP gone by, short
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+def test_disconnected_stripe_connection_is_not_resurrected_by_inflight_sync_or_failed(books, fail_read):
+    """A Stripe connection disconnected while a sync pass is in flight stays disconnected with no next_sync_at
+    and no spurious sync_failed event, whether the pass finishes cleanly, hits an API error, or calls _failed."""
+    fake = FakeStripe()
+    cid = connect_stripe(books, fake)
+    real_balance = fake.balance
+    disconnected = False
+
+    def disconnect_mid_sync():
+        nonlocal disconnected
+        if not disconnected:
+            disconnected = True
+            with books.transaction() as c:
+                assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).status == "committed"
+        if fail_read:
+            return Answer(500, {"error": {"message": "stripe down"}})
+        return real_balance()
+
+    fake.balance = disconnect_mid_sync  # type: ignore[method-assign]
+    assert stripe_sync.connection(books, None, cid, make=lambda _t: fake, at=AT) == "gone"
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )
+    stripe_sync._failed(books, cid, "late failure", STALE_AT, "active")
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )
