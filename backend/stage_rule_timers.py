@@ -490,10 +490,11 @@ def _named(row: Row) -> str:
 def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool:
     """One wake, "Stage rules: N tasks", naming every task waiting to be told to this manager (only `only_rule`'s,
     when given: an urgent wake leaves routine tells for the hour), each once. A task that ended, or that the manager may
-    no longer read, is not named. The wake carries the rules it names (`_rule_refs`)."""
+    no longer read, is not named; nor one whose match no longer holds (`_stale`). The wake carries the rules it names
+    (`_rule_refs`)."""
     R, SR = _mod("rules"), _mod("stage_rules")
     pending: list[Any] = conn.execute(
-        "SELECT k.rule_id, k.task_id, k.mark FROM stage_rule_marks k LEFT JOIN tasks t ON t.id = k.task_id "
+        "SELECT k.rule_id, k.task_id, k.mark, k.matched_at FROM stage_rule_marks k LEFT JOIN tasks t ON t.id = k.task_id "
         "WHERE k.outcome='pending' AND k.manager_id=? AND (? = '' OR k.rule_id = ?) "
         "ORDER BY k.matched_at, t.number, k.task_id",
         (manager, only_rule, only_rule),
@@ -501,7 +502,7 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
     listed: list[tuple[Row, Row]] = []
     told: list[Row] = []  # every rule a named mark settles, though a task is listed once
     outcome: dict[tuple[str, str, str], str] = {}  # each pending row's settling: named or dropped
-    for rule_id, task_id, mark in pending:
+    for rule_id, task_id, mark, matched_at in pending:
         key = (str(rule_id), str(task_id), str(mark))
         row: Row | None = H.task(conn, task_id)
         rule: Row | None = SR.get(conn, rule_id)
@@ -511,6 +512,7 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
             or row.get("status") != "open"
             or not H.task_private_readable(conn, manager, row)
             or _quiet_on_auto_dream(conn, rule, str(task_id))
+            or _stale(conn, rule, str(task_id), str(mark), str(matched_at or ""))
         ):
             outcome[key] = "dropped"
         else:
@@ -541,6 +543,23 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
     for row, rule in listed:
         SR.record(conn, row["id"], rule, f"Rule {rule['name']}: {name} was told", H.TICO_ACTOR, "told", {"to": manager})
     return True
+
+
+def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> bool:
+    """Whether a match waiting for the manager's wake no longer holds: the rule was retired or is not active, or the
+    task was snoozed, left the visit it matched in (the mark's visit), or changed since the match (its visit's
+    `last_change_at`, set when the never-stuck clock starts again). A Move back's tell is about the move it made, so
+    only the rule's own state ends it."""
+    if rule.get("retired_at") or rule.get("status") != "active":
+        return True
+    if str(rule.get("then")) == "move_back":
+        return False
+    if conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone():
+        return True
+    visit = conn.execute("SELECT id, last_change_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)).fetchone()
+    if not visit or str(visit[0]) != mark.partition("@")[0]:
+        return True
+    return bool(matched_at) and bool(visit[1]) and str(visit[1]) > matched_at
 
 
 def _settle(conn: Any, keys: list[tuple[str, str, str]], outcome: str, told_at: str | None) -> None:

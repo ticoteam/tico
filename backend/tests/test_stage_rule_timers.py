@@ -698,3 +698,35 @@ def test_late_shows_while_nothing_changed_since_a_rule_caught_it(c, time_machine
     E.changed(c, task_id, "bot:builder")  # the bot moved it on
     assert T.caught(c, [task_id]) == {}
     assert SR.get(c, rule_id)["name"] == "Late"
+
+
+@pytest.mark.parametrize("since", ["retired", "moved", "snoozed", "changed"])
+def test_a_tell_that_no_longer_holds_by_the_wake_is_dropped_not_told(c, time_machine, since):
+    """FV-14 bug 5. A match waits for the manager's next wake (one an hour). By then the rule may be retired, or the task
+    moved on, snoozed or changed since the match (its never-stuck clock started again): the manager is not told of it.
+    The wake used to name every pending match whose task was still open."""
+    first = _task(c, "eng", "Build", "bot:builder", "Told")
+    time_machine.shift(timedelta(minutes=30))
+    stale = _task(c, "eng", "Build", "bot:builder", "Stale by the wake")
+    time_machine.shift(timedelta(hours=5, minutes=30))
+    T.sweep(c)
+    time_machine.shift(timedelta(minutes=30))
+    T.sweep(c)  # stale matched and waits for the next wake
+    [rule_id] = {
+        r[0] for r in c.execute("SELECT rule_id FROM stage_rule_marks WHERE task_id=? AND outcome='pending'", (stale,))
+    }
+    time_machine.shift(timedelta(minutes=5))
+    if since == "retired":
+        c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), rule_id))
+    elif since == "moved":
+        H.task_move(c, ANA, stale, "eng-review", "on to review")
+    elif since == "snoozed":
+        E.snooze(c, stale, ANA, why="Waiting on the vendor", until=H.shift(H.now(), days=2))
+    else:
+        E.changed(c, stale, ANA)
+    time_machine.shift(timedelta(minutes=26))
+    T.flush(c)
+    told = _told(c)
+    assert len(told) == 1 and _title(c, first) in told[0][1]
+    assert not any("was told" in note for note in _history(c, stale))
+    assert c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()[0] == "dropped"
