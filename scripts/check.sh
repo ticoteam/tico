@@ -176,19 +176,19 @@ else
 fi
 
 # 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
-# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts and web/src/features/calls/session.ts
-# conform to their models. Offline: it uses an everystate already installed and never downloads one, and leaves out
-# the web runs without web/node_modules. A few seconds.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$'
+# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts and
+# of the backend's execution and call code conform to their models. Offline: it uses an everystate already installed
+# and never downloads one. Under a minute.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$'
 if ! touched "$formal_inputs"; then
-  skip "formal models (everystate)" "no file under formal/ or a traced web module (held.ts, stream.ts, session.ts) changed"
+  skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend code changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
   job "formal layout (configs)" python3 scripts/check_formal.py --lint
   skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
-elif [ -x web/node_modules/.bin/vitest ]; then
-  job "formal models (everystate)" python3 scripts/check_formal.py --offline
 else
-  job "formal models (everystate, no web traces)" python3 scripts/check_formal.py --offline --no-trace
+  # Each live run needs its own tools (the web runs web/node_modules, the backend runs pytest): one that is missing
+  # is a SKIP line printed under the job, never a failure, and never takes the other runs with it.
+  job "formal models (everystate)" python3 scripts/check_formal.py --offline --skip-missing
 fi
 
 # 2. Migration names and timestamps against origin/main's history, as CI checks a pull request. Only additions matter.
@@ -306,6 +306,10 @@ for entry in ${ENTRIES[@]+"${ENTRIES[@]}"}; do
   # A missing local rules tool passes with a warning; keep it visible through this wrapper.
   if [ "$status" -eq 0 ] && [ "${NAMES[$n]}" = "verification gates" ]; then
     grep '^gates: WARNING:' "$JOB_DIR/$n.out" || true
+  fi
+  # A formal run left out for a missing tool passes, with its SKIP line shown.
+  if [ "$status" -eq 0 ] && [ "${NAMES[$n]}" = "formal models (everystate)" ]; then
+    grep '^SKIP ' "$JOB_DIR/$n.out" | sed 's/^/        /' || true
   fi
 done
 
