@@ -818,7 +818,17 @@ class Docs:
             mine_only = body.own_version_only and row["updated_by_id"] != who.actor
             partial = body.body is not None and (body.section is not None or body.append)
             version = body.version
-            if partial and not mine_only and version != row["version"] and self.target_unchanged(c, row, body):
+            # Only a body-only write to a live doc, read at an older version, may land on the newer one: a rename,
+            # move, archive or lock sent with it would overwrite what the newer version set without anyone reading it.
+            body_only = body.title is None and body.path is None and body.archived is None and body.locked is None
+            if (
+                partial
+                and body_only
+                and not row["archived"]
+                and not mine_only
+                and version < row["version"]
+                and self.target_unchanged(c, row, body)
+            ):
                 version = row["version"]  # its target is the same in the newer version: it lands there (docs/docs.md)
             if version != row["version"] or mine_only:
                 names = label_names(c, [row["updated_by_id"]])
