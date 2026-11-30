@@ -1968,6 +1968,10 @@ def _needs_paged(who, items, current, limit, cursor, snoozed_until, counts):
     return out
 
 
+# The default below is read when the route is defined, before the re-exports at the end of this module.
+from .views_needs import NEEDS_SUMMARY_ITEMS
+
+
 @router.get(
     "/api/v2/needs-you/summary",
     **api_v2(
