@@ -625,8 +625,10 @@ def test_a_patch_of_the_class_reaches_the_moved_payer_return(monkeypatch):
 
     class Leased:
         def execute(self, sql, args):
+            if sql.startswith("UPDATE holds"):  # the probes the claim took go back (FV-15)
+                return None
             assert args == ("a-1", "runner-1") and "stop_requested_at IS NULL" in sql
-            return SimpleNamespace(fetchone=lambda: {"id": "a-1", "stop_requested_at": None})
+            return SimpleNamespace(fetchone=lambda: {"id": "a-1", "stop_requested_at": None, "job_id": "j-1"})
 
     assert Execution.return_payer_claim(object.__new__(Execution), Leased(), "runner-1", "a-1") is True
     assert handed == [("a-1", {"payer": True})] and expired == []

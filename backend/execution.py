@@ -1294,7 +1294,7 @@ class Execution:
         with shared_check():
             if turn_budgets.enforce(c, self.store.settings, row, msg):
                 return {"attempt": None}  # the bot is over its run budget: held now, its queue kept
-            if run_failures.probe(c, row["bot_id"], row["id"]):
+            if run_failures.refuses(c, row["bot_id"]):
                 return {"attempt": None}  # held for failed runs and its next try is not due, or another took it
         burst = row.get("burst") if isinstance(row, dict) else None
         live_ref = turn_meeting(msg, row["bot_id"])
@@ -1556,6 +1556,10 @@ class Execution:
             return {"attempt": None, "burst_wait": True}
         if finance_run_hold(c, row["bot_id"], row["id"]):
             return {"attempt": None, "finance_refused": True}  # a Finance budget at its cutoff refuses the run
+        # Past every gate that drops the job or puts it back: a held bot's one try is spent on this run, not on a job
+        # the claim passed over (refuses let it through above).
+        with shared_check():
+            run_failures.take_probe(c, row["bot_id"], row["id"])
         config = models_preset.with_gateway_inputs(config)
         # Where it compacts: its own size, or its model's default when none is saved (providers.compact_default).
         config = providers.with_compact_default(config)

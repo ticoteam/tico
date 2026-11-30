@@ -245,11 +245,19 @@ def is_held(hold):
     return bool(hold) and hold["until_at"] is None
 
 
-def probe(c, bot, job_id):
-    """Called by the claim, in its write transaction, with the job it is about to hand out: True when it must pass the
-    job over because the bot is held and this is not its try (holds.take_probe)."""
+def refuses(c, bot):
+    """Whether the claim must pass the bot's job over: the bot is held and its try is not due. Reads only: the try is
+    spent by `take_probe` once the job is really handed out, never by a job the claim then drops or puts back."""
     hold = get(c, bot)
-    return is_held(hold) and not holds.take_probe(c, hold, job_id)
+    return is_held(hold) and not holds.probe_due(c, hold)
+
+
+def take_probe(c, bot, job_id):
+    """The job the claim hands out is a held bot's try (`refuses` let it through earlier in the same transaction, before
+    the job's own run counted as one of the bot's live runs)."""
+    hold = get(c, bot)
+    if is_held(hold):
+        holds.mark_probe(c, hold, job_id)
 
 
 def _since_failure(c, bot):

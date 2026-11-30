@@ -423,3 +423,48 @@ def test_validate_identity_revalidates_make_page_assistant_attempt_lease_under_w
         store.mutate(who, "/api/v2/pages", "make-page-revoked-runner", {}, lambda c: ran.append("wrote"))
     assert exc.value.status == 401 and exc.value.code == "revoked"
     assert ran == []
+
+
+def test_a_run_put_back_for_its_payer_frees_the_login_and_failed_runs_tries_it_took(api, monkeypatch):
+    """A claim whose plan credential is not there puts its run back in the queue (return_payer_claim). The run took
+    the ended login hold's one probe and the held bot's one try; nothing ran, so both are free again at once: the
+    login's probe no longer holds other jobs for 15 minutes, and the bot's try is due now, not an hour later."""
+    from backend import holds, login_holds, run_failures
+
+    box, sid = _payer_world(api)
+    store = api.app.state.store
+    login = login_holds.subscription_login(sid)
+    now = H.now()
+    with store.transaction() as c:
+        login_holds._save(
+            c, {"runner_id": "", "profile": login, "runtime": "claude", "until": H.shift(now, minutes=-1), "streak": 1}
+        )
+        holds.put(
+            c,
+            holds.FAILING,
+            "bot",
+            "ops",
+            actor=H.TICO_ACTOR,
+            reason="Tico stopped ops: its last 5 runs failed within a minute.",
+            details={"held_at": H.shift(now, hours=-2), "last_failed_at": H.shift(now, hours=-2)},
+            streak=5,
+            until_at=None,
+            probe_at=H.shift(now, minutes=-1),
+        )
+    monkeypatch.setattr(
+        model_subscriptions, "claim_credential", lambda c, vault, runner_id, attempt_id, delivery="claim": None
+    )
+    assert post(api, "jobs/claim", {}, box["token"]) == {
+        "attempt": None,
+        "waiting": model_subscriptions.PAYER_UNAVAILABLE,
+    }
+    with store.read() as c:
+        job = c.execute("SELECT id,state FROM jobs WHERE bot_id='ops'").fetchone()
+        assert job["state"] == "queued"
+        hold = login_holds.get(c, "", login, "claude")
+        assert (hold.get("probe_job"), hold.get("probe_at")) == (None, None)
+        assert login_holds.holding(c, "", login, "claude", job_id="another-job") is None
+        failing = run_failures.get(c, "ops")
+        assert failing["probe_job_id"] is None
+        assert failing["probe_at"] <= H.now()
+        assert not run_failures.refuses(c, "ops")

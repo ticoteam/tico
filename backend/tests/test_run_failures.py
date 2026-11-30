@@ -337,3 +337,24 @@ def test_a_stopped_agents_notice_names_it_and_offers_release_in_place(api, monke
     with api.app.state.store.read() as c:
         assert c.execute("SELECT status FROM tasks WHERE id=?", (task["id"],)).fetchone()["status"] == "closed"
     assert get(api, f"tasks/{task['id']}")["stopped_agent"] is None
+
+
+def test_a_held_bots_due_try_is_not_spent_on_a_job_the_claim_drops(api, monkeypatch):
+    """The one try a held bot gets is spent only by a run that is handed out. A job the claim drops (here unreadable
+    at the last check, refuse_unreadable) used to take it, so the bot waited out the next gap (1 h up to 8 h) having tried nothing."""
+    from backend import execution
+
+    machine = setup(api, monkeypatch, tasks=12)
+    held = hold_bot(api, machine, monkeypatch)
+    due = H.shift(held, seconds=PROBE_FIRST)
+    tick(api, machine, monkeypatch, due)
+    with monkeypatch.context() as m:
+        m.setattr(execution.privacy, "attempt_readable", lambda c, principal, aid: False)
+        assert claim(api, machine) is None
+    with api.app.state.store.read() as c:
+        kept = run_failures.get(c, "ops")
+        assert (kept["probe_at"], kept["probe_job_id"]) == (due, None)
+    probe = claim(api, machine)
+    assert probe, "the try is still due"
+    with api.app.state.store.read() as c:
+        assert run_failures.get(c, "ops")["probe_job_id"] == probe["job_id"]
