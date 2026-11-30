@@ -1069,6 +1069,58 @@ def test_concurrent_drop_waits_for_inflight_refresh_and_xero_disconnect_does_not
         assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
 
 
+def test_drop_revokes_with_the_pair_an_inflight_refresh_saved(books, monkeypatch):
+    """drop() waits on _lock(cid) for a refresh at HQ, even when its own revoke needs no refresh, so HQ is asked to
+    take off the pair the refresh saved, not the one it rotated away."""
+    vault = T._VAULT[0]
+    hq = HQ(claim=[xero_tokens("acc-1", "ref-1")], disconnect=[{"ok": True, "disconnected": True}])
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    at_hq, release = threading.Event(), threading.Event()
+
+    def slow_refresh(link, provider, company, refresh_token):
+        at_hq.set()
+        assert release.wait(5)
+        return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+
+    monkeypatch.setattr(books_link, "refresh", slow_refresh)
+    refresher = threading.Thread(
+        target=lambda: books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    )
+    refresher.start()
+    assert at_hq.wait(5)
+    dropper = threading.Thread(target=lambda: books_link.drop(books, vault, LINK, cid, by=OWNER))
+    dropper.start()
+    dropper.join(0.3)
+    assert [path for path, _ in hq.calls].count("oauth/xero/disconnect") == 0  # drop waits for the refresh
+    release.set()
+    refresher.join(5)
+    dropper.join(5)
+    assert not refresher.is_alive() and not dropper.is_alive()
+    sent = [body for path, body in hq.calls if path == "oauth/xero/disconnect"]
+    assert [(b["refresh_token"], b["access_token"]) for b in sent] == [("ref-2", "acc-2")]
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
+def test_access_token_of_a_disconnected_books_connection_asks_hq_nothing(books, monkeypatch):
+    """A sync that asks for a token after the books connection was disconnected gets ReconnectRequired, and neither
+    HQ nor the vault is touched, so the connection stays disconnected."""
+    vault = T._VAULT[0]
+    hq = HQ(claim=[xero_tokens("acc-1", "ref-1")])
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    with books.transaction() as c:
+        SX.disconnect(c, cid, AT)
+    before = len(hq.calls)
+    with pytest.raises(books_link.ReconnectRequired):
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    assert len(hq.calls) == before
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+
+
 def test_disconnect_books_for_stopped_xero_book_with_expired_token_does_not_deadlock(books, monkeypatch):
     """A stopped Xero book (status='disconnected' with tokens still held) refreshes its expired access token inside
     disconnect_books() without deadlocking on _lock(cid) and clears local credentials once HQ drops the grant."""

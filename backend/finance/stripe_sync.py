@@ -258,8 +258,7 @@ def connection(
             banking.sync_failed(load(c, now), cid, str(fresh["status"]), problems[0])
         else:
             fields.update({"status": "active", "last_error": None, "last_ok_at": now})
-        if not SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'"):
-            return "gone"
+        SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'")
     return "failed" if problems else "ok"
 
 
@@ -268,14 +267,13 @@ def _failed(store: Any, cid: str, why: str, now: str, prior: str) -> None:
         fresh = SK.get(c, "fin_connections", cid)
         if fresh is None or str(fresh["status"]) == "disconnected":
             return
-        if not SK.update(
+        SK.update(
             c,
             "fin_connections",
             cid,
             {"status": "error", "last_error": why, "updated_at": now, "next_sync_at": _after(now, POLL_MINUTES * 60)},
             where="status != 'disconnected'",
-        ):
-            return
+        )
         banking.sync_failed(load(c, now), cid, prior, why)
 
 
