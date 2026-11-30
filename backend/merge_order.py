@@ -19,13 +19,14 @@ queues PRs (Merge): both tasks build and are reviewed side by side.
   now conflicts goes to the owner with the send-back to QA naming the task it is to be rebased on,
   `conflict_line`). A task before it that was closed without merging ends the order: the later task's owner is told
   once, "#40 closed without merging. Queue it, or send it back.", and it is their turn (`closed_line`); Tico does not
-  queue it by itself.
+  queue it by itself. A task before it that was deleted without merging ends the order the same way (`deleting`).
 
 An earlier task "has merged" when it is Done, or when it has PRs and every one that was not closed without merging has
 merged (a Product task with no PR: when it is Done). A task never goes after itself, and an order that makes a loop is
 refused (`check`).
 """
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from .task_calls import PRIVATE_TASK, capital, may_name, named, named_line
@@ -42,6 +43,8 @@ RELATION = "after"
 LINE = "After {ref}: waits for it to merge"
 UNNAMED = f"After {PRIVATE_TASK}: waits for it to merge"
 CLOSED = "{ref} closed without merging. Queue it, or send it back."
+DELETED = "{ref} was deleted without merging. Queue it, or send it back."
+DELETED_NOTE = "it was deleted without merging"  # the later task's history row that keeps the order's end (`deleting`)
 WAKE_CLOSED = "after_closed"
 QUEUED_ANYWAY = "Queued before {ref} merged"
 # GitHub's PR merged while the task is held (item_sources.github), and as a reader who may not open the earlier task
@@ -190,7 +193,51 @@ def closed_before(conn: "sqlite3.Connection", row: Row) -> Row | None:
         earlier: Row | None = E.task(conn, earlier_id)
         if earlier and earlier["status"] == "closed" and not merged(conn, earlier):
             return earlier
-    return None
+    return deleted_before(conn, str(row["id"]))
+
+
+def deleted_before(conn: "sqlite3.Connection", task_id: str) -> Row | None:
+    """A task this one went after that was deleted without merging and is still in the trash (`deleting`), as a row
+    that reads as closed: {id, number, status, line}. None when there is none."""
+    found = conn.execute(
+        "SELECT h.old, h.data FROM history_events h WHERE h.subject_type='task' AND h.subject_id=? AND h.kind=? "
+        "AND h.note=? AND h.old IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = h.old) "
+        "ORDER BY h.created_at, h.rowid LIMIT 1",
+        (task_id, RELATION, DELETED_NOTE),
+    ).fetchone()
+    if not found:
+        return None
+    data: Row = {}
+    if found[1]:
+        loaded: Any = json.loads(str(found[1]))
+        data = loaded if isinstance(loaded, dict) else {}
+    earlier: Row = {"id": str(found[0]), "number": data.get("number"), "status": "closed"}
+    return {**earlier, "line": str(data.get("line") or capital(DELETED.format(ref=PRIVATE_TASK)))}
+
+
+def deleting(conn: "sqlite3.Connection", task_ids: list[str], by: str) -> list[str]:
+    """`task_ids` are being deleted (task_delete.delete_tasks), and with them the orders on them. Each open task that
+    went after one that has not merged keeps the order's end on its history, so it reads as one closed without merging
+    (`closed_before`): Tico never queues it by itself, as it would once nothing held it. Call it before the rows go,
+    and `release` each task returned once they have gone: its owner is told once. A deleted task that merged ends the
+    order as it would have."""
+    E = _engine()
+    later: list[str] = []
+    for task_id in task_ids:
+        earlier: Row | None = E.task(conn, task_id)
+        if not earlier or merged(conn, earlier):
+            continue
+        for later_id in later_ids(conn, task_id):
+            if later_id in task_ids:
+                continue
+            row: Row | None = E.task(conn, later_id)
+            if not row or row["status"] != "open":
+                continue
+            line = named_line(conn, DELETED, task_id, ref(earlier))
+            data: Row = {"number": earlier.get("number"), "line": line}
+            E._event(conn, later_id, by, RELATION, task_id, None, DELETED_NOTE, data)
+            later.append(later_id)
+    return list(dict.fromkeys(later))
 
 
 def stops_queue(conn: "sqlite3.Connection", row: Row) -> Row | None:
@@ -200,6 +247,8 @@ def stops_queue(conn: "sqlite3.Connection", row: Row) -> Row | None:
 
 
 def closed_line(conn: "sqlite3.Connection", earlier: Row) -> str:
+    if earlier.get("line"):
+        return str(earlier["line"])  # deleted: named as it could be before it went (`deleted_before`)
     return named_line(conn, CLOSED, earlier["id"], ref(earlier))  # kept: named only if not private
 
 

@@ -2277,21 +2277,41 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     """The delete path (`task_delete.delete_tasks`), before the rows go: a deleted task keeps no place in a pipeline.
     Its snooze, its visits with their answers, the asks added to them and the effects they owed are removed, its
     queued wakes are canceled and its open wait span is closed. The links to and from it stay: the task that filed it
-    reads a deleted task as closed, and a restore (`restore`) starts it on a new visit. Returns how many visits went."""
+    reads a deleted task as closed, and a restore (`restore`) starts it on a new visit. Returns how many visits went.
+
+    What an open task's stage did on a source is taken back first, as a close takes it back (`source_actions.undo_stage`:
+    a queued PR leaves the merge queue). The `undo` it owes outlives the task: its visit stays, ended, until the
+    Heartbeat has carried it out (`source_actions.due` reads the task through it), with nothing else of the visit."""
+    from . import source_actions
+
     ids = [str(task_id) for task_id in task_ids if task_id]
     if not ids:
         return 0
     marks = ",".join("?" * len(ids))
-    visits = f"SELECT id FROM visits WHERE task_id IN ({marks})"
+    ts = _h().now()
+    for task_id in ids:
+        found = task(conn, task_id)
+        if found and found["status"] == "open" and found.get("visit"):
+            source_actions.undo_stage(conn, found)
+    owed = f"SELECT visit_id FROM effects WHERE kind='{source_actions.UNDO}' AND state='owed'"
+    kept = f"SELECT id FROM visits WHERE task_id IN ({marks}) AND id IN ({owed})"
+    visits = f"SELECT id FROM visits WHERE task_id IN ({marks}) AND id NOT IN ({owed})"
     for task_id in ids:
         task_wakes.drop(conn, task_id)
+    conn.execute(
+        f"DELETE FROM effects WHERE visit_id IN ({kept}) AND NOT (kind='{source_actions.UNDO}' AND state='owed')", ids
+    )
+    conn.execute(
+        f"UPDATE visits SET left_at=?, how='closed', by_id=?, why='Deleted' WHERE left_at IS NULL AND id IN ({kept})",
+        (ts, str(by), *ids),
+    )
+    conn.execute(f"DELETE FROM answers WHERE visit_id IN ({kept})", ids)
+    conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({kept})", ids)
     conn.execute(f"DELETE FROM effects WHERE visit_id IN ({visits})", ids)
     conn.execute(f"DELETE FROM answers WHERE visit_id IN ({visits})", ids)
     conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({visits})", ids)
     conn.execute(f"DELETE FROM snoozes WHERE task_id IN ({marks})", ids)
-    conn.execute(
-        f"UPDATE task_wait_spans SET closed_at=? WHERE closed_at IS NULL AND task_id IN ({marks})", (_h().now(), *ids)
-    )
+    conn.execute(f"UPDATE task_wait_spans SET closed_at=? WHERE closed_at IS NULL AND task_id IN ({marks})", (ts, *ids))
     conn.execute(f"DELETE FROM idea_checks WHERE task_id IN ({marks})", ids)  # an owed check is for this visit
     conn.execute(f"DELETE FROM related_inputs WHERE task_id IN ({marks})", ids)  # likewise Jev's related bots
     conn.execute(f"DELETE FROM ask_opinions WHERE task_id IN ({marks})", ids)  # and Flow's opinion on each ask
@@ -2299,7 +2319,7 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     from . import question_marks
 
     question_marks.end_tasks(conn, ids, "deleted", by)  # and each ❓ on its chat
-    return conn.execute(f"DELETE FROM visits WHERE task_id IN ({marks})", ids).rowcount
+    return conn.execute(f"DELETE FROM visits WHERE id IN ({visits})", ids).rowcount
 
 
 def restore(conn: "sqlite3.Connection", task_id: str, by: str, was: Row) -> Row:

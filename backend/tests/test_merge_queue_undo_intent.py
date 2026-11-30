@@ -9,6 +9,7 @@ GitHub; a GitHub call held open on a thread stands for a slow GitHub answer."""
 import threading
 
 from backend import task_engine as E
+from backend.task_delete import delete_tasks
 from backend.item_sources import github as MQ
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
@@ -360,3 +361,25 @@ def test_a_failed_post_after_the_dequeue_still_queues_what_the_open_visit_wants(
         assert undo_states(c, task_id) == ["done"]
     assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
     assert gh.merge_ok_on(REPO, new_head) is True
+
+
+def test_deleting_a_task_on_merge_takes_its_pr_out_of_the_queue(company):
+    """FV-14 bug 1. A task on Merge whose PR is queued is deleted. The delete used to remove its visit's actions with
+    the visit, so nothing took the PR out: it stayed queued with Tico's `tico/merge-ok` success and merged into main.
+    The delete owes the undo as a close does, and the Heartbeat carries it out: the PR leaves the queue, its check fails,
+    and a merge group GitHub builds in between is failed, not passed as nobody's PR."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    head = gh.prs[(REPO, 1)]["head_sha"]
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued" and gh.merge_ok_on(REPO, head) is True
+    with company.transaction() as c:
+        assert delete_tasks(c, [task_id], apply=True, actor=X.ANA, keep_work=True)["applied"] is True
+    group = gh.group(REPO, 1)
+    assert MQ.answer_merge_group(company, gh, group)["ok"] is False
+    MQ.run(company, gh)
+    assert gh.prs[(REPO, 1)]["queue_state"] == "none"
+    assert gh.merge_ok_on(REPO, head) is False
+    with company.read() as c:
+        assert c.execute("SELECT count(*) FROM effects WHERE state='owed'").fetchone()[0] == 0

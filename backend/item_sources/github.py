@@ -2200,8 +2200,17 @@ GROUP_READ_WAITS = (1.0, 2.0)  # seconds between reads of a group GitHub does no
 
 
 def tracked(conn: "sqlite3.Connection", repo: str, number: int) -> bool:
-    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`)."""
-    return bool(linked_tasks(conn, repo, number))
+    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`), or Tico still owes taking
+    it out of the queue (an `undo` owed: its task left Merge, or was deleted, and the Heartbeat has not run it yet)."""
+    if linked_tasks(conn, repo, number):
+        return True
+    return (
+        conn.execute(
+            "SELECT 1 FROM effects WHERE source=? AND action=? AND kind=? AND state='owed' AND lower(item_key)=lower(?)",
+            (SOURCE, QUEUE, SA.UNDO, pr_key(repo, number)),
+        ).fetchone()
+        is not None
+    )
 
 
 def answer_merge_group(store: Any, github: "GitHub", payload: Row) -> Row:

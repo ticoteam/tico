@@ -345,8 +345,10 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
         )
     actor = actor or H.TICO_ACTOR
     now = H.now()
-    from . import outbound_slack, task_engine
+    from . import merge_order, outbound_slack, task_engine
 
+    # A task that went after one deleted unmerged is its owner's to queue, never Tico's (released once the rows go).
+    after_deleted = merge_order.deleting(c, ids, actor)
     task_engine.on_delete(c, ids, actor)  # a deleted task's snooze ends: nothing waits for its date
     relations = {tid: TR.snapshot_rows(c, tid) for tid in ids}
     for tid in ids:
@@ -409,6 +411,8 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
         c.execute("UPDATE tasks SET conversation_id=NULL WHERE id=?", (tid,))
         _delete(c, "conversations", "id", convs)
     _delete(c, "tasks", "id", ids)
+    for later in after_deleted:
+        merge_order.release_one(c, later, actor)
     parties = []
     for tid in ids:
         t = c.execute("SELECT title,requester,owner,status FROM task_trash WHERE task_id=?", (tid,)).fetchone()
