@@ -9,7 +9,7 @@ metadata:
 
 ## When to use
 
-When triaging a person's personal inbox before drafting replies or writing a digest. Until delegated routine access ships, the Assistant runs this skill in chat (and will also run it in scheduled background sweeps once delegated routine access is enabled).
+When triaging a person's personal inbox before drafting replies or writing a digest — both in interactive chat and during scheduled background sweeps (`sweep.steps` on the mailbox's Message automation).
 
 ## Steps
 

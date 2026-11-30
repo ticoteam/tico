@@ -234,7 +234,12 @@ SCHEMAS.update(
                 "trigger": "o",
                 "steps": items({"type": "object"}),
                 "destinations": items({"type": "object"}),
-            }
+                "sweep": {
+                    "type": ["object", "null"],
+                    "description": "Scheduled sweep on a mail template (times, tz, optional weekend_times, steps)",
+                },
+            },
+            required=["name", "owner", "enabled", "trigger", "steps", "destinations"],
         ),
         "InboxSwitch": obj({"inbox": "s", "send": "b"}),
         "PersonAssistant": obj({"bot": {"type": ["string", "null"]}}),

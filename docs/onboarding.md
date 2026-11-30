@@ -198,8 +198,16 @@ that opens to the whole chart). It starts with the groups whose names match the 
    the blob avatar it will have, with its template's icon. A group not yet reached is dashed; a skipped one says so. A bot animates
    in once, when it is first checked. The built-in bots are the General Manager's team, the General group under the chart, folded until opened; the message bot is not on the chart.
 4. **Finish.** The finished chart, "5 groups · 11 bots". Click a bot to rename it, point it at another human or bot, or remove it;
-   click a group to go back to it. Below it, **Message bots** has one switch per message bot card, off by default;
-   switched on, it asks whose mailbox the bot reads. **Create team** makes it.
+   click a group to go back to it. **Create team** makes it.
+
+### Sort my email
+
+To have Tico sort your email and draft replies without adding a separate bot:
+
+1. **Connect Google** in **Settings → Tools → Google** so your personal mailbox row is created automatically.
+2. **Tell your Assistant "Sort my email"** (or pick **Founder**, **Sales**, or **Support** under **Automations → New inbox**). Tico fills an inbox automation with zero-LLM deterministic receipt filters, an optional VIP push alert rule, and scheduled sweeps (`08:00`, `11:30`, `14:30`, `17:00` weekdays; `10:00` weekends in your time zone) that triage, draft replies in Gmail, and post a digest to your Assistant chat.
+3. **Review and confirm** the routine on its Confirm card (nothing turns on until you tap Confirm; replies stay Gmail drafts by default).
+4. **Shared team inboxes** (such as `support@` or `hello@`) use the **Team inbox** template owned by the responsible team bot (for example the Support Owner or Inbound Sales Owner).
 
 Each group head reports to the owner, and every other bot to its group's head while the head is on the chart (to the owner
 otherwise). A message bot reports to the owner and is never offered as a manager. `selected` is sent in the order to set the bots up: the

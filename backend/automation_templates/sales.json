@@ -1,16 +1,7 @@
 {
   "id": "sales",
   "name": "Sales",
-  "summary": "A sales inbox. Promotions are archived; four questions send each message to sales, support or the archive; the last step routes what is left and drafts a reply for review.",
-  "sort": {
-    "instructions": "Where does this message belong? Pick the one that fits best.",
-    "criteria": {
-      "me": "Unclear, or the founder has to decide",
-      "sales": "A new buyer asks about pricing, a quote or a demo",
-      "support": "An existing customer asks for help or about their account",
-      "archive": "A cold pitch, or nothing is asked of anyone"
-    }
-  },
+  "summary": "A sales inbox. Deterministic rules archive noise on arrival with zero LLM cost; a scheduled sweep routes leads and customer requests, drafts replies for review, and briefs the owner in their Assistant chat.",
   "destinations": [
     {"id": "me", "name": "Me", "color": "amber",
      "then": [{"do": "leave_for_you", "args": {}}]},
@@ -29,26 +20,47 @@
   ],
   "steps": [
     {"id": "rules", "type": "filter", "rules": [
-      {"when": [{"field": "message.category", "op": "is", "value": "promotions"}],
-       "to": "archive", "next": "end", "stop": true}
-    ]},
-    {"id": "ask", "type": "decide", "out": "q", "questions": {
-      "lead": {"type": "noul", "instructions": "Is someone new asking about buying, pricing, a quote or a demo?"},
-      "customer": {"type": "noul", "instructions": "Is an existing customer asking for help or about their account?"},
-      "pitch": {"type": "noul", "instructions": "Is it a vendor pitch or cold outreach?"},
-      "nothing": {"type": "noul", "instructions": "Does it need nothing from anyone?"}}},
-    {"id": "route", "type": "filter", "rules": [
-      {"when": [{"field": "q.lead", "op": "is", "value": "yes", "min": 0.75}],
-       "to": "sales", "next": "end", "stop": true},
-      {"when": [{"field": "q.customer", "op": "is", "value": "yes", "min": 0.75}],
-       "to": "support", "next": "end", "stop": true},
-      {"when": [{"field": "q.pitch", "op": "is", "value": "yes", "min": 0.75}],
+      {"when": [{"field": "message.category", "op": "matches", "value": "^(promotions|social|forums)$"}],
        "to": "archive", "next": "end", "stop": true},
-      {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
+      {"when": [{"field": "message.subject", "op": "matches", "value": "receipt|your order|payment received|order confirmation"}],
+       "to": "archive", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "out of office|auto-reply|automatic reply|undeliverable|delivery status notification|b2b contact list"}],
        "to": "archive", "next": "end", "stop": true}
     ]},
-    {"id": "draft", "type": "llm", "out": "draft",
-     "prompt": "Route this message first: sales for someone new asking about buying, pricing, a quote or a demo; support for an existing customer; archive for a cold pitch or when nothing is asked of anyone; me when unsure. For a new buyer, write a short reply in the sales voice as the body, asking what they need. Never quote prices or promise dates. Leave the body empty when no reply is needed.",
-     "choose": {"to": ["me", "sales", "support", "archive"], "default": "me", "mode": "draft"}}
-  ]
+    {"id": "vip_alerts", "type": "filter", "enabled": false, "rules": [
+      {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
+       "then": [
+         {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
+       ],
+       "to": "me", "next": "end", "stop": true}
+    ]}
+  ],
+  "sweep": {
+    "times": ["08:00", "11:30", "14:30", "17:00"],
+    "weekend_times": ["10:00"],
+    "tz": "America/Los_Angeles",
+    "steps": [
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed", "limit": 50},
+      {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
+        "lead": {"type": "noul", "instructions": "Is someone new asking about buying, pricing, a quote or a demo?"},
+        "customer": {"type": "noul", "instructions": "Is an existing customer asking for help or about their account?"},
+        "pitch": {"type": "noul", "instructions": "Is it a vendor pitch or cold outreach?"},
+        "nothing": {"type": "noul", "instructions": "Does it need nothing from anyone?"}}},
+      {"id": "sweep_route", "type": "filter", "rules": [
+        {"when": [{"field": "q.lead", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "sales", "next": "end", "stop": true},
+        {"when": [{"field": "q.customer", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "support", "next": "end", "stop": true},
+        {"when": [{"field": "q.pitch", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "archive", "next": "end", "stop": true},
+        {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "archive", "next": "end", "stop": true}
+      ]},
+      {"id": "sweep_gather", "type": "gather", "out": "digest"},
+      {"id": "sweep_brief", "type": "bot_turn", "bot": "assistant:owner",
+       "prompt": "Run a sales inbox sweep following your triage-my-inbox, draft-in-my-voice, and mail-digest skills. Work from headers and snippets first; open `tico email thread` only to draft a reply or resolve genuine ambiguity. For new buyers, draft a short reply asking what they need (never quote prices or promise dates, keep as Gmail drafts), label processed threads Tico/Briefed, and output a concise digest.\n\nThreads to review ({{digest.count}}):\n{{digest.items}}"},
+      {"id": "sweep_notify", "type": "action", "do": "notify_person", "args": {"text": "{{sweep_brief.text}}"}}
+    ]
+  }
 }

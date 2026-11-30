@@ -1,7 +1,7 @@
 {
   "id": "blank",
   "name": "Blank",
-  "summary": "No rules and no questions. The last step reads each message and picks Me or Archive.",
+  "summary": "A clean deterministic filter starter with no LLM calls on arrival. Add rules or a scheduled sweep when ready.",
   "destinations": [
     {"id": "me", "name": "Me", "color": "amber",
      "then": [{"do": "leave_for_you", "args": {}}]},
@@ -10,15 +10,13 @@
   ],
   "steps": [
     {"id": "rules", "type": "filter", "rules": []},
-    {"id": "sort", "type": "decide", "out": "sort", "questions": {
-      "route": {"type": "choice", "instructions": "Where does this message belong? Pick the one that fits best.",
-                "criteria": {"me": "The owner should see it", "archive": "Nothing is asked of anyone"}}}},
-    {"id": "route", "type": "filter", "rules": [
-      {"when": [{"field": "sort.route", "op": "is", "value": "me", "min": 0.5}],
-       "to": "me", "next": "end", "stop": true},
-      {"when": [{"field": "sort.route", "op": "is", "value": "archive", "min": 0.5}],
-       "to": "archive", "next": "end", "stop": true},
-      {"when": [], "to": "me", "next": "end", "stop": true}
+    {"id": "vip_alerts", "type": "filter", "enabled": false, "rules": [
+      {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
+       "then": [
+         {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
+       ],
+       "to": "me", "next": "end", "stop": true}
     ]}
   ]
 }

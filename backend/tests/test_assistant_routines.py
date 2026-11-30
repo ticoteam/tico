@@ -70,7 +70,7 @@ def test_create_saves_off_with_a_card_and_only_its_person_can_turn_it_on(api):
     confirm(api, card, expected=409)
 
 
-@pytest.mark.parametrize("template", ["founder", "blank"])  # Draft and Sort; sales and support fill as founder does
+@pytest.mark.parametrize("template", ["founder", "sales", "support", "team-inbox", "blank"])
 def test_existing_templates_save_off_and_get_readable_cards(api, template):
     token = turn(api)
     given = fill(api, template, "person:ana", "ana@acme.example", token)
@@ -79,6 +79,14 @@ def test_existing_templates_save_off_and_get_readable_cards(api, template):
     lines = {line["field"]: line["new"] for line in made["action"]["diff"]}
     assert lines["Inbox"] == "ana@acme.example"
     assert lines["Mode"] == ("Sort" if template == "blank" else "Draft")
+    if template == "blank":
+        assert "Sweep" not in lines
+    else:
+        assert "08:00" in lines["Sweep"] and "weekends 10:00" in lines["Sweep"]
+        if template != "team-inbox":
+            assert "Digest to Assistant chat" in lines["Sweep"]
+    # Disabled vip_alerts step must not appear as an active Notify you action on the card.
+    assert "Notify you" not in [line["new"] for line in made["action"]["diff"] if line["field"] == "Action"]
     assert all(dest["name"] in lines for dest in made["destinations"])
     assert all(isinstance(value, str) for value in lines.values())
     assert confirm(api, made["action"])["action"]["status"] == "done"

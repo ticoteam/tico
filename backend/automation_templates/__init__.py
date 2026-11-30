@@ -9,9 +9,11 @@ tests the inbox and the owner's rights, and POST /api/v2/automations saves it.
 import copy
 import json
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import automation_flow as F
 from ..store import H, Problem
+from ..updates import ZONE as DEFAULT_ZONE
 
 HERE = Path(__file__).resolve().parent
 ORDER = ("founder", "support", "sales", "team-inbox", "blank")
@@ -295,11 +297,75 @@ def _useful(destinations, steps):
     return any(do not in NO_OP_IN_SLACK for do in dos)
 
 
+def _owner_tz(c, kind, ident):
+    """The owner's IANA time zone for a sweep schedule, falling back to the company default."""
+    if kind == "person":
+        raw = str((H.human(c, ident) or {}).get("time_zone") or "").strip()
+        if raw:
+            try:
+                ZoneInfo(raw)
+                return raw
+            except (ZoneInfoNotFoundError, ValueError):
+                pass
+    return str(DEFAULT_ZONE)
+
+
+def _strip_notify(steps):
+    """Remove `notify_person` actions and steps for non-person owners (bot/group), where `notify_person` is forbidden."""
+    out = []
+    for step in steps:
+        if step["type"] == "action" and step.get("do") == "notify_person":
+            continue
+        if step["type"] == "filter":
+            raw_rules = step.get("rules") or []
+            had_notify = any(a.get("do") == "notify_person" for rule in raw_rules for a in (rule.get("then") or []))
+            if had_notify and step.get("enabled", True) is False:
+                continue
+            rules = [_without_actions(rule, ("notify_person",)) if rule.get("then") else rule for rule in raw_rules]
+            out.append({**step, "rules": [rule for rule in rules if rule is not None]})
+            continue
+        out.append(step)
+    return out
+
+
+def _fill_sweep(c, tpl, kind, ident, gone, no_actor, drafts, turn):
+    """Fill a template's scheduled `sweep` section for `owner`, pruning unreachable destinations and adapting
+    `bot_turn` / `notify_person` to the owner's kind and turn capability."""
+    raw = tpl.get("sweep")
+    if not raw:
+        return None
+    sweep = copy.deepcopy(raw)
+    sweep["tz"] = _owner_tz(c, kind, ident)
+    steps = _prune(
+        [step if drafts else _no_drafts(step) for step in sweep.get("steps") or []],
+        gone,
+        no_actor=no_actor,
+    )
+    if kind != "person":
+        steps = _strip_notify(steps)
+    if turn:
+        target = ("assistant:" if kind == "person" else "bot:") + ident
+        for step in steps:
+            if step["type"] == "bot_turn":
+                step["bot"] = target
+    else:
+        steps = [
+            step
+            for step in steps
+            if step["type"] not in ("bot_turn", "gather")
+            and not (step["type"] == "action" and step.get("do") == "notify_person")
+        ]
+    if not steps or steps[0].get("type") != "find":
+        return None
+    sweep["steps"] = steps
+    return sweep
+
+
 def fill(c, tid, owner, inbox, settings=None):
     """The template `tid` filled in for `owner` on `inbox`: a flow as the hub would save it, `enabled` off. Not checked
     here (automations._checked does that, with the inbox and the rights). Unknown templates and owners are refused, and so
-    is a group with no lead to act as when nothing the template does would run there. In a Slack inbox a bot that cannot
-    take a non-routine task (a draft is one) gets no drafts, and no choose either: Sort."""
+    is a group with no lead to act as when nothing the template does would run there. Mail templates carry a unified
+    `sweep` section (omitted on Slack inboxes, which cannot `find` mail)."""
     from .. import automation_actions as AA
     from .. import automations as A
 
@@ -330,6 +396,8 @@ def fill(c, tid, owner, inbox, settings=None):
         else:
             destinations.append({**{k: v for k, v in dest.items() if k != "then"}, "then": then})
     steps = _prune([step if drafts else _no_drafts(step) for step in tpl["steps"]], gone, no_actor=not actor)
+    if kind != "person":
+        steps = _strip_notify(steps)
     if not actor and not _useful(destinations, steps):
         raise Problem(
             "invalid",
@@ -337,9 +405,8 @@ def fill(c, tid, owner, inbox, settings=None):
             "Slack channel. Give the group a lead first.",
             422,
         )
-    # A group owns no turn. A bot owns one only if start_turn could file it: the gate a routine's task passes, asked as the
-    # bot itself (onboarding, a Responder's or a synced bot's profile). Without a turn the choose becomes Sort (plan v2.1).
-    # A bot that has a turn but no drafts (the Slack case above) gets Sort too: its choose would draft.
+    # A group owns no turn. A bot owns one only if start_turn could file it: the gate a routine's task passes, asked as
+    # the bot itself (onboarding, a Responder's or a synced bot's profile).
     turn = kind == "person" or (kind == "bot" and _takes_task(c, "bot:" + ident, ident, tpl["name"], routine=True))
     if not turn or not drafts:
         steps = [kept for step in steps for kept in _as_sort(step, tpl)]
@@ -348,7 +415,8 @@ def fill(c, tid, owner, inbox, settings=None):
             if step["type"] == "llm":
                 step["as"] = ("assistant:" if kind == "person" else "bot:") + ident
                 step["prompt"] = step["prompt"] + part
-    return {
+    sweep = None if _is_slack(inbox) else _fill_sweep(c, tpl, kind, ident, gone, not actor, drafts, turn)
+    out = {
         "name": tpl["name"],
         "owner": owner,
         "enabled": False,
@@ -356,3 +424,6 @@ def fill(c, tid, owner, inbox, settings=None):
         "steps": steps,
         "destinations": destinations,
     }
+    if sweep is not None:
+        out["sweep"] = sweep
+    return out

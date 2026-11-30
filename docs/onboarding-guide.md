@@ -16,8 +16,9 @@ Start from what your team does, not from what a bot could do.
 3. **Change it if you want to.** **Change** opens the team builder: pick the groups you want, answer one short question for
    each ("What kind of sales do you do today?"), and Tico recruits bots for that group: its head is checked, the usual ones
    are checked or shown, and the rest are under **More**. On the finished chart, click a bot to rename it, choose who it
-   reports to, or remove it; to have one human's mail sorted and replies drafted, switch on the message bot and choose
-   whose mailbox it reads. The suggestions come from Tico HQ while the **Suggestions from Tico HQ** toggle in the builder is
+   reports to, or remove it. To sort your personal email and draft replies, connect Google in Tools and tell your Assistant
+   **"Sort my email"** (it proposes an inbox automation on a Confirm card with instant filter rules and scheduled sweeps;
+   shared inboxes such as `support@` use the **Team inbox** template owned by a team bot). The suggestions come from Tico HQ while the **Suggestions from Tico HQ** toggle in the builder is
    on, which it is by default: it sends this answer and your team description, customer type, software answer, group,
    catalog version and, when enabled, install id. See [PRIVACY.md](../PRIVACY.md) for the payload and retention. Switch it
    off to use local suggestions. Nothing exists until **Create team**.

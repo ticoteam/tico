@@ -27,10 +27,10 @@ When a person asks to set up their inbox, configure mail triage, or connect an i
    1. **Who or what must always reach you?** (people, domains, topics) — becomes VIP `filter` rules that always flag for you.
    2. **What can be filed or ignored without asking?** (newsletters, receipts, notifications; default: promotions, receipts, auto-replies) — becomes `archive` `filter` rules.
    3. **How do you write?** (greeting, sign-off, length, formality — ask for two replies they liked) — becomes `Mail voice:` lines for drafts.
-   4. **What must I never commit you to?** (default: times, money, contracts, introductions), plus calendar hours/buffers and when you want the digest (default: weekdays 07:30) — sets draft limits and digest schedule.
+   4. **What must I never commit you to?** (default: times, money, contracts, introductions), plus calendar hours/buffers and when you want the digest sweeps (default: 08:00, 11:30, 14:30, 17:00 weekdays and 10:00 weekends in their time zone) — sets draft limits and sweep schedule.
    5. **Which mail belongs to someone else** (leads, support, legal, hiring) and who handles it? — routes those threads to the right teammate or bot.
 5. **Translate answers cleanly — never mix deterministic rules and soft preferences:**
-   - **Deterministic rules & VIP "always reaches me" senders** -> `filter` rules on the mailbox's Message automation. Start from `tico automation template founder --owner person:<id> --inbox <address>` (or edit the existing one after `tico automation show <id>`). Keep `choose.mode: "draft"` by default.
+   - **Deterministic rules & VIP "always reaches me" senders** -> `filter` rules on the mailbox's Message automation (`steps` runs deterministic filters on arrival with zero LLM cost; `sweep` runs scheduled triage, drafting and digest). Start from `tico automation template founder --owner person:<id> --inbox <address>` (or edit the existing one after `tico automation show <id>`). Keep replies as Gmail drafts by default (never send unless sending is enabled and explicitly requested).
    - **Present the automation on a Confirm card** (enforced by `assistant_routines.gate`):
      - New routine: `tico automation create --file -` with `enabled: false` (returns the saved off routine and its Confirm card).
      - Edit existing routine: `tico assistant propose --summary "Update inbox rules" --method PATCH --path /api/v2/automations/<id> --body '<changed fields JSON>'`.
