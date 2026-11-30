@@ -184,13 +184,18 @@ def owe_again(
 
 def undo(conn: "sqlite3.Connection", visit_id: str, source: str, action: str) -> list[Row]:
     """Owe an `undo` for each item an `act` of the visit was carried out on (the task closed or went back). An `act`
-    still owed is moot instead: nothing was done yet (`run` undoes one the source carried out meanwhile). Idempotent."""
+    still owed is moot instead: nothing was done yet (`run` undoes one the source carried out meanwhile), unless its
+    source says an earlier run of it still stands (`carried_before`: a queue owed again after its PR was taken out,
+    whose success is still posted), which owes its undo too. Idempotent."""
+    before = getattr(_source(source), "carried_before", None)
+    unrun = [e for e in of_visit(conn, visit_id, source, action) if e["state"] == "owed"]
     conn.execute(
         "UPDATE effects SET state='moot', updated_at=? WHERE visit_id=? AND kind=? AND source=? AND action=? "
         "AND state='owed'",
         (_h().now(), visit_id, ACT, source, action),
     )
     owed = [_owe_undo(conn, e) for e in of_visit(conn, visit_id, source, action) if e["state"] == "done"]
+    owed += [_owe_undo(conn, e) for e in unrun if before is not None and before(conn, e)]
     return [e for e in owed if e]
 
 
@@ -247,6 +252,9 @@ def run(store: Any, clients: dict[str, Any], now: str | None = None) -> int:
                     if moot(conn, effect):
                         _moot(conn, effect)
                         continue
+        with store.transaction() as conn:
+            if not _still_owed(conn, effect):
+                continue  # mooted since the batch was read (the task left the stage): no call is made
         version: int = module.version_now()
         try:
             said: Row = module.carry_out(client, effect)
@@ -257,6 +265,26 @@ def run(store: Any, clients: dict[str, Any], now: str | None = None) -> int:
         with store.transaction() as conn:
             count += _record(conn, module, effect, said, version)
     return count
+
+
+def _still_owed(conn: "sqlite3.Connection", effect: Row) -> bool:
+    """Whether the action is still owed right before its call: an earlier call of the same pass may have taken long
+    enough for the task to leave the stage, which moots an `act` (and closes its visit) after `due` read it. An `act`
+    whose visit closed with no undo (a move on to Done) is settled moot here, so it never fills a later batch, and owes
+    its undo when its source says an earlier run of it still stands (`carried_before`), as `undo` does."""
+    found = conn.execute(
+        "SELECT e.state, v.left_at FROM effects e LEFT JOIN visits v ON v.id = e.visit_id WHERE e.id=?",
+        (effect["id"],),
+    ).fetchone()
+    if not found or found[0] != "owed":
+        return False
+    if effect["kind"] == ACT and found[1] is not None:
+        _moot(conn, effect)  # its visit closed without an undo (a move on to Done): settled, never read again
+        before = getattr(_source(str(effect["source"])), "carried_before", None)
+        if before is not None and before(conn, effect):
+            _owe_undo(conn, effect)
+        return False
+    return True
 
 
 def _done(conn: "sqlite3.Connection", effect: Row) -> bool:

@@ -15,6 +15,7 @@ from backend import waiting_on as W
 from backend.item_sources import github as MQ
 from backend.migrations import renames as _renames  # noqa: F401 - the migrations package loads its helpers first
 from backend.store import H
+from backend.task_delete import delete_tasks
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.github_facts_merge_queue import (
@@ -173,6 +174,30 @@ def test_an_earlier_task_closed_without_merging_ends_the_order_and_it_is_the_own
     MO.release(c, b6, E.SYSTEM)  # read again: told once
     assert len([k for k, _ in X.wakes(c, b7, RM) if ":after_closed:" in k]) == 1
     # The Release Owner queues it.
+    MQ.requeue(c, b7, RM, seen_version=E.task(c, b7)["version"])
+    assert effects(c, b7) == [("act", "owed")]
+
+
+@pytest.mark.parametrize("when", ["in_merge", "in_build"])
+def test_an_earlier_task_deleted_without_merging_is_the_owner_s_to_judge_and_never_queues_it(c, when):
+    """FV-14 bug 1. Deleting B6 removed the order with it, so B7 was no longer held and the next read of it (a PR
+    webhook, entering Merge) queued it, as if B6 had merged. A deleted earlier task that never merged ends the order as
+    one closed without merging does: Tico does not queue B7 by itself, and its owner is told once."""
+    gh = FakeGitHub()
+    b6, b7 = pair(c)
+    if when == "in_merge":
+        green(c, gh, 2)
+    b6_ref = ref(c, b6)
+    assert delete_tasks(c, [b6], apply=True, actor=X.ANA, keep_work=True)["applied"] is True
+    if when == "in_build":
+        green(c, gh, 2)
+    assert stage(c, b7) == "Merge"
+    MO.release_one(c, b7, E.SYSTEM)  # read again, as a PR webhook does
+    seen(c, gh, 2)
+    assert effects(c, b7) == []  # Tico does not queue it by itself
+    said = f"{b6_ref} was deleted without merging. Queue it, or send it back."
+    assert merged_line(c, b7) == (R.NOT_MET, RM, said)
+    assert len([k for k, _ in X.wakes(c, b7, RM) if ":after_closed:" in k]) == 1
     MQ.requeue(c, b7, RM, seen_version=E.task(c, b7)["version"])
     assert effects(c, b7) == [("act", "owed")]
 

@@ -31,6 +31,7 @@ __all__ = [
     "_covered",
     "_say_settled",
     "_hand_to_maintainer",
+    "_operator",
     "_hand_to_operator",
     "_tell_maintainer",
 ]
@@ -292,8 +293,24 @@ def _finish_recovery_review(self: Any, c: Any, bot: Any):
         "(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id)",
         (bot,),
     ).fetchone():
-        title = E.H.HELD_REVIEW_TITLE.format(bot=(E.H.bot(c, bot) or cast("dict[Any, Any]", {})).get("slug", bot))
-        for task in E.H.bot_review_tasks(c, bot, E.H.bot_actor(E.H.FLEET_MAINTAINER), title):
+        found = E.H.bot(c, bot) or cast("dict[Any, Any]", {})
+        title = E.H.HELD_REVIEW_TITLE.format(bot=found.get("slug", bot))
+        reviews = list(E.H.bot_review_tasks(c, bot, E.H.bot_actor(E.H.FLEET_MAINTAINER), title))
+        # A private held run's review went to its operator (`_hand_to_operator`): it ends with the choices too.
+        operator = self._operator(c, bot)
+        if operator:
+            named = found.get('display_name') or found.get('slug') or bot
+            mine = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=named)
+            # Only the ones Tico filed: a task the operator filed under the same title is theirs to finish.
+            filed = {
+                r[0]
+                for r in c.execute(
+                    "SELECT id FROM tasks WHERE owner_id=? AND title=? AND requester_id=?",
+                    (operator, mine, E.H.TICO_ACTOR),
+                )
+            }
+            reviews += [t for t in E.H.bot_review_tasks(c, bot, operator, mine) if t['id'] in filed]
+        for task in reviews:
             if task['status'] != 'open':
                 continue
             E.H.attempt(
@@ -1262,15 +1279,23 @@ def _hand_to_maintainer(
         pass
 
 
+def _operator(self: Any, c: Any, bot: Any) -> str | None:
+    """The person who operates the bot (its owner in bot_config, else the company's owner), as an actor that exists,
+    or None: who reviews a held run Agent Ops cannot read (`_hand_to_operator`)."""
+    E = _E()
+    config = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
+    operator = (config['owner_id'] if config else None) or self.auth.owner_id(c)
+    owner = 'human:' + operator if operator else None
+    return owner if owner and E.H._actor_exists(c, owner) else None
+
+
 def _hand_to_operator(self: Any, c: Any, row: Any, msg: Any, again: Any = False):
     """Agent Ops cannot read every held request. Keep an open review task with its authorized operator when the
     request or attempt is private to them; an access failure is not a recovery decision (Dev 543)."""
     E = _E()
     bot = E.H.bot(c, row['bot_id']) or cast("dict[Any, Any]", {})
-    config = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (row['bot_id'],)).fetchone()
-    operator = (config['owner_id'] if config else None) or self.auth.owner_id(c)
-    owner = 'human:' + operator if operator else None
-    if not owner or not E.H._actor_exists(c, owner):
+    owner = self._operator(c, row['bot_id'])
+    if not owner:
         return
     display_name = bot.get('display_name') or bot.get('slug') or row['bot_id']
     title = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=display_name)

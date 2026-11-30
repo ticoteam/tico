@@ -298,6 +298,7 @@ METHODS = {
         "_covered",
         "_say_settled",
         "_hand_to_maintainer",
+        "_operator",
         "_hand_to_operator",
         "_tell_maintainer",
     ),
