@@ -2474,7 +2474,7 @@ def _install_features(
     reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
-    feedback.install(app, store, auth, mutate)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
+    api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
     profiles.install(app, store, auth, mutate, settings_admin)
     from . import screening
 
@@ -2674,9 +2674,10 @@ def _install_features(
     from .settings_catalog import install as install_settings_catalog
 
     install_settings_catalog(app, store, auth, settings)
-    from .modules.support.support import install as install_support
+    from .modules.support import support
 
-    install_support(app, store, settings, census)
+    support.wire(app, census)
+    api_routing.include(app, support.router)
     from .cloud_agents import install as install_cloud_agents
 
     install_cloud_agents(app, store, auth, settings, mutate, settings_admin, onboarding)
@@ -2702,9 +2703,10 @@ def _install_features(
 
     compute_pool.install(app, store, auth, mutate)
     company_server.install(app, store, settings, auth)
-    from .modules.support.support_access import install as install_support_access
+    from .modules.support import support_access
 
-    install_support_access(app, store, settings, auth)
+    support_access.wire(app)
+    api_routing.include(app, support_access.router)
     from .watchers import install as install_watchers
 
     install_watchers(app, store, auth, execution, mutate)
