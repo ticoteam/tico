@@ -1281,7 +1281,10 @@ router = api_routing.router()
     ),
 )
 def read_settings(request: Request, deps: Injected, check: bool = False):
-    store, auth, config, service = deps.store, deps.auth, deps.settings, request.app.state.letters
+    store: Any = deps.store
+    auth: Any = deps.auth
+    config = deps.settings
+    service = request.app.state.letters
     if check:
         require_admin(auth, request.state.identity)
         if not config.demo:
@@ -1300,7 +1303,8 @@ def read_settings(request: Request, deps: Injected, check: bool = False):
     **api_v2("Letters out", "setLettersSettings", "Owner or admin sets company Letters out policy", "LettersSettings"),
 )
 def save_settings(request: Request, body: Settings, deps: Injected):
-    auth, mutate = deps.auth, deps.mutate
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
     def work(c):
         require_admin(auth, request.state.identity)
@@ -1322,7 +1326,8 @@ def save_settings(request: Request, body: Settings, deps: Injected):
     **api_v2("Letters out", "getLettersAccess", "Whether the caller has sending access", "LettersAccess"),
 )
 def access(request: Request, deps: Injected):
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         auth.domain(request.state.identity)
         return {"send": can_send(c, auth, request.state.identity), "outbox_id": "company"}
@@ -1339,7 +1344,8 @@ def grants(
     after: str = Query(default="", max_length=128),
     limit: int = Query(default=100, ge=1, le=100),
 ):
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         require_admin(auth, request.state.identity)
         rows = c.execute(
@@ -1371,7 +1377,8 @@ def grant(
     body: Grant,
     deps: Injected,
 ):
-    auth, mutate = deps.auth, deps.mutate
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
     def work(c):
         require_admin(auth, request.state.identity)
@@ -1418,7 +1425,8 @@ def revoke(
     grantee_id: str,
     deps: Injected,
 ):
-    auth, mutate = deps.auth, deps.mutate
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
     def work(c):
         require_admin(auth, request.state.identity)
@@ -1450,7 +1458,8 @@ def revoke(
     ),
 )
 def bot_settings(request: Request, bot_id: str, deps: Injected):
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         if not H.bot(c, bot_id):
             raise Problem("not_found", "Bot not found", 404)
@@ -1470,7 +1479,8 @@ def bot_settings(request: Request, bot_id: str, deps: Injected):
     ),
 )
 def save_bot_settings(request: Request, bot_id: str, body: BotSettings, deps: Injected):
-    auth, mutate = deps.auth, deps.mutate
+    auth: Any = deps.auth
+    mutate = deps.mutate
 
     def work(c):
         if not H.bot(c, bot_id):
@@ -1510,7 +1520,8 @@ def quote(request: Request, body: Quote):
     **api_v2("Letters out", "listLetters", "Letters the caller may read, paged and byte capped", "LetterOutPage"),
 )
 def listing(request: Request, deps: Injected, before: str = "", limit: int = Query(default=25, ge=1, le=50)):
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     with store.read() as c:
         auth.domain(request.state.identity)
         rows = c.execute(
@@ -1540,7 +1551,8 @@ def listing(request: Request, deps: Injected, before: str = "", limit: int = Que
 def detail(request: Request, letter_id: str, deps: Injected):
     """The letter. For the person it waits on, in their own session, it is the preview their OK is bound to:
     `shown_hash` is what the OK sends back (POST /api/v2/tasks/{task}/asks/{approval_id}/ok)."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     with store.read() as c:
         row = get(c, auth, who, letter_id, metadata=True)

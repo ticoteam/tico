@@ -422,8 +422,8 @@ def wire(app, task_create):
 
 
 def _reply(request, deps, body, work, rid):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     mutate = deps.mutate
     try:
 
@@ -463,8 +463,8 @@ router = api_routing.router()
 )
 @router.get("/api/meetings/{rid}/items")
 def items(request: Request, rid: str, deps: Injected):
-    store = deps.store
-    auth = deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     human_only(who)
     with store.read() as c:
@@ -481,7 +481,7 @@ def items(request: Request, rid: str, deps: Injected):
 )
 @router.post("/api/meetings/{rid}/items")
 def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     who = request.state.identity
     human_only(who)
 
@@ -524,7 +524,7 @@ def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
 )
 @router.post("/api/meetings/{rid}/items/{iid}/link")
 def accept_link(request: Request, rid: str, iid: str, body: M.Empty, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     who = request.state.identity
     human_only(who)
 
@@ -580,7 +580,7 @@ def change(request: Request, rid: str, iid: str, body: ItemEdit, deps: Injected)
 )
 @router.post("/api/meetings/{rid}/items/{iid}/push")
 def push(request: Request, rid: str, iid: str, body: ItemPush, deps: Injected):
-    auth = deps.auth
+    auth: Any = deps.auth
     settings = deps.store.settings
     task_create = request.app.state.meeting_items.task_create
     who = request.state.identity

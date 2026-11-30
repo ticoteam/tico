@@ -1116,7 +1116,8 @@ def mail_bots(
     limit: int = Query(default=50, ge=1, le=LISTED),
 ):
     """Bots for the mail pickers, with shared server-side read/routing restrictions. Owner or admin; paged."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "chooses mail bots")
     with store.read() as c:
@@ -1159,7 +1160,8 @@ def mail_grants(
     limit: int = Query(default=50, ge=1, le=LISTED),
 ):
     """Who can read this address's letters, including private mail. Use `all` for every address. Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "reads mail grants")
     with store.read() as c:
@@ -1190,7 +1192,8 @@ def mail_grant(
     grantee_id: str = Path(min_length=1, max_length=120),
 ):
     """Give a bot or person Read on an assignment (or `all`), including private letters and scans. Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "grants mail access")
     with store.transaction() as c:
@@ -1228,7 +1231,8 @@ def mail_revoke(
     grantee_id: str = Path(min_length=1, max_length=120),
 ):
     """Revoke one Read grant; task-party access and other address grants still apply. Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "revokes mail access")
     with store.transaction() as c:
@@ -1267,7 +1271,7 @@ def _routing_view(c):
 )
 def mail_settings(request: Request, deps: Injected):
     """Legal mail routing: a null legal_bot_id means the owner. Changing this never moves existing tasks."""
-    store = deps.store
+    store: Any = deps.store
     with store.read() as c:
         _member(c, request.state.identity)
         return _routing_view(c)
@@ -1289,7 +1293,8 @@ class PostalLegalRouting(Contract):
 )
 def mail_settings_set(request: Request, deps: Injected, body: PostalLegalRouting):
     """Choose an active bot for future legal mail, or null for the owner. The owner stays informed. Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "sets legal mail routing")
     with store.transaction() as c:
@@ -1315,7 +1320,8 @@ def mail_list(
     """Physical mail, newest first: each letter's kind, one-line summary, deadline, status, task and scan. A filed
     letter shows to whoever may read its task (a private task only to its parties); a letter with no task to the
     owner, and to admins only as its status (`redacted`). Follow `next` with `after`."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     sql, args = "SELECT * FROM mail_items WHERE 1=1", []
     if status:
@@ -1347,7 +1353,8 @@ def mail_list(
 @router.get("/api/v2/postal/items/{item_id}")
 def mail_read(request: Request, deps: Injected, item_id: str):
     """One letter: its summary, kind, deadline, task, scan link and the mailbox flags."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     with store.read() as c:
         _member(c, who)
@@ -1361,7 +1368,8 @@ def mail_read(request: Request, deps: Injected, item_id: str):
 @router.post("/api/v2/postal/items/{item_id}/retry")
 def mail_retry(request: Request, deps: Injected, item_id: str):
     """Try a failed letter again now. Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     with store.read() as c:
         _member(c, who)
@@ -1397,7 +1405,7 @@ def _hq(service, method, path, body=None, key=None):
 def mail_addresses(request: Request, deps: Injected):
     """The company's mailing addresses at Tico Gateway (state, kind, registered agent and Form 1583 status), its
     orders, and the prices Tico Gateway sends, if any."""
-    store = deps.store
+    store: Any = deps.store
     who = request.state.identity
     with store.read() as c:
         _member(c, who)
@@ -1422,7 +1430,8 @@ class Order(Contract):
 def mail_order(request: Request, deps: Injected, body: Order):
     """Order a mailing address (`shared` or `private`) in a state. Tico staff fulfil it; its status comes back
     as a notice. Owner or admin; send an Idempotency-Key."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     with store.read() as c:
         _member(c, who)
@@ -1474,7 +1483,8 @@ def _intake_view(c, auth, who):
 @router.get("/api/v2/postal/intake")
 def mail_intake_read(request: Request, deps: Injected):
     """The email-in address: the Tico address whose PDF and image attachments become letters, or null."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     with store.read() as c:
         _member(c, who)
@@ -1485,7 +1495,8 @@ def mail_intake_read(request: Request, deps: Injected):
 def mail_intake_set(request: Request, deps: Injected, body: Intake):
     """Name the email inbox other mail providers send their scans to (`inbox_id`) and who sends them (`senders`:
     addresses or `@domain`s, at least one), or stop (`null`). Owner or admin."""
-    store, auth = deps.store, deps.auth
+    store: Any = deps.store
+    auth: Any = deps.auth
     who = request.state.identity
     _need_admin(auth, who, "sets the mail-intake address")
     senders = list(dict.fromkeys(s.strip().lower() for s in body.senders if s.strip()))
