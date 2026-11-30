@@ -985,6 +985,9 @@ def test_a_true_lessons_table_passes():
         "L41",
         "L42",
         "L43",
+        "L47",
+        "L48",
+        "L49",
     )  # the real rules cite rows this one-row table does not have
     assert [p for p in lesson_problems(text) if not any(i in p for i in cited_elsewhere)] == []
 
@@ -1172,3 +1175,285 @@ def test_only_the_composition_root_imports_an_app_area():
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
     assert hits == {"backend/app.py": 11, "backend/store.py": 3}
+
+
+# The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).
+JOBS = "backend/execution.py"
+RELAY = "relay-rs/src/gateway.rs"
+LIVE = "web/src/live/stream.ts"
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=?", (state, mid))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=?", (state, mid, aid))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\n    "UPDATE jobs SET state=?,attempt_id=? "\n    "WHERE message_id=?",\n    (s, aid, mid),\n)\n',
+            'c.execute("UPDATE jobs SET state=?,attempt_id=? WHERE id=?", (s, aid, job_id))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(f"UPDATE jobs SET state=\'canceled\' WHERE message_id IN ({marks})", ids)\n',
+            'c.execute(f"UPDATE jobs SET state=\'canceled\' WHERE attempt_id=? AND message_id IN ({marks})", ids)\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            "backend/migrations/20990101000000_jobs.sql",
+            "UPDATE jobs\n  SET state = 'queued'\n  WHERE message_id = 'm1';\n",
+            "UPDATE jobs SET state = 'queued' WHERE id = 'j1';\nSELECT * FROM jobs WHERE message_id = 'm1';\n",
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'canceled\' WHERE message_id=? AND state IN (\'queued\',\'input\')", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'canceled\' WHERE message_id=? AND state=\'queued\'", (m,))\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let chain = headers\n        .get("x-forwarded-for")\n        .and_then(|h| h.to_str().ok());\n',
+            '    let chain = headers\n        .get_all("x-forwarded-for")\n        .iter();\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let connection = headers.get("Connection").and_then(|v| v.to_str().ok());\n',
+            '    let host = headers.get("host").and_then(|v| v.to_str().ok());\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(header::CONNECTION);\n",
+            "    for value in headers.get_all(header::CONNECTION) {}\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  source.onerror = () => {\n    down(source);\n    retryTimer = setTimeout(connect, wait);\n  };\n",
+            "  source.onerror = () => {\n    clearTimeout(retryTimer);\n    retryTimer = setTimeout(connect, wait);\n  };\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reconnect && !es) retryTimer = setTimeout(connect, 5000);\n",
+            "  clearTimeout(restartTimer);\n  restartTimer = window.setTimeout(connect, RESTART_MS);\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  offlineTimer = window.setTimeout(goOffline, OFFLINE_MS);\n",
+            "  const once = setTimeout(goOffline, OFFLINE_MS);\n",
+        ),
+    ],
+)
+def test_each_state_race_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_jobs_update_rule_reads_sql_not_prose_and_only_shipped_backend_code():
+    prose = '"""UPDATE jobs SET state=? WHERE message_id=? is the bug this module avoids."""\n# UPDATE jobs WHERE message_id=?\n'
+    assert "jobs-update-by-message-without-attempt" not in hits(JOBS, prose)
+    sql = 'c.execute("UPDATE jobs SET state=? WHERE message_id=?", (s, m))\n'
+    assert "jobs-update-by-message-without-attempt" not in hits("backend/tests/test_execution.py", sql)
+    assert "jobs-update-by-message-without-attempt" not in hits("clients/thing.py", sql)
+
+
+def test_jobs_update_rule_names_the_line_each_statement_starts_on():
+    text = 'x = 1\nc.execute(\n    "UPDATE jobs SET state=? "\n    "WHERE message_id=?",\n    (s, m),\n)\n'
+    assert landmines.hits_in(JOBS, text, landmines.RULES)["jobs-update-by-message-without-attempt"][0][0] == 3
+
+
+def test_jobs_update_rule_counts_each_statement_of_a_multi_statement_string():
+    text = '"""\nUPDATE jobs SET held=1 WHERE message_id=NEW.id;\nUPDATE jobs SET held=0 WHERE id=NEW.id;\nUPDATE jobs SET x=1 WHERE message_id=?;\n"""\nX = 1\n'
+    # a module docstring is prose; the same text assigned to a name is SQL
+    assert "jobs-update-by-message-without-attempt" not in hits(JOBS, text)
+    assert hits(JOBS, "TRIGGER = " + text).get("jobs-update-by-message-without-attempt") == 2
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (  # a qualified column is the same key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE jobs.message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE jobs.message_id=? AND jobs.attempt_id=?", (m, a))\n',
+        ),
+        (  # an attempt predicate that also admits other rows is no guard
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND (attempt_id=? OR attempt_id IS NULL)", (s, m, a))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE (message_id=?) AND (attempt_id=?)", (s, m, a))\n',
+        ),
+        (  # nor is one an OR arm steps around
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=? OR message_id=?", (s, m, a, m))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id IS ?", (s, m, a))\n',
+        ),
+        (  # an attempt named only in a comment
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE message_id=? -- attempt_id is unavailable", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE message_id=? AND attempt_id=? -- the owner", (m, a))\n',
+        ),
+        (  # queued only when every row it can touch is queued
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND (state=\'queued\' OR state=\'running\')", (s, m))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE state = \'queued\' AND message_id=?", (s, m))\n',
+        ),
+        (  # a trigger's NEW.message_id is the value, not the key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=1 WHERE j.message_id=NEW.id")\n',
+            'c.execute("UPDATE jobs SET held=1 WHERE id=NEW.message_id")\n',
+        ),
+        (  # a subquery's message_id keys the subquery, not the update
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=0 WHERE (message_id=? OR id=?)", (m, j))\n',
+            'c.execute("UPDATE jobs SET held=0 WHERE id=? AND EXISTS(SELECT 1 FROM jobs o WHERE o.message_id=?)", (j, m))\n',
+        ),
+        (  # a semicolon inside a literal does not end the statement; a whole parenthesised AND still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'retry; later\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE (message_id=? AND attempt_id=?)", (s, m, a))\n',
+        ),
+        (  # a -- inside a literal is text, not a comment that hides the WHERE; a quoted attempt column still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'-- retry\' WHERE message_id=?", (m,))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "message_id"=? AND "attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a quoted message column is the same key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=?\', (s, m))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=? AND "jobs"."attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a clear inside a block comment never runs
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  /*\n  clearTimeout(retryTimer);\n  */\n  retryTimer = setTimeout(connect, wait);\n",
+            "  /* the old timer goes first */\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (  # the quoted table is the same table; a parenthesis inside a literal opens no subquery
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE "jobs" SET state=? WHERE message_id=?\', (s, m))\n',
+            'c.execute(\'UPDATE "jobs_archive" SET state=? WHERE message_id=?\', (s, m))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (  # a row compared with itself checks no caller's attempt; a WHERE inside a literal is text
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=attempt_id", (s, m))\n',
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND jobs.attempt_id = ?", (s, m, a))\n',
+        ),
+        (  # an await between the clear and the assignment lets another call set its own timer in the gap
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  await prepare();\n  retryTimer = setTimeout(connect, wait);\n",
+            "  await prepare();\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (  # a Rust block comment is documentation, not a header read
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(header::CONNECTION);\n",
+            "    /*\n    headers.get(header::CONNECTION)\n    */\n    let connection = headers.get_all(header::CONNECTION);\n",
+        ),
+        (  # a clear covers the next assignment only
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  retryTimer = setTimeout(second, wait);\n",
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(second, wait);\n",
+        ),
+        (  # rustfmt wraps a long call
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(\n        header::CONNECTION,\n    );\n",
+            "    let connection = headers.get_all(\n        header::CONNECTION,\n    );\n",
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let chain = request.headers().get(\n        "x-forwarded-for"\n    );\n',
+            '    let chain = request.headers().get(\n        "x-request-id"\n    );\n',
+        ),
+        (  # a clear that may not run
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reset) clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+            "  clearTimeout(retryTimer);\n  if (reset) wait = 0;\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reset) {\n    clearTimeout(retryTimer);\n  }\n  retryTimer = setTimeout(connect, wait);\n",
+            "  if (reset) {\n    clearTimeout(retryTimer);\n    retryTimer = setTimeout(connect, wait);\n  }\n",
+        ),
+        (  # an assignment wrapped after the equals sign
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  retryTimer =\n    setTimeout(connect, wait);\n",
+            "  clearTimeout(retryTimer);\n  retryTimer =\n    setTimeout(connect, wait);\n",
+        ),
+    ],
+)
+def test_each_state_race_rule_finds_the_spellings_review_found(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_a_wrapped_hit_is_reported_on_the_line_it_starts():
+    relay = "fn f() {\n    let c = headers.get(\n        header::CONNECTION,\n    );\n}\n"
+    assert landmines.hits_in(RELAY, relay, landmines.RULES)["relay-single-header-get"][0][0] == 2
+    live = "x();\nretryTimer =\n  setTimeout(connect, wait);\n"
+    assert landmines.hits_in(LIVE, live, landmines.RULES)["live-timer-reassigned-uncleared"][0][0] == 2
+
+
+def test_relay_rule_reads_only_relay_source_and_not_comments():
+    line = '    let c = headers.get("connection");\n'
+    assert "relay-single-header-get" not in hits("runner-rs/src/main.rs", line)
+    assert "relay-single-header-get" not in hits(RELAY, '    // headers.get("connection") reads only the first\n')
+
+
+def test_live_timer_rule_reads_only_the_live_folder_and_not_comments():
+    line = "  retryTimer = setTimeout(connect, wait);\n"
+    assert "live-timer-reassigned-uncleared" not in hits("web/src/features/calls/session.ts", line)
+    assert "live-timer-reassigned-uncleared" not in hits(LIVE, "  // retryTimer = setTimeout(connect, wait);\n")
+    assert "live-timer-reassigned-uncleared" not in hits("web/src/live/stream.test.ts", line)
+
+
+def test_live_timer_rule_needs_the_clear_of_the_same_timer():
+    text = "  clearTimeout(restartTimer);\n  retryTimer = setTimeout(connect, wait);\n"
+    assert hits(LIVE, text).get("live-timer-reassigned-uncleared") == 1
+
+
+def test_live_timer_rule_wants_the_clear_close_to_the_assignment():
+    far = "  clearTimeout(retryTimer);\n  a();\n  b();\n  c();\n  d();\n  retryTimer = setTimeout(connect, wait);\n"
+    assert hits(LIVE, far).get("live-timer-reassigned-uncleared") == 1
+    near = "  clearTimeout(retryTimer);\n  a();\n  retryTimer = setTimeout(connect, wait);\n"
+    assert "live-timer-reassigned-uncleared" not in hits(LIVE, near)

@@ -137,11 +137,12 @@ else
   skip "lint (ruff baseline, format)" "no Python, ruff or pytest config changed"
 fi
 
-# 1, continued. Two landmine bans read more than Python: no-flight-in-hub reads SQL files; no-tauri reads Markdown,
-# workflows, Cargo.toml, package.json, app/, desktop/, web/, scripts/ and files named for Tauri. lint.sh runs
-# landmines.py only when the lint job above runs, so a change to those files alone is checked here.
+# 1, continued. Some landmine rules read more than Python: no-flight-in-hub reads SQL files; no-tauri reads Markdown,
+# workflows, Cargo.toml, package.json, app/, desktop/, web/, scripts/ and files named for Tauri; relay-single-header-get
+# reads relay-rs/src/ and live-timer-reassigned-uncleared web/src/live/. lint.sh runs landmines.py only when the lint
+# job above runs, so a change to those files alone is checked here.
 if ! touched "$lint_inputs" \
-  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
+  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
   job "landmines (SQL, docs and build files)" python3 scripts/landmines.py --check --base "$ratchet"
 else
   skip "landmines (SQL, docs and build files)" "the lint job runs it, or no file its bans read changed"
@@ -172,6 +173,21 @@ if touched '\.py$|^pytest\.ini$'; then
   job "tests collect (pytest --collect-only)" collect_tests
 else
   skip "tests collect (pytest --collect-only)" "no Python file or pytest config changed"
+fi
+
+# 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
+# its fix fails, and a fresh run of web/src/data/held.ts conforms to HeldWrites.tla. Offline: it uses an everystate
+# already installed and never downloads one, and leaves out the held.ts run without web/node_modules. A few seconds.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/data/held(\.trace\.test)?\.ts$'
+if ! touched "$formal_inputs"; then
+  skip "formal models (everystate)" "no file under formal/ or the held.ts queue changed"
+elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
+  job "formal layout (configs)" python3 scripts/check_formal.py --lint
+  skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
+elif [ -x web/node_modules/.bin/vitest ]; then
+  job "formal models (everystate)" python3 scripts/check_formal.py --offline
+else
+  job "formal models (everystate, no held.ts trace)" python3 scripts/check_formal.py --offline --no-trace
 fi
 
 # 2. Migration names and timestamps against origin/main's history, as CI checks a pull request. Only additions matter.

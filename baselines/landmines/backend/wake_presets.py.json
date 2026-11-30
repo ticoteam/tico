@@ -1,0 +1,5 @@
+{
+  "backend/wake_presets.py": {
+    "jobs-update-by-message-without-attempt": 1
+  }
+}
