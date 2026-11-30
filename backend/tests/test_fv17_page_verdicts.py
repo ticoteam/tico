@@ -74,7 +74,7 @@ def test_owing_again_a_failed_verdict_put_off_as_an_orphan_waits_only_its_retry(
         later = H.shift(H.now(), hours=V.ORPHAN_WAIT_H)
         c.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=?", (later, verdict["id"]))  # run's deferral
         again = V.owe(c, page["file_id"], page["version"], page["rubric_hash"])
-    assert again["next_try_at"] <= retry, "re-attached, it waits out its retry, not the orphan's day"
+    assert again["next_try_at"] == retry, "re-attached, it waits out its retry, not the orphan's day"
 
 
 def test_a_page_attached_again_between_the_read_and_the_write_is_not_put_off(store, monkeypatch):
