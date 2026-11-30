@@ -294,6 +294,20 @@ describe('follows', () => {
     expect(FakeEventSource.all).toHaveLength(2); // one reconnect
   });
 
+  it('leaves no held restart behind when stopped while two opening frames each released one', () => {
+    startLive();
+    const stream = FakeEventSource.last;
+    const bare = 'retry: 1000\n\n' + frame(null, 'ready', { topics: [] });
+    restartLive();
+    stream.feed(bare);
+    restartLive();
+    stream.feed(bare);
+    stopLive(); // with the restart still pending
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(1000);
+    expect(FakeEventSource.all).toEqual([stream]);
+  });
+
   it('narrow the stream to what is on screen, and mark what they fed stale without reading it', () => {
     startLive();
     FakeEventSource.last.feed(opening(900));
