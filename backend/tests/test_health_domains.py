@@ -162,10 +162,17 @@ def test_a_moved_module_imports_nothing_health_binds(module):
     """A module health imports too (json, os, shlex, datetime) is read through `HE`, so a test that patches
     `health.datetime` or `health.os` still reaches the moved code, as it did when the code was in health.py."""
     tree = ast.parse(Path(module.__file__).read_text())
+    type_only = {
+        id(n)
+        for block in tree.body
+        if isinstance(block, ast.If) and ast.unparse(block.test) == "TYPE_CHECKING"
+        for n in ast.walk(block)
+    }
+    # Every import that runs, the ones inside functions too: `import json` in a function would bind its own json.
     imported = {
         (a.asname or a.name).split(".")[0]
-        for n in tree.body
-        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and id(n) not in type_only
         for a in n.names
     }
     assert sorted(imported & set(dir(health))) == []
@@ -202,8 +209,16 @@ def test_a_patch_of_health_datetime_reaches_moved_quiet_minutes(monkeypatch):
 
 @pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
 def test_moved_code_does_not_name_its_own_module(module):
-    # A moved `getLogger(__name__)` would log as backend.health_<x>, not backend.health (#4998's lesson).
-    assert not re.search(r"__name__|__file__|__module__|getLogger", Path(module.__file__).read_text())
+    # A moved `getLogger(__name__)` would log as backend.health_<x>, not backend.health (#4998's lesson). Code only:
+    # a comment naming these is fine, and so is a logger with a fixed name.
+    tree = ast.parse(Path(module.__file__).read_text())
+    own = [
+        ast.unparse(n)
+        for n in ast.walk(tree)
+        if (isinstance(n, ast.Name) and n.id in ("__name__", "__file__", "__spec__"))
+        or (isinstance(n, ast.Attribute) and n.attr == "__module__")
+    ]
+    assert own == []
 
 
 def test_a_patch_of_a_health_helper_reaches_moved_queue_words(monkeypatch):
