@@ -729,4 +729,7 @@ def test_a_tell_that_no_longer_holds_by_the_wake_is_dropped_not_told(c, time_mac
     told = _told(c)
     assert len(told) == 1 and _title(c, first) in told[0][1]
     assert not any("was told" in note for note in _history(c, stale))
-    assert c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()[0] == "dropped"
+    assert (
+        c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=? AND rule_id=?", (stale, rule_id)).fetchone()[0]
+        == "dropped"
+    )

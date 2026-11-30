@@ -556,7 +556,9 @@ def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> bo
         return False
     if conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone():
         return True
-    visit = conn.execute("SELECT id, last_change_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)).fetchone()
+    visit = conn.execute(
+        "SELECT id, last_change_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)
+    ).fetchone()
     if not visit or str(visit[0]) != mark.partition("@")[0]:
         return True
     return bool(matched_at) and bool(visit[1]) and str(visit[1]) > matched_at

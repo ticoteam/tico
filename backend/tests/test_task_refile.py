@@ -173,12 +173,19 @@ def test_a_refiled_task_that_depends_on_its_hand_off_ends_with_one_open_visit(c,
     from backend import task_relations as TR
 
     stages = (
-        {"name": "Contract", "owner": "bot:builder", "on_enter": {"file_into": "general"}, "requirements": [{"kind": "owner_done"}]},
+        {
+            "name": "Contract",
+            "owner": "bot:builder",
+            "on_enter": {"file_into": "general"},
+            "requirements": [{"kind": "owner_done"}],
+        },
         {"name": "Signed", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
     )
     X.pipeline(c, "sales", "Sales", stages)
     deal = X.new_task(c, ANA, "Acme deal", "sales", assignee=ANA)
-    [handoff] = c.execute("SELECT to_task_id FROM links WHERE from_task_id=? AND kind='handoff'", (deal["id"],)).fetchone()
+    [handoff] = c.execute(
+        "SELECT to_task_id FROM links WHERE from_task_id=? AND kind='handoff'", (deal["id"],)
+    ).fetchone()
     assert TR.relate(c, ANA, deal["id"], handoff, "depends_on")
     X.say_done(c, E.task(c, deal["id"]))  # its own work is finished: only the hand-off holds it
     assert E.task(c, deal["id"])["stage"]["name"] == "Contract"
