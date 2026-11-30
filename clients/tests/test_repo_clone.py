@@ -5,6 +5,7 @@ import os
 import subprocess
 
 import pytest
+from pathlib import Path
 
 from clients import repo_clone
 
@@ -96,3 +97,72 @@ def test_an_authorization_header_in_a_failure_is_masked():
     )
     assert basic not in said and TOKEN[::-1] not in said and "x-access-token" not in said
     assert "Authorization: ***" in said and "error: 401" in said
+
+
+class FakeGit:
+    """Stands in for git: `clone` makes the folder (with a file unless `empty`) or fails as told; the empty-repository
+    probes answer as git does for an empty clone. Records each command's arguments and environment."""
+
+    def __init__(self, empty=False, code=0, stderr="", raises=None):
+        self.empty, self.code, self.stderr, self.raises, self.calls = empty, code, stderr, raises, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append((argv, kw["env"]))
+        if self.raises:
+            raise self.raises
+        if "clone" in argv:
+            if self.code == 0:
+                target = Path(argv[-1])
+                (target / ".git").mkdir(parents=True)
+                if not self.empty:
+                    (target / "bot.yaml").write_text("name: scribe\n")
+            return subprocess.CompletedProcess(argv, self.code, "", self.stderr)
+        if "rev-parse" in argv:
+            return subprocess.CompletedProcess(argv, 1 if self.empty else 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def clone(tmp_path, fake, env=None):
+    env = {"PATH": "/usr/bin", "GIT_DIR": "/elsewhere", "AWS_SECRET_ACCESS_KEY": "aws", **repo_clone.environment(TOKEN)}
+    return repo_clone.clone_repository(tmp_path / "bot-scribe", "Acme/bot-scribe", env, run=fake)
+
+
+def test_git_gets_the_token_and_nothing_that_points_it_elsewhere(tmp_path):
+    fake = FakeGit()
+    assert clone(tmp_path, fake) == ("cloned", "")
+    argv, env = fake.calls[0]
+    assert argv[-2:] == ["https://github.com/Acme/bot-scribe.git", str(tmp_path / "bot-scribe")]
+    assert "core.fsmonitor=false" in argv and any(a.startswith("core.hooksPath=") for a in argv)
+    assert env["GH_TOKEN"] == TOKEN and env["GIT_CONFIG_GLOBAL"] == os.devnull and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert "GIT_DIR" not in env and "AWS_SECRET_ACCESS_KEY" not in env and env["PATH"] == "/usr/bin"
+
+
+def test_a_clone_of_an_empty_repository_is_removed(tmp_path):
+    state, detail = clone(tmp_path, FakeGit(empty=True))
+    assert state == "failed" and "Acme/bot-scribe is empty" in detail and not (tmp_path / "bot-scribe").exists()
+
+
+def test_a_refused_token_or_a_missing_repository_says_so_without_the_token(tmp_path):
+    refused = FakeGit(
+        code=128, stderr=f"remote: Invalid token {TOKEN}\nfatal: Authentication failed for 'https://github.com/'\n"
+    )
+    state, detail = clone(tmp_path, refused)
+    assert state == "failed" and detail.startswith("GitHub refused the bot's token") and TOKEN not in detail
+    state, detail = clone(tmp_path, FakeGit(code=128, stderr="remote: Repository not found.\n"))
+    assert detail.startswith("GitHub has no repository Acme/bot-scribe that this token can see")
+    assert clone(tmp_path, FakeGit(code=1, stderr="fatal: early EOF\n")) == ("failed", "fatal: early EOF")
+    assert clone(tmp_path, FakeGit(code=1)) == ("failed", "exit 1")
+
+
+def test_a_clone_that_times_out_or_cannot_start_leaves_nothing(tmp_path):
+    state, detail = clone(tmp_path, FakeGit(raises=subprocess.TimeoutExpired("git", 180)))
+    assert state == "failed" and "timed out after 180 seconds" in detail and not (tmp_path / "bot-scribe").exists()
+    assert clone(tmp_path, FakeGit(raises=FileNotFoundError())) == ("failed", "FileNotFoundError")
+
+
+def test_a_folder_inside_the_tico_installation_is_never_cloned_into(tmp_path):
+    from clients import runner_binary
+
+    fake = FakeGit()
+    state, _ = repo_clone.clone_repository(runner_binary.ROOT / "bot-scribe-x", "Acme/bot-scribe", run=fake)
+    assert state == "failed" and fake.calls == []

@@ -55,3 +55,14 @@ def test_a_binary_that_says_no_version_never_fits_a_checkout_without_one(tmp_pat
     assert RB.runner_version(root) == "" and RB.source_id(root) == ""
     assert "is version unknown, this checkout is unknown" in RB.current(silent, root)
     assert RB.ready({"TICO_RUNNER_BIN": str(silent)}, root) is None
+
+
+def test_a_download_past_its_limit_is_refused_and_a_binary_that_cannot_start_says_nothing(tmp_path):
+    import pytest
+
+    page = tmp_path / "asset"
+    page.write_bytes(b"x" * 10)
+    assert RB.download(page.as_uri(), 10) == b"x" * 10
+    with pytest.raises(ValueError, match="larger than 9 bytes"):
+        RB.download(page.as_uri(), 9)
+    assert RB.version_of(tmp_path / "missing") == ""
