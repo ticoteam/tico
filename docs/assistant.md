@@ -233,7 +233,10 @@ While its lease is live, the routine is still yours and you may sign in, that tu
 archive, read, star, unsubscribe, never trash or spam) and writes drafts there. It never reaches a shared inbox or a
 mailbox someone shared with you, never sends (a routine's **Reply** step sends, through the send gate), never attaches
 your Tico files, and never changes who uses a mailbox; any other `/api/v2/mail/`, `/api/v2/email/` or
-`/api/v2/mailboxes` call is `403`. Everything else the turn does stays the Assistant's own. A routine a bot owns, even
+`/api/v2/mailboxes` call is `403` (`POST /api/v2/mail/lint`, which checks a draft's words and writes nothing, is allowed).
+Outside mail it reads, as you, only your own learned lines (`GET /api/v2/assistant/learned`: your personal layer, never
+the company's, and never a change) and the one routine that started it (`GET /api/v2/automations/{id}`). Everything
+else the turn does stays the Assistant's own. A routine a bot owns, even
 one that starts on your inbox, is never you.
 
 ## Routines from chat

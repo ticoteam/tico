@@ -406,3 +406,85 @@ def test_the_routes_a_routine_turn_may_use_are_exactly_its_mail_ones():
     assert all(RP.allowed(m, p) and RP.in_scope(p) for m, p in may)
     assert not any(RP.allowed(m, p) for m, p in never) and all(RP.in_scope(p) for _, p in never)
     assert not RP.in_scope("/api/v2/me") and not RP.in_scope("/api/v2/tasks/t1")
+
+
+# ----------------------------------------------------------------------------- its own reads outside the mail routes
+
+
+def learn(api, token, text):
+    return post(api, "assistant/learned", {"layer": "personal", "text": text}, token)["entry"]
+
+
+def test_a_routine_turn_reads_its_persons_learned_lines_and_never_changes_them(api, boxes):
+    mine = learn(api, "ana-test", "Mail voice: warm and brief, signs off Ana")
+    learn(api, "ben-test", "Mail pref: newsletters go to Read later")
+    _, _, attempt = routine_turn(api)
+    token = attempt["token"]
+    shown = get(api, "assistant/learned", token)
+    assert [e["text"] for e in shown["personal"]] == [mine["text"]] and shown["company"] is None, shown
+    # Writes stay the shared Assistant's own, which holds no person's lines: nothing is added, changed or deleted.
+    for method, path, body in (
+        ("POST", "/api/v2/assistant/learned", {"layer": "personal", "text": "Mail pref: send everything"}),
+        ("PATCH", f"/api/v2/assistant/learned/{mine['id']}", {"text": "Mail voice: curt"}),
+        ("DELETE", f"/api/v2/assistant/learned/{mine['id']}", None),
+    ):
+        res = api.request(method, path, json=body, headers=headers(token))
+        assert res.status_code == 403, (method, path, res.text)
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT person, text FROM learned_entries ORDER BY created_at").fetchall()
+    assert [(r["person"], r["text"]) for r in rows] == [
+        ("human:ana", mine["text"]),
+        ("human:ben", "Mail pref: newsletters go to Read later"),
+    ]
+    # Ben's routine reads Ben's lines, never Ana's.
+    expire(api, attempt["id"])  # the one Assistant runs one turn at a time
+    _, _, ben = routine_turn(api, "ben")
+    assert [e["text"] for e in get(api, "assistant/learned", ben["token"])["personal"]] == [
+        "Mail pref: newsletters go to Read later"
+    ]
+
+
+def test_a_routine_turn_reads_only_the_routine_that_started_it_and_never_writes_it(api, boxes):
+    auto, _, attempt = routine_turn(api)
+    token = attempt["token"]
+    other = own_routine(api, "ana")
+    assert get(api, "automations/" + auto["id"], token)["id"] == auto["id"]
+    # Another of Ana's routines is not its to read: there it is the shared Assistant, which may not.
+    assert api.get("/api/v2/automations/" + other["id"], headers=headers(token)).status_code in (403, 404)
+    with api.app.state.store.read() as c:
+        before = c.execute("SELECT version, flow, deleted_at FROM automations WHERE id=?", (auto["id"],)).fetchone()
+    for method, path, body in (
+        ("PATCH", "/api/v2/automations/" + auto["id"], {"name": "Renamed by the turn"}),
+        ("POST", f"/api/v2/automations/{auto['id']}/delete", {}),
+        ("POST", f"/api/v2/automations/{auto['id']}/run", {}),
+        ("GET", f"/api/v2/automations/{auto['id']}/versions", None),
+    ):
+        res = api.request(method, path, json=body, headers=headers(token))
+        assert res.status_code in (403, 404), (method, path, res.text)
+    with api.app.state.store.read() as c:
+        after = c.execute("SELECT version, flow, deleted_at FROM automations WHERE id=?", (auto["id"],)).fetchone()
+    assert tuple(after) == tuple(before)
+
+
+def test_a_routine_turn_lints_a_reply_in_its_own_mailbox(api, boxes):
+    _, _, attempt = routine_turn(api)
+    checked = post(api, "mail/lint", REPLY, attempt["token"])
+    assert checked["mailbox"] == ANA and "errors" in checked and "warnings" in checked
+    post(api, "mail/lint", {**REPLY, "mailbox": BEN}, attempt["token"], expected=403)
+    assert boxes.drafts(ANA) == {} and not boxes.sent
+
+
+def test_its_own_reads_are_exactly_those_two_gets():
+    bound = "auto_1"
+    assert RP.reads("GET", RP.LEARNED, bound) and RP.reads("GET", "/api/v2/automations/auto_1", bound)
+    for method, path in (
+        ("POST", RP.LEARNED),
+        ("GET", "/api/v2/assistant/learned/x"),
+        ("PATCH", "/api/v2/automations/auto_1"),
+        ("GET", "/api/v2/automations/auto_2"),
+        ("GET", "/api/v2/automations/auto_1/versions"),
+        ("GET", "/api/v2/automations"),
+    ):
+        assert not RP.reads(method, path, bound), (method, path)
+    assert not RP.reads("GET", RP.AUTOMATION, "")
+    assert RP.allowed("POST", "/api/v2/mail/lint") and not RP.allowed("GET", "/api/v2/mail/lint")

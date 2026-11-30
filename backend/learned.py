@@ -24,7 +24,7 @@ import sqlite3
 
 from fastapi import Request
 
-from . import api_routing, strategy_bot, rooms
+from . import api_routing, strategy_bot, rooms, routine_principal
 from . import goals as G
 from . import company as C
 from . import models as M
@@ -39,12 +39,13 @@ PRIORITIES_MAX = 10  # live company goals in the company layer, in their order o
 LAYERS = ("personal", "company")
 
 
-def _person(who, settings):
+def _person(who, settings, read=False):
     """The person whose layers these are: a person, on their own or through a turn of their own Assistant (backend/auth.py
-    assistant_principal). Never a bot, nor a bot that borrows the person's rights for other work: Agent Ops doing what they
-    asked is not their chat."""
+    assistant_principal), and for a `read`, a turn of their own routine too (backend/routine_principal.py), which reads
+    their lines and never changes them. Never a bot, nor a bot that borrows the person's rights for other work: Agent
+    Ops doing what they asked is not their chat."""
     own_turn = (
-        who.via == "assistant"
+        who.via in (("assistant", routine_principal.VIA) if read else ("assistant",))
         and not who.confirmed
         and bool(who.attempt_id)
         and who.task_actor == "bot:" + settings.assistant_bot
@@ -116,7 +117,7 @@ def company_layer(c):
 
 
 def view(c, who, settings):
-    person = _person(who, settings)
+    person = _person(who, settings, read=True)
     return {
         "personal": entries(c, "personal", person),
         "company": company_layer(c) if company_reader(c, who, settings) else None,

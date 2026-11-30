@@ -753,19 +753,23 @@ class Auth:
     def routine_person(self, c, attempt):
         """The person a turn of their own message routine acts as on their own mail (backend/routine_principal.py), or
         None. Every condition is checked on each request: the shared Assistant's live lease, its task tied by Tico to
-        a routine that person still owns (`bound_person`), and the person still able to sign in (`chat_person`). Its
+        a routine that person still owns (`binding`), and the person still able to sign in (`chat_person`). Its
         `via` is "assistant_routine", never the chat's "assistant", so nothing a chat turn may do follows from it."""
+        return self._routine(c, attempt)[0]
+
+    def _routine(self, c, attempt):
+        """(`routine_person`, the routine that started the turn), or (None, "")."""
         if (
             attempt["bot_id"] != self.settings.assistant_bot
             or attempt["state"] not in ("leased", "running")
             or str(attempt["lease_until"] or "") <= H.now()
         ):
-            return None
-        pid = routine_principal.bound_person(c, attempt["task_id"])
+            return None, ""
+        pid, automation = routine_principal.binding(c, attempt["task_id"])
         if not pid:
-            return None
+            return None, ""
         person = self.chat_person(c, H.human_actor(pid), attempt["bot_id"], attempt["id"], attempt["runner_id"])
-        return replace(person, via=routine_principal.VIA) if person else None
+        return (replace(person, via=routine_principal.VIA), automation) if person else (None, "")
 
     def chat_person(self, c, owner_actor, bot, attempt_id="", runner_id=""):
         """The person a turn of their chat bot (`bot`: the Assistant) acts as, with their rights and nobody more, or
@@ -791,13 +795,17 @@ class Auth:
 
     def _routine_mail(self, c, attempt, path, method):
         """A routine turn's request on the mail family: its person (`routine_person`) on the routes it may use, 403 on
-        the rest. Elsewhere, or for a turn that is not a person's bound routine, None: the bot's own identity."""
-        if not routine_principal.in_scope(path):
+        the rest. Outside it, its person only on its own reads (`routine_principal.reads`: their learned lines and the
+        routine that started it). Anywhere else, or for a turn that is not a person's bound routine, None: the bot's
+        own identity."""
+        mail = routine_principal.in_scope(path)
+        if not mail and not routine_principal.may_read(method, path):
             return None
-        person = self.routine_person(c, attempt)
-        if person:
+        person, automation = self._routine(c, attempt)
+        if person and mail:
             routine_principal.gate(method, path)
-        return person
+            return person
+        return person if person and routine_principal.reads(method, path, automation) else None
 
     def authenticate(self, headers, path="", method=""):
         bearer = headers.get("authorization", "")
