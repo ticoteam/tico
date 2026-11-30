@@ -1455,7 +1455,7 @@ ENTRIES = TEAM_RULES + [
         "webhooks.outgoing",
         "Outgoing webhook",
         HOOKS_OUT,
-        "creator",
+        "maker",
         "confirm",
         "POST",
         "webhooks/{id}/update",

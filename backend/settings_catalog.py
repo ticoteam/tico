@@ -46,6 +46,7 @@ WHO = {
     "bot": "the bot's owners, its operator, the people above it, an admin or the owner",
     "self": "each person, for themselves",
     "creator": "the person who made it, an admin or the owner",
+    "maker": "the person who made it",
     "operator": "the computer's operator, an admin or the owner",
     "provider": "the provider's owner or an admin",
     "scope": "the people who manage the rule's scope (for a team rule, the owner or an admin)",
@@ -325,6 +326,11 @@ def may(c, auth, who, e, target=None):
 
         sid = (target or {}).get("id")
         return model_subscriptions._may_manage_provider(auth, who, model_subscriptions.row(c, sid) or {"owner_id": ""})
+    if (
+        e.who == "maker"
+    ):  # an outgoing webhook sends what its maker may read: not even the owner edits another's (FV-16)
+        made = _whose(c, e, target)
+        return who.role in ("owner", "human") and (made is None or made == who.actor)
     if who.role == "owner":
         return True
     if e.who == "anyone":
