@@ -21,6 +21,7 @@ change.
 from collections.abc import Callable
 from typing import Any
 
+from . import task_asks
 from . import task_engine as _engine
 from . import task_relations as _relations_mod
 
@@ -177,16 +178,25 @@ def _comments(conn: Any, task_id: str) -> int:
 
 
 def _asks(conn: Any, task_id: str) -> list[Row]:
-    """The open asks and OKs on the task's open visit: [{line, kind, person}]."""
+    """The open asks and OKs on the task's open visit: [{id, line, kind, person}]."""
     return [
-        {"line": row["line"], "kind": row["kind"], "person": row["person_id"]}
+        {"id": row["id"], "line": row["line"], "kind": row["kind"], "person": row["person_id"]}
         for row in conn.execute(
-            "SELECT r.line, r.kind, r.person_id FROM requirements r JOIN visits v ON v.id=r.visit_id "
+            "SELECT r.id, r.line, r.kind, r.person_id FROM requirements r JOIN visits v ON v.id=r.visit_id "
             "AND v.left_at IS NULL WHERE v.task_id=? AND r.withdrawn_at IS NULL AND r.kind='ok' "
             "ORDER BY r.position, r.created_at",
             (task_id,),
         )
     ]
+
+
+def _ask_line(conn: Any, ask: Row, *, viewer: str | None = None, public: bool = False) -> str:
+    """An open OK's line for a viewer or for a public comment: bound OKs hide their line unless the viewer is a party
+    (and always hide it in public comments copied onto the kept task)."""
+    rid = str(ask["id"])
+    if public or viewer is None:
+        return task_asks.PRIVATE_LINE if task_asks.bound(conn, rid) else str(ask["line"])
+    return task_asks.PRIVATE_LINE if task_asks.hidden_from(conn, viewer, rid) else str(ask["line"])
 
 
 def _files(conn: Any, task_id: str) -> list[Row]:
@@ -301,14 +311,14 @@ def _labels(a: Row, b: Row) -> list[str]:
     return kept + [k for k in H.task_labels(a) if k not in kept]
 
 
-def moves(conn: Any, a: Row, b: Row) -> Row:
+def moves(conn: Any, a: Row, b: Row, *, actor: str | None = None) -> Row:
     """What a merge of `a` into `b` would move, counted from the tasks as they are."""
     H = _h()
     for row in (a, b):
         H.hydrate_task_tags(conn, [row])
     return {
         "comments": _comments(conn, a["id"]),
-        "asks": [ask["line"] for ask in _asks(conn, a["id"])],
+        "asks": [_ask_line(conn, ask, viewer=actor) for ask in _asks(conn, a["id"])],
         "subtasks": len(_open_children(conn, a["id"])),
         "files": len(_files(conn, a["id"])),
         "requesters": len(_requesters(conn, a, b)),
@@ -341,7 +351,7 @@ def checks(conn: Any, actor: str, task_id: str, into_id: str, *, mover: Any = No
         "same_owner": a.get("owner_id") == b.get("owner_id"),
         "subtask": why_not(conn, a, b, SUBTASK),
         "merge": why_not(conn, a, b, MERGE),
-        "moves": moves(conn, a, b),
+        "moves": moves(conn, a, b, actor=actor),
     }
 
 
@@ -482,7 +492,8 @@ def merge(
     if asks:
         lines.append(f"Open questions on {_num(a)} ended with it; ask again if one still matters:")
         lines += [
-            f"- {ask['line']}" + (f" ({H.actor_name(conn, ask['person'])})" if ask.get("person") else "")
+            f"- {_ask_line(conn, ask, public=True)}"
+            + (f" ({H.actor_name(conn, ask['person'])})" if ask.get("person") else "")
             for ask in asks
         ]
     if a.get("due_at"):
