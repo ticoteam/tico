@@ -112,6 +112,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L48 | A header that may come as several lines (`X-Forwarded-For`, `Connection`) is read with `get_all`, never `get`, which sees only the first line. | 2026-11-29 #5617 (the relay's gateway kept only the client's own first `X-Forwarded-For` line and passed hop headers named on a second `Connection` line) | script | 1 | encoded relay-single-header-get | `relay-rs/src/gateway.rs` |
 | L49 | A timer handle is cleared (`clearTimeout`) just before it is assigned again: the old timer still fires otherwise. | 2026-11-29 #5613 (`probe(true)` and `onerror` in the live stream set `retryTimer` over a pending one, which reconnected after `stopLive()`; `LiveStream.tla` found it at depth 6) | script | 1 | encoded live-timer-reassigned-uncleared | `formal/LiveStream.tla` |
 | L50 | Read-only checks against one seeded demo share one app lifespan so route registration does not repeat for each subtest. | 2026-11-30 a5787d9c6d (the worker timed out during route construction) | judgment | 1 | open | `backend/tests/test_demo_automations_learnings.py` |
+| L51 | When a migration adds a foreign key to tasks, classify its rows in task deletion and run the foreign-key inventory test even if the queue plan omits it. | 2026-11-30 #5689 (selection depth omitted the task deletion inventory) | judgment | 1 | open | `backend/tests/test_task_delete.py` |
 
 ## Ids not used
 
