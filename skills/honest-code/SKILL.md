@@ -49,6 +49,10 @@ Rules marked "proposed" in `references/rules.md` are not built yet: read your ow
   rewrite the line so the pattern misses it.
 - **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` with a reason a
   reviewer can check against the code.
+- **A model.** `python3 scripts/check_formal.py` checks the TLA+ models in `formal/` and their `everystate conform`
+  traces (pre-push runs it with `--offline`); `docs/formal-verification.md` says what each exit means. A broken model
+  is a lead, not a config to loosen: fix the code, or change the model with the code in the same pull request. Run it
+  before pushing a change to a modeled subsystem, and walk its lead ledger.
 
 ## Judgment calls
 

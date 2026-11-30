@@ -80,7 +80,13 @@ meanwhile.
    - problems that were already there and that this diff does not touch,
    - risks that need some future change to become real.
 9. **Sweep sideways.** For each finding you keep, search for the same pattern at every other call site. For a new
-   status, type or enum value, follow it through every place that reads it.
+   status, type or enum value, follow it through every place that reads it. For state that outlives one call (a
+   lock, queue, retry, reconnect, lease or lifecycle), walk the lead ledger from `docs/formal-verification.md`:
+   **Suspension** (re-read the state after every `await`, dropped lock, timer or second request), **Sibling** (the
+   other branch or function that writes the same field), **Exit** (every error, cancel, timeout and stop gives back
+   what the way in took) and **State parity** (fields that move together stay together on every path). When the diff
+   edits a modeled subsystem (`formal/`), confirm `python3 scripts/check_formal.py` passed at the head and that the
+   model and its `everystate conform` trace changed with the code.
 10. **Check the tests prove the change.** List each behaviour the diff changes and find the assertion that depends
     on it; read what the test asserts, not its name. Would it fail if the change were reverted? Try it on the
     riskiest condition: flip one condition the change adds, run its tests, then restore. If the tests stay green, a
