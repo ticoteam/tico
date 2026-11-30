@@ -13,7 +13,8 @@ import { pipelinesQuery, type Pipeline, type TaskItem } from './queries';
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 
-type Reply = { status: number; body: unknown };
+/** `raw`: the body as sent, not as JSON (an answer that broke off on the way). */
+type Reply = { status: number; body: unknown; raw?: string };
 let posts: { url: string; body: unknown; key: string | null }[] = [];
 function serve(reply: (url: string) => Reply | Promise<Reply> | undefined) {
   posts = [];
@@ -22,7 +23,7 @@ function serve(reply: (url: string) => Reply | Promise<Reply> | undefined) {
     if (method === 'POST')
       posts.push({ url: String(url), body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, key: new Headers(init?.headers).get('Idempotency-Key') });
     const r = (method === 'POST' ? await reply(String(url)) : undefined) ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return new Response(r.raw ?? JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
@@ -157,6 +158,25 @@ describe('New task', () => {
     expect(a).toBeTruthy();
     expect(b).toBe(a);
     expect(new Set([a, c, d]).size).toBe(3);
+  });
+
+  it('Create again after an answer that broke off on the way (filed, maybe) resends it with the same key', async () => {
+    const answers: Reply[] = [
+      { status: 200, body: null, raw: '{"task": {"id": "n1", "num' },
+      { status: 200, body: { task: made() } },
+    ];
+    serve(() => answers.shift());
+    const onOpenChange = openNew({ initialTitle: 'Check the copy' });
+    const dialog = await screen.findByRole('dialog');
+    const create = within(dialog).getByRole('button', { name: 'Create' }) as HTMLButtonElement;
+    fireEvent.click(create);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    fireEvent.click(create);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(posts.map((p) => p.key)).toEqual([posts[0]!.key, posts[0]!.key]);
+    expect(posts[0]!.key).toBeTruthy();
   });
 
   it.each([['a tag’s', { id: 'tg1', key: 'bug' }], ['a pipeline’s', undefined]] as const)(

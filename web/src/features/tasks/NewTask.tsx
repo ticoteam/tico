@@ -9,9 +9,10 @@ import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import type { Pipeline } from './queries';
 
-/** A failure that may have been filed anyway (no answer came, or the server broke off): Create again resends it as it
-    was, with the same Idempotency-Key, so it lands once. Any answer the server gave takes a new key. */
-const UNSURE = /^(network|starting|http_5\d\d)$/;
+/** A failure that may have been filed anyway (no answer came, the server broke off, or its answer broke off on the way
+    and could not be read: `failed: …`, a thrown error that is not the server's): Create again resends it as it was, with
+    the same Idempotency-Key, so it lands once. Any answer the server gave takes a new key. */
+const UNSURE = /^(network|starting|http_5\d\d)$|^failed: /;
 
 /** New task: title, pipeline and owner, then Create (list.js newTask). The row shows at once, in `stage` when one is
     given; the dialog stays open, busy, until the server has the task, and keeps the title when it refuses. */
