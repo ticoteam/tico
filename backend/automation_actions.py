@@ -822,10 +822,13 @@ def start_turn(
     from . import area_hooks, private_readers
 
     where = area_hooks.finance().filing(c, H.bot_actor(bot))
+    # A person's own routine's turn is private to them: it may read their mail (backend/routine_principal.py), which
+    # never goes into a task the company reads.
+    private = True if kind == "assistant" else None
     # A company-visible task's title is in every teammate's lists, where the mail is not: it keeps the automation's
     # name, and the bot may retitle it in words the company may read.
     if about and private_readers.will_be_private(
-        c, actor, H.bot_actor(bot), None, None, where[0] or H.GENERAL_PIPELINE
+        c, actor, H.bot_actor(bot), private, None, where[0] or H.GENERAL_PIPELINE
     ):
         title = str(about)[:300]
     # A scheduled run waits as the routine's settings say (backend/wake_presets.py); its wake names the routine, which
@@ -845,6 +848,7 @@ def start_turn(
         deduplicate=False,
         pipeline=where[0],  # the Finance Owner's routines run in Finance, at Review (bookkeeper.filing)
         stage=where[1],
+        private=private,
         routine=True,
         # The person a message routine works for keeps its private turn the Assistant's (hubdb.refuse_shared_assistant).
         routine_for=_routine_person(c, auto, actor) if H.bot_actor(bot) == H.assistant_actor(c) else None,
@@ -862,6 +866,12 @@ def start_turn(
             **({"release": release, "automation": auto["id"]} if release else {}),
         },
     )
+    if kind == "assistant":
+        # The person's own routine (checked above): its turn reads, organizes and drafts in their own mailbox as them,
+        # and nothing more (backend/routine_principal.py).
+        from . import routine_principal
+
+        routine_principal.bind(c, task["id"], auto["id"], run_id, ident)
     if run_model:
         # The step's model is the task's own (checked when the automation was saved, so kept as it is here).
         task_run_models.set_choice(
