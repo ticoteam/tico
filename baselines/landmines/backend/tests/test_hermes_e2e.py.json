@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_hermes_e2e.py": {
-    "no-unittest-mock": 4
-  }
-}

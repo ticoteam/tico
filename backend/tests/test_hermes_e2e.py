@@ -16,7 +16,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
@@ -93,14 +92,11 @@ class Connector:
             if name == "hermes"
             else REAL_WHICH(name, *a, **k)
         )
-        with (
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-            mock.patch.object(H, "_run", self._run_command),  # double: launchctl, systemctl, hermes
-            mock.patch.object(H, "_which", which),  # double: the PATH lookup
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_run", self._run_command)  # double: launchctl, systemctl, hermes
+            patch.setattr(H, "_which", which)  # double: the PATH lookup
             # double: the pause between polls; a test hooks it to act between them, else the real pause runs
-            mock.patch.object(H, "_sleep", (lambda seconds: sleep(out.getvalue())) if sleep else REAL_SLEEP),
-        ):
+            patch.setattr(H, "_sleep", (lambda seconds: sleep(out.getvalue())) if sleep else REAL_SLEEP)
             code = H.main(list(argv))
         self.printed += out.getvalue() + err.getvalue()
         self.token()  # remember the latest

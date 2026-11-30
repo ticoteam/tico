@@ -5,7 +5,6 @@ HubServices.checkpoint, on_hold and Hub.go require it. The webhook half is test_
 
 import threading
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
 import pytest
 
@@ -48,7 +47,8 @@ def stalled_first_worker(api, first, second, hold=None):
             return {**state, **first, "threads": [], "steps": []}
         return {**state, **second, "threads": [], "steps": []}
 
-    with patch.object(A.E, "advance", advance):  # double: a stalled outside call; the claim fence is under test
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
         worker = threading.Thread(target=lambda: result.update(won=hub.go(claimed)))
         worker.start()
         assert entered.wait(10)
@@ -130,10 +130,8 @@ def test_a_resumed_run_still_does_each_effect_once(api):
         real(self, state)
         raise Stop()
 
-    with (
-        patch.object(A.HubServices, "checkpoint", cut_off),  # double: the process dies after a save
-        pytest.raises(Stop),
-    ):
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Stop):
+        patch.setattr(A.HubServices, "checkpoint", cut_off)  # double: the process dies after a save
         hub.go(old)
     assert run_row(api, rid)["claim_token"] == old.token
     A.tick(store, later(A.STALE_MINUTES + 1))
@@ -159,7 +157,8 @@ def test_an_old_automation_worker_cannot_save_while_the_new_claim_holds_the_run(
         seen["on_hold"] = services.on_hold()
         return {**state, "status": "ok", "cost": 9.0, "threads": [], "steps": []}
 
-    with patch.object(A.E, "advance", advance):  # double: a stalled outside call; the claim fence is under test
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
         worker = threading.Thread(target=lambda: result.update(won=hub.go(old)))
         worker.start()
         assert entered.wait(10)

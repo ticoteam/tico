@@ -1,5 +1,0 @@
-{
-  "clients/tests/test_judge.py": {
-    "no-unittest-mock": 3
-  }
-}
