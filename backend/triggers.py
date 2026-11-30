@@ -41,12 +41,13 @@ import json
 import re
 import secrets
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field
 
+from . import api_routing
 from . import area_hooks
 from . import hook_relay
 from . import hubdb as H
@@ -57,6 +58,13 @@ from .models import Contract
 from .slugs import slugify
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .auth import Auth
+    from .deps import Deps
 
 PATH = "/api/v2/hooks/"  # under /api/v2: the runner hostname routes only that prefix
 EVENT = "webhook."  # a routine runs `on: webhook.<id>`
@@ -80,7 +88,7 @@ SWEEP_BATCH = 2000
 MAX_RECOVER_HOURS = 30 * 24  # how far back a recovery may reach (a refused call is kept at most MAX_KEEP_DAYS)
 RECOVER_BATCH = 200  # refused calls one recovery re-runs; `more` says another round waits
 
-_state = {"auth": None}  # set by install: who is an admin
+_state: "dict[str, Auth | None]" = {"auth": None}  # set by wire: who is an admin
 
 
 @dataclass
@@ -1097,234 +1105,277 @@ def sweep(store, now=None, batch=SWEEP_BATCH):
                     break
 
 
-def install(app, settings, store, auth, mutate):
-    _state["auth"] = auth
+def wire(app: "FastAPI") -> None:
+    """Who is an admin, for the module's checks: the app's Auth, set where the old install call stood."""
+    deps: "Deps" = app.state.deps
+    _state["auth"] = deps.auth
 
-    def once(request, body, fn):
-        """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
-        keeps a keyed fingerprint of the request and the answer without the secret, so neither the address secret nor
-        the signing secret is stored in the clear or guessable offline. A replay answers without the secret and with
-        `replayed: true`, so the page asks for a new secret instead of showing an address that lacks it."""
-        shown = {}
 
-        def run(c):
-            shown["replayed"] = False
-            result = fn(c)
-            if "signing_secret" in result:
-                shown["signing_secret"] = result.pop("signing_secret")
-            if "url" in result:
-                shown["url"], result["url"] = result["url"], address(settings, result["id"])
-            return {"trigger": result}
+def _once(request, body, fn, settings):
+    """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
+    keeps a keyed fingerprint of the request and the answer without the secret, so neither the address secret nor
+    the signing secret is stored in the clear or guessable offline. A replay answers without the secret and with
+    `replayed: true`, so the page asks for a new secret instead of showing an address that lacks it."""
+    shown = {}
 
-        out = request.app.state.vault.change(
-            request.state.identity,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            body,
-            lambda c, who: None,
-            run,
-        )
-        return {"trigger": {**out["trigger"], "replayed": True, **shown}}
+    def run(c):
+        shown["replayed"] = False
+        result = fn(c)
+        if "signing_secret" in result:
+            shown["signing_secret"] = result.pop("signing_secret")
+        if "url" in result:
+            shown["url"], result["url"] = result["url"], address(settings, result["id"])
+        return {"trigger": result}
 
-    def readers(request):
-        who = request.state.identity
-        if who.role not in ("human", "owner", "bot"):
-            raise Problem("forbidden", "Only people and bots read triggers", 403)
-        return who
-
-    @app.get(
-        "/api/v2/triggers",
-        **api_v2(
-            "Triggers",
-            "listTriggers",
-            "Every trigger with its address (no secret), settings and routines",
-            "TriggerList",
-        ),
+    out = request.app.state.vault.change(
+        request.state.identity,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, who: None,
+        run,
     )
-    def trigger_list(request: Request):
-        """Every trigger, its address without the secret, its settings, and the automations that listen for it."""
-        who = readers(request)
-        with store.read() as c:
-            rows = listing(c, settings)
-            if not _finance_admin(c, who):
-                rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
-            return {"triggers": rows}
+    return {"trigger": {**out["trigger"], "replayed": True, **shown}}
 
-    @app.post(
-        "/api/v2/triggers",
-        **api_v2(
-            "Triggers",
-            "createTrigger",
-            "Make a trigger (a person or a bot); the address with its secret is shown once",
-            "TriggerShownOnce",
-        ),
-    )
-    def trigger_create(request: Request, body: TriggerCreate):
-        """A new webhook trigger (a person or a bot may make one). The answer's `url` carries the secret and is shown only now."""
-        return once(request, body, lambda c: create(c, request.state.identity, settings, body))
 
-    @app.get("/api/v2/triggers/{trigger_id}", **api_v2("Triggers", "getTrigger", "One trigger"))
-    def trigger_show(request: Request, trigger_id: str):
-        """One trigger: address without the secret, settings, 24-hour counts and its automations."""
-        who = readers(request)
-        with store.read() as c:
-            if finance_owned(_row(c, trigger_id)):
-                _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
-            return {"trigger": show(c, settings, trigger_id)}
+def _readers(request):
+    who = request.state.identity
+    if who.role not in ("human", "owner", "bot"):
+        raise Problem("forbidden", "Only people and bots read triggers", 403)
+    return who
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}",
-        **api_v2(
-            "Triggers",
-            "updateTrigger",
-            "Change its name, preset, type source, hourly limit, keep days or unheard setting",
-            "TriggerSaved",
-        ),
-    )
-    def trigger_update(request: Request, trigger_id: str, body: TriggerUpdate):
-        """Change a trigger's name, preset, type source, hourly limit, keep days, or what an unheard call does."""
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "trigger": update(
-                    c, request.state.identity, settings, getattr(request.app.state, "vault", None), trigger_id, body
-                )
-            },
-        )
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/rotate",
-        **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once", "TriggerShownOnce"),
-    )
-    def trigger_rotate(request: Request, trigger_id: str, body: M.Empty):
-        """A new secret; the old address stops working at once."""
-        return once(request, body, lambda c: rotate(c, request.state.identity, settings, trigger_id))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/signing",
-        **api_v2(
-            "Triggers",
-            "signTrigger",
-            "Verify calls with a preset (hmac, github, standard, stripe, slack, mercury) or stop; the signing secret is shown once",
-            "TriggerShownOnce",
-        ),
-    )
-    def trigger_signing(request: Request, trigger_id: str, body: TriggerSigning):
-        """Verify each delivery with a preset (hmac, github, standard, stripe, slack), or stop with `off`. The secret is shown only now."""
-        return once(request, body, lambda c: sign(c, request.state.identity, request.app.state.vault, trigger_id, body))
 
-    @app.get(
-        "/api/v2/triggers/{trigger_id}/deliveries",
-        **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first", "TriggerDeliveries"),
-    )
-    def trigger_deliveries(request: Request, trigger_id: str):
-        """The latest calls to this trigger, accepted and refused, newest first."""
-        who = readers(request)
-        with store.read() as c:
-            return {"deliveries": deliveries(c, trigger_id, who)}
+@router.get(
+    "/api/v2/triggers",
+    **api_v2(
+        "Triggers",
+        "listTriggers",
+        "Every trigger with its address (no secret), settings and routines",
+        "TriggerList",
+    ),
+)
+def trigger_list(request: Request, deps: Injected):
+    """Every trigger, its address without the secret, its settings, and the automations that listen for it."""
+    store = deps.store
+    settings = deps.settings
+    who = _readers(request)
+    with store.read() as c:
+        rows = listing(c, settings)
+        if not _finance_admin(c, who):
+            rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
+        return {"triggers": rows}
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}/replay",
-        **api_v2("Triggers", "replayTriggerDelivery", "Run a kept call again as a new occurrence"),
-    )
-    def trigger_replay(request: Request, trigger_id: str, delivery: str, body: M.Empty):
-        """Run one stored delivery again, as a new occurrence. Refused once its body has expired."""
-        return mutate(
-            request, body, lambda c: {"replay": replay(c, request.state.identity, auth, trigger_id, delivery)}
-        )
 
-    @app.get(
-        "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}",
-        **api_v2(
-            "Triggers",
-            "getTriggerDelivery",
-            "One kept call: redacted headers and body (a bot reads fenced 20,000-character parts, only of a call it was given)",
-            "TriggerDelivery",
-        ),
-    )
-    def trigger_delivery(request: Request, trigger_id: str, delivery: str, part: int = 1):
-        """One stored call with redacted headers. People who manage the trigger get the whole body; a bot gets
-        20,000-character fenced parts (`part`), only for a call it was given."""
-        who = readers(request)
-        with store.read() as c:
-            return {"delivery": read(c, who, trigger_id, delivery, part)}
+@router.post(
+    "/api/v2/triggers",
+    **api_v2(
+        "Triggers",
+        "createTrigger",
+        "Make a trigger (a person or a bot); the address with its secret is shown once",
+        "TriggerShownOnce",
+    ),
+)
+def trigger_create(request: Request, body: TriggerCreate, deps: Injected):
+    """A new webhook trigger (a person or a bot may make one). The answer's `url` carries the secret and is shown only now."""
+    settings = deps.settings
+    return _once(request, body, lambda c: create(c, request.state.identity, settings, body), settings)
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/recover",
-        **api_v2(
-            "Triggers",
-            "recoverTrigger",
-            "Run again, under the current secret and preset, the calls refused in the last since_hours (1-720) whose body is kept; each keeps its delivery id",
-        ),
-    )
-    def trigger_recover(request: Request, trigger_id: str, body: TriggerRecover):
-        """Run again, under the current secret and preset, every refused call of the last `since_hours` that is still kept."""
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "recover": recover(
-                    c,
-                    request.state.identity,
-                    auth,
-                    getattr(request.app.state, "vault", None),
-                    trigger_id,
-                    body.since_hours,
-                )
-            },
-        )
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/delete",
-        **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls", "TriggerDeleted"),
-    )
-    def trigger_delete(request: Request, trigger_id: str, body: M.Empty):
-        """Routines that listened for it stay, and fire again if the same id is made again."""
-        return mutate(request, body, lambda c: {"trigger": remove(c, request.state.identity, trigger_id)})
+@router.get("/api/v2/triggers/{trigger_id}", **api_v2("Triggers", "getTrigger", "One trigger"))
+def trigger_show(request: Request, trigger_id: str, deps: Injected):
+    """One trigger: address without the secret, settings, 24-hour counts and its automations."""
+    store = deps.store
+    settings = deps.settings
+    who = _readers(request)
+    with store.read() as c:
+        if finance_owned(_row(c, trigger_id)):
+            _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
+        return {"trigger": show(c, settings, trigger_id)}
 
-    def accept(trigger_id, secret, body, headers, vault):
-        # A wrong address or secret is answered from a read, so it never waits on (or takes) the writer.
-        with store.read() as c:
-            known(c, trigger_id, secret)
-        with store.transaction() as c:
-            return receive(c, trigger_id, body, headers, secret=secret, auth=auth, vault=vault)
 
-    def answer(got):
-        if got.outcome == "challenge":
-            return JSONResponse({"challenge": got.answer}, status_code=200)
-        if got.outcome == "accepted":
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "tasks": got.tasks,
-                    "delivery": got.delivery,
-                    "type": got.type,
-                    "rules": _worked(got.rules),
-                },
-                status_code=202,
+@router.post(
+    "/api/v2/triggers/{trigger_id}",
+    **api_v2(
+        "Triggers",
+        "updateTrigger",
+        "Change its name, preset, type source, hourly limit, keep days or unheard setting",
+        "TriggerSaved",
+    ),
+)
+def trigger_update(request: Request, trigger_id: str, body: TriggerUpdate, deps: Injected):
+    """Change a trigger's name, preset, type source, hourly limit, keep days, or what an unheard call does."""
+    mutate = deps.mutate
+    settings = deps.settings
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "trigger": update(
+                c, request.state.identity, settings, getattr(request.app.state, "vault", None), trigger_id, body
             )
-        if got.outcome == "duplicate":
-            return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)
-        raise Problem(got.code or "not_found", got.reason or "Not found", got.status)
+        },
+    )
 
-    async def take(request: Request, trigger_id: str, secret: str):
-        body = await request.body()
-        if len(body) > MAX_BODY:
-            raise Problem("too_large", f"A webhook body is at most {MAX_BODY // 1024} KB", 413)
-        if not secret:
-            bearer = request.headers.get("authorization", "")
-            secret = bearer[7:].strip() if bearer[:7].lower() == "bearer " else ""
-        return answer(
-            await asyncio.to_thread(
-                accept, trigger_id, secret, body, request.headers, getattr(request.app.state, "vault", None)
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/rotate",
+    **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once", "TriggerShownOnce"),
+)
+def trigger_rotate(request: Request, trigger_id: str, body: M.Empty, deps: Injected):
+    """A new secret; the old address stops working at once."""
+    settings = deps.settings
+    return _once(request, body, lambda c: rotate(c, request.state.identity, settings, trigger_id), settings)
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/signing",
+    **api_v2(
+        "Triggers",
+        "signTrigger",
+        "Verify calls with a preset (hmac, github, standard, stripe, slack, mercury) or stop; the signing secret is shown once",
+        "TriggerShownOnce",
+    ),
+)
+def trigger_signing(request: Request, trigger_id: str, body: TriggerSigning, deps: Injected):
+    """Verify each delivery with a preset (hmac, github, standard, stripe, slack), or stop with `off`. The secret is shown only now."""
+    settings = deps.settings
+    return _once(
+        request, body, lambda c: sign(c, request.state.identity, request.app.state.vault, trigger_id, body), settings
+    )
+
+
+@router.get(
+    "/api/v2/triggers/{trigger_id}/deliveries",
+    **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first", "TriggerDeliveries"),
+)
+def trigger_deliveries(request: Request, trigger_id: str, deps: Injected):
+    """The latest calls to this trigger, accepted and refused, newest first."""
+    store = deps.store
+    who = _readers(request)
+    with store.read() as c:
+        return {"deliveries": deliveries(c, trigger_id, who)}
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}/replay",
+    **api_v2("Triggers", "replayTriggerDelivery", "Run a kept call again as a new occurrence"),
+)
+def trigger_replay(request: Request, trigger_id: str, delivery: str, body: M.Empty, deps: Injected):
+    """Run one stored delivery again, as a new occurrence. Refused once its body has expired."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"replay": replay(c, request.state.identity, auth, trigger_id, delivery)})
+
+
+@router.get(
+    "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}",
+    **api_v2(
+        "Triggers",
+        "getTriggerDelivery",
+        "One kept call: redacted headers and body (a bot reads fenced 20,000-character parts, only of a call it was given)",
+        "TriggerDelivery",
+    ),
+)
+def trigger_delivery(request: Request, trigger_id: str, delivery: str, deps: Injected, part: int = 1):
+    """One stored call with redacted headers. People who manage the trigger get the whole body; a bot gets
+    20,000-character fenced parts (`part`), only for a call it was given."""
+    store = deps.store
+    who = _readers(request)
+    with store.read() as c:
+        return {"delivery": read(c, who, trigger_id, delivery, part)}
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/recover",
+    **api_v2(
+        "Triggers",
+        "recoverTrigger",
+        "Run again, under the current secret and preset, the calls refused in the last since_hours (1-720) whose body is kept; each keeps its delivery id",
+    ),
+)
+def trigger_recover(request: Request, trigger_id: str, body: TriggerRecover, deps: Injected):
+    """Run again, under the current secret and preset, every refused call of the last `since_hours` that is still kept."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "recover": recover(
+                c,
+                request.state.identity,
+                auth,
+                getattr(request.app.state, "vault", None),
+                trigger_id,
+                body.since_hours,
             )
+        },
+    )
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/delete",
+    **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls", "TriggerDeleted"),
+)
+def trigger_delete(request: Request, trigger_id: str, body: M.Empty, deps: Injected):
+    """Routines that listened for it stay, and fire again if the same id is made again."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"trigger": remove(c, request.state.identity, trigger_id)})
+
+
+def _accept(trigger_id, secret, body, headers, vault, store, auth):
+    # A wrong address or secret is answered from a read, so it never waits on (or takes) the writer.
+    with store.read() as c:
+        known(c, trigger_id, secret)
+    with store.transaction() as c:
+        return receive(c, trigger_id, body, headers, secret=secret, auth=auth, vault=vault)
+
+
+def _answer(got):
+    if got.outcome == "challenge":
+        return JSONResponse({"challenge": got.answer}, status_code=200)
+    if got.outcome == "accepted":
+        return JSONResponse(
+            {
+                "ok": True,
+                "tasks": got.tasks,
+                "delivery": got.delivery,
+                "type": got.type,
+                "rules": _worked(got.rules),
+            },
+            status_code=202,
         )
+    if got.outcome == "duplicate":
+        return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)
+    raise Problem(got.code or "not_found", got.reason or "Not found", got.status)
 
-    @app.post(PATH + "{trigger_id}")
-    async def hook_bearer(request: Request, trigger_id: str):
-        return await take(request, trigger_id, "")
 
-    @app.post(PATH + "{trigger_id}/{secret}")
-    async def hook(request: Request, trigger_id: str, secret: str):
-        return await take(request, trigger_id, secret)
+async def _take(request: Request, trigger_id: str, secret: str, store, auth):
+    body = await request.body()
+    if len(body) > MAX_BODY:
+        raise Problem("too_large", f"A webhook body is at most {MAX_BODY // 1024} KB", 413)
+    if not secret:
+        bearer = request.headers.get("authorization", "")
+        secret = bearer[7:].strip() if bearer[:7].lower() == "bearer " else ""
+    return _answer(
+        await asyncio.to_thread(
+            _accept, trigger_id, secret, body, request.headers, getattr(request.app.state, "vault", None), store, auth
+        )
+    )
+
+
+@router.post(PATH + "{trigger_id}")
+async def hook_bearer(request: Request, trigger_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    return await _take(request, trigger_id, "", store, auth)
+
+
+@router.post(PATH + "{trigger_id}/{secret}")
+async def hook(request: Request, trigger_id: str, secret: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    return await _take(request, trigger_id, secret, store, auth)

@@ -2455,7 +2455,7 @@ def _install_features(
     api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
-    thread_catchup.install(app, store, auth, mutate)
+    api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
     flow_opinions.install(app, store, auth)
@@ -2508,7 +2508,8 @@ def _install_features(
     api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
     from . import thread_tasks
 
-    thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
+    thread_tasks.wire(app, create_task=create_task, public_url=settings.public_url or "")
+    api_routing.include(app, thread_tasks.router)  # Make task from a message
     api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
     api_routing.include(app, org_rules.router)
     from . import risk
@@ -2607,10 +2608,12 @@ def _install_features(
     api_routing.include(app, github.router)
     from . import triggers
 
-    triggers.install(app, settings, store, auth, mutate)
+    triggers.wire(app)
+    api_routing.include(app, triggers.router)
     from . import webhooks
 
-    webhooks.install(app, settings, store, auth, mutate)
+    webhooks.wire(app)
+    api_routing.include(app, webhooks.router)
     from . import outbound_actions
 
     outbound_actions.wire(app)
@@ -2622,7 +2625,7 @@ def _install_features(
     api_routing.include(app, github_app.router)
     from . import worktrees
 
-    worktrees.install(app, store, auth, mutate)
+    api_routing.include(app, worktrees.router)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
     from .modules.channels.slack import slack_app
 
