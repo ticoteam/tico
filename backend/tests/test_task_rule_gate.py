@@ -22,6 +22,7 @@ from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     sql,
     task_for_ops,
 )
+from backend.tests.helpers.openapi_v2 import conforms, undeclared
 from backend.tests.helpers.org_rules import rule
 from backend.tests.helpers.strategy_bot_level import level
 
@@ -783,6 +784,14 @@ def test_bulk_task_move_checks_org_rules_and_keys_for_bots(ruled):
     # A bot's bulk move whose why breaks an org rule must be held and leave the task unchanged.
     got = ops(api, "tasks/move", {"ids": [task["id"]], "to": "closed", "why": "Our favorite color is red."})
     assert got["held"], got
+    # The held answer is still the declared move result, the hold included.
+    document = get(api, "openapi.json")
+    schema = document["paths"]["/api/v2/tasks/move"]["post"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    assert conforms(got, schema, document) is None, conforms(got, schema, document)
+    assert undeclared(got, schema, document) == []
+    assert (got["moved"], got["moved_unseen"], got["skipped"]) == ([], 0, [])
     assert row(api, task["id"]) == before
     assert {h["operation"] for h in sql(api, "SELECT operation FROM org_rule_holds")} == {"task_move"}
 
@@ -803,5 +812,6 @@ def test_bulk_task_move_checks_org_rules_and_keys_for_bots(ruled):
     color_rule(api, if_broken="warn")
     warned = ops(api, "tasks/move", {"ids": [task["id"]], "to": "closed", "why": "Our favorite color is red."})
     assert warned.get("moved") == [task["id"]]
-    assert warned.get("rule_warnings") or warned.get("rule_warning")
+    assert warned.get("rule_warning"), warned
+    assert conforms(warned, schema, document) is None and undeclared(warned, schema, document) == []
     assert row(api, task["id"])["status"] == "closed"

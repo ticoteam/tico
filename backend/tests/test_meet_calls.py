@@ -19,6 +19,7 @@ from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.calls import PCM_EIGHT_SECONDS, SYNTHETIC_SPEECH, join, meet, thread, thread_texts  # noqa: F401
 from backend.tests.helpers.live_meetings import live, settle  # noqa: F401
+from backend.tests.helpers.parked import until_parked
 
 MEET = "https://meet.googleapis.com/v2/"
 URI = "https://meet.google.com/abc-mnop-xyz"
@@ -377,6 +378,48 @@ def test_the_connector_s_end_ends_google_s_conference(google, meet):
     lock = ("PATCH", MEET + space + "?updateMask=config.accessType", {"config": {"accessType": "RESTRICTED"}})
     assert google.calls.index(lock) > ended_at  # then the space is locked, so its link is spent
     assert meet.app.state.call_media.ended == []  # no LiveKit room to close
+
+
+def test_a_live_end_holds_the_call_against_a_join_and_a_second_end(google, meet, monkeypatch):
+    call = meet_start(meet, thread(meet))
+    call_id = call["id"]
+    svc = meet.app.state.calls
+    ending, release = threading.Event(), threading.Event()
+    ended_conferences = []
+    real_end_conference = svc.end_conference
+
+    def slow_end_conference(cid):
+        ended_conferences.append(cid)
+        ending.set()
+        assert release.wait(10)
+        return real_end_conference(cid)
+
+    monkeypatch.setattr(svc, "end_conference", slow_end_conference)
+    out = {}
+
+    def send(name, verb, token):
+        out[name] = meet.post(f"/api/v2/calls/{call_id}/{verb}", json={}, headers=headers(token))
+
+    first = threading.Thread(target=send, args=("end", "end", "ana-test"))
+    first.start()
+    assert ending.wait(10)
+    others = [
+        threading.Thread(target=send, args=("join", "join", "ben-test")),
+        threading.Thread(target=send, args=("end_again", "end", "ana-test")),
+    ]
+    for t in others:
+        t.start()
+    # The join and the second end wait on the call's lock; without it, the join commits or the end reaches Google.
+    until_parked("call_lock", "calls/calls.py", 2, or_else=lambda: "join" in out or len(ended_conferences) > 1)
+    release.set()
+    for t in (first, *others):
+        t.join(10)
+        assert not t.is_alive()
+    assert out["end"].status_code == 200, out["end"].text
+    assert ended_conferences == [call_id], "a second end reached Google while the first was still ending the call"
+    assert out["join"].status_code == 409, "a join went through while the call was being ended"
+    assert out["join"].json()["error"]["code"] == "call_ended"
+    assert row(meet, call_id)["state"] == "ended"
 
 
 def test_a_space_google_will_not_lock_still_ends_the_call(google, meet, caplog):

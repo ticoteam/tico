@@ -45,7 +45,7 @@ from backend import groups as _groups
 from backend import people as _people
 from backend import reach as _reach
 from backend.models import Contract
-from backend.store import H as _H, Problem
+from backend.store import H as _H, Problem, encode
 from backend.api_contract import api_v2
 
 # Untyped modules, used through Any (as calendar_store does). gcal_live is looked up on each call, so tests replace its
@@ -1774,6 +1774,7 @@ def insert_call_event(c: Any, plan: Row, call_id: str) -> Row:
         if found is None or found.pop("tico_call", None) != call_id:
             raise _call_refused(CALL_EVENT_FAILED, refused) from None
         log.info("calendar: a scheduled call's event was already written; taking it (call %s)", call_id)
+        found.pop("tico_request", None)
         return found
 
 
@@ -1930,9 +1931,17 @@ def _settings_view(c: Any, pid: str, zone: str | None = None) -> Row:
     }
 
 
-def _create_event_id(actor: str, calendar_id: str, key: str) -> str:
-    """Deterministic Google event id (base32hex) for a calendar create, so retries adopt instead of duplicating."""
-    return "tico" + hashlib.sha256(f"{actor}\n{calendar_id}\n{key}".encode()).hexdigest()[:32]
+def _create_event_id(principal: str, calendar_id: str, key: str) -> str:
+    """Deterministic Google event id (base32hex) for a calendar create, so a retry adopts its event instead of making a
+    second one. `principal` is who the write's receipt belongs to (`Store._principal`: a bot's attempt included), so
+    two attempts that reuse a key make two events, as they get two receipts."""
+    return "tico" + hashlib.sha256(f"{principal}\n{calendar_id}\n{key}".encode()).hexdigest()[:32]
+
+
+def _create_fingerprint(body: Any) -> str:
+    """The request a create was sent for, as the receipt hashes it (`digest(encode(body))`), kept on the Google event
+    so a retry adopts only an event its own request made."""
+    return hashlib.sha256(encode(body.model_dump()).encode()).hexdigest()  # store.digest, typed
 
 
 # ----------------------------------------------------------------------------- routes
@@ -2126,19 +2135,26 @@ def install_calendar(app: Any, store: Any, mutate: Callable[..., Any]) -> None:
                     return _decorate(c, auth, who, again["caller"], [{**created, "calendar": _obj(target)}])[0]
 
                 return mutate(request, body, work)
-            event_id = _create_event_id(str(who.actor), str(plan["calendar_id"]), key)
+            event_id = _create_event_id(str(store._principal(who)), str(plan["calendar_id"]), key)
+            fingerprint = _create_fingerprint(body)
+            fields = {**plan["fields"], "request": fingerprint}
             with store.read() as c:
                 try:
-                    occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], plan["fields"], event_id=event_id))
+                    occ = cast(Row, gcal.insert(c, plan["as"], plan["calendar_id"], fields, event_id=event_id))
                 except Problem as refused:
                     if refused.status != 409 and refused.code != "conflict":
                         raise
                     try:
                         found = cast("Row | None", gcal.own_event(c, plan["as"], plan["calendar_id"], event_id))
-                    except Problem:
+                    except Problem as lookup:
+                        if lookup.retryable:
+                            raise  # Google busy or down: the same key can be sent again
                         found = None
                     if found is None:
                         raise refused from None
+                    if found.pop("tico_request", "") != fingerprint:
+                        # This key's event was made for other content (its receipt was lost): never answer it as this.
+                        raise Problem("idempotency_conflict", "This key was used for different content", 409) from None
                     found.pop("tico_call", None)
                     occ = found
             occ["calendar"] = plan["calendar"]

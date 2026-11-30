@@ -594,32 +594,45 @@ def test_worker_continues_when_new_session_starts_during_stop_and_start_rechecks
     # Part 1: _work checks live(c) under _worker_lock before exiting when pull_once returns False.
     s1 = start(api).json()
     tid = s1["ticket_id"]
-    calls = []
+    calls, answers, seen = [], [], []
     real_pull = support_access.pull_once
 
+    def end_all(app):
+        while True:
+            with app.state.store.read() as c:
+                row = support_access.live(c)
+            if row is None:
+                return
+            support_access.end(app.state.store, row, "human:ana", "stopped")
+
     def fake_pull(app, wait=support_access.PULL_WAIT):
+        # Never raises: _work retries a failed pull after a sleep, so an assert here would keep the worker alive.
         calls.append(len(calls) + 1)
         if len(calls) == 1:
             # S1 stops and a brand-new S2 starts before _work decides to exit.
-            r = api.post(f"/api/v2/support/access/{s1['id']}/stop", headers=signed_in())
-            assert r.status_code == 200, r.text
-            s2 = start(api, ticket_id=tid)
-            assert s2.status_code == 200, s2.text
+            answers.append(api.post(f"/api/v2/support/access/{s1['id']}/stop", headers=signed_in()).status_code)
+            answers.append(start(api, ticket_id=tid).status_code)
             return False
-        # On the second loop iteration, end S2 so _work exits cleanly and clears _runtime["worker"].
+        # On the next pass, the session it found is S2: end everything so _work exits and clears _runtime["worker"].
         with app.state.store.read() as c:
             row = support_access.live(c)
-        assert row is not None and row["id"] != s1["id"]
-        support_access.end(app.state.store, row, "human:ana", "stopped")
+        seen.append(row["id"] if row else None)
+        end_all(app)
         return False
 
     monkeypatch.setattr(support_access, "pull_once", fake_pull)
     worker = threading.Thread(target=support_access._work, args=(api.app,))
     support_access._runtime["worker"] = worker
     worker.start()
-    worker.join(10)
+    try:
+        worker.join(10)
+    finally:
+        end_all(api.app)  # a worker still looping finds nothing live on its next pass and stops
+        worker.join(10)
     assert not worker.is_alive()
+    assert answers == [200, 200]
     assert calls == [1, 2], "worker must not orphan a newly started session"
+    assert seen[0] is not None and seen[0] != s1["id"]
     assert support_access._runtime["worker"] is None
 
     # Part 2: Access.start re-verifies require_on / ticket status / live(c) inside its write tx after HQ answers,
@@ -641,3 +654,19 @@ def test_worker_continues_when_new_session_starts_during_stop_and_start_rechecks
     with api.app.state.store.read() as c:
         assert support_access.live(c) is None
     assert len(hq.ended) == 1, "orphaned HQ session must be ended when post-HQ write tx refuses"
+
+    # Part 3: the ticket is deleted while HQ answers: the start is refused, and HQ's new session is still ended.
+    hq.ended.clear()
+    gone = ticket(api)
+
+    def delete_ticket_mid_hq(method, path, **kw):
+        resp = real_ask(method, path, **kw)
+        if method == "POST" and path.endswith("/access"):
+            with api.app.state.store.transaction() as c:
+                c.execute("DELETE FROM support_tickets WHERE id=?", (gone,))
+        return resp
+
+    monkeypatch.setattr(support, "_ask_hq", delete_ticket_mid_hq)
+    refused = start(api, ticket_id=gone)
+    assert refused.status_code == 404 and refused.json()["error"]["code"] == "not_found"
+    assert len(hq.ended) == 1, "HQ's session must be ended though its local ticket is gone"

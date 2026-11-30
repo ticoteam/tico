@@ -848,6 +848,8 @@ def test_a_participant_list_livekit_garbles_is_a_read_that_did_not_answer(monkey
 
 
 def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at(meet, monkeypatch):
+    import threading
+
     cid, call_id = _stage_call(meet, "ana-test", "ben-test")
     room = "tico-call-" + call_id
     media = meet.app.state.call_media
@@ -862,7 +864,8 @@ def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at
         ).fetchone()
     assert row["media_removed_at"] is None
 
-    # Ben leaves, then rejoins while media.remove is in flight: media_removed_at must NOT be stamped on the rejoined row.
+    # Ben leaves. While LiveKit removes that departure, he rejoins and leaves again (written straight to the row): the
+    # removal must stamp only the departure it was sent for, so the later one stays pending for the sweep.
     post(meet, f"calls/{call_id}/leave", {}, token="ben-test")
     with meet.app.state.store.transaction() as c:
         c.execute(
@@ -870,19 +873,71 @@ def test_rejoining_prevents_stale_removal_and_revocation_clears_media_removed_at
         )
     real_remove = media.remove
 
-    def rejoin_mid_remove(r, actor):
+    def later_departure_mid_remove(r, actor):
         real_remove(r, actor)
-        join(meet, call_id, "ben-test")
+        with meet.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE call_participants SET joined_at=?, left_at=?, media_removed_at=NULL "
+                "WHERE call_id=? AND actor='human:ben'",
+                ("2099-01-01T00:00:00.000001Z", "2099-01-01T00:00:00.000002Z", call_id),
+            )
 
-    monkeypatch.setattr(media, "remove", rejoin_mid_remove)
+    monkeypatch.setattr(media, "remove", later_departure_mid_remove)
     assert meet.app.state.calls._remove_from_room(call_id, room, "human:ben") is True
     monkeypatch.setattr(media, "remove", real_remove)
     with meet.app.state.store.read() as c:
         row = c.execute(
-            "SELECT left_at, removed_at, media_removed_at FROM call_participants WHERE call_id=? AND actor='human:ben'",
+            "SELECT left_at, media_removed_at FROM call_participants WHERE call_id=? AND actor='human:ben'", (call_id,)
+        ).fetchone()
+    assert row["left_at"] == "2099-01-01T00:00:00.000002Z"
+    assert row["media_removed_at"] is None, "a removal sent for one departure stamped a later one done"
+
+    # Ben rejoins while the removal of his departure is still out: his join waits for it, so LiveKit drops only the
+    # old connection, and the rejoined row is left active.
+    svc = meet.app.state.calls
+    order, removing, release, join_waiting = [], threading.Event(), threading.Event(), threading.Event()
+    real_lock, real_join = svc.call_lock, svc.join
+
+    def slow_remove(r, actor):
+        removing.set()
+        assert release.wait(10)
+        order.append("remove")
+        real_remove(r, actor)
+
+    def spy_lock(lock_call, actor=None):
+        if actor is not None and threading.current_thread() is not remover:
+            join_waiting.set()  # the join asks for Ben's lock while the removal holds it
+        return real_lock(lock_call) if actor is None else real_lock(lock_call, actor)
+
+    def recorded_join(c, who, joined):
+        join_waiting.set()  # reached only before the fix, when nothing makes the join wait
+        order.append("join")
+        return real_join(c, who, joined)
+
+    monkeypatch.setattr(media, "remove", slow_remove)
+    monkeypatch.setattr(svc, "call_lock", spy_lock)
+    monkeypatch.setattr(svc, "join", recorded_join)
+    remover = threading.Thread(target=lambda: svc._remove_from_room(call_id, room, "human:ben"))
+    remover.start()
+    assert removing.wait(10)
+    joiner = threading.Thread(target=lambda: join(meet, call_id, "ben-test"))
+    joiner.start()
+    assert join_waiting.wait(10)
+    release.set()
+    remover.join(10)
+    joiner.join(10)
+    assert not remover.is_alive() and not joiner.is_alive()
+    monkeypatch.setattr(media, "remove", real_remove)
+    monkeypatch.setattr(svc, "call_lock", real_lock)
+    monkeypatch.setattr(svc, "join", real_join)
+    assert order == ["remove", "join"], "a rejoin committed while the removal of the old connection was still out"
+    with meet.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT left_at, removed_at, media_removed_at, in_call FROM call_participants "
+            "WHERE call_id=? AND actor='human:ben'",
             (call_id,),
         ).fetchone()
-    assert (row["left_at"], row["removed_at"], row["media_removed_at"]) == (None, None, None)
+    assert (row["left_at"], row["removed_at"], row["media_removed_at"], row["in_call"]) == (None, None, None, 1)
 
     # Even if media_removed_at had a stale timestamp, revoking thread access resets media_removed_at=NULL so LiveKit
     # ejects Ben; and MediaRefused leaves removal pending for retry instead of crashing.
@@ -945,6 +1000,29 @@ def test_replayed_start_call_and_concurrent_end_do_not_spawn_zombie_recorder(mee
     )
     assert replayed.status_code == 200 and replayed.json()["id"] == call_id
     assert start_calls == [] and call_id not in media.recorders
+
+    # A start whose process stopped before its recorder (the call live, its media never seen): the retry starts it.
+    lost_key = "start-replay-lost-recorder"
+    lost = meet.post(
+        f"/api/v2/threads/{cid}/calls",
+        json={"title": "Acme lost recorder", "speak_replies": False},
+        headers={**headers("ana-test"), "Idempotency-Key": lost_key},
+    )
+    assert lost.status_code == 200, lost.text
+    lost_id = lost.json()["id"]
+    media.stop_recorder(lost_id)
+    with meet.app.state.store.transaction() as c:
+        c.execute("UPDATE calls SET media_seen_at=NULL WHERE id=?", (lost_id,))
+    start_calls.clear()
+    again = meet.post(
+        f"/api/v2/threads/{cid}/calls",
+        json={"title": "Acme lost recorder", "speak_replies": False},
+        headers={**headers("ana-test"), "Idempotency-Key": lost_key},
+    )
+    assert again.status_code == 200 and again.json()["id"] == lost_id
+    assert [a[0] for a in start_calls] == [lost_id] and lost_id in media.recorders
+    post(meet, f"calls/{lost_id}/end", {})
+    assert meet.app.state.calls.settle()
 
     # Concurrent end while start_recorder is in flight: begin_media must stop the recorder and end the room.
     monkeypatch.setattr(media, "start_recorder", real_start)

@@ -19,6 +19,7 @@ from backend.tests.helpers.api import assign, claim, get, headers, post, ready, 
 from backend.tests.helpers.calls import join, meet, thread  # noqa: F401
 from backend.tests.helpers.live_meetings import attach, chunk, live  # noqa: F401
 from backend.tests.helpers.new_bot_flows import create_bot
+from backend.tests.helpers.parked import until_parked
 
 ANA = "ana@acme.example"
 
@@ -739,6 +740,7 @@ def test_scheduled_call_join_and_cancel_are_serialized(meet, google, monkeypatch
         target=lambda: end_res.update(r=meet.post(f"/api/v2/calls/{call_id}/end", json={}, headers=headers("ana-test")))
     )
     t_end.start()
+    until_parked("call_lock", "calls/calls.py", 1, or_else=lambda: "r" in end_res)  # the end waits on the call's lock
     release.set()
     t_join.join(10)
     t_end.join(10)
@@ -778,6 +780,7 @@ def test_scheduled_call_join_and_cancel_are_serialized(meet, google, monkeypatch
         )
     )
     t_join2.start()
+    until_parked("call_lock", "calls/calls.py", 1, or_else=lambda: "r" in join2_res)  # the join waits on the lock
     c_release.set()
     t_cancel.join(10)
     t_join2.join(10)

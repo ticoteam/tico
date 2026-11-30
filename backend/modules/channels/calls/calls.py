@@ -499,7 +499,7 @@ class Calls:
         self.clip_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tico-meet-clip")
         self.voice = call_voice.Voice(app, store, self)
         self.starting = {}  # (actor, idempotency key) -> the lock a Google Meet start holds while it makes its space
-        self.call_locks = {}  # call_id -> [Lock, refcount] serializing scheduled cancel/change/join transitions
+        self.call_locks = {}  # call_id, or (call_id, actor) -> [Lock, refcount]: see call_lock
         self.pollers = ThreadPoolExecutor(max_workers=POLL_WORKERS, thread_name_prefix="tico-meet-poll")
         self.polling = {}  # call_id -> a status read a past pass left still out
         self.backoff = {}  # call_id -> [failures in a row, passes still to skip]
@@ -1207,10 +1207,13 @@ class Calls:
                 self.starting.pop((actor, key), None)
 
     @contextmanager
-    def call_lock(self, call_id):
-        """One lock per call_id serializing scheduled cancel, change, and join transitions."""
+    def call_lock(self, call_id, actor=None):
+        """One lock per call serializing its join, end, cancel and change transitions; with `actor`, one per participant
+        serializing their join with a LiveKit removal still out for them (taken inside the call's lock, never around
+        it), so a late removal cannot drop the connection a rejoin makes."""
+        token = call_id if actor is None else (call_id, actor)
         with self.lock:
-            entry = self.call_locks.setdefault(call_id, [threading.Lock(), 0])
+            entry = self.call_locks.setdefault(token, [threading.Lock(), 0])
             entry[1] += 1
         try:
             with entry[0]:
@@ -1219,7 +1222,7 @@ class Calls:
             with self.lock:
                 entry[1] -= 1
                 if entry[1] <= 0:
-                    self.call_locks.pop(call_id, None)
+                    self.call_locks.pop(token, None)
 
     def check_join(self, c, who, call_id):
         """Whether `who` may join this call now: the thread still lets them read it, and the call is live and not ending,
@@ -1516,6 +1519,13 @@ class Calls:
                 self.media.end_room(row["room_name"])
             except (call_media.MediaUnavailable, call_media.MediaRefused):
                 log.warning("A call ended while its media started, and its room could not be closed")
+
+    def media_pending(self, call_id):
+        """A live Tico Meet call whose media never started: a start whose process stopped between its write and its
+        recorder. Its retry starts the media (begin_media checks again that the call is live)."""
+        with self.store.read() as c:
+            row = _call(c, call_id)
+        return not _google(row) and row["state"] == "live" and not row["ending_at"] and row["media_seen_at"] is None
 
     def _audio_for(self, call_id):
         def on_audio(identity, pcm, start_ms):
@@ -2658,30 +2668,29 @@ class Calls:
             return False
 
     def _remove_from_room(self, call_id, room, actor):
+        """Remove one departure from the room. The departure is the row's (joined_at, left_at, removed_at) as read
+        here: the removal is stamped done only while the row is still that departure, so a later one keeps its own
+        removal pending. The participant's lock keeps a rejoin from committing while the removal is out."""
         if self.media is None:
             return False
-        with self.store.read() as c:
-            still_out = c.execute(
-                "SELECT 1 FROM call_participants WHERE call_id=? AND actor=? "
-                "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
-                (call_id, actor),
-            ).fetchone()
-        if not still_out:
-            return True
-        try:
-            self.media.remove(room, actor)
-        except (call_media.MediaUnavailable, call_media.MediaRefused):
-            return False
-        with self.store.transaction() as c:
-            if c.execute(
-                "SELECT 1 FROM call_participants WHERE call_id=? AND actor=? "
-                "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
-                (call_id, actor),
-            ).fetchone():
+        with self.call_lock(call_id, actor):
+            with self.store.read() as c:
+                departure = c.execute(
+                    "SELECT joined_at, left_at, removed_at FROM call_participants WHERE call_id=? AND actor=? "
+                    "AND media_removed_at IS NULL AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
+                    (call_id, actor),
+                ).fetchone()
+            if not departure:
+                return True  # rejoined, or this departure's removal is already done
+            try:
+                self.media.remove(room, actor)
+            except (call_media.MediaUnavailable, call_media.MediaRefused):
+                return False
+            with self.store.transaction() as c:
                 c.execute(
                     "UPDATE call_participants SET media_removed_at=? WHERE call_id=? AND actor=? "
-                    "AND (left_at IS NOT NULL OR removed_at IS NOT NULL)",
-                    (H.now(), call_id, actor),
+                    "AND media_removed_at IS NULL AND joined_at IS ? AND left_at IS ? AND removed_at IS ?",
+                    (H.now(), call_id, actor, departure["joined_at"], departure["left_at"], departure["removed_at"]),
                 )
         return True
 
@@ -2809,8 +2818,8 @@ def install_calls(app, store, auth, write):
                 )
         finally:
             calls.start_unlock(who.actor, key, entry)
-        if not replayed and result.get("provider", "tico") == "tico":
-            calls.begin_media(result["id"])
+        if result.get("provider", "tico") == "tico" and (not replayed or calls.media_pending(result["id"])):
+            calls.begin_media(result["id"])  # a retry starts it only for a live call whose media never started
         if not replayed:
             calls.ring_started(result["id"])
         return result
@@ -2916,9 +2925,13 @@ def install_calls(app, store, auth, write):
                     row = calls.check_join(c, who, call_id)
                 if row["state"] == "scheduled":
                     prep.at_join(call_id)
-            result = write(
-                request, body, lambda c: calls.join(c, who, call_id), check=lambda c: calls.check_join(c, who, call_id)
-            )
+            with calls.call_lock(call_id, who.actor):  # waits out a LiveKit removal still out for this person
+                result = write(
+                    request,
+                    body,
+                    lambda c: calls.join(c, who, call_id),
+                    check=lambda c: calls.check_join(c, who, call_id),
+                )
         if calls.take_went_live(call_id):
             # This join started a scheduled call: its media and its ringing start here, as a start's do.
             calls.begin_media(call_id)
@@ -2973,18 +2986,17 @@ def install_calls(app, store, auth, write):
         listening and the bots' voice stop at once, and the call answers `ended` when the speech already heard is
         transcribed within END_WAIT_SECONDS, else `ending`, and it ends on its own once that is in."""
         who = request.state.identity
-        with calls.call_lock(call_id):
+        with calls.call_lock(call_id):  # the decision and the end, serialized with join and change; the rest after
             with store.read() as c:
                 row = calls.may_end(c, who, call_id)  # refuses before any speech is sent on the call's behalf
             if row["state"] == "scheduled":
                 return cancel_call(request, who, call_id, body)
-        if _google(row):
-            if row["state"] == "live":
+            if _google(row) and row["state"] == "live":
                 calls.end_conference(call_id)  # best effort: Google removes everyone; the call ends either way
             result = write(request, body, lambda c: calls.end(c, who, call_id))
+        if _google(row):
             calls.after_end(call_id)
             return result
-        result = write(request, body, lambda c: calls.end(c, who, call_id))
         if row["state"] == "live":
             calls.stop_listening(call_id)
             if calls.wind_down(call_id, who.actor):

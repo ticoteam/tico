@@ -554,7 +554,8 @@ def register(
             who = acting(c, caller, body)
             gate = task_rules.apply_words(c, caller, verdict, said, reach, private_to=private_to)
             if task_rule_gate.held(gate):
-                return org_rule_check.answer(gate)
+                # Nothing moved: the answer keeps its shape, with the hold beside it.
+                return {"batch_id": batch, "moved": [], "moved_unseen": 0, "skipped": [], **org_rule_check.answer(gate)}
             why = task_rule_gate.warn_on(gate, body.why or "") if gate and gate.get("warn") else body.why
             moves = mover(c, who) or None
 

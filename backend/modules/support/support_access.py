@@ -271,9 +271,10 @@ def _ticket(store, row):
         return c.execute("SELECT * FROM support_tickets WHERE id=?", (row["ticket_id"],)).fetchone()
 
 
-def _tell_hq_ended(app, row):
-    """Best effort: HQ also ends it on its own clock and on the next pull."""
-    ticket = _ticket(app.state.store, row)
+def _tell_hq_ended(app, row, ticket=None):
+    """Best effort: HQ also ends it on its own clock and on the next pull. `ticket`: the ticket as the caller read it,
+    for a session whose local ticket may be gone."""
+    ticket = ticket or _ticket(app.state.store, row)
     if not ticket or not row["hq_session"]:
         return
     try:
@@ -530,6 +531,15 @@ class Access:
             duplicate_sid = False
             try:
                 with self.store.transaction() as c:
+                    # First: an id this install already holds is another start's session, never one to end.
+                    if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
+                        duplicate_sid = True
+                        raise Problem(
+                            "support_unreachable",
+                            "Could not reach Tico support. Try again in a moment.",
+                            502,
+                            retryable=True,
+                        )
                     require_on(self.settings, c)
                     current_ticket = c.execute(
                         "SELECT * FROM support_tickets WHERE id=? AND actor=?", (body.ticket_id, who.actor)
@@ -540,14 +550,6 @@ class Access:
                         raise Problem("support_closed", "This request is closed. Start a new one first.", 409)
                     if live(c):
                         raise Problem("support_access_live", "Tico support already has access. Stop it first.", 409)
-                    if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
-                        duplicate_sid = True
-                        raise Problem(
-                            "support_unreachable",
-                            "Could not reach Tico support. Try again in a moment.",
-                            502,
-                            retryable=True,
-                        )
                     c.execute(
                         "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at,token_hash,"
                         "hq_session) VALUES(?,?,?,?,?,?,?,?)",
@@ -568,7 +570,8 @@ class Access:
                     made = view(c, c.execute("SELECT * FROM support_access WHERE id=?", (sid,)).fetchone())
             except Exception:
                 if not duplicate_sid and not support.off_reason(self.settings):
-                    _tell_hq_ended(self.app, {"ticket_id": ticket["id"], "hq_session": session})
+                    # The ticket as read before HQ was asked: one deleted meanwhile still has its HQ session ended.
+                    _tell_hq_ended(self.app, {"ticket_id": ticket["id"], "hq_session": session}, ticket=ticket)
                 raise
             _tokens[sid] = token
         wake(self.app)

@@ -644,6 +644,8 @@ def google_body(fields: Json, *, partial: bool = False) -> Json:
         private["tico_bot"] = str(fields["bot"])[:200]
     if fields.get("call"):
         private["tico_call"] = str(fields["call"])[:200]
+    if fields.get("request"):
+        private["tico_request"] = str(fields["request"])[:200]  # the create's fingerprint (calendar_api)
     if private:
         body["extendedProperties"] = {"private": private}
     return body
@@ -716,6 +718,7 @@ def own_event(c: Conn, as_mailbox: str, calendar_id: str, event_id: str) -> Json
     row = _written(raw, as_mailbox, calendar_id)
     private = _dict(_dict(raw.get("extendedProperties")).get("private"))
     row["tico_call"] = str(private.get("tico_call") or "")
+    row["tico_request"] = str(private.get("tico_request") or "")
     return row
 
 
