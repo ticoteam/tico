@@ -44,12 +44,15 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing, key_grants
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .deps import Deps, Injected
 from .models import ID, Contract
 from .store import H as _H
 from .store import Problem as _Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 # The store and the modules used below are not strictly typed: they are used through Any here (as key_grants.py does).
 H: Any = _H
@@ -1140,7 +1143,7 @@ def sweep(store: Any) -> Any:
 router = api_routing.router()
 
 
-def _vault(request: Any) -> Any:
+def _vault(request: Request) -> "Vault":
     return request.app.state.vault
 
 
@@ -1153,7 +1156,7 @@ def access_request_create(request: Request, body: AccessRequestBody, deps: Injec
     return mutate(request, body, lambda c: _create(request, deps, c, who, body))  # pyright: ignore[reportUnknownLambdaType]
 
 
-def _create(request: Any, deps: Deps, c: Any, who: Any, body: Any) -> Any:
+def _create(request: Request, deps: Deps, c: Any, who: Any, body: Any) -> Any:
     validate_identity = _mod("auth").validate_identity
     auth = deps.auth
     validate_identity(c, who)
@@ -1162,7 +1165,7 @@ def _create(request: Any, deps: Deps, c: Any, who: Any, body: Any) -> Any:
     return ask(c, who, body, _vault(request), auth)
 
 
-def _tap(request: Any, deps: Deps, rid: Any, fn: Any) -> Any:
+def _tap(request: Request, deps: Deps, rid: Any, fn: Any) -> Any:
     validate_identity = _mod("auth").validate_identity
     store = deps.store
     auth = deps.auth
