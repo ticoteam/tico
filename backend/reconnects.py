@@ -1002,39 +1002,62 @@ def google_connected(c, account):
 
 
 def google_failing(c, accounts):
-    """The connector says these mailboxes' Google sign-in was refused: the message bot that reads each one stops on
-    the tasks it is working, or worked in the last RECENT_S."""
-    from . import routines
+    """The connector says these mailboxes' Google sign-in was refused: the bots that read each one stop on the tasks
+    they are working, or worked in the last RECENT_S. Those are the person's message bot, each bot holding a grant on the
+    mailbox (backend/modules/channels/mail/mailbox_access.py), and the Assistant on the tasks it works for that person
+    (their routines' turns are theirs: hubdb_tasks `routine_for`), since it reads mail as them. The card goes to the
+    mailbox's person, who alone connects it; a mailbox with no person has no card."""
+    from . import channel_hooks
 
     H = _H()
     accounts = set(_accounts(accounts))
     if not accounts:
         return []
+    mail = channel_hooks.mail()
+    readers = {}  # address -> {"person": person id, "bots": [bot id]}
+    for box in mail.person_mailboxes(c):
+        address = str(box["address"]).lower()
+        if address in accounts:
+            entry = readers.setdefault(address, {"person": box["person_id"], "bots": []})
+            if box["bot"]:
+                entry["bots"].append(box["bot"])
+    for bot, addresses in mail.bot_mailboxes(c).items():
+        for address in addresses:
+            if address in accounts:
+                row = mail.row(c, address)
+                entry = readers.setdefault(address, {"person": (row or {}).get("person_id"), "bots": []})
+                entry["bots"].append(bot)
+    assistant = H.assistant_actor(c)
     opened = []
     since = H.shift(H.now(), seconds=-RECENT_S)
-    for box in routines.message_bot_mailboxes(c):
-        address = str(box["address"]).lower()
-        if address not in accounts:
+    for address in sorted(readers):
+        person = readers[address]["person"]
+        if not person:
             continue
-        bot = box["bot"]
-        for (task_id,) in c.execute(
-            "SELECT DISTINCT u.task_id FROM attempts u JOIN tasks t ON t.id=u.task_id WHERE u.bot_id=? AND t.owner_id=? "
-            "AND u.created_at>? AND (u.settled_at IS NULL OR u.settled_at>?)",
-            (bot, H.bot_actor(bot), H.shift(since, hours=-6), since),
-        ).fetchall():
-            row = open(
-                c,
-                task_id,
-                bot,
-                "google:" + address,
-                "google",
-                f"Google ({address})",
-                H.human_actor(box["person_id"]),
-                {"kind": "google", "account": address},
-            )
-            if row:
-                opened.append(task_id)
-    return opened
+        work: list[tuple[str, str, str | None]] = [
+            (bot, H.bot_actor(bot), None) for bot in dict.fromkeys(readers[address]["bots"])
+        ]
+        work.append((H.actor_id(assistant), assistant, H.human_actor(person)))
+        for bot, owner, requester in work:
+            for (task_id,) in c.execute(
+                "SELECT DISTINCT u.task_id FROM attempts u JOIN tasks t ON t.id=u.task_id WHERE u.bot_id=? "
+                "AND t.owner_id=? AND (? IS NULL OR t.requester_id=?) "
+                "AND u.created_at>? AND (u.settled_at IS NULL OR u.settled_at>?)",
+                (bot, owner, requester, requester, H.shift(since, hours=-6), since),
+            ).fetchall():
+                row = open(
+                    c,
+                    task_id,
+                    bot,
+                    "google:" + address,
+                    "google",
+                    f"Google ({address})",
+                    H.human_actor(person),
+                    {"kind": "google", "account": address},
+                )
+                if row:
+                    opened.append(task_id)
+    return list(dict.fromkeys(opened))  # the Assistant as a person's message bot finds its tasks twice
 
 
 def secret_stored(c, bot, env):

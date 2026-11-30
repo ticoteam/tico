@@ -408,10 +408,12 @@ def add_person(c, actor, roster, *, name, email, title="", team="", reports_to="
     _sync_human(c, row)
     _allow(c, email)
     H.event(c, actor, event, row["id"], {"email": email})
-    # A personal mailbox awaiting this address becomes theirs; joining never connects one (backend/modules/channels/mail/mailbox_access.py).
-    from . import channel_hooks
+    # A personal mailbox awaiting this address becomes theirs (backend/modules/channels/mail/mailbox_access.py). Joining
+    # connects one only when the company's Workspace key already covers their address: the server watches it then.
+    from . import channel_hooks, google_workspace
 
     channel_hooks.mail().link_person(c, row["id"], email)
+    google_workspace.ensure_mailboxes(c, [row])
     return {**roster, "people": [*roster["people"], row]}, row
 
 

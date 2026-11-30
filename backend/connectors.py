@@ -190,7 +190,7 @@ def human_of(c, address):
     from .views import roster
 
     people = roster(c)
-    found = routines.person_for_mailbox(address, routines.message_bot_mailboxes(c, people), people)
+    found = routines.person_for_mailbox(address, channel_hooks.mail().person_mailboxes(c, people), people)
     if found:
         return c.execute("SELECT id,email FROM humans WHERE id=?", (found["id"],)).fetchone()
     if mailbox and mailbox["status"] == "active" and mailbox["kind"] == "shared":
@@ -242,7 +242,7 @@ def _calendar_person(store, c, address):
     people = roster(c)
     rostered = P.person(person["id"], people)
     if rostered:
-        address = routines.mailbox_of(rostered, routines.message_bot_mailboxes(c, people))
+        address = routines.mailbox_of(rostered, channel_hooks.mail().person_mailboxes(c, people))
     return person, address
 
 

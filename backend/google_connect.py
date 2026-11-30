@@ -42,7 +42,7 @@ from contextlib import AbstractContextManager
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 
-from . import api_routing
+from . import api_routing, channel_hooks
 from . import models as M
 from . import outbound_http, routines
 from .deps import Injected
@@ -449,10 +449,20 @@ def wire(app: FastAPI) -> None:
     google_tokens.use_store(store)
 
 
+def _watched(c, mailbox):
+    """Whether the server reads this mailbox's mail (backend/gmail_watch.py `due`): it has an active row that is not
+    awaiting its person, and a credential on the server covers it."""
+    from . import gmail_watch
+
+    box = channel_hooks.mail().row(c, mailbox)
+    ready = bool(box) and box["status"] == "active" and (box["kind"] == "shared" or bool(box["person_id"]))
+    return ready and gmail_watch.watched(c, mailbox)
+
+
 def _person_view(settings, c, who):
     pid = require_self(who)
     mailbox, _ = mailbox_for(c, pid)
-    syncing = any(b["address"] == mailbox for b in routines.message_bot_mailboxes(c))
+    syncing = _watched(c, mailbox)
     row = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
     if row and row["mailbox"] != mailbox:
         row = None  # their mailbox changed since: the old connection says nothing about this one
@@ -518,6 +528,10 @@ def _finish(store, settings, row, client, code, verifier):
         else:
             H.event(c, "human:" + row["person_id"], "mail.google.connected", row["mailbox"], {})
             reconnects.google_connected(c, row["mailbox"])  # its tasks' reconnect cards end now
+            # Their own mailbox gets its row, so the server watches it with no message bot (backend/gmail_watch.py).
+            channel_hooks.mail().ensure_own_mailboxes(
+                c, [(row["person_id"], row["mailbox"])], connection="personal", created_by="google_connect"
+            )
             return
     # The person disconnected, or connected again, while Google answered: this grant lost and is not kept. It is
     # revoked at Google, unless the row still holds a live grant for the same mailbox from the same app: one
