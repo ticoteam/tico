@@ -4989,3 +4989,42 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
     assert!(!session.exists());
     assert_eq!(sh(&main, &["rev-parse", "tico-session/t2"]), tip);
 }
+
+#[tokio::test]
+async fn a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn() {
+    if !crate::regular_file::in_child(
+        "gittests::a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn",
+    )
+    .await
+    {
+        return;
+    }
+    let tmp = Tmp::new();
+    let (bare, _seed) = remote(&tmp.0, "bot-ops");
+    let projects = tmp.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let main = projects.join("bot-ops");
+    sh(
+        &projects,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    let env = turn_env(&tmp.0, &[]);
+    let session = sessions::path_for(&projects, "ops", "t1");
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    // The bot user owns the worktree's Git folder, so it can put a FIFO where the lock file goes.
+    let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
+    crate::regular_file::fifo(&admin.join("locked"));
+
+    assert_eq!(
+        sessions::ensure(&main, &session, "t1", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+}

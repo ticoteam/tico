@@ -655,7 +655,9 @@ async fn creation(path: &Path, env: &Env) -> Result<Creation, Fault> {
         return Ok(Creation::Done);
     }
     let admin = PathBuf::from(asked.stdout.trim());
-    let locked = std::fs::read_to_string(admin.join("locked")).unwrap_or_default();
+    // The bot user owns this folder: a special file in place of the lock file is read as no lock, never waited on.
+    let locked = crate::regular_file::text(admin.join("locked"), crate::regular_file::SMALL)
+        .unwrap_or_default();
     if locked.trim() != CREATING {
         return Ok(Creation::Done);
     }
