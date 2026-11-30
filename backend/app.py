@@ -381,7 +381,7 @@ def _configure_app(
 
     computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
 
-    computer_rows, place_now = fleet_runner_routes.register_placement(
+    computer_rows, place_now = fleet_runner_routes.placement(
         admin_only,
         app,
         auth,
@@ -399,18 +399,15 @@ def _configure_app(
         telemetry,
     )
 
-    rule_audiences = fleet_runner_routes.register_completion(
-        app,
+    rule_audiences = fleet_runner_routes.completion(
         auth,
-        execution,
-        mutate,
         rule_message_audience,
         rule_public,
         rule_target,
         rule_task_audience,
         rule_update_audience,
-        store,
     )
+    api_routing.include(app, fleet_runner_routes.completion_router)
 
     MAX_REPORT_BYTES, automations, screen_sessions = _install_features(
         app,
