@@ -116,10 +116,11 @@ export async function write<T>(w: Write<T>): Promise<T> {
   const send = () => w.send(idem);
   let answer: T;
   try {
-    answer = await (holdable && shouldHold() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) ? hold(send) : Promise.reject(err))));
+    answer = await (holdable && shouldHold() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) && sessionEpoch() === epoch ? hold(send) : Promise.reject(err))));
   } catch (err) {
     if (sessionEpoch() !== epoch) {
-      for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, true);
+      // nothing of it is shown any more: a later session's writes on the key are not tainted by it
+      for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, false);
       throw err;
     }
     for (const { queryKey, keyHash, before, after, entry } of shown) {

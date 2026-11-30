@@ -317,6 +317,34 @@ describe('write', () => {
       expect(queryClient.getQueryData(key)).toBeUndefined();
     });
 
+    it('does not hold a write whose send failed on the network after a sign-out', async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      let fail!: (e: unknown) => void;
+      const sent = write({ key, optimistic: rename('Mine'), offline: 'hold', send: () => new Promise((_, rej) => (fail = rej)) });
+      signOut();
+      fail(new ApiError(0, 'network', 'The server did not answer', true));
+      await expect(sent).rejects.toBeInstanceOf(ApiError);
+      expect(heldCount()).toBe(0);
+    });
+
+    it("does not taint the next session's write on the same key", async () => {
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Private plan' }] });
+      let fail!: (e: unknown) => void;
+      const old = write({ key, optimistic: rename('Mine'), send: () => new Promise((_, rej) => (fail = rej)) });
+      signOut();
+      queryClient.setQueryData<List>(key, { tasks: [{ id: 't1', title: 'Plan' }] });
+      const refused = new ApiError(422, 'validation', 'No');
+      let failNew!: (e: unknown) => void;
+      const fresh = write({ key, optimistic: rename('Theirs'), send: () => new Promise((_, rej) => (failNew = rej)) });
+      fail(new ApiError(409, 'task_changed', 'Changed'));
+      await expect(old).rejects.toBeInstanceOf(ApiError);
+      failNew(refused);
+      await expect(fresh).rejects.toBe(refused);
+      // untainted, its refusal puts back what the new session read, rather than reading it all again
+      expect(titles()).toEqual(['Plan']);
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    });
+
     it('counts sessions: a sign-out by clearHeld or by the stream moves the epoch on, nothing else does', () => {
       const first = sessionEpoch();
       connectionChanged('offline');
