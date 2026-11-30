@@ -994,6 +994,28 @@ def test_refresh_that_finishes_after_clear_local_does_not_resave_tokens_into_vau
         assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
 
 
+def test_refresh_that_finishes_after_a_disconnect_and_reconnect_start_keeps_no_pair(books, monkeypatch):
+    """A refresh at HQ while the connection is disconnected and a connect reopens it (status reconnect, its own pair
+    not saved yet): clear_local moved the generation on, so the old refresh's pair is never saved."""
+    vault = T._VAULT[0]
+    wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))])
+    cid = _claimed_xero(books, vault)
+
+    def refresh_across_a_reconnect(link, provider, company, refresh_token):
+        with books.transaction() as c:
+            books_link.clear_local(c, cid, now=AT)
+            SX.set_connection_status(c, cid, "reconnect", "vault_pending", AT, allow_from_disconnected=True)
+        return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+
+    monkeypatch.setattr(books_link, "refresh", refresh_across_a_reconnect)
+    with pytest.raises(books_link.BrokerFailed):
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    with books.read() as c:
+        settings = SX.books_settings(c, cid)
+        assert settings["access"] == "" and settings["refresh"] == ""
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
 def test_refresh_reconnect_required_after_disconnect_does_not_overwrite_disconnected_status(books, monkeypatch):
     """If HQ answers reconnect_required while the connection is already disconnected, access_token() does not
     overwrite status='disconnected' with 'reconnect' or ask the owner to reconnect."""

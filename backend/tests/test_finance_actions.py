@@ -484,3 +484,26 @@ def test_reask_rolls_back_planner_writes_and_logs_gating_denial(books, monkeypat
             (asked.action_id,),
         ).fetchall()
         assert len(runs) == 1 and str(runs[0]["rule_id"]) == str(rule.result["rule_id"])
+
+
+def test_reask_with_nobody_to_decide_rolls_back_planner_writes(books, monkeypatch):
+    """When the re-planned change has nobody but the requester to decide it, _reask() closes it failed and the
+    re-plan's partial writes are rolled back with the savepoint."""
+    with books.transaction() as c:
+        parent = _software(c)
+        asked = _coder_asks(c, parent)
+        give(c, "human:cara", asked.approval_id)
+        c.execute("UPDATE fin_actions SET approval_hash='stale-hash' WHERE id=?", (asked.action_id,))
+        real_planner = FA.PLANNERS["budget_create"]
+
+        def dirty_planner(ctx, who, payload):
+            ctx.c.execute(
+                "INSERT INTO registry_metadata(key, value) VALUES(?, ?)", ("fin-reask-nobody", "should-rollback")
+            )
+            return real_planner(ctx, who, payload)
+
+        monkeypatch.setitem(FA.PLANNERS, "budget_create", dirty_planner)
+        monkeypatch.setattr(FA, "_decider", lambda ctx, row, gate, who: "")
+        closed = FA.approval_decided(c, asked.approval_id, AT)
+        assert closed is not None and (closed.status, closed.code) == ("failed", FA.DENIED), closed
+        assert c.execute("SELECT value FROM registry_metadata WHERE key='fin-reask-nobody'").fetchone() is None

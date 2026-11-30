@@ -891,6 +891,10 @@ def _mail_moved(body: Mapping[str, object], plan: handlers.Plan) -> bool:
     return delivery.MAIL in plan.resolved and body.get(delivery.MAIL) != plan.resolved[delivery.MAIL]
 
 
+class _NobodyDecides(Exception):
+    """Raised inside _reask's savepoint when nobody but the requester decides the change now."""
+
+
 def _reask(
     ctx: Ctx,
     row: Mapping[str, object],
@@ -911,8 +915,7 @@ def _reask(
         if payments.moved(body, plan.resolved):
             approver = payments.admin_person(ctx, p.who)  # new payment details are a finance admin's to approve (§6.4)
         if not approver:
-            _rollback(ctx.c, "fin_reask", mark)
-            return _close(ctx, row, "failed", DENIED, "nobody else decides this now; ask again")
+            raise _NobodyDecides()
         if row["approval_id"]:  # the old OK is void: never asked again as the same one
             tico.ok_withdraw(ctx.c, str(row["approval_id"]), f"{why}; asked again")
         fresh = {**body, **plan.resolved}
@@ -940,6 +943,9 @@ def _reask(
         )
         _release(ctx.c, "fin_reask")
         return _stored(SX.by_id(ctx.c, action_id))
+    except _NobodyDecides:  # its own clause, so a failure in _close is not rolled back to the released savepoint
+        _rollback(ctx.c, "fin_reask", mark)
+        return _close(ctx, row, "failed", DENIED, "nobody else decides this now; ask again")
     except FinanceError as e:
         _rollback(ctx.c, "fin_reask", mark)
         if isinstance(e, gating.Denied):
