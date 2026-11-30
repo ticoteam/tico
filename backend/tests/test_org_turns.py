@@ -487,10 +487,12 @@ def test_a_turn_parked_by_the_stop_is_not_counted_on_its_next_poll(api):
             assert org_turns.admission(c)['in_use'] == 100
 
 
+@pytest.mark.parametrize('held_by', ['server-sample', 'runner-report'])
 @pytest.mark.parametrize('parked_first', [True, False], ids=['parked-by-the-stop', 'never-parked'])
-def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_first):
+def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_first, held_by):
     """A turn held by its computer must still pass the stop: the hold's wait reason counted it in use, and once the
-    hold cleared it was granted a place while the company was at its stop (#5418)."""
+    hold cleared it was granted a place while the company was at its stop (#5418). The hold is either found by the
+    server from the computer's samples, or reported by a Linux runner that checks its own memory before a start."""
     from backend import org_turns
     from backend.tests.helpers.start_places import memory
 
@@ -515,8 +517,16 @@ def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_f
     if parked_first:
         assert start_place() == {'reserved': False, 'waiting': REASON}
         assert start_place() == {'reserved': False, 'waiting': REASON}  # asking again does not pass the stop
-    memory(api, computer, 0.9)
-    assert start_place() == {'reserved': False, 'waiting': REASON}
+    if held_by == 'server-sample':
+        memory(api, computer, 0.9)
+        assert start_place() == {'reserved': False, 'waiting': REASON}
+    else:
+        held = post(api, 'attempts/attempt-2/start-place', {'waiting': 'computer busy: memory 90%'}, computer['token'])
+        assert held == {'reserved': False}
+        with store.read() as c:
+            assert (
+                c.execute("SELECT wait_reason FROM start_places WHERE attempt_id='attempt-2'").fetchone()[0] == REASON
+            )
     assert in_use() == 2
     memory(api, computer, 0.3)
     assert start_place() == {'reserved': False, 'waiting': REASON}
