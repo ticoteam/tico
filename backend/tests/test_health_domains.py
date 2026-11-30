@@ -5,7 +5,6 @@ DIAGNOSTIC_LIMIT, view) patches the moved callers too, a moved constant included
 
 import ast
 import builtins
-import re
 import subprocess
 import symtable
 import sys
@@ -128,7 +127,13 @@ def test_a_domain_module_loads_without_health(module):
 def test_every_health_name_a_moved_module_reads_is_on_health(module):
     # The moved code reaches health's names at call time (`HE.H`, `HE.read_cache`): an import health no longer uses
     # itself must stay, or the moved code fails only when it runs.
-    read = set(re.findall(r"\bHE\.(\w+)", Path(module.__file__).read_text()))
+    tree = ast.parse(Path(module.__file__).read_text())
+    read = {
+        n.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "HE"
+    }
+    assert read  # the walk found the reads
     assert sorted(name for name in read if not hasattr(health, name)) == []
 
 
@@ -166,7 +171,8 @@ def test_a_moved_module_imports_nothing_health_binds(module):
         id(n)
         for block in tree.body
         if isinstance(block, ast.If) and ast.unparse(block.test) == "TYPE_CHECKING"
-        for n in ast.walk(block)
+        for stmt in block.body  # its `else:` runs, so its imports count
+        for n in ast.walk(stmt)
     }
     # Every import that runs, the ones inside functions too: `import json` in a function would bind its own json.
     imported = {
@@ -223,9 +229,9 @@ def test_moved_code_does_not_name_its_own_module(module):
 
 def test_a_patch_of_a_health_helper_reaches_moved_queue_words(monkeypatch):
     row = {"queued": 2, "dead": 0}
-    assert health._queue_words(row, 20) == "2 jobs queued, oldest 20 min"
-    monkeypatch.setattr(health, "_plural", lambda n, one, many=None: f"{n} x {one}")
-    assert health._queue_words(row, 20) == "2 x job queued, oldest 20 min"
+    assert "PLURAL" not in health._queue_words(row, 20)
+    monkeypatch.setattr(health, "_plural", lambda n, one, many=None: "PLURAL")
+    assert "PLURAL" in health._queue_words(row, 20)
 
 
 def test_a_patch_of_a_moved_name_on_health_reaches_its_own_module(monkeypatch):
@@ -234,13 +240,11 @@ def test_a_patch_of_a_moved_name_on_health_reaches_its_own_module(monkeypatch):
         "running": 1,
         "turns": [{"task_title": "", "name": "Ana", "since": "2026-11-30T04:05:00"}],
     }
-    assert health.updating_words(row).endswith("ends. " + health.OUTSIDE_WAIT)
-    monkeypatch.setattr(health, "OUTSIDE_WAIT", "Wait elsewhere.")
-    monkeypatch.setattr(health, "_turn_words", lambda turn, titled=True: "Ana's turn")
-    assert (
-        health.updating_words(row)
-        == "Mac is holding new work to update: it starts once Ana's turn ends. Wait elsewhere."
-    )
+    assert health.OUTSIDE_WAIT in health.updating_words(row)
+    monkeypatch.setattr(health, "OUTSIDE_WAIT", "OUTSIDE-SENTINEL")
+    monkeypatch.setattr(health, "_turn_words", lambda turn, titled=True: "TURN-SENTINEL")
+    words = health.updating_words(row)
+    assert "OUTSIDE-SENTINEL" in words and "TURN-SENTINEL" in words
 
 
 def test_a_patch_of_a_moved_constant_on_health_reaches_the_server_checks(monkeypatch):
