@@ -2559,19 +2559,20 @@ def _install_features(
 
     worktrees.install(app, store, auth, mutate)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
-    from .modules.channels.slack.slack_app import install_slack_app
+    from .modules.channels.slack import slack_app
 
-    install_slack_app(app, settings, store)
-    from .modules.channels.slack.slack_channels import install as install_slack_channels
+    api_routing.include(app, slack_app.router)
+    from .modules.channels.slack import slack_channels
 
-    install_slack_channels(app, settings, store, auth)
+    api_routing.include(app, slack_channels.router)
     # Bots read and post in Slack through the gateway, never with a token of their own (connectors/slack.py).
-    from .modules.channels.slack.slack_bots import install as install_slack_bots
+    from .modules.channels.slack import slack_bots
 
-    install_slack_bots(app, settings, store, auth, checked_write, say)
-    from .modules.channels.slack.slack_threads import install as install_slack_threads
+    slack_bots.wire(app, checked_write, say)
+    api_routing.include(app, slack_bots.router)
+    from .modules.channels.slack import slack_threads
 
-    install_slack_threads(app, settings, store, auth)
+    api_routing.include(app, slack_threads.router)
     from .directory import install_directory
 
     install_directory(app, settings, store, mutate)

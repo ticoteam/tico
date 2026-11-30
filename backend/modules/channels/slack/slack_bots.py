@@ -31,17 +31,20 @@ import re
 import threading
 import time
 import urllib.parse
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from fastapi import Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import api_routing
 from backend import outbound_slack as OS
 from backend import hubdb as _H
 from backend import org_rule_check as _OR
 from . import slack_channels as _SC
 from . import slack_requests as SR
+from backend.deps import Injected
 from backend.store import Problem
 
 # The untyped modules this one calls, typed as Any at the door.
@@ -421,144 +424,183 @@ def all_text(messages: list[dict[str, Any]]) -> str:
 
 
 # ----------------------------------------------------------------------------- routes
-def install(
-    app: Any, settings: Any, store: Any, auth: Any, checked_write: Callable[..., Any], send_message: Callable[..., Any]
-) -> None:
-    def bot_of(request: Request) -> tuple[Any, str]:
-        who = request.state.identity
-        auth.domain(who)
-        if who.role != "bot" or not str(who.actor).startswith("bot:"):
-            raise Problem("forbidden", "These routes are for bots; a person uses Slack itself.", 403)
-        return who, str(who.actor)[4:]
+@dataclass(frozen=True)
+class Services:
+    """What create_app passes the bots' Slack routes beyond `deps`: the org-rule-checked write and the message send."""
 
+    checked_write: Callable[..., Any]
+    send_message: Callable[..., Any]
+
+
+def wire(app: Any, checked_write: Callable[..., Any], send_message: Callable[..., Any]) -> None:
+    """The bots' Slack routes' services on `app`, where their routes are added in create_app."""
     app.state.slack_waits = threading.BoundedSemaphore(MAX_WAITS)
+    app.state.slack_bots_services = Services(checked_write=checked_write, send_message=send_message)
 
-    async def wait_for_slack(kind: str, bot: str, params: dict[str, Any], wait: float) -> dict[str, Any] | Response:
-        """The gateway's answer, waited for without a thread (slack_requests.ask). At most MAX_WAITS at once per
-        server: past that, 503 `slack_busy` with Retry-After, before anything is asked of Slack."""
-        slots: Any = app.state.slack_waits
-        if not slots.acquire(blocking=False):
-            return JSONResponse(
-                {"error": {"code": "slack_busy", "detail": BUSY, "retryable": True}},
-                status_code=503,
-                headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
-            )
-        try:
-            return await SR.ask(store, kind, bot, params, wait=wait)
-        finally:
-            slots.release()
 
-    @app.get("/api/v2/slack/history")
-    async def slack_history(
-        request: Request,
-        channel: str = Query(min_length=1, max_length=200),
-        oldest: float = Query(ge=0),
-        latest: float | None = Query(default=None, ge=0),
-        threads: bool = False,
-    ) -> Any:
-        """A channel's messages from `oldest` to `latest` (Unix seconds; now by default), with threads on request."""
-        end = time.time() if latest is None else latest
+def _services(request: Request) -> Services:
+    return request.app.state.slack_bots_services
 
-        def gates() -> tuple[str, dict[str, Any]]:
-            _, bot = bot_of(request)
-            if end < oldest:
-                raise Problem("slack_range", "`latest` is before `oldest`.", 422)
-            with store.read() as c:
-                entry = slack_entry(c, settings, bot)
-                need(c, bot, entry, "read")
-                ref = may_read(
-                    c, settings, bot, readable(c, settings, bot, entry), channel, everywhere=reads_all_channels(entry)
-                )
-                gateway_up(c)
-            return bot, {"channel": ref, "oldest": f"{oldest:.6f}", "latest": f"{end:.6f}", "threads": threads}
 
-        bot, params = await asyncio.to_thread(gates)
-        answer = await wait_for_slack("history", bot, params, HISTORY_WAIT)
-        if isinstance(answer, Response):
-            return answer
-        answer.pop("request_id", None)
-        warning = await asyncio.to_thread(screened, store, bot, all_text(answer.get("messages") or []))
-        return {"ok": True, **answer, **({"warning": warning} if warning else {})}
+def _bot_of(request: Request, auth: Any) -> tuple[Any, str]:
+    who = request.state.identity
+    auth.domain(who)
+    if who.role != "bot" or not str(who.actor).startswith("bot:"):
+        raise Problem("forbidden", "These routes are for bots; a person uses Slack itself.", 403)
+    return who, str(who.actor)[4:]
 
-    @app.post("/api/v2/slack/posts")
-    def slack_post(request: Request, body: SlackPost) -> Any:
-        """A post in a channel on the list, queued for the gateway and checked against the org's rules first."""
-        who, bot = bot_of(request)
-        with store.read() as c:
-            need(c, bot, slack_entry(c, settings, bot), "post")
-            not_onboarding(c, bot)
-            entry = postable(c, settings, body.channel)
-            gateway_up(c)
-        text, thread_ts = check_text(body.text), body.thread_ts or ""
 
-        def work(c: Any, gate: Any) -> dict[str, Any]:
-            need(c, bot, slack_entry(c, settings, bot), "post")
-            not_onboarding(c, bot)
-            return queue_post(c, bot, postable(c, settings, entry["id"]), thread_ts, OR.warned_text(gate, text))
-
-        return checked_write(
-            request,
-            body,
-            who,
-            "slack_post",
-            text,
-            OR.company,
-            work,
-            {"channel": entry["id"], "thread_ts": thread_ts, "text": text},
-            context={"slack_channel": entry["channel"]},
+async def _wait_for_slack(
+    request: Request, store: Any, kind: str, bot: str, params: dict[str, Any], wait: float
+) -> dict[str, Any] | Response:
+    """The gateway's answer, waited for without a thread (slack_requests.ask). At most MAX_WAITS at once per
+    server: past that, 503 `slack_busy` with Retry-After, before anything is asked of Slack."""
+    slots: Any = request.app.state.slack_waits
+    if not slots.acquire(blocking=False):
+        return JSONResponse(
+            {"error": {"code": "slack_busy", "detail": BUSY, "retryable": True}},
+            status_code=503,
+            headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
         )
+    try:
+        return await SR.ask(store, kind, bot, params, wait=wait)
+    finally:
+        slots.release()
 
-    @app.get("/api/v2/slack/posts/{mid}")
-    def slack_post_state(request: Request, mid: str) -> dict[str, Any]:
-        who, _ = bot_of(request)
-        with store.read() as c:
-            return post_state(c, auth, who, mid)
 
-    @app.post("/api/v2/slack/dms")
-    def slack_dm(request: Request, body: SlackDM) -> Any:
-        """A DM to a person: the bot's message to them, which the gateway copies into their Slack DM."""
-        _, bot = bot_of(request)
+router = api_routing.router()
+
+
+@router.get("/api/v2/slack/history")
+async def slack_history(
+    request: Request,
+    deps: Injected,
+    channel: str = Query(min_length=1, max_length=200),
+    oldest: float = Query(ge=0),
+    latest: float | None = Query(default=None, ge=0),
+    threads: bool = False,
+) -> Any:
+    """A channel's messages from `oldest` to `latest` (Unix seconds; now by default), with threads on request."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    settings: Any = deps.settings
+    end = time.time() if latest is None else latest
+
+    def gates() -> tuple[str, dict[str, Any]]:
+        _, bot = _bot_of(request, auth)
+        if end < oldest:
+            raise Problem("slack_range", "`latest` is before `oldest`.", 422)
         with store.read() as c:
-            need(c, bot, slack_entry(c, settings, bot), "post")
-            not_onboarding(c, bot)
-            person = recipient(c, body.to)
+            entry = slack_entry(c, settings, bot)
+            need(c, bot, entry, "read")
+            ref = may_read(
+                c, settings, bot, readable(c, settings, bot, entry), channel, everywhere=reads_all_channels(entry)
+            )
             gateway_up(c)
-        message = _mod("models").MessageCreate(to="human:" + person["id"], text=check_text(body.text))
-        answer = send_message(request, message)
-        return {**answer, "message_id": answer.get("id"), "to": person["email"] or person["id"]}
+        return bot, {"channel": ref, "oldest": f"{oldest:.6f}", "latest": f"{end:.6f}", "threads": threads}
 
-    @app.get("/api/v2/slack/files/{fid}")
-    async def slack_file(request: Request, fid: str) -> Response:
-        """A file someone shared, by its `F...` id: where the bot may read its message."""
+    bot, params = await asyncio.to_thread(gates)
+    answer = await _wait_for_slack(request, store, "history", bot, params, HISTORY_WAIT)
+    if isinstance(answer, Response):
+        return answer
+    answer.pop("request_id", None)
+    warning = await asyncio.to_thread(screened, store, bot, all_text(answer.get("messages") or []))
+    return {"ok": True, **answer, **({"warning": warning} if warning else {})}
 
-        def gates() -> tuple[str, dict[str, Any]]:
-            _, bot = bot_of(request)
-            if not FILE_RE.match(fid):
-                raise Problem("slack_file", "A Slack file id looks like F0123ABCD, from a `[file F...]` line.", 422)
-            with store.read() as c:
-                entry = slack_entry(c, settings, bot)
-                need(c, bot, entry, "read")
-                params = {
-                    "file": fid,
-                    "channels": sorted(readable(c, settings, bot, entry)),
-                    "all_channels": reads_all_channels(entry),
-                    "dms": dms_on(entry),
-                }
-                gateway_up(c)
-            return bot, params
 
-        bot, params = await asyncio.to_thread(gates)
-        answer = await wait_for_slack("file", bot, params, FILE_WAIT)
-        if isinstance(answer, Response):
-            return answer
-        raw = await asyncio.to_thread(SR.take_file, settings, str(answer["request_id"]))
-        mimetype = str(answer.get("mimetype") or "")
-        text = raw[:200_000].decode("utf-8", "replace") if mimetype.startswith("text/") else ""
-        warning = await asyncio.to_thread(screened, store, bot, text) if text else ""
-        headers = {
-            "X-Slack-File-Id": str(answer.get("id") or fid),
-            "X-Slack-File-Name": urllib.parse.quote(str(answer.get("name") or fid)),
-            "X-Slack-File-Type": urllib.parse.quote(mimetype),
-            **({"X-Tico-Screening": urllib.parse.quote(warning)} if warning else {}),
-        }
-        return Response(raw, media_type="application/octet-stream", headers=headers)
+@router.post("/api/v2/slack/posts")
+def slack_post(request: Request, body: SlackPost, deps: Injected) -> Any:
+    """A post in a channel on the list, queued for the gateway and checked against the org's rules first."""
+    store: Any = deps.store
+    settings: Any = deps.settings
+    checked_write = _services(request).checked_write
+    who, bot = _bot_of(request, deps.auth)
+    with store.read() as c:
+        need(c, bot, slack_entry(c, settings, bot), "post")
+        not_onboarding(c, bot)
+        entry = postable(c, settings, body.channel)
+        gateway_up(c)
+    text, thread_ts = check_text(body.text), body.thread_ts or ""
+
+    def work(c: Any, gate: Any) -> dict[str, Any]:
+        need(c, bot, slack_entry(c, settings, bot), "post")
+        not_onboarding(c, bot)
+        return queue_post(c, bot, postable(c, settings, entry["id"]), thread_ts, OR.warned_text(gate, text))
+
+    return checked_write(
+        request,
+        body,
+        who,
+        "slack_post",
+        text,
+        OR.company,
+        work,
+        {"channel": entry["id"], "thread_ts": thread_ts, "text": text},
+        context={"slack_channel": entry["channel"]},
+    )
+
+
+@router.get("/api/v2/slack/posts/{mid}")
+def slack_post_state(request: Request, mid: str, deps: Injected) -> dict[str, Any]:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who, _ = _bot_of(request, auth)
+    with store.read() as c:
+        return post_state(c, auth, who, mid)
+
+
+@router.post("/api/v2/slack/dms")
+def slack_dm(request: Request, body: SlackDM, deps: Injected) -> Any:
+    """A DM to a person: the bot's message to them, which the gateway copies into their Slack DM."""
+    store: Any = deps.store
+    settings: Any = deps.settings
+    send_message = _services(request).send_message
+    _, bot = _bot_of(request, deps.auth)
+    with store.read() as c:
+        need(c, bot, slack_entry(c, settings, bot), "post")
+        not_onboarding(c, bot)
+        person = recipient(c, body.to)
+        gateway_up(c)
+    message = _mod("models").MessageCreate(to="human:" + person["id"], text=check_text(body.text))
+    answer = send_message(request, message)
+    return {**answer, "message_id": answer.get("id"), "to": person["email"] or person["id"]}
+
+
+@router.get("/api/v2/slack/files/{fid}")
+async def slack_file(request: Request, fid: str, deps: Injected) -> Response:
+    """A file someone shared, by its `F...` id: where the bot may read its message."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    settings: Any = deps.settings
+
+    def gates() -> tuple[str, dict[str, Any]]:
+        _, bot = _bot_of(request, auth)
+        if not FILE_RE.match(fid):
+            raise Problem("slack_file", "A Slack file id looks like F0123ABCD, from a `[file F...]` line.", 422)
+        with store.read() as c:
+            entry = slack_entry(c, settings, bot)
+            need(c, bot, entry, "read")
+            params = {
+                "file": fid,
+                "channels": sorted(readable(c, settings, bot, entry)),
+                "all_channels": reads_all_channels(entry),
+                "dms": dms_on(entry),
+            }
+            gateway_up(c)
+        return bot, params
+
+    bot, params = await asyncio.to_thread(gates)
+    answer = await _wait_for_slack(request, store, "file", bot, params, FILE_WAIT)
+    if isinstance(answer, Response):
+        return answer
+    raw = await asyncio.to_thread(SR.take_file, settings, str(answer["request_id"]))
+    mimetype = str(answer.get("mimetype") or "")
+    text = raw[:200_000].decode("utf-8", "replace") if mimetype.startswith("text/") else ""
+    warning = await asyncio.to_thread(screened, store, bot, text) if text else ""
+    headers = {
+        "X-Slack-File-Id": str(answer.get("id") or fid),
+        "X-Slack-File-Name": urllib.parse.quote(str(answer.get("name") or fid)),
+        "X-Slack-File-Type": urllib.parse.quote(mimetype),
+        **({"X-Tico-Screening": urllib.parse.quote(warning)} if warning else {}),
+    }
+    return Response(raw, media_type="application/octet-stream", headers=headers)
