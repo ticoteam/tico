@@ -18,7 +18,9 @@ from backend import invariants, lifespan_workers, observability
 from backend.app import create_app
 from backend.maintenance_steps import check_health
 from backend.store import H
+from backend.loops import Periodic
 from backend.tests.helpers.api import api_settings
+from backend.tests.helpers.loops import worker
 
 
 def built(tmp_path, monkeypatch):
@@ -96,7 +98,7 @@ def test_a_worker_that_dies_is_logged_filed_for_agent_ops_and_shows_on_health(tm
     async def dies(stop):
         raise RuntimeError("inbound broke")
 
-    monkeypatch.setattr(app.state.inbound, "loop", dies)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", dies))
     recorded = threading.Event()
     record = lifespan_workers.record
 
@@ -151,7 +153,7 @@ def test_a_worker_that_dies_is_logged_filed_for_agent_ops_and_shows_on_health(tm
             assert check_health.tag_of("inv:worker_died") == "urgent"
 
     # The next start runs every worker again, so the record is cleared and the check passes.
-    monkeypatch.delattr(app.state.inbound, "loop")
+    monkeypatch.delattr(app.state.inbound, "periodic")
     with served(app):
         assert recorded_deaths(store) == []
 
@@ -163,7 +165,7 @@ def test_a_worker_that_raises_on_its_way_out_still_closes_the_store(tmp_path, mo
         await stop.wait()
         raise RuntimeError("inbound broke on the way out")
 
-    monkeypatch.setattr(app.state.inbound, "loop", raises_at_stop)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", raises_at_stop))
     with served(app):
         pass  # leaving the block shuts the app down; the worker's error must not escape it
     assert len(closed) == 1, "store.close() ran"
@@ -188,8 +190,8 @@ def test_a_worker_that_ignores_its_stop_is_cancelled_at_the_deadline_and_the_sto
         finally:
             thread_ended.set()
 
-    monkeypatch.setattr(app.state.inbound, "loop", never_stops)
-    monkeypatch.setattr(app.state.file_metadata, "loop", thread_never_stops)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", never_stops))
+    monkeypatch.setattr(app.state.file_metadata, "periodic", lambda: Periodic("media", thread_never_stops, every=0.1))
     thread_at_close = []
     close = app.state.store.close
 
@@ -252,7 +254,7 @@ def test_the_outbound_loops_are_told_to_stop_before_the_workers_end_and_joined_a
         at_close.append(([t.is_alive() for t in held], list(loop.threads)))
         close()
 
-    monkeypatch.setattr(app.state.inbound, "loop", inbound)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", inbound))
     monkeypatch.setattr(background, "join", recorded_join)
     monkeypatch.setattr(store, "close", recorded_close)
     try:
@@ -359,7 +361,7 @@ def test_a_start_that_fails_part_way_stops_what_it_started_and_closes_the_store(
         await stop.wait()
         seen_stop.append(True)
 
-    monkeypatch.setattr(app.state.inbound, "loop", inbound)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", inbound))
     from backend import needs_lane
 
     def lane_fails(app):

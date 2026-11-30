@@ -1520,17 +1520,13 @@ class GranolaMCP:
             words.append(SR.count_words(failed, "connection could not be read", "connections could not be read"))
         SR.write(self.store, run.did(", ".join(words) or "Nothing due", quiet=not words))
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            try:
-                await self.tick()
-            except Exception:
-                pass
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=30)
-            except TimeoutError:
-                pass
-        await self.close()
+    def periodic(self):
+        """Meeting notes sync's loop (backend/loops.py): a pass at once, then one every 30 s, on the event loop (its
+        syncs are tasks there). A failed pass is dropped and the next tries again. As the loop ends, the syncs still
+        running are cancelled (`close`)."""
+        from backend import loops
+
+        return loops.Periodic("granola", self.tick, every=30, on_loop=True, finish=self.close)
 
     async def close(self):
         for task in list(self.jobs.values()) + list(self.revocations):

@@ -207,10 +207,23 @@ def run(args, scratch):
     return data
 
 
+IDLE_SECONDS = 5  # the longest rest after a batch with no files, and the rest after a failed batch
+
+
+class _Pace:
+    """What one pass of the previews' loop leaves its rest: whether it was the first, found no files, or failed."""
+
+    def __init__(self):
+        self.first, self.idle, self.failed = True, False, False
+
+
 class Metadata:
     def __init__(self, store, blobs):
         self.store, self.blobs = store, blobs
-        self.stop, self.wake = threading.Event(), threading.Event()
+        from .loops import Bell
+
+        # `wake` is rung by whatever queues a file to describe; `stop` also ends a batch part way, and the loop.
+        self.stop, self.wake = threading.Event(), Bell()
 
     def process(self, blob):
         result = dict(
@@ -435,16 +448,37 @@ class Metadata:
             if not path.is_symlink() and path.is_dir() and path.stat().st_mtime < time.time() - 86400:
                 shutil.rmtree(path)
 
-    def loop(self):
-        try:
-            self.cleanup()
-        except Exception:
-            pass
-        while not self.stop.is_set():
-            try:
-                if not self.batch():
-                    self.wake.wait(5)
-                    self.wake.clear()
-            except Exception:
-                self.stop.wait(5)
-            self.stop.wait(0.1)
+    def periodic(self):
+        """File previews' loop (backend/loops.py), one per run of the lifespan: the first pass clears old staging
+        folders, then each pass describes a batch. After a batch with files, the next comes 0.1 s later; after one with
+        none, at the first ring of `wake` or 5 s on, then 0.1 s; after a failed one, 5.1 s on. This service's own `stop`
+        ends the loop too (a test sets it to quiet the previews), as the lifespan's does."""
+        from . import loops
+
+        pace = _Pace()
+
+        def one_pass():
+            pace.idle = pace.failed = False
+            if pace.first:
+                pace.first = False
+                try:
+                    self.cleanup()
+                except Exception:
+                    pass
+            if not self.stop.is_set():
+                pace.idle = not self.batch()
+
+        def failed(_exc):
+            pace.failed = True
+
+        async def rest(stop, seconds):
+            stopped = False
+            if pace.failed:
+                stopped = await loops.rest(stop, IDLE_SECONDS)
+            elif pace.idle:
+                stopped = await self.wake.wait(stop, IDLE_SECONDS)
+            if not stopped:
+                stopped = await loops.rest(stop, seconds)
+            return stopped or self.stop.is_set()
+
+        return loops.Periodic("media", one_pass, every=0.1, on_error=failed, rest=rest)

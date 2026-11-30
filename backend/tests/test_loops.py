@@ -318,7 +318,9 @@ def test_a_loop_whose_name_is_no_worker_name_is_refused_by_the_workers():
 
 WAVE_1 = ["cloud_machines", "directory", "docs", "hook_relay", "sleep_idle"]
 WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retention"]
-LOOPS = sorted(WAVE_1 + WAVE_2)
+# Wave 3: screen_relay starts only with a relay URL, which a test server has none of (test_screen_relay_loop.py).
+WAVE_3 = ["granola", "inbound", "media", "timing"]
+LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3)
 
 
 def test_each_run_of_the_lifespan_starts_its_loops_in_its_own_registry_and_the_way_out_ends_them(tmp_path):

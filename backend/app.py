@@ -576,16 +576,15 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         app.state.loops = loops
         workers.on_exit("loops_state", lambda: _forget_loops(app, loops))
         # Always runs: local 90-day retention must not depend on the inbound key or HQ (sync itself stays off).
-        workers.task("inbound", app.state.inbound.loop(stop))
+        loops.start(app.state.inbound.periodic())
         # Before the relay starts, so a start that fails after it still closes the client (closing twice is harmless: the
         # relay's run closes it too).
         workers.on_exit("screen_sessions", screen_sessions.http.close)
         if settings.screen_relay_url:
             await asyncio.to_thread(screen_sessions.start)
-            workers.task("screen_relay", screen_sessions.run(stop))
-        # The lag probe sleeps half a second at a time; cancel it rather than wait out the sleep.
-        timing_task = workers.task("timing", flight.watch_loop(app.state.timing, stop))
-        workers.on_stop("timing", timing_task.cancel)
+            loops.start(screen_sessions.periodic())
+        # The lag probe rests half a second at a time on the event loop; the stop ends its rest at once.
+        loops.start(flight.watch(app.state.timing))
         recorder_thread = flight.Flight(recorder, store, settings) if recorder else None
         if recorder_thread:
             recorder_thread.start()
@@ -744,8 +743,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             loops.start(retention.periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
-            workers.task("granola", app.state.granola.loop(stop))
-        # Its loop closes it too, but not when the loop is cancelled at the deadline (closing twice is harmless).
+            loops.start(app.state.granola.periodic())
+        # Its loop closes it too as it ends (closing twice is harmless); this covers a start that failed before it.
         workers.on_exit("granola", app.state.granola.close)
         if timers and not settings.demo:
             loops.start(app.state.doc_sources.periodic())
@@ -763,7 +762,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             app.state.file_metadata.wake.set()
 
         workers.on_stop("media", media_stop)
-        workers.thread("media", app.state.file_metadata.loop)
+        loops.start(app.state.file_metadata.periodic())
         # History rows' read dependencies, settled beside the server (backend/read_deps.py); a read of a row not
         # settled yet walks its provenance as before.
         from . import read_deps
