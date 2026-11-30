@@ -841,9 +841,19 @@ def test_a_saved_choice_closes_the_operators_review_of_a_private_held_run(api):
         operator = 'human:' + c.execute("SELECT owner_id FROM bot_config WHERE bot='ops'").fetchone()[0]
         title = H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=H.bot(c, 'ops')['display_name'])
 
+    with api.app.state.store.transaction() as c:
+        # A task the operator filed for themselves under the same title is theirs, never finished by Tico.
+        own = H.task_create(c, operator, title, 'My own notes on the held run.', operator, private=True, lint=False)
+
     def statuses():
         with api.app.state.store.read() as c:
-            return [r[0] for r in c.execute("SELECT status FROM tasks WHERE title=? AND owner_id=?", (title, operator))]
+            return [
+                r[0]
+                for r in c.execute(
+                    "SELECT status FROM tasks WHERE title=? AND owner_id=? AND requester_id=?",
+                    (title, operator, H.TICO_ACTOR),
+                )
+            ]
 
     assert statuses() == ['open']
     post(
@@ -858,3 +868,5 @@ def test_a_saved_choice_closes_the_operators_review_of_a_private_held_run(api):
     )
     assert job_state(api, attempt['job_id']) == 'canceled'
     assert statuses() == ['done']
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT status FROM tasks WHERE id=?", (own['id'],)).fetchone()[0] == 'open'

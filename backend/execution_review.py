@@ -301,7 +301,15 @@ def _finish_recovery_review(self: Any, c: Any, bot: Any):
         if operator:
             named = found.get('display_name') or found.get('slug') or bot
             mine = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=named)
-            reviews += list(E.H.bot_review_tasks(c, bot, operator, mine))
+            # Only the ones Tico filed: a task the operator filed under the same title is theirs to finish.
+            filed = {
+                r[0]
+                for r in c.execute(
+                    "SELECT id FROM tasks WHERE owner_id=? AND title=? AND requester_id=?",
+                    (operator, mine, E.H.TICO_ACTOR),
+                )
+            }
+            reviews += [t for t in E.H.bot_review_tasks(c, bot, operator, mine) if t['id'] in filed]
         for task in reviews:
             if task['status'] != 'open':
                 continue
