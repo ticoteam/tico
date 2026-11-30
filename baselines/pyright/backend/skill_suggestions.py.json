@@ -116,88 +116,88 @@
             {
                 "code": "reportUnknownMemberType",
                 "range": {
-                    "startColumn": 8,
-                    "endColumn": 19,
+                    "startColumn": 4,
+                    "endColumn": 15,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownMemberType",
                 "range": {
-                    "startColumn": 53,
-                    "endColumn": 62,
+                    "startColumn": 49,
+                    "endColumn": 58,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportPrivateUsage",
                 "range": {
-                    "startColumn": 56,
-                    "endColumn": 62,
+                    "startColumn": 52,
+                    "endColumn": 58,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownVariableType",
                 "range": {
-                    "startColumn": 29,
-                    "endColumn": 30,
+                    "startColumn": 25,
+                    "endColumn": 26,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownArgumentType",
                 "range": {
-                    "startColumn": 27,
-                    "endColumn": 28,
+                    "startColumn": 23,
+                    "endColumn": 24,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownLambdaType",
                 "range": {
-                    "startColumn": 44,
-                    "endColumn": 45,
+                    "startColumn": 40,
+                    "endColumn": 41,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownArgumentType",
                 "range": {
-                    "startColumn": 54,
-                    "endColumn": 55,
+                    "startColumn": 50,
+                    "endColumn": 51,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownLambdaType",
                 "range": {
-                    "startColumn": 44,
-                    "endColumn": 45,
+                    "startColumn": 40,
+                    "endColumn": 41,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownArgumentType",
                 "range": {
-                    "startColumn": 53,
-                    "endColumn": 54,
+                    "startColumn": 49,
+                    "endColumn": 50,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownLambdaType",
                 "range": {
-                    "startColumn": 44,
-                    "endColumn": 45,
+                    "startColumn": 40,
+                    "endColumn": 41,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportUnknownArgumentType",
                 "range": {
-                    "startColumn": 53,
-                    "endColumn": 54,
+                    "startColumn": 49,
+                    "endColumn": 50,
                     "lineCount": 1
                 }
             }

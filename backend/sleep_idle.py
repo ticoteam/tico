@@ -34,12 +34,14 @@ from datetime import date, datetime, timezone
 from fastapi import Request
 from pydantic import Field, StrictBool
 
+from . import api_routing
 from . import cloud_access, releases, runner_online
 from . import hubdb as H
 from .hook_relay import Failed, Link, Stop, link_of
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2, error
+from .deps import Injected
 
 TRANSPORT = None  # tests' fake HQ, never the live one
 EVERY = 300  # seconds between looks for quiet
@@ -618,47 +620,57 @@ def health(c, settings=None):
     }
 
 
-def install(app, settings, store, auth):
+def wire(app, *, settings, store, auth):
+    """The app's Sleep when idle service (`app.state.sleep_idle`), made where the routes go in."""
     service = SleepIdle(store, settings, app, auth)
     app.state.sleep_idle = service
 
-    @app.get(
-        "/api/v2/sleep",
-        **api_v2(
-            "Sleep when idle",
-            "getSleepWhenIdle",
-            "Whether this server is hosted, the idle hours (0 = off), whether bot computers stop with it, since when it has been quiet and what Tico last answered",
-            "SleepWhenIdle",
-        ),
-    )
-    def sleep_status(request: Request):
-        """Sleep when idle: whether this server is hosted, the idle hours (0 = off), whether bot computers stop with it,
-        since when it has been quiet, and Tico's last answer."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "Only people and bots read this", 403)
-        return {"sleep": service.read()}
 
-    @app.post(
-        "/api/v2/sleep",
-        **api_v2(
-            "Sleep when idle",
-            "setSleepWhenIdle",
-            "Turn Sleep when idle on (hours 1-24) or off (0) and choose whether bot computers stop with the server; an owner or an admin (and Agent Ops for one); on needs a server Tico hosts",
-            "SleepWhenIdle",
-            responses={
-                "403": error("forbidden: only an owner or an admin changes Sleep when idle"),
-                "409": error("gateway: no Tico key to ask with; not_hosted: turning it on needs a server Tico hosts"),
-                "502": error("gateway: Tico did not answer or refused the hosted check"),
-            },
-        ),
-    )
-    def sleep_set(request: Request, body: SleepSet):
-        """Change Sleep when idle: `hours` 1-24 turns it on, 0 turns it off; `runners` says whether bot computers stop and
-        start with the server. An owner or an admin (Agent Ops for one) only; turning it on needs a server Tico hosts."""
-        who = request.state.identity
-        auth.domain(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin changes Sleep when idle", 403)
-        return {"sleep": service.change(who, body.hours, body.runners)}
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/sleep",
+    **api_v2(
+        "Sleep when idle",
+        "getSleepWhenIdle",
+        "Whether this server is hosted, the idle hours (0 = off), whether bot computers stop with it, since when it has been quiet and what Tico last answered",
+        "SleepWhenIdle",
+    ),
+)
+def sleep_status(request: Request, deps: Injected):
+    """Sleep when idle: whether this server is hosted, the idle hours (0 = off), whether bot computers stop with it,
+    since when it has been quiet, and Tico's last answer."""
+    auth = deps.auth
+    service: SleepIdle = request.app.state.sleep_idle
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "Only people and bots read this", 403)
+    return {"sleep": service.read()}
+
+
+@router.post(
+    "/api/v2/sleep",
+    **api_v2(
+        "Sleep when idle",
+        "setSleepWhenIdle",
+        "Turn Sleep when idle on (hours 1-24) or off (0) and choose whether bot computers stop with the server; an owner or an admin (and Agent Ops for one); on needs a server Tico hosts",
+        "SleepWhenIdle",
+        responses={
+            "403": error("forbidden: only an owner or an admin changes Sleep when idle"),
+            "409": error("gateway: no Tico key to ask with; not_hosted: turning it on needs a server Tico hosts"),
+            "502": error("gateway: Tico did not answer or refused the hosted check"),
+        },
+    ),
+)
+def sleep_set(request: Request, body: SleepSet, deps: Injected):
+    """Change Sleep when idle: `hours` 1-24 turns it on, 0 turns it off; `runners` says whether bot computers stop and
+    start with the server. An owner or an admin (Agent Ops for one) only; turning it on needs a server Tico hosts."""
+    auth = deps.auth
+    service: SleepIdle = request.app.state.sleep_idle
+    who = request.state.identity
+    auth.domain(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an owner or an admin changes Sleep when idle", 403)
+    return {"sleep": service.change(who, body.hours, body.runners)}

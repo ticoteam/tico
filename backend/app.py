@@ -2252,7 +2252,7 @@ def _install_features(
 
     from . import skill_runtime
 
-    skill_runtime.install(app, store, execution, mutate)  # company skills a runner stages, and their use
+    api_routing.include(app, skill_runtime.router)  # company skills a runner stages, and their use
     from . import chat_goals
 
     chat_goals.wire(app, send=send)
@@ -2303,9 +2303,9 @@ def _install_features(
 
     install_market_spend(app, store, auth, mutate)
     # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
-    from .strategy import install as install_strategy
+    from . import strategy
 
-    install_strategy(app, store, auth, mutate)
+    api_routing.include(app, strategy.router)
     from . import brand
 
     api_routing.include(app, brand.router)
@@ -2325,9 +2325,9 @@ def _install_features(
 
     growth_finance.wire(app)
     api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
-    from .strategy_setup import install as install_strategy_setup
+    from . import strategy_setup
 
-    install_strategy_setup(app, store, auth, mutate)
+    api_routing.include(app, strategy_setup.router)
     from .lenses import install as install_lenses
 
     install_lenses(app, store, auth, mutate)
@@ -2432,9 +2432,10 @@ def _install_features(
     from . import tico_storage
 
     tico_storage.install(app, store, auth)
-    from .sql import install_sql
+    from . import sql
 
-    install_sql(app, store, auth)
+    sql.wire(app, store=store)
+    api_routing.include(app, sql.router)
     from .judge import install_judge
 
     install_judge(app, store, auth)
@@ -2455,10 +2456,10 @@ def _install_features(
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
     api_routing.include(app, needs_order.router)  # the Needs you page's ask for Tico to sort it
-    stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
+    api_routing.include(app, stage_order.router)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
 
-    system_routines.install(app, store, auth, mutate)
+    api_routing.include(app, system_routines.router)
     maintenance.install(app, store, auth, mutate)
     from . import heartbeat as heartbeat_screen
 
@@ -2501,7 +2502,7 @@ def _install_features(
     api_routing.include(app, risk.router)  # risks, matters and their links (Risk plan, slice 1)
     from . import stage_rules_api
 
-    stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
+    api_routing.include(app, stage_rules_api.router)  # stage rules: the Rules button, the Rules page's groups
     from . import pipeline_notes_api
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
@@ -2700,15 +2701,19 @@ def _install_features(
     from .skill_usage import install as install_skill_usage
 
     install_skill_usage(app, store, auth)
-    from .skill_suggestions import install as install_skill_suggestions
+    from . import skill_suggestions
 
-    install_skill_suggestions(app, store, auth, mutate)
+    api_routing.include(app, skill_suggestions.router)
     from .skills import install as install_skills
 
     install_skills(app, store, auth, mutate)
-    from .subscriptions import install as install_subscriptions
+    from . import subscription_identity, subscription_refresh, subscriptions
 
-    install_subscriptions(app, store, auth, mutate, settings, computer_rows)
+    # A plan's weekly read on its computer, a subscription's name, then the subscriptions themselves.
+    api_routing.include(app, subscription_refresh.router)
+    api_routing.include(app, subscription_identity.router)
+    subscriptions.wire(app, computer_rows=computer_rows)
+    api_routing.include(app, subscriptions.router)
     from .model_subscriptions import install as install_model_subscriptions
 
     install_model_subscriptions(app, store, auth, mutate, settings)
@@ -2746,9 +2751,10 @@ def _install_features(
 
     letters.wire(app)
     api_routing.include(app, letters.router)
-    from .sleep_idle import install as install_sleep_idle
+    from . import sleep_idle
 
-    install_sleep_idle(app, settings, store, auth)
+    sleep_idle.wire(app, settings=settings, store=store, auth=auth)
+    api_routing.include(app, sleep_idle.router)
     from .cloud_machines import install as install_cloud_machines
 
     install_cloud_machines(app, settings, store, auth, execution, mutate)

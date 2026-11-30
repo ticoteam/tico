@@ -2,16 +2,21 @@
 never has a sign-in of its own, and a different account means another computer (another runner), even on one box."""
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import Request
 
+from . import api_routing
 from . import hubdb as H, models as M
 from .execution import readiness_document
 from .subscription_identity import identity
 from .store import Problem, encode
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .deps import Injected
 
 COMPUTER_LOGIN_CAPABILITY = 'computer_logins_v1'
 
@@ -495,82 +500,97 @@ def connections_by_runner(c, settings, ctx=None):
     return out
 
 
-def install(app, store, auth, mutate, settings, computer_rows):
-    from .subscription_refresh import install as install_refresh
+@dataclass(frozen=True)
+class Services:
+    computer_rows: Callable[..., Any]
 
-    install_refresh(app, store, auth, mutate)
-    from . import subscription_identity
 
-    subscription_identity.install(app, store, auth, mutate)
+def wire(app: Any, *, computer_rows: Callable[..., Any]) -> None:
+    """`computer_rows` is fleet_runner_routes.placement's, built in backend/app.py. backend/app.py includes
+    subscription_refresh's and subscription_identity's routes just before this module's."""
+    app.state.subscriptions_services = Services(computer_rows=computer_rows)
 
-    @app.get(
-        '/api/v2/subscriptions',
-        **api_v2(
-            "Subscriptions", "listSubscriptions", "Subscription logins reported by each Computer", "SubscriptionList"
-        ),
-    )
-    def subscriptions(request: Request):
-        who = request.state.identity
+
+router = api_routing.router()
+
+
+@router.get(
+    '/api/v2/subscriptions',
+    **api_v2("Subscriptions", "listSubscriptions", "Subscription logins reported by each Computer", "SubscriptionList"),
+)
+def subscriptions(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.subscriptions_services
+    computer_rows = services.computer_rows
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return listing(c, auth, who, computer_rows)
+
+
+@router.put(
+    '/api/v2/subscriptions/weekly',
+    **api_v2(
+        "Subscriptions",
+        "recordSubscriptionWeekly",
+        "Record or clear a manual weekly allowance observation",
+        "SubscriptionWeeklyResult",
+    ),
+)
+def subscription_weekly(request: Request, body: M.SubscriptionWeeklyEdit, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        from .repositories import save_metadata
+
         auth.domain(who)
-        with store.read() as c:
-            return listing(c, auth, who, computer_rows)
+        runner = c.execute(
+            'SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (body.runner_id,)
+        ).fetchone()
+        if (
+            not runner
+            or not (who.role == 'human' or who.role == 'owner')
+            or not (auth.bot_admin(who) or runner['owner_id'] == H.actor_id(who.actor))
+        ):
+            raise Problem('forbidden', 'Only a computer operator or administrator can record weekly usage', 403)
+        row = c.execute(
+            'SELECT runtimes FROM computer_profiles WHERE runner_id=? AND profile=?', (body.runner_id, body.profile)
+        ).fetchone()
+        if not row or body.runtime not in json.loads(row[0] or '{}'):
+            raise Problem('not_found', 'Subscription runtime not found on this computer', 404)
+        value = {}
+        if body.used_percent is not None or body.resets_at:
+            value = weekly_snapshot(
+                {'used_percent': body.used_percent, 'resets_at': body.resets_at, 'reported_at': H.now()}
+            )
+            if value is None:
+                raise Problem('invalid', 'Choose a weekly reset in the next eight days with a timezone', 422)
+        save_metadata(c, weekly_key(body.runner_id, body.profile, body.runtime), value)
+        H.event(c, who.actor, 'subscription.weekly_recorded', body.profile, body.model_dump())
+        return {'weekly': {**value, 'source': 'manual'} if value else None}
 
-    @app.put(
-        '/api/v2/subscriptions/weekly',
-        **api_v2(
-            "Subscriptions",
-            "recordSubscriptionWeekly",
-            "Record or clear a manual weekly allowance observation",
-            "SubscriptionWeeklyResult",
-        ),
-    )
-    def subscription_weekly(request: Request, body: M.SubscriptionWeeklyEdit):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            from .repositories import save_metadata
 
-            auth.domain(who)
-            runner = c.execute(
-                'SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (body.runner_id,)
-            ).fetchone()
-            if (
-                not runner
-                or not (who.role == 'human' or who.role == 'owner')
-                or not (auth.bot_admin(who) or runner['owner_id'] == H.actor_id(who.actor))
-            ):
-                raise Problem('forbidden', 'Only a computer operator or administrator can record weekly usage', 403)
-            row = c.execute(
-                'SELECT runtimes FROM computer_profiles WHERE runner_id=? AND profile=?', (body.runner_id, body.profile)
-            ).fetchone()
-            if not row or body.runtime not in json.loads(row[0] or '{}'):
-                raise Problem('not_found', 'Subscription runtime not found on this computer', 404)
-            value = {}
-            if body.used_percent is not None or body.resets_at:
-                value = weekly_snapshot(
-                    {'used_percent': body.used_percent, 'resets_at': body.resets_at, 'reported_at': H.now()}
-                )
-                if value is None:
-                    raise Problem('invalid', 'Choose a weekly reset in the next eight days with a timezone', 422)
-            save_metadata(c, weekly_key(body.runner_id, body.profile, body.runtime), value)
-            H.event(c, who.actor, 'subscription.weekly_recorded', body.profile, body.model_dump())
-            return {'weekly': {**value, 'source': 'manual'} if value else None}
-
-        return mutate(request, body, work)
-
-    @app.get(
-        '/api/v2/bots/{bot}/subscription',
-        **api_v2("Subscriptions", "getBotSubscription", "The Computer login a bot runs on", "BotSubscription"),
-    )
-    def subscription(request: Request, bot: str):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-            if not H.bot(c, bot):
-                raise Problem('not_found', 'Bot not found', 404)
-            auth.require_see(c, who, bot)
-            result = bot_subscription(c, bot, settings)
-            if result['profile'] and result['computer']:
-                result.update(identity(c, result['computer']['runner_id'], result['profile']))
-            return result
+@router.get(
+    '/api/v2/bots/{bot}/subscription',
+    **api_v2("Subscriptions", "getBotSubscription", "The Computer login a bot runs on", "BotSubscription"),
+)
+def subscription(request: Request, bot: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
+        if not H.bot(c, bot):
+            raise Problem('not_found', 'Bot not found', 404)
+        auth.require_see(c, who, bot)
+        result = bot_subscription(c, bot, settings)
+        if result['profile'] and result['computer']:
+            result.update(identity(c, result['computer']['runner_id'], result['profile']))
+        return result

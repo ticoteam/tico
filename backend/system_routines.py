@@ -29,9 +29,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, time as clock, timedelta, timezone
 
+from fastapi import Request
+
+from . import api_routing
 from . import area_hooks
+from . import models as M
 from .store import H, Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 LOG = logging.getLogger("tico.system_routines")
 
@@ -1495,82 +1500,89 @@ def row_of(c, settings, key, who=None, auth=None):
     return next(job for job in listing(c, settings, who=who, auth=auth, everything=True)["jobs"] if job["key"] == key)
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get(
-        "/api/v2/system-routines",
-        **api_v2(
-            "Health",
-            "listSystemRoutines",
-            "Every job Tico runs on its own: schedule, last and next run, on or off, and what the viewer may change",
-            "SystemRoutines",
-        ),
-    )
-    def system_routines(request: Request):
-        """Every job Tico runs on its own, in one flat list: WHEN <trigger> THEN <actions>, its department tag, schedule,
-        last and next run, on/off, for a Decide job which route answered and this month's spend, and `can_change`: what
-        this viewer may switch, reschedule and run now. Everyone who can open Settings reads it."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return listing(c, store.settings, who=who, auth=auth)
+@router.get(
+    "/api/v2/system-routines",
+    **api_v2(
+        "Health",
+        "listSystemRoutines",
+        "Every job Tico runs on its own: schedule, last and next run, on or off, and what the viewer may change",
+        "SystemRoutines",
+    ),
+)
+def system_routines(request: Request, deps: Injected):
+    """Every job Tico runs on its own, in one flat list: WHEN <trigger> THEN <actions>, its department tag, schedule,
+    last and next run, on/off, for a Decide job which route answered and this month's spend, and `can_change`: what
+    this viewer may switch, reschedule and run now. Everyone who can open Settings reads it."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return listing(c, store.settings, who=who, auth=auth)
 
-    @app.put(
-        "/api/v2/system-routines/{key}",
-        **api_v2(
-            "Health",
-            "saveSystemRoutine",
-            "The owner or an admin: switch a system routine on or off, pick its schedule preset (15m, hourly, 4h, daily, business) or its daily time; answers {job}: the routine's listing row, or for ask_deadlines (a Heartbeat step with its own switch) its HeartbeatStep row",
-            "SystemRoutineSaved",
-        ),
-    )
-    def system_routine_save(key: str, request: Request, body: M.SystemRoutineUpdate):
-        """Switch a job on or off, or pick its schedule preset and daily time. An owner or an admin.
-        Topic changed's switch is its team rule (backend/team_rules.py)."""
-        who = request.state.identity
-        may_change(auth, who, key)
 
-        def work(c):
-            return save_config(c, who.actor, key, body.on, body.preset, body.at)
+@router.put(
+    "/api/v2/system-routines/{key}",
+    **api_v2(
+        "Health",
+        "saveSystemRoutine",
+        "The owner or an admin: switch a system routine on or off, pick its schedule preset (15m, hourly, 4h, daily, business) or its daily time; answers {job}: the routine's listing row, or for ask_deadlines (a Heartbeat step with its own switch) its HeartbeatStep row",
+        "SystemRoutineSaved",
+    ),
+)
+def system_routine_save(key: str, request: Request, body: M.SystemRoutineUpdate, deps: Injected):
+    """Switch a job on or off, or pick its schedule preset and daily time. An owner or an admin.
+    Topic changed's switch is its team rule (backend/team_rules.py)."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    may_change(auth, who, key)
 
-        mutate(request, body, work)
-        with store.read() as c:
-            return {"job": row_of(c, store.settings, key, who, auth)}
+    def work(c):
+        return save_config(c, who.actor, key, body.on, body.preset, body.at)
 
-    @app.post(
-        "/api/v2/system-routines/{key}/run",
-        **api_v2(
-            "Health",
-            "runSystemRoutine",
-            "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running. The retired task_roundup and learnings jobs run Maintenance Find stuck and Learn respectively and return {run, started}.",
-            "SystemRoutineRun",
-        ),
-    )
-    def system_routine_run(key: str, request: Request, body: M.Empty):
-        """Run one of the controlled jobs once, now, through the code and caps of its scheduled run; its result lands
-        on its row. `running` while a job that asks Decide works on its own thread. 409 while it is off or already
-        running. The retired learnings job runs Maintenance Learn and returns {run, started}."""
-        who = request.state.identity
-        if key == "learnings":
-            from . import maintenance
+    mutate(request, body, work)
+    with store.read() as c:
+        return {"job": row_of(c, store.settings, key, who, auth)}
 
-            maintenance.may_change(auth, who)
-            run, started = maintenance.run_now(
-                store, auth, who.actor, step="learn", key=request.headers.get("idempotency-key")
-            )
-            return {"run": run, "started": started}
-        may_change(auth, who, key)
-        job = BY_KEY.get(key)
-        if job is not None and not job.control:
-            raise Problem("invalid", f"{job.name} has nothing to run", 422)
-        with store.read() as c:
-            if not config_of(c, key)["on"]:
-                raise Problem("conflict", f"{name_of(key)} is off. Switch it on to run it.", 409)
-        from .scheduler import run_now
 
-        running = run_now(store, auth, key, who.actor)
-        with store.read() as c:
-            return {"job": row_of(c, store.settings, key, who, auth), "running": running}
+@router.post(
+    "/api/v2/system-routines/{key}/run",
+    **api_v2(
+        "Health",
+        "runSystemRoutine",
+        "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running. The retired task_roundup and learnings jobs run Maintenance Find stuck and Learn respectively and return {run, started}.",
+        "SystemRoutineRun",
+    ),
+)
+def system_routine_run(key: str, request: Request, body: M.Empty, deps: Injected):
+    """Run one of the controlled jobs once, now, through the code and caps of its scheduled run; its result lands
+    on its row. `running` while a job that asks Decide works on its own thread. 409 while it is off or already
+    running. The retired learnings job runs Maintenance Learn and returns {run, started}."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if key == "learnings":
+        from . import maintenance
+
+        maintenance.may_change(auth, who)
+        run, started = maintenance.run_now(
+            store, auth, who.actor, step="learn", key=request.headers.get("idempotency-key")
+        )
+        return {"run": run, "started": started}
+    may_change(auth, who, key)
+    job = BY_KEY.get(key)
+    if job is not None and not job.control:
+        raise Problem("invalid", f"{job.name} has nothing to run", 422)
+    with store.read() as c:
+        if not config_of(c, key)["on"]:
+            raise Problem("conflict", f"{name_of(key)} is off. Switch it on to run it.", 409)
+    from .scheduler import run_now
+
+    running = run_now(store, auth, key, who.actor)
+    with store.read() as c:
+        return {"job": row_of(c, store.settings, key, who, auth), "running": running}
