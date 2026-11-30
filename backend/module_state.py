@@ -16,7 +16,8 @@ No entry, or an entry this code cannot read, is `on` with `off_at_restart` false
 reads as On, and reading writes nothing, so an upgrade changes nothing.
 
 A state moves one step at a time (NEXT): `on` -> `turning_off` -> `off`, and back to `on` from either. Going back to
-`on` clears who asked and who confirmed.
+`on` clears who asked, who confirmed and `off_at_restart` (unless the same change sets it): a cancelled turn-off
+leaves nothing pending.
 
 Every start reads the states once (Store.initialize, `boot`) and keeps the mode each module runs in on the store
 (`store.module_boot`; backend/app.py copies it to `app.state.module_boot`). Every module boots `on` whatever is
@@ -188,7 +189,9 @@ def update(
         elif state == "off":
             entry.update(confirmed_by=actor, confirmed_at=at)
         else:
-            entry.update(requested_by=None, requested_at=None, confirmed_by=None, confirmed_at=None)
+            entry.update(
+                off_at_restart=False, requested_by=None, requested_at=None, confirmed_by=None, confirmed_at=None
+            )
     if off_at_restart is not None:
         entry["off_at_restart"] = off_at_restart
     stored[module] = entry
@@ -246,6 +249,13 @@ def _store() -> Any:
     return store
 
 
+def _admin(auth: Any, identity: Any, what: str) -> None:
+    """Owners and admins only (Auth.bot_admin); a member or a bot is refused."""
+    auth.domain(identity)
+    if not auth.bot_admin(identity):
+        raise _store().Problem("forbidden", "Only an owner or an admin " + what, 403)
+
+
 def _running(store: Any, module: str) -> str:
     return cast("Mapping[str, str]", store.module_boot).get(module, "on")
 
@@ -259,14 +269,14 @@ router = api_routing.router()
         "Team",
         "listModules",
         "The company's optional modules (Finance): each one's stored state, how it runs now, and whether a restart "
-        "is pending.",
+        "is pending. Owners and admins.",
         ModuleList,
+        responses={"403": error("forbidden: only an owner or an admin reads the modules.")},
     ),
 )
 def modules_list(request: Request, deps: Injected) -> ModuleList:
-    """Any signed-in person or bot reads them."""
-    auth: Any = deps.auth  # untyped
-    auth.domain(request.state.identity)
+    """Owners and admins: the entries name who asked and who confirmed."""
+    _admin(deps.auth, request.state.identity, "reads the modules")
     with _read(deps.store) as c:
         entries = load(c)
     return {"modules": [view(m, entry, _running(deps.store, m)) for m, entry in entries.items()]}
@@ -296,9 +306,7 @@ def module_set(request: Request, module_id: str, body: Change, deps: Injected) -
     auth: Any = deps.auth  # untyped
 
     def admin(identity: Any) -> None:
-        auth.domain(identity)
-        if not auth.bot_admin(identity):
-            raise Problem("forbidden", "Only an owner or an admin changes a module", 403)
+        _admin(auth, identity, "changes a module")
 
     admin(who)
     if module_id not in MODULES:

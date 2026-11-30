@@ -94,14 +94,15 @@ def test_a_change_keeps_other_modules_entries_it_does_not_know(company):
     assert stored(company.settings.db_path)["later"] == {"state": "off"}
 
 
-def test_the_admin_reads_and_moves_finance_and_a_member_reads_but_may_not_move_it(api):
+def test_the_admin_reads_and_moves_finance_and_a_member_may_do_neither(api):
     listed = api.get("/api/v2/modules", headers=headers("ben-test"))
     assert listed.status_code == 200, listed.text
     (finance,) = listed.json()["modules"]
     assert {k: finance[k] for k in ON} == ON
     assert finance["id"] == "finance" and finance["running"] == "on" and finance["restart_pending"] is False
     assert finance["readiness"] == {"checked": False, "blockers": []}
-    assert api.get("/api/v2/modules", headers=headers("cara-test")).status_code == 200
+    member = api.get("/api/v2/modules", headers=headers("cara-test"))
+    assert member.status_code == 403, member.text
 
     refused = api.post("/api/v2/modules/finance", json={"state": "turning_off"}, headers=headers("cara-test"))
     assert refused.status_code == 403, refused.text
@@ -119,6 +120,15 @@ def test_the_admin_reads_and_moves_finance_and_a_member_reads_but_may_not_move_i
     assert body["off_at_restart"] is True and body["restart_pending"] is True
     assert body["running"] == "on"  # stored, not yet acted on: boot_mode runs every module On
     assert stored(api.app.state.store.settings.db_path)["finance"]["state"] == "off"
+
+
+def test_going_back_on_clears_off_at_restart_unless_the_same_change_sets_it(company):
+    company.update_module_state("finance", "human:ana", state="turning_off", off_at_restart=True)
+    back = company.update_module_state("finance", "human:ana", state="on")
+    assert back == ON  # a cancelled turn-off leaves nothing pending
+    company.update_module_state("finance", "human:ana", state="turning_off", off_at_restart=True)
+    kept = company.update_module_state("finance", "human:ana", state="on", off_at_restart=True)
+    assert kept["state"] == "on" and kept["off_at_restart"] is True
 
 
 def test_unknown_modules_bad_states_and_skipped_steps_are_refused(api):
