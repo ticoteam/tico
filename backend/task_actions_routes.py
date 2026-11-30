@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import api_routing
-from .deps import Injected, get_deps
+from .deps import Injected, of as deps_of
 from . import views
 from . import read_cache
 from . import person_asks
@@ -1439,7 +1439,7 @@ def task_runs(c, who, tid, limit=200):
     "/api/v2/tasks", **api_v2("Tasks", "createTask", "Create a task", TaskResult, responses={"422": ASK_REFUSED})
 )
 def create_task(request: Request, body: M.TaskFile):
-    deps = get_deps(request)  # also called as itself, create_task(request, body), by the routes that file a task
+    deps = deps_of(request)  # also called as itself, create_task(request, body), by the routes that file a task
     s = services(request)
     store = deps.store
     who = request.state.identity

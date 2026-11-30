@@ -37,9 +37,15 @@ class Deps:
     settings: Settings
 
 
-def get_deps(request: Request) -> Deps:
-    """The services of the app this request came to."""
+def of(request: Request) -> Deps:
+    """The services of the app this request came to, for code that calls a handler directly."""
     return request.app.state.deps
+
+
+async def get_deps(request: Request) -> Deps:
+    """`of(request)` as a dependency. Async, so FastAPI reads it on the event loop: a sync dependency would take a
+    worker-pool thread on every request before its handler runs."""
+    return of(request)
 
 
 # A handler's parameter type: `deps: Injected`. FastAPI reads it from the request; it adds no parameter to the document.
