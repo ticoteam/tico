@@ -158,6 +158,49 @@ def test_moved_code_reaches_health_names_only_through_he(module):
 
 
 @pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_a_moved_module_imports_nothing_health_binds(module):
+    """A module health imports too (json, os, shlex, datetime) is read through `HE`, so a test that patches
+    `health.datetime` or `health.os` still reaches the moved code, as it did when the code was in health.py."""
+    tree = ast.parse(Path(module.__file__).read_text())
+    imported = {
+        (a.asname or a.name).split(".")[0]
+        for n in tree.body
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for a in n.names
+    }
+    assert sorted(imported & set(dir(health))) == []
+
+
+def test_health_still_binds_the_modules_the_moved_code_reads():
+    import json
+    import os
+    import shlex
+    from datetime import datetime, timezone
+
+    assert (health.json, health.os, health.shlex, health.datetime, health.timezone) == (
+        json,
+        os,
+        shlex,
+        datetime,
+        timezone,
+    )
+
+
+def test_a_patch_of_health_datetime_reaches_moved_quiet_minutes(monkeypatch):
+    from datetime import datetime, timezone
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 30, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(health, "datetime", Frozen)
+    assert health.quiet_minutes("2026-11-30T11:00:00Z") == 60
+    assert health.quiet_minutes("") == 0
+    assert health.timezone is timezone
+
+
+@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
 def test_moved_code_does_not_name_its_own_module(module):
     # A moved `getLogger(__name__)` would log as backend.health_<x>, not backend.health (#4998's lesson).
     assert not re.search(r"__name__|__file__|__module__|getLogger", Path(module.__file__).read_text())

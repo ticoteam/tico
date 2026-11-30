@@ -8,6 +8,8 @@ counts plus which computers are up and the day's failed runs, so it can check th
 """
 
 import json
+import os as os  # read by the moved checks (health_server) through health
+import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
 from datetime import datetime, timezone
 

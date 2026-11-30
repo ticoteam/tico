@@ -4,9 +4,11 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
-import json
-import os
-from typing import Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 
 # What health re-exports: the private ones too, which health itself and its callers use.
@@ -58,7 +60,9 @@ def _age_status(stamp: Any):
     at = HE.H.parse_ts(stamp)
     if at is None:
         return "warn"
-    age = (HE.H.parse_ts(HE.H.now()) - at).total_seconds()
+    now: "datetime | None" = HE.H.parse_ts(HE.H.now())  # H.parse_ts: an aware datetime, None when it cannot be read
+    assert now is not None, "H.now() is always a time H.parse_ts reads"
+    age = (now - at).total_seconds()
     warn_after = HE.replication.behind_warn_seconds()
     if age > max(HE.replication.BEHIND_BAD_MIN_S, warn_after):
         return "bad"
@@ -72,26 +76,30 @@ def _unsent_limit():
     return max(HE.BACKUP_UNSENT_FILES, 2 * HE.replication.sync_interval_seconds())
 
 
+def _dict(value: object) -> dict[str, Any]:
+    """`value` when it is a dict, else an empty one: what the status file reported, read as JSON."""
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
 def _backups(config: Any, settings: Any):
     HE = _HE()
-    backup = config.get("backup")
+    backup = _dict(config.get("backup"))
     fix = HE._fix("Backup settings", "https://github.com/ticoteam/tico/blob/main/docs/install.md#backups-and-restore")
-    if not isinstance(backup, dict) or not cast(Any, backup).get("mode"):
+    if not backup.get("mode"):  # not reported, or not a dict
         return HE._check("backups", "Backups", "unknown", "This server does not report its backup state.")
-    backup = cast(Any, backup)  # the isinstance above narrows it to an unknown dict
     mode = str(backup["mode"]).replace("_", "-")
     last = backup.get("last_replicated_at") or ""
     since = backup.get("behind_since") or ""
     target = str(backup.get("target_kind") or "")
-    key = backup.get("credential_key") if isinstance(backup.get("credential_key"), dict) else cast("dict[Any, Any]", {})
+    key = _dict(backup.get("credential_key"))
     key_here = bool(key.get("present"))  # a local credential key (/data/credential.key) is in use
     key_copied = bool(key.get("current"))
-    files = backup.get("key_files") if isinstance(backup.get("key_files"), dict) else cast("dict[Any, Any]", {})
+    files = _dict(backup.get("key_files"))
     # github-app.key (backend/replication.py): present ones that the backup does not hold as they are now
     uncopied = sorted(
         name
         for name, state in files.items()
-        if isinstance(state, dict) and cast(Any, state).get("present") and not cast(Any, state).get("current")
+        if _dict(state).get("present") and not _dict(state).get("current")  # a state that is not a dict: absent
     )
     if mode == "off":
         return HE._check("backups", "Backups", "bad", "Backups are off." + (HE.KEY_LOST if key_here else ""), [fix])
@@ -107,7 +115,8 @@ def _backups(config: Any, settings: Any):
             [fix],
         )
     behind = HE._age_status(since) if mode == "remote" else "ok"
-    unsent = backup.get("unsent_files") if isinstance(backup.get("unsent_files"), int) else 0
+    reported_unsent = backup.get("unsent_files")
+    unsent = reported_unsent if isinstance(reported_unsent, int) else 0
     if unsent > HE._unsent_limit():
         return HE._check(
             "backups",
@@ -199,19 +208,24 @@ def _sealed_secrets(c: Any, settings: Any, github: Any):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     from . import credentials, directory
+    from .credentials import legacy_key  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    still_needs: dict[Any, Any] = {}  # {key file: rows only it opens}, under KMS
+    still_needs: dict[str, int] = {}  # {key file: rows only it opens}, under KMS
 
-    def opens(key: Any, row: Any, aad: Any, legacy: Any = None):
+    def opens(key: bytes, row: Any, aad: bytes, legacy: Path | None = None):
         # Under KMS a row sealed before TICO_CREDENTIAL_KMS_KEY was set still opens with its key file (`legacy`),
         # and the next read re-seals it with the vault key (credentials.open_or_reseal). Health only looks, and counts
         # such rows so nobody deletes the file while it is still needed.
-        for candidate in (key, cast(Any, credentials).legacy_key(legacy) if legacy else None):
+        # legacy_key: the file's 32 bytes, or None when it is absent or not a key
+        candidates: tuple[bytes | None, ...] = (key, legacy_key(legacy) if legacy else None)
+        for candidate in candidates:
+            if candidate is None:  # AESGCM(None) raised and was skipped below; skipped here without the try
+                continue
             try:
-                AESGCM(cast(Any, candidate)).decrypt(row["nonce"], row["ciphertext"], aad)
+                AESGCM(candidate).decrypt(row["nonce"], row["ciphertext"], aad)
             except Exception:
                 continue
-            if candidate is not key:
+            if candidate is not key and legacy is not None:  # the second candidate is set only when `legacy` is
                 still_needs[legacy.name] = still_needs.get(legacy.name, 0) + 1
             return True
         return False
@@ -310,7 +324,7 @@ KEY_LOST = " The credential key, which opens every saved credential, is on this 
 
 def _signin(settings: Any):
     HE = _HE()
-    kind = settings.proxy_kind
+    kind: str = settings.proxy_kind  # config.Settings.proxy_kind: the proxy's name, "" without one
     if kind:
         return HE._check("signin", "Sign-in", "ok", "People sign in through " + HE.PROXIES.get(kind, kind) + ".")
     if settings.loopback or settings.local_signin:
@@ -327,7 +341,7 @@ def _signin(settings: Any):
 def _server_settings(c: Any, settings: Any):
     HE = _HE()
     checks: list[Any] = []
-    if settings.block_external_invites or os.environ.get("TICO_BLOCK_EXTERNAL_INVITES") == "1":
+    if settings.block_external_invites or HE.os.environ.get("TICO_BLOCK_EXTERNAL_INVITES") == "1":
         active = settings.block_external_invites
         checks.append(
             HE._check(
@@ -343,7 +357,7 @@ def _server_settings(c: Any, settings: Any):
                 else [HE._fix("Calendar settings", "https://github.com/ticoteam/tico/blob/main/docs/mail.md")],
             )
         )
-    key = settings.credential_kms_key.strip() or os.environ.get("TICO_CREDENTIAL_KMS_KEY", "").strip()
+    key = settings.credential_kms_key.strip() or HE.os.environ.get("TICO_CREDENTIAL_KMS_KEY", "").strip()
     row = c.execute("SELECT kms_key FROM credential_keys WHERE id='v1'").fetchone()
     stored = row["kms_key"] if row else ""
     if key or (stored and stored != "local"):
@@ -394,9 +408,9 @@ def storage_view(c: Any, settings: Any) -> Any:
         "(SELECT digest,MAX(size) AS size FROM blobs GROUP BY digest)"
     ).fetchone()
     row = c.execute("SELECT detail FROM service_health WHERE service='blob-copy'").fetchone()
-    detail = json.loads(row["detail"] or "{}") if row else cast("dict[Any, Any]", {})
+    detail = HE.json.loads(row["detail"] or "{}") if row else cast("dict[Any, Any]", {})
     row = c.execute("SELECT detail FROM service_health WHERE service='blob-s3'").fetchone()
-    write_detail = json.loads(row["detail"] or "{}") if row else cast("dict[Any, Any]", {})
+    write_detail = HE.json.loads(row["detail"] or "{}") if row else cast("dict[Any, Any]", {})
     location = settings.blob_bucket + ("/" + settings.blob_prefix if settings.blob_prefix else "")
     credentials = write_detail.get("credentials") if write_detail.get("location") == location else None
     return {

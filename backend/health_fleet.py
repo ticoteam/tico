@@ -4,10 +4,6 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
-import json
-import shlex
-from datetime import datetime
-from datetime import timezone
 from typing import Any, cast
 
 
@@ -74,7 +70,7 @@ def _queue_items(rows: Any, full: Any, bot_reader: Any):
             continue  # Capacity is an explained queue, never a "no more slots" alert to a bot.
         oldest = row.get("oldest_queued", row["oldest"])
         minutes = max(0, HE.quiet_minutes(oldest))
-        command = "tico run list " + shlex.quote(row["slug"])
+        command = "tico run list " + HE.shlex.quote(row["slug"])
         fixes = [row["fix"]] if full and row.get("fix") else []
         if bot_reader:
             fixes = [HE._fix(command, "#/bot/" + row["bot"])]
@@ -203,7 +199,7 @@ def runner_route_latency(c: Any, now: Any = None):
     if rows is None:
         return None
     for row in rows:
-        cast(Any, _merge)(routes[row[0]], json.loads(row[1] or "{}"))
+        cast(Any, _merge)(routes[row[0]], HE.json.loads(row[1] or "{}"))
     slow = {
         route.rsplit("/", 1)[-1]: cast(Any, quantile)(hist, 0.95)
         for route, hist in routes.items()
@@ -558,7 +554,7 @@ def quiet_minutes(last_seen: Any):
     """Whole minutes since `last_seen_at`; 0 when it cannot be read."""
     HE = _HE()
     seen = HE.H.parse_ts(last_seen)
-    return int((datetime.now(timezone.utc) - seen).total_seconds() // 60) if seen else 0
+    return int((HE.datetime.now(HE.timezone.utc) - seen).total_seconds() // 60) if seen else 0
 
 
 def _fenced_queue_reason(row: Any, refused: Any, first: Any, person: Any):
@@ -1322,10 +1318,9 @@ def visible_turns(c: Any, turns: Any, who: Any, auth: Any):
         named = hidden is not None and turn["bot"] not in hidden
         readable = bool(
             named
+            and auth is not None  # `hidden`, and so `named`, is set only with auth
             and turn["task"]
-            and c.execute(
-                f"SELECT 1 FROM tasks WHERE id=? AND ({cast(Any, auth).task_sql(c, who)})", (turn["task"],)
-            ).fetchone()
+            and c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({auth.task_sql(c, who)})", (turn["task"],)).fetchone()
         )
         out.append(
             {**turn, "name": turn["name"] if named else "", **({} if readable else {"task": "", "task_title": ""})}

@@ -4,8 +4,6 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
-import json
-import shlex
 from typing import Any, cast
 
 
@@ -178,14 +176,14 @@ def repository_fix(c: Any, bot: Any, label: Any, github_owner: Any = "", why: An
         else {}
     )
     path = report.get("repository") or "<projects>/" + repo.rstrip("/").split("/")[-1].removesuffix(".git")
-    command = f"gh repo clone {shlex.quote(repository)} {shlex.quote(path)}"
+    command = f"gh repo clone {HE.shlex.quote(repository)} {HE.shlex.quote(path)}"
     if "has task worktrees" in why:
         return repository, (
             f"The runner on {label} replaces it once the task worktrees named above are finished or removed; "
             f"moving the folder by hand would cut those tasks off from their work"
         )
     if "is checked out here but has no" in why:
-        aside = f"mv {shlex.quote(path)} {shlex.quote(path + '.set-aside')}"
+        aside = f"mv {HE.shlex.quote(path)} {HE.shlex.quote(path + '.set-aside')}"
         return repository, (
             f"An up-to-date runner clones it again by itself at its next check and keeps the old copy beside it; "
             f"if this stays, update the runner on {label}, or run `{aside}` then `{command}` there (nothing is deleted)"
@@ -204,7 +202,7 @@ def token_failure(c: Any):
     if not (health and health["last_error"]):
         return None
     try:
-        detail = json.loads(health["detail"] or "{}")
+        detail = HE.json.loads(health["detail"] or "{}")
     except ValueError:
         return None
     # last_error holds the message; when it failed is detail's failed_at (a row without one predates it).
@@ -390,7 +388,7 @@ def _github_release_cut(c: Any, github: Any):
         (GR.SOURCE,),
     ).fetchall():
         try:
-            how = GR.way(json.loads(settings or "{}") or cast("dict[Any, Any]", {}))
+            how = GR.way(HE.json.loads(settings or "{}") or cast("dict[Any, Any]", {}))
         except (TypeError, ValueError, AttributeError):
             how = None
         if how is None:
@@ -510,14 +508,14 @@ def note_github_token(store: Any, error: Any = None, action: Any = ""):
     repository is not on GitHub yet is that bot's readiness problem."""
     HE = _HE()
     now = HE.H.now()
-    detail = json.dumps({"message": error, "action": action, "failed_at": now}) if error else None
+    detail = HE.json.dumps({"message": error, "action": action, "failed_at": now}) if error else None
     with store.read() as c:
         current = c.execute(
             "SELECT last_error,detail FROM service_health WHERE service=?", (HE.GITHUB_HEALTH,)
         ).fetchone()
         if error and current and current["last_error"] == error:
             try:
-                seen = json.loads(current["detail"] or "{}")
+                seen = HE.json.loads(current["detail"] or "{}")
             except ValueError:
                 seen: dict[Any, Any] = {}
             # The same failure is rewritten at most hourly, so one that keeps happening stays recent.
