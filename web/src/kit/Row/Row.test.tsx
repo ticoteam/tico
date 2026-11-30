@@ -18,6 +18,13 @@ describe('Row', () => {
     expect(screen.getByText('Late').classList).toHaveLength(2);
   });
 
+  it("shows a task's title without its leading tags, and the stored title whole on hover", () => {
+    render(<TaskRow href="/tasks/t1" title="🤖 (F) (CA) – Add maps" at={at} />);
+    const row = screen.getByRole('link');
+    expect(row.querySelector('.row-title')?.textContent).toBe('Add maps');
+    expect(row.getAttribute('title')).toBe('🤖 (F) (CA) – Add maps');
+  });
+
   it('marks an unread thread and counts what is new', () => {
     render(<ThreadRow href="/threads/c1" title="Pricing" kind="threads" unread count={4} at={at} />);
     const row = screen.getByRole('link', { name: /Pricing/ });

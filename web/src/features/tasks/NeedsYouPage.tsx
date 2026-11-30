@@ -5,7 +5,6 @@ import { hearPlaces, heldRow, holdRow } from '@/lib';
 import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
-import { FlowMark } from '@/kit/FlowMark';
 import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
 import { useFollow } from '@/live/follow';
@@ -78,10 +77,11 @@ function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
   return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} />;
 }
 
-/** A task's row. In For you (`entry`), one item that waits there, all of it its own: named by its line (a ❓'s
-    without its mark), else the task's title, and beside it what that item is about when the server says (a page's
-    title, a payment); never another item's. Elsewhere (All), the task. */
-function FlowRow({ it, entry, mine, contact }: { it: FlowItem; entry?: FlowEntry; mine: boolean; contact?: string }) {
+/** A task's row, with no mark: a list that is all yours needs none. In For you (`entry`), one item that waits
+    there, all of it its own: named by its line (a ❓'s without its mark), else the task's title, and beside it what
+    that item is about when the server says (a page's title, a payment); never another item's. Elsewhere (All), the
+    task. */
+function FlowRow({ it, entry, contact }: { it: FlowItem; entry?: FlowEntry; contact?: string }) {
   const title = entry ? questionLine(entry.line) || it.title : it.about || it.title;
   // a ❓'s card under a task's row asks it: the row does not say it again
   const reason = entry ? entry.about : it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
@@ -91,7 +91,6 @@ function FlowRow({ it, entry, mine, contact }: { it: FlowItem; entry?: FlowEntry
         title={title}
         href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
         target={`task:${it.number ?? it.id}`}
-        mark={mine && <FlowMark />}
         late={it.late}
         pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
         avatar={<Face actor={it.owner_id} />}
@@ -117,7 +116,7 @@ function TaskRows({ items, pages }: { items: readonly FlowItem[]; pages: readonl
         height={cards ? PHONE_ROW_H : ROW_H}
         measure={cards}
         more={undefined}
-        draw={(it) => <FlowRow key={it.id} it={it} mine={false} contact={it.entity_id ? names.get(it.entity_id) : undefined} />}
+        draw={(it) => <FlowRow key={it.id} it={it} contact={it.entity_id ? names.get(it.entity_id) : undefined} />}
         moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />}
       />
     </Section>
@@ -212,7 +211,7 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
         {row.request
           ? <AskRow it={row.request} />
           : <>
-            <FlowRow it={row.task} entry={row.entry} mine contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} />
+            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} />
             {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}
           </>}
       </FillContext>

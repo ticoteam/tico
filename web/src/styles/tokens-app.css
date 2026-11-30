@@ -6,7 +6,6 @@
   --paper:#FFFFFF;                          /* an agent's page that keeps its own look */
   --paper-ink:#000000;                      /* what a person writes on a PDF's page, whatever the theme (PdfSign) */
   --lift-tip:0 4px 12px -4px rgba(0,0,0,.35);   /* a tip, as the mock drew it */
-  --dot-shade-sm:rgba(0,0,0,.12);           /* the small Dot's inner shade, as the mock drew it */
   --dot-drop:0 2px 8px rgba(0,0,0,.35);     /* a droplet in flight, as the mock drew it */
   --faint-lit:color-mix(in srgb,var(--faint) 82%,#fff);    /* the gray Dot's light side ("cannot") */
   --faint-shade:color-mix(in srgb,var(--faint) 86%,#000);  /* the gray Dot's shaded side */

@@ -8,13 +8,12 @@ export type FlowMarkProps = {
   label?: string;
 };
 
-/** The mark that something waits on you (parts-kit.js flow()). Its jade lives in styles/dot.css. The only such mark:
-    features use this one. */
+/** The mark that something waits on you: an amber disc (styles/dot.css), the only dot a list draws. Features use this
+    one, and only in a list that mixes what waits on you with what does not. */
 export function FlowMark({ size = 12, className, label = 'Waits on you' }: FlowMarkProps) {
   return (
     <span className={className ? `dot flow ${className}` : 'dot flow'} style={{ '--d': `${size}px` } as CSSProperties} role="img" aria-label={label}>
       <i />
-      <b />
     </span>
   );
 }

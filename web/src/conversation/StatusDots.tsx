@@ -1,25 +1,24 @@
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { configQuery, useActor } from '@/data';
+import { useActor } from '@/data';
 import { flowQuery, needsYouIds } from '@/features/tasks/routing';
 import { Fault } from '@/kit/Fault';
 import { Link } from '@/kit/Link';
 import { passing, useFollow, useReadFault } from '@/live';
 import { motionLevel } from '@/motion';
 import { doneTasksQuery, dotRoles, latestQuery, openTasksQuery, type DotTask } from './queries';
-import { ageOf, doneLines, dotOf, fit, nextStale, openOf, ordered, STALE_HOURS, type DotKind } from './taskDots';
+import { stripTitleTags } from '@/lib/titleTags';
+import { ageOf, doneLines, fit, openOf, yourTurn } from './taskDots';
 import type { ChatMessage } from './types';
 import './statusDots.css';
 
 /* An agent's tasks as dots in its chat's head, right after its name (Tico's: the tasks the person asked for that
-   someone else holds). A dot per open task: amber while it waits on the viewer, pulsing while the agent runs on it,
-   a hollow ring once nothing has moved on it for the team's stale hours, blue otherwise. Tapping them drops the list
-   over the chat, each row with its newest comment. One stream filter keeps it live: party=<who>. */
+   someone else holds). One amber dot per open task that waits on the viewer, and nothing else: running, stale and
+   someone else's turn show only inside the task. Nothing waiting, no strip. Tapping them drops the list over the chat,
+   each row with its newest comment. One stream filter keeps it live: party=<who>. */
 
 /** The Assistant is a shared bot: its own tasks are everyone's, so it shows none. */
 const isAssistant = (who: string, template: string | undefined) => who === 'bot:assistant' || template === 'assistant';
-
-const LABEL: Record<DotKind, string> = { ask: 'Needs you', run: 'Running', stale: 'Stale', open: 'Open' };
 
 /** The open tasks `who` has, one row per task; null until every role's list is read. */
 function useOpenTasks(who: string | null) {
@@ -71,23 +70,15 @@ function Dots({ who }: { who: string }) {
   const { rows, reads } = useOpenTasks(who);
   // what waits on the viewer is what Needs you names: the board's Dot and the menu's count read the same list
   const flow = useQuery({ ...flowQuery, select: needsYouIds });
-  const staleHours = useQuery({ ...configQuery, select: (c) => (c as { task_stale_hours?: number }).task_stale_hours }).data ?? STALE_HOURS;
-  const staleMs = staleHours * 3_600_000;
-  // Nothing draws until the lists and Needs you are read: a blue dot that turns amber a moment later says the wrong thing.
+  // Nothing draws until the lists and Needs you are read: a dot that shows and goes a moment later says the wrong thing.
   const needs = flow.data ? new Set(flow.data) : null;
   const ready = !!rows && !!needs;
   const failed = [...reads, flow].filter((r) => r.isError && r.data === undefined);
   const fault = useReadFault('Tasks', ready ? [] : failed, ready);
 
-  // The time ages and staleness count from: now when drawn, then again when the next dot goes stale (one timer, not a
-  // poll), when the page shows again (a hidden tab's timers sleep), and when the list opens.
+  // The time the list's ages count from: now when drawn, then again when the page shows again (a hidden tab's timers
+  // sleep) and when the list opens.
   const [now, setNow] = useState(() => Date.now());
-  const next = rows ? nextStale(rows, now, staleMs) : null;
-  useEffect(() => {
-    if (next == null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()));
-    return () => clearTimeout(timer);
-  }, [next]);
   useEffect(() => {
     const seen = () => {
       if (document.visibilityState === 'visible') setNow(Date.now());
@@ -109,7 +100,7 @@ function Dots({ who }: { who: string }) {
     return () => ro.disconnect();
   }, [ready]);
 
-  const list = rows && needs ? ordered(rows, needs) : [];
+  const list = rows && needs ? yourTurn(rows, needs) : [];
   const [picked, setOpen] = useState(false);
   // the list is open only while it has rows: emptied while open, it shuts and stays shut when a task comes
   const open = picked && list.length > 0;
@@ -156,7 +147,6 @@ function Dots({ who }: { who: string }) {
       </span>
     );
   if (!needs || !list.length) return <span className="sd-box" ref={box} />;
-  const asks = list.filter((t) => needs.has(t.id)).length;
   return (
     <span className="sd-box" ref={box}>
       <button
@@ -164,7 +154,7 @@ function Dots({ who }: { who: string }) {
         type="button"
         className="sd"
         aria-expanded={open}
-        aria-label={`${list.length} open ${list.length === 1 ? 'task' : 'tasks'}${asks ? `, ${asks} ${asks === 1 ? 'needs' : 'need'} you` : ''}`}
+        aria-label={`${list.length} ${list.length === 1 ? 'task waits' : 'tasks wait'} on you`}
         onClick={() => {
           if (!open) setNow(Date.now());
           setOpen(!open);
@@ -172,12 +162,12 @@ function Dots({ who }: { who: string }) {
       >
         <span className="sd-g" style={{ gridTemplateRows: `repeat(${layout.lines}, var(--sd-dot))` }}>
           {shown.map((t) => (
-            <i key={t.id} data-id={t.id} data-made={t.created_at} className={`sd-dot is-${dotOf(t, needs, now, staleMs)}`} />
+            <i key={t.id} data-id={t.id} data-made={t.created_at} className="sd-dot" />
           ))}
         </span>
         {layout.more > 0 && <span className="sd-more">+{layout.more}</span>}
       </button>
-      {open && <DotList rows={list} who={who} needs={needs} now={now} staleMs={staleMs} onOpen={() => setOpen(false)} />}
+      {open && <DotList rows={list} who={who} now={now} onOpen={() => setOpen(false)} />}
     </span>
   );
 }
@@ -211,8 +201,9 @@ function OwnerName({ id }: { id: string }) {
   return <>{useActor(id)?.name ?? 'Someone'}</>;
 }
 
-/** The list over the chat: a row per task, its newest comment read only while the list is open. */
-function DotList({ rows, who, needs, now, staleMs, onOpen }: { rows: DotTask[]; who: string; needs: ReadonlySet<string>; now: number; staleMs: number; onOpen: () => void }) {
+/** The list over the chat: a row per task, its newest comment read only while the list is open. Every row waits on
+    the viewer, so none carries a dot. */
+function DotList({ rows, who, now, onOpen }: { rows: DotTask[]; who: string; now: number; onOpen: () => void }) {
   const byId = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   // a shown row's change reads its line again
   const latest = useQuery({
@@ -227,14 +218,14 @@ function DotList({ rows, who, needs, now, staleMs, onOpen }: { rows: DotTask[]; 
   return (
     <ul className="sd-drop">
       {rows.map((t) => {
-        const kind = dotOf(t, needs, now, staleMs);
         const line = latest.data?.[t.id]?.[0]?.line;
         const isPicked = picked === t.id;
         return (
-          <li key={t.id} className={`sd-row${kind === 'ask' ? ' is-ask' : ''}${isPicked ? ' is-picked' : ''}`}>
+          <li key={t.id} className={isPicked ? 'sd-row is-picked' : 'sd-row'}>
             <button type="button" className="sd-row-main" aria-expanded={isPicked} onClick={() => setPicked(isPicked ? null : t.id)}>
-              <i className={`sd-dot is-${kind}`} role="img" aria-label={LABEL[kind]} />
-              <span className="sd-t1">{t.title}</span>
+              <span className="sd-t1" title={t.title}>
+                {stripTitleTags(t.title)}
+              </span>
               <span className="sd-age">{ageOf(t.updated_at, now)}</span>
               <span className="sd-t2">
                 {t.owner_id !== who && (

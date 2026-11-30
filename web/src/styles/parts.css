@@ -396,7 +396,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .tasks-body{padding:0 8px 96px}
   .stage-head{height:40px;padding-left:8px}
   .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px var(--av-sm) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
-  .task .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;padding-right:10px}
+  /* one line: a title wraps only in the task view */
+  .task .row-title{grid-area:title;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;padding-right:10px}
   .task .row-mark{grid-area:mark;justify-content:flex-start}
   .task .av{grid-area:av}
   .task .row-age{grid-area:age}

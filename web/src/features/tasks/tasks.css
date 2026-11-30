@@ -73,6 +73,8 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 
 /* Archived: a row names its stage (list.css) */
 .is-arch .row-title{color:var(--ink-2)}
+.arch-done{display:inline-grid;place-items:center;color:var(--muted)}
+.arch-done .ico{width:14px;height:14px}
 :where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 38px}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 

@@ -130,8 +130,9 @@ Not in the Log, because Tico does not keep it in one place: a webhook send refus
 
 **What does the line on a task mean?**
 An open task always says whose turn it is: a bot working, a person asked, Paused (a bot that can't run, with the fix),
-other tasks it filed, or Snoozed. A row shows a mark: a spinner while a bot works, an amber "!" when it needs a person,
-a red dot when it can't run. *Needs you*, or *Needs <Name>* for someone else: a person must act. See
+other tasks it filed, or Snoozed. In a list, a row has one mark: an amber dot when it waits on you, and only in a list
+that mixes those with others; a bot working, a stopped bot and someone else's turn show inside the task. *Needs you*, or
+*Needs <Name>* for someone else: a person must act. See
 [Whose turn it is](tasks.md#whose-turn-it-is).
 
 **How do I answer a bot's question?**

@@ -1,8 +1,10 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Ago } from '@/kit/Ago';
+import { Icon } from '@/kit/Icon';
 import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
+import { stripTitleTags } from '@/lib/titleTags';
 import { ReadFault, Section } from '@/pagekinds';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { Face, taskHref } from './parts';
@@ -40,7 +42,7 @@ export function ArchivedSections({ p, filters, shelves }: { p: Pipeline; filters
           height={cards ? PHONE_ROW_H : ROW_H}
           measure={cards}
           more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
-          draw={(t) => <ArchRow key={t.id} t={t} p={p} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
+          draw={(t) => <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
           moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
         />
       </Section>
@@ -72,17 +74,24 @@ export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters
       height={cards ? PHONE_ROW_H : ROW_H}
       measure={cards}
       more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
-      draw={(t) => <ArchRow key={t.id} t={t} p={p} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
+      draw={(t) => <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
       moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
     />
   );
 }
 
-function ArchRow({ t, p, stage }: { t: TaskItem; p: Pipeline; stage: string | undefined }) {
+/** A shelved row, muted: a done one with a muted ✓, a closed or snoozed one with no mark. */
+function ArchRow({ t, p, shelf, stage }: { t: TaskItem; p: Pipeline; shelf: Shelf; stage: string | undefined }) {
   return (
     <Row className="task is-arch" href={taskHref(p.id, t)} title={t.title} target={`task:${t.number ?? t.id}`}>
-      <span className="row-mark" />
-      <span className="row-title">{t.title}</span>
+      <span className="row-mark">
+        {shelf === 'done' && (
+          <span className="arch-done" role="img" aria-label="Done">
+            <Icon name="check" />
+          </span>
+        )}
+      </span>
+      <span className="row-title">{stripTitleTags(t.title)}</span>
       <span className="row-stage">{stage}</span>
       {/* Paid shots to reconcile (backend/paid_renders.py) still wait on a person on a card that ended. */}
       {t.reconcile && <Pill>{t.reconcile.line}</Pill>}

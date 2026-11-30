@@ -1,14 +1,15 @@
-/* The Dot, its small mark on a row that waits on you, the Dot holding a count, and the Flow mark: the only jade.
+/* The Dot and the Dot holding a count: the only jade. The Flow mark, on whatever waits on you, is a still amber disc:
+   one mark with one meaning, so it neither breathes nor shares the Dot's jade.
    Moved here from the mocks' system/parts.css on 2026-11-19 (design-fidelity.md R2). check-jade.ts allows --dot only in
    this file. Literal shadows became the Dot's own tokens. */
 .dot{width:var(--d);height:var(--d);display:inline-block;position:relative;flex:none}
 .dot i{position:absolute;inset:0;border-radius:var(--r-blob);background:radial-gradient(120% 120% at 30% 20%,var(--dot-hi),var(--dot) 52%,var(--dot-lo));
   box-shadow:inset 0 -1px 2px var(--dot-shade),0 1px 2px var(--dot-shadow)}
 .dot b{position:absolute;left:22%;top:15%;width:32%;height:20%;border-radius:50%;background:var(--dot-glint);filter:blur(calc(var(--d)*.07));transform:rotate(-22deg)}
-.dot.is-breathing i,.flow i{animation:blob var(--breathe-dot) cubic-bezier(.45,0,.55,1) calc(var(--breathe)*-1.04) infinite}
+.dot.is-breathing i{animation:blob var(--breathe-dot) cubic-bezier(.45,0,.55,1) calc(var(--breathe)*-1.04) infinite}
 .dot.is-breathing b{animation:glint var(--breathe-dot) cubic-bezier(.45,0,.55,1) calc(var(--breathe)*-1.04) infinite}
-/* waiting on you: the Dot itself, small. It only breathes. */
-.flow i{box-shadow:inset 0 -1px 1px var(--dot-shade-sm)}
+/* waiting on you: amber, still */
+.dot.flow i{border-radius:50%;background:var(--st-ask);box-shadow:none}
 @keyframes blob{0%,100%{border-radius:var(--r-blob);transform:scale(1) rotate(0)}34%{border-radius:var(--r-blob-2);transform:scale(var(--breath)) rotate(var(--breath-turn))}68%{border-radius:var(--r-blob-3);transform:scale(var(--breath-back)) rotate(var(--breath-turn-back))}}
 @keyframes glint{0%,100%{transform:rotate(-22deg) translate(0,0)}34%{transform:rotate(-14deg) translate(10%,6%)}68%{transform:rotate(-28deg) translate(-8%,2%)}}
 .av-dot{width:var(--a);height:var(--a);display:inline-grid;place-items:center;flex:none}
