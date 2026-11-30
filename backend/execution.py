@@ -2401,7 +2401,7 @@ class Execution:
         if burst_start_fence(c, row):
             return {"reserved": False}
         if body.waiting:
-            start_places.waiting(c, aid, body.waiting)
+            start_places.reported_wait(c, aid, body.waiting, self.store.settings)
         # Check before reserve clears the wait, including when the last renewal preceded task completion.
         if start_places.is_waiting(c, aid) and finished_before_start(c, row) or held_before_start(c, row):
             return {"reserved": False, "stop": True}

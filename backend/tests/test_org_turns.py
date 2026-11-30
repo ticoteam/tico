@@ -2,8 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
+from backend.tests.helpers.attempt_contention import fleet
 from backend.tests.helpers.start_places import waiters
 from backend.tests.helpers.org_turns import one_person, people
 
@@ -482,3 +485,54 @@ def test_a_turn_parked_by_the_stop_is_not_counted_on_its_next_poll(api):
             answer = start_places.reserve(c, attempt, store.settings)
             assert answer == {'reserved': False, 'waiting': REASON}, poll
             assert org_turns.admission(c)['in_use'] == 100
+
+
+@pytest.mark.parametrize('held_by', ['server-sample', 'runner-report'])
+@pytest.mark.parametrize('parked_first', [True, False], ids=['parked-by-the-stop', 'never-parked'])
+def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_first, held_by):
+    """A turn held by its computer must still pass the stop: the hold's wait reason counted it in use, and once the
+    hold cleared it was granted a place while the company was at its stop (#5418). The hold is either found by the
+    server from the computer's samples, or reported by a Linux runner that checks its own memory before a start."""
+    from backend import org_turns
+    from backend.tests.helpers.start_places import memory
+
+    one_person(api)
+    post(api, 'settings/turn-levels', {'warning_per_person': 1, 'stop_per_person': 2})
+    computer = fleet(api, attempts=3, trees=0)  # attempt-0 and attempt-1 run: the company is at its stop
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute('UPDATE runner_states SET capacity=10 WHERE runner_id=?', (computer['runner_id'],))
+        c.execute("UPDATE attempts SET state='leased' WHERE id='attempt-2'")
+        c.execute("UPDATE jobs SET state='leased' WHERE attempt_id='attempt-2'")
+        c.execute("UPDATE messages SET sender_id='bot:ops' WHERE id='message-2'")  # memory holds a bot's start
+        c.execute("INSERT INTO start_places(attempt_id,managed) VALUES('attempt-2',1)")  # claimed, no start yet
+
+    def start_place():
+        return post(api, 'attempts/attempt-2/start-place', {}, computer['token'])
+
+    def in_use():
+        with store.read() as c:
+            return org_turns.in_use(c)
+
+    if parked_first:
+        assert start_place() == {'reserved': False, 'waiting': REASON}
+        assert start_place() == {'reserved': False, 'waiting': REASON}  # asking again does not pass the stop
+    if held_by == 'server-sample':
+        memory(api, computer, 0.9)
+        assert start_place() == {'reserved': False, 'waiting': REASON}
+    else:
+        held = post(api, 'attempts/attempt-2/start-place', {'waiting': 'computer busy: memory 90%'}, computer['token'])
+        assert held == {'reserved': False}
+        with store.read() as c:
+            assert (
+                c.execute("SELECT wait_reason FROM start_places WHERE attempt_id='attempt-2'").fetchone()[0] == REASON
+            )
+    assert in_use() == 2
+    memory(api, computer, 0.3)
+    assert start_place() == {'reserved': False, 'waiting': REASON}
+    assert in_use() == 2
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id='attempt-0'")
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id='attempt-0'")
+    assert start_place()['reserved'] is True
+    assert in_use() == 2

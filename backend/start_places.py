@@ -427,6 +427,27 @@ def person_queued(c, runner_id):
     )
 
 
+def stopped(c, aid, settings):
+    """Whether the company stop holds this turn. Admission is claim's job: a turn already counted in the company's
+    in-use total (waiting with its place kept, or an unmanaged live lease) takes its place without raising the count,
+    so waiters cannot freeze a stopped company. Any other turn passes the stop before a wait is recorded for it: a
+    wait reason counts the turn, so recording one for a turn that never passed the stop let it past once the wait
+    cleared (#5418)."""
+    from . import org_turns
+
+    return (
+        bool(settings) and not org_turns.counted(c, aid) and org_turns.observe(c, settings, detailed=False)['at_stop']
+    )
+
+
+def reported_wait(c, aid, reason, settings):
+    """A wait the runner reports for an unstarted turn (its own memory hold, a login, its preparation). At the company
+    stop, a turn not yet counted keeps the stop's reason, as a hold found here does in `reserve`."""
+    from . import org_turns
+
+    waiting(c, aid, org_turns.REASON if stopped(c, aid, settings) else reason)
+
+
 def reserve(c, attempt, settings=None, *, harness_allocated=False):
     """Called inside the API writer transaction; two contenders cannot win the last place."""
     aid, rid = attempt['id'], attempt['runner_id']
@@ -438,20 +459,17 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
     hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
+    from . import org_turns
+
     if hold:
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON)
+            return {'reserved': False, 'waiting': org_turns.REASON}
         waiting(c, aid, hold[0])
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
-    from . import org_turns
-
-    # Admission is claim's job: a turn already counted in the company's in-use total (waiting, or an unmanaged
-    # live lease) takes its place without raising the count, so waiters cannot freeze a stopped company.
-    # A wait the stop itself set is not counted (org_turns.in_use leaves it out): such a turn is still new work.
-    counted = (place and place['wait_reason'] and place['wait_reason'] != org_turns.REASON) or (
-        attempt['lease_until'] > H.now() and not (place and place['managed'])
-    )
-    if settings and not counted and org_turns.observe(c, settings, detailed=False)['at_stop']:
+    if stopped(c, aid, settings):
         waiting(c, aid, org_turns.REASON)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
