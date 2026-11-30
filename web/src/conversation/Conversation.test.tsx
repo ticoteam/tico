@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
-import { upsertMessage, type TimelineData } from '@/live';
+import { connectionChanged } from '@/data/held';
+import { stopLive, upsertMessage, type TimelineData } from '@/live';
 import type * as Live from '@/live';
 import { Composer } from './Composer';
 import { Toasts } from '@/kit/Toast';
@@ -13,7 +14,7 @@ import { jumpTo } from './Outline';
 import { Message } from './Message';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
-import { waitsQuery, type Timeline } from './queries';
+import { markRead, waitsQuery, type Timeline } from './queries';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
 
@@ -337,6 +338,70 @@ describe('Conversation', () => {
     jumpTo(T, 'm5');
     show();
     await waitFor(() => expect(asked.some((u) => u.includes('/timeline') && u.includes('cursor=c1'))).toBe(true));
+  });
+
+  it('cancels an in-flight Outline jump loop when switching chats so it does not keep paging or toast on the new chat', async () => {
+    const T2 = 't2';
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(1, 'bot:qa', 'Chat 1')], next_cursor: 'p2', read_marks: {} }], pageParams: [null] });
+    queryClient.setQueryData(['thread', T2, 'timeline'], { pages: [{ messages: [msg(10, 'bot:qa', 'Chat 2')], next_cursor: null, read_marks: {} }], pageParams: [null] });
+    let releasePage!: () => void;
+    let p2Fetches = 0;
+    let p3Fetches = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.includes(`/threads/${T}/timeline`) && url.includes('cursor=p2')) {
+          p2Fetches += 1;
+          return new Promise<Response>((res) => {
+            releasePage = () =>
+              res(new Response(JSON.stringify({ messages: [msg(2, 'bot:qa', 'Older')], next_cursor: 'p3', read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+          });
+        }
+        if (url.includes(`/threads/${T}/timeline`) && url.includes('cursor=p3')) {
+          p3Fetches += 1;
+        }
+        return Promise.resolve(new Response(JSON.stringify({ messages: [], next_cursor: null, read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }),
+    );
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T} variant="side" title="Ana" />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+    jumpTo(T, 'missing-msg');
+    await waitFor(() => expect(p2Fetches).toBeGreaterThanOrEqual(1));
+
+    // Switch to Chat 2 before Chat 1's page request finishes
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T2} variant="side" title="Ben" />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+    releasePage();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(p3Fetches).toBe(0);
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it('resets in-memory read marks on signed-out and stopLive()', () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    markRead('th-reset-marks', 10);
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    connectionChanged('signed-out');
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    stopLive();
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('follows and reads new messages at the bottom, and waits for the reader to scroll back otherwise', async () => {

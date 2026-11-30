@@ -139,10 +139,14 @@ export function reportToDesktop(s: DesktopSelf): void {
   // signed out: the row keeps the name and email it had, so the person sees which account to sign back in to
   void t.companies.list().then(
     (all) => {
+      if (told.self !== 'out') return;
       const me = all.find((c) => c.self);
       t.companies.reportSelf({ name: me?.name || s.name, email: me?.email ?? '', signedOut: true });
     },
-    () => t.companies.reportSelf({ name: s.name, email: '', signedOut: true }),
+    () => {
+      if (told.self !== 'out') return;
+      t.companies.reportSelf({ name: s.name, email: '', signedOut: true });
+    },
   );
 }
 
@@ -173,7 +177,10 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   returnTo = onReturn;
   const t = desktop();
   if (!t || offState) return () => undefined;
+  let alive = true;
+  let sawEvent = false;
   offState = t.callWindow.onState((st) => {
+    sawEvent = true;
     const id = callWin.id;
     if (st === 'open') return setCallWin({ id, open: true });
     setCallWin({ id: null, open: false });
@@ -182,11 +189,12 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   // A page that loaded again (a link from the small window, a deep link) learns which call is out there.
   void t.callWindow.current?.().then(
     (id) => {
-      if (id && !callWin.open) setCallWin({ id, open: true });
+      if (alive && !sawEvent && id && !callWin.open) setCallWin({ id, open: true });
     },
     () => undefined,
   );
   return () => {
+    alive = false;
     offState?.();
     offState = null;
     returnTo = null;

@@ -169,7 +169,6 @@ function connect(): void {
 
   source.addEventListener('ready', (e) => {
     if (!mine()) return;
-    clearOffline();
     const d = parse(e);
     sawBuild(d?.build);
     if (after == null) {
@@ -230,11 +229,13 @@ function connect(): void {
     const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
     // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
     if (tries++ > 0 && navigator.onLine !== false) void probe(false);
+    clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, wait);
   };
 }
 
 function isLive(): void {
+  clearOffline();
   const again = status !== 'live' || wasDown;
   setStatus('live');
   if (wasDown) {
@@ -282,7 +283,7 @@ async function probe(reconnect: boolean): Promise<boolean> {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) refused = err;
   }
-  if (!started) return false;
+  if (!started || status === 'signed-out') return false;
   if (refused) {
     signedOut(refused);
     return false;
@@ -293,7 +294,10 @@ async function probe(reconnect: boolean): Promise<boolean> {
     return false;
   }
   // Still signed in (another tab signed in again after `expired`): reconnect after a pause.
-  if (reconnect && !es) retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
+  if (reconnect && !es) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
+  }
   return true;
 }
 
@@ -358,6 +362,7 @@ export function startLive(): void {
   if (started) {
     if (status === 'signed-out') {
       setStatus('connecting');
+      armOffline();
       connect();
     }
     return;

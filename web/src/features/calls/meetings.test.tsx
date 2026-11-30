@@ -661,6 +661,124 @@ describe('A meeting beside List', () => {
     fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
     expect(within(panel).getByText('Second line')).toBeTruthy();
   });
+
+  it('switching meetings keeps notes isolated per meeting and does not advance saved state on failed editNote', async () => {
+    const m1 = meeting({ id: 'mt1', title: 'Meeting A', can_edit: true, note: 'Notes A' });
+    const m2 = meeting({ id: 'mt2', title: 'Meeting B', can_edit: true, note: 'Notes B' });
+    const emptyItems = (id: string) => ({ id, can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } });
+    queryClient.setQueryData(meetingQuery('mt1').queryKey, m1);
+    queryClient.setQueryData(meetingQuery('mt2').queryKey, m2);
+    queryClient.setQueryData(itemsQuery('mt1').queryKey, emptyItems('mt1'));
+    queryClient.setQueryData(itemsQuery('mt2').queryKey, emptyItems('mt2'));
+    queryClient.setQueryData(meetingsQuery().queryKey, { meetings: [m1, m2], count: 2, pending_count: 0 });
+    let failFirst = true;
+    answer = (url, init) => {
+      if (url.endsWith('/meetings/mt1/edit') && init?.method === 'POST') return json({ ...m1, note: 'Notes A updated' });
+      if (url.endsWith('/meetings/mt2/edit') && init?.method === 'POST') {
+        if (failFirst) {
+          failFirst = false;
+          return json({ error: { code: 'bad_request', message: 'save failed' } }, 400);
+        }
+        return json({ ...m2, note: 'Notes B updated' });
+      }
+      return undefined;
+    };
+    const router = show('/calendar?view=list&panel=meeting%3Amt1');
+    const panelA = await screen.findByRole('complementary', { name: 'Meeting A' });
+    const boxA = within(panelA).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    expect(boxA.value).toBe('Notes A');
+
+    // Edit Meeting A's notes, then switch straight to Meeting B before debounce fires
+    fireEvent.change(boxA, { target: { value: 'Notes A updated' } });
+    await router.navigate({ to: '/calendar', search: { view: 'list', panel: 'meeting:mt2' } });
+
+    const panelB = await screen.findByRole('complementary', { name: 'Meeting B' });
+    const boxB = within(panelB).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    expect(boxB.value).toBe('Notes B');
+
+    // Meeting A's unmount saved to mt1, never to mt2
+    await waitFor(() => expect(writes().some((r) => r.url.endsWith('/meetings/mt1/edit') && (r.body as { note: string }).note === 'Notes A updated')).toBe(true));
+    expect(writes().some((r) => r.url.endsWith('/meetings/mt2/edit'))).toBe(false);
+
+    // Edit Meeting B's notes: first save fails (400), so closing the panel retries saving Meeting B's note
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(boxB, { target: { value: 'Notes B updated' } });
+      await vi.advanceTimersByTimeAsync(900);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(writes().filter((r) => r.url.endsWith('/meetings/mt2/edit'))).toHaveLength(1));
+
+    // Close the panel: because the first save failed, saved.current was NOT advanced and unmount retries!
+    await router.navigate({ to: '/calendar', search: { view: 'list' } });
+    await waitFor(() => expect(writes().filter((r) => r.url.endsWith('/meetings/mt2/edit'))).toHaveLength(2));
+  });
+
+  it('saves an edit typed while an earlier note save was in flight, even when that save fails', async () => {
+    const m1 = meeting({ title: 'Meeting A', note: 'A' });
+    seedMeeting(m1);
+    let failB!: () => void;
+    const heldB = new Promise<void>((r) => (failB = r));
+    answer = (url, init) => {
+      if (!(url.endsWith('/meetings/mt1/edit') && init?.method === 'POST')) return undefined;
+      const note = (JSON.parse(String(init.body)) as { note: string }).note;
+      if (note === 'B') return heldB.then(() => json({ error: { code: 'bad_request', message: 'save failed' } }, 400));
+      return json({ ...m1, note });
+    };
+    show('/calendar?view=list&panel=meeting%3Amt1');
+    const panel = await screen.findByRole('complementary', { name: 'Meeting A' });
+    const box = within(panel).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    const notesSent = () => writes().filter((r) => r.url.endsWith('/meetings/mt1/edit')).map((r) => (r.body as { note: string }).note);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(box, { target: { value: 'B' } });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(notesSent()).toEqual(['B']);
+      fireEvent.change(box, { target: { value: 'C' } });
+      await vi.advanceTimersByTimeAsync(900);
+    } finally {
+      vi.useRealTimers();
+    }
+    failB();
+    await waitFor(() => expect(notesSent()).toEqual(['B', 'C']));
+    expect(box.isConnected).toBe(true);
+  });
+
+  it('saves an undo typed while an earlier note save is still in flight', async () => {
+    const m1 = meeting({ title: 'Meeting A', note: 'A' });
+    seedMeeting(m1);
+    let releaseB!: () => void;
+    const heldB = new Promise<void>((r) => (releaseB = r));
+    answer = (url, init) => {
+      if (!(url.endsWith('/meetings/mt1/edit') && init?.method === 'POST')) return undefined;
+      const note = (JSON.parse(String(init.body)) as { note: string }).note;
+      return (note === 'B' ? heldB : Promise.resolve()).then(() => json({ ...m1, note }));
+    };
+    show('/calendar?view=list&panel=meeting%3Amt1');
+    const panel = await screen.findByRole('complementary', { name: 'Meeting A' });
+    const box = within(panel).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    const notesSent = () => writes().filter((r) => r.url.endsWith('/meetings/mt1/edit')).map((r) => (r.body as { note: string }).note);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(box, { target: { value: 'B' } });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(notesSent()).toEqual(['B']);
+      // Undo back to the saved text while B is still on its way.
+      fireEvent.change(box, { target: { value: 'A' } });
+      await vi.advanceTimersByTimeAsync(900);
+    } finally {
+      vi.useRealTimers();
+    }
+    releaseB();
+    await waitFor(() => expect(notesSent()).toEqual(['B', 'A']));
+    // Still the same open editor: the undo was saved by the panel, not by closing it.
+    expect(screen.getByRole('complementary', { name: 'Meeting A' })).toBeTruthy();
+    expect(box.isConnected).toBe(true);
+    expect(box.value).toBe('A');
+  });
 });
 
 describe('What Tico may do in Calendar', () => {

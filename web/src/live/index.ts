@@ -16,6 +16,7 @@ export { useReadFault, readAgainFailed, passing, faultHides, type FailedRead } f
 export {
   onTopic,
   onRefetch,
+  onPatchReset,
   patchTaskList,
   taskMatches,
   listSeq,

@@ -325,7 +325,7 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
           )}
           {mm && (mm.can_edit || mm.note || mm.notes) && (
             <RailSec name="Notes">
-              {mm.can_edit ? <Notes m={mm} /> : mm.note && <p className="mv-notes">{mm.note}</p>}
+              {mm.can_edit ? <Notes key={mm.id} m={mm} /> : mm.note && <p className="mv-notes">{mm.note}</p>}
               {mm.notes && (
                 <div className="mv-notes">
                   {mm.notes
@@ -573,13 +573,14 @@ function Notes({ m }: { m: Meeting }) {
   const [text, setText] = useState(m.note ?? '');
   const latest = useRef(m.note ?? '');
   const saved = useRef(m.note ?? '');
+  const inFlight = useRef<string | null>(null);
   const wait = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     const id = m.id;
     const timer = wait;
     return () => {
       clearTimeout(timer.current);
-      saveNote(id, latest, saved);
+      saveNote(id, latest, saved, inFlight);
     };
   }, [m.id]);
   return (
@@ -594,17 +595,26 @@ function Notes({ m }: { m: Meeting }) {
         setText(v);
         latest.current = v;
         clearTimeout(wait.current);
-        wait.current = setTimeout(() => saveNote(m.id, latest, saved), 900);
+        wait.current = setTimeout(() => saveNote(m.id, latest, saved, inFlight), 900);
       }}
     />
   );
 }
 
-function saveNote(meeting: string, latest: { current: string }, saved: { current: string }) {
+// One save at a time: an edit made while one is on its way (an undo back to the saved text included) is saved when
+// it lands, so the newest text is what the server keeps.
+function saveNote(meeting: string, latest: { current: string }, saved: { current: string }, inFlight: { current: string | null }) {
+  if (inFlight.current !== null) return;
   const v = latest.current.trim();
   if (v === saved.current.trim()) return;
-  saved.current = v;
-  void press('calls.editNote', { meeting, note: v });
+  inFlight.current = v;
+  void press('calls.editNote', { meeting, note: v }).then((ok) => {
+    inFlight.current = null;
+    if (ok) saved.current = v;
+    // A newer edit waited for this one: send it now. A failed text that is still the newest is not resent here
+    // (the next edit or closing the panel sends it), so a refusal never loops.
+    if (ok || latest.current.trim() !== v) saveNote(meeting, latest, saved, inFlight);
+  });
 }
 
 /** The meeting's recording (calls.css .call-rec): play, how far, the time, download. */

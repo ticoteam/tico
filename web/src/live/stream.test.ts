@@ -306,3 +306,81 @@ describe('follows', () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe('formal verification regressions', () => {
+  it('never orphans a retryTimer when expired probe(true) resolves after wake + onerror', async () => {
+    let resolveProbe!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => { resolveProbe = resolve; })),
+    );
+    startLive();
+    FakeEventSource.last.feed(opening(900) + 'event: expired\ndata: {}\n\n');
+    // Wake opens a new stream while probe(true) is still in flight; it fails and arms retryTimer #1.
+    window.dispatchEvent(new Event('online'));
+    FakeEventSource.last.fail();
+    // probe(true) now resolves and sets retryTimer #2; timer #1 must be cleared before overwriting.
+    resolveProbe(Response.json({ actor: 'human:a', email: '', role: 'human' }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    stopLive();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never schedules a reconnect timer from an in-flight probe(true) after sign-out', async () => {
+    let call = 0;
+    let resolveExpiredProbe!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        call++;
+        if (call === 1) return new Promise<Response>((resolve) => { resolveExpiredProbe = resolve; });
+        return Promise.resolve(Response.json({ error: { code: 'unauthenticated', detail: 'x' } }, { status: 401 }));
+      }),
+    );
+    startLive();
+    FakeEventSource.last.feed(opening(900) + 'event: expired\ndata: {}\n\n');
+    // Wake opens a resumed stream whose ready probe returns 401 -> signed-out.
+    window.dispatchEvent(new Event('online'));
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.waitFor(() => expect(liveStatus()).toBe('signed-out'));
+    // Late probe(true) resolves 200; must not schedule any retry timer while signed-out.
+    resolveExpiredProbe(Response.json({ actor: 'human:a', email: '', role: 'human' }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('arms the offline timer when startLive re-enters after signed-out', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'unauthenticated', detail: 'x' } }, { status: 401 })));
+    startLive();
+    FakeEventSource.last.feed(opening(900) + 'event: expired\ndata: {}\n\n');
+    await vi.waitFor(() => expect(liveStatus()).toBe('signed-out'));
+    startLive();
+    expect(liveStatus()).toBe('connecting');
+    vi.advanceTimersByTime(10_000);
+    expect(liveStatus()).toBe('offline');
+  });
+
+  it('keeps the offline timer armed if wake interrupts a resumed ready before probe resolves', async () => {
+    let resolveProbe!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => { resolveProbe = resolve; })),
+    );
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    FakeEventSource.last.fail();
+    vi.advanceTimersByTime(250);
+    // Resumed stream sends ready -> starts probe(false) while still 'connecting'.
+    FakeEventSource.last.feed(opening(905, 900));
+    expect(liveStatus()).toBe('connecting');
+    // Wake opens a third stream before probe resolves; stale probe resolves for the replaced stream.
+    window.dispatchEvent(new Event('online'));
+    resolveProbe(Response.json({ actor: 'human:a', email: '', role: 'human' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(liveStatus()).toBe('connecting');
+    // If this new stream stalls, offlineTimer must still flip status to 'offline'.
+    vi.advanceTimersByTime(10_000);
+    expect(liveStatus()).toBe('offline');
+  });
+});

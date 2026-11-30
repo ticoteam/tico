@@ -358,22 +358,33 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   // Listened for once the first page is in (the list is drawn then, even for an empty page with older ones behind
   // it): a jump that waited for this chat pages back from there.
   const drawn = !!timeline.data;
-  useEffect(
-    () =>
-      !drawn ? undefined : onJump(id, (message) => {
-        void (async () => {
-          for (let n = 0; n <= JUMP_PAGES; n++) {
-            if (scroller.current?.scrollToKey(message)) return;
-            if (n === JUMP_PAGES) break;
-            const r = await fetchNextPage();
-            await frame();
-            if (!r.hasNextPage && !scroller.current?.scrollToKey(message)) break;
-          }
-          if (!scroller.current?.scrollToKey(message)) toast({ text: 'That message is not in this chat', kind: 'failed' });
-        })();
-      }),
-    [id, fetchNextPage, drawn],
-  );
+  useEffect(() => {
+    if (!drawn) return;
+    let live = true;
+    let jumpGen = 0;
+    const off = onJump(id, (message) => {
+      const g = ++jumpGen;
+      const active = () => live && g === jumpGen;
+      void (async () => {
+        for (let n = 0; n <= JUMP_PAGES; n++) {
+          if (!active()) return;
+          if (scroller.current?.scrollToKey(message)) return;
+          if (n === JUMP_PAGES) break;
+          const r = await fetchNextPage();
+          if (!active()) return;
+          await frame();
+          if (!active()) return;
+          if (!r.hasNextPage && !scroller.current?.scrollToKey(message)) break;
+        }
+        if (active() && !scroller.current?.scrollToKey(message)) toast({ text: 'That message is not in this chat', kind: 'failed' });
+      })();
+    });
+    return () => {
+      live = false;
+      jumpGen += 1;
+      off();
+    };
+  }, [id, fetchNextPage, drawn]);
 
   /* ---- where the person is: scrolled up past UP_PX, the asks over the box fade; up more than a window, Jump to latest
      shows, counting what came in since. Set only when that changes, so scrolling draws nothing. */
