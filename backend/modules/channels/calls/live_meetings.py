@@ -14,10 +14,13 @@ from pydantic import Field, StrictStr, model_validator
 
 from clients import judge as J
 from backend.auth import Identity
+from backend import api_routing
 from backend import providers
 from backend import task_models
 from backend.judge import audit_detail, over_spend_cap, server_engine
 from backend.imports import MeetingImport
+from backend.deps import Injected
+from backend.deps import of as deps_of
 from backend.models import Contract
 from backend.store import H, Problem, encode
 from backend.views import human_only
@@ -1958,734 +1961,773 @@ class Routing:
             return self.lock.wait_for(lambda: not self.running, timeout)
 
 
-def install_live_meetings(app, store, auth, write):
-    routing = app.state.live_meeting_routing = Routing(app)
+def wire(app):
+    app.state.live_meeting_routing = Routing(app)
 
-    def mutate(request, body, work):
-        # Store checks run under the write lock before looking up an idempotency receipt.
-        rid = request.path_params.get("rid")
 
-        def check(c):
-            who = request.state.identity
-            if rid:
-                _require_read(c, auth, who, rid)
-            elif isinstance(body, Connect):
-                # Connect has no path id; both ways of recovering an existing meeting are reads.
-                if body.client_id:
-                    existing = c.execute(
-                        "SELECT id FROM live_meetings WHERE owner_actor=? AND client_id=?", (who.actor, body.client_id)
-                    ).fetchone()
-                    if existing:
-                        _require_read(c, auth, who, existing["id"])
-                cached = c.execute(
-                    "SELECT response FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
-                    (who.actor, request.url.path, request.headers.get("idempotency-key")),
-                ).fetchone()
-                if cached:
-                    _require_read(c, auth, who, (H._json(cached["response"], {}) or {}).get("id"))
+router = api_routing.router()
 
-        return write(request, body, work, check=check)
 
-    @app.post("/api/v2/live-meetings")
-    def connect(request: Request, body: Connect):
+def _mutate(request, body, work):
+    deps = deps_of(request)
+    auth = deps.auth
+    write = deps.mutate
+    # Store checks run under the write lock before looking up an idempotency receipt.
+    rid = request.path_params.get("rid")
+
+    def check(c):
         who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-        link = None
-        if body.calendar_event:
-            from backend.modules.channels.calendar import calendar_api
-
-            # Resolved before the write: a Google occurrence is read live, outside the write lock. A link that does
-            # not resolve leaves the meeting unlinked; the call still starts.
-            with app.state.store.read() as c:
-                link = calendar_api.meeting_link_facts(c, who, body.calendar_event)
-
-        def work(c):
+        if rid:
+            _require_read(c, auth, who, rid)
+        elif isinstance(body, Connect):
+            # Connect has no path id; both ways of recovering an existing meeting are reads.
             if body.client_id:
                 existing = c.execute(
                     "SELECT id FROM live_meetings WHERE owner_actor=? AND client_id=?", (who.actor, body.client_id)
                 ).fetchone()
                 if existing:
-                    return _view(c, auth, who, existing[0])
-            if body.visibility == "private" and who.task_actor:
-                raise Problem("forbidden", "Connect a private meeting directly, then explicitly attach the bot", 403)
-            rid = str(uuid.uuid4())
-            stamp = H.now()
-            window_ms = _window_ms(app, body)
-            model = (
-                None
-                if body.meeting_model is None
-                else providers.meeting_choice(
-                    {"enabled": providers.load(c, app.state.store.settings)["enabled"]}, body.meeting_model
-                )
-            )
-            c.execute(
-                "INSERT INTO live_meetings(id,owner_actor,title,state,client_id,window_ms,cooldown_ms,"
-                "reply_cap,threshold,created_at,updated_at,started_at,visibility,meeting_model) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    rid,
-                    who.actor,
-                    body.title,
-                    "live",
-                    body.client_id,
-                    window_ms,
-                    body.cooldown_seconds * 1000,
-                    body.reply_cap,
-                    body.threshold,
-                    stamp,
-                    stamp,
-                    stamp,
-                    body.visibility,
-                    model,
-                ),
-            )
-            c.execute("INSERT INTO live_meeting_humans VALUES(?,?,?)", (rid, who.actor, stamp))
-            if link:
-                from backend.modules.channels.calendar import calendar_api
+                    _require_read(c, auth, who, existing["id"])
+            cached = c.execute(
+                "SELECT response FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+                (who.actor, request.url.path, request.headers.get("idempotency-key")),
+            ).fetchone()
+            if cached:
+                _require_read(c, auth, who, (H._json(cached["response"], {}) or {}).get("id"))
 
-                calendar_api.record_link(c, link, "meeting", rid)
-            _event(
-                c,
+    return write(request, body, work, check=check)
+
+
+@router.post("/api/v2/live-meetings")
+def connect(request: Request, body: Connect, deps: Injected):
+    auth = deps.auth
+    app = request.app
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+    link = None
+    if body.calendar_event:
+        from backend.modules.channels.calendar import calendar_api
+
+        # Resolved before the write: a Google occurrence is read live, outside the write lock. A link that does
+        # not resolve leaves the meeting unlinked; the call still starts.
+        with app.state.store.read() as c:
+            link = calendar_api.meeting_link_facts(c, who, body.calendar_event)
+
+    def work(c):
+        if body.client_id:
+            existing = c.execute(
+                "SELECT id FROM live_meetings WHERE owner_actor=? AND client_id=?", (who.actor, body.client_id)
+            ).fetchone()
+            if existing:
+                return _view(c, auth, who, existing[0])
+        if body.visibility == "private" and who.task_actor:
+            raise Problem("forbidden", "Connect a private meeting directly, then explicitly attach the bot", 403)
+        rid = str(uuid.uuid4())
+        stamp = H.now()
+        window_ms = _window_ms(app, body)
+        model = (
+            None
+            if body.meeting_model is None
+            else providers.meeting_choice(
+                {"enabled": providers.load(c, app.state.store.settings)["enabled"]}, body.meeting_model
+            )
+        )
+        c.execute(
+            "INSERT INTO live_meetings(id,owner_actor,title,state,client_id,window_ms,cooldown_ms,"
+            "reply_cap,threshold,created_at,updated_at,started_at,visibility,meeting_model) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
                 rid,
-                "meeting.state",
+                who.actor,
+                body.title,
+                "live",
+                body.client_id,
+                window_ms,
+                body.cooldown_seconds * 1000,
+                body.reply_cap,
+                body.threshold,
+                stamp,
+                stamp,
+                stamp,
+                body.visibility,
+                model,
+            ),
+        )
+        c.execute("INSERT INTO live_meeting_humans VALUES(?,?,?)", (rid, who.actor, stamp))
+        if link:
+            from backend.modules.channels.calendar import calendar_api
+
+            calendar_api.record_link(c, link, "meeting", rid)
+        _event(
+            c,
+            rid,
+            "meeting.state",
+            {
+                "state": "live",
+                "connected_by": who.actor,
+                "visibility": body.visibility,
+                "window_ms": window_ms,
+                "cooldown_ms": body.cooldown_seconds * 1000,
+                "reply_cap": body.reply_cap,
+            },
+        )
+        return _view(c, auth, who, rid)
+
+    return _mutate(request, body, work)
+
+
+@router.get("/api/v2/live-meetings")
+def listing(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+    with store.read() as c:
+        from backend.task_privacy import snapshot
+
+        snapshot(c)
+        # A scheduled call's meeting waits paused for its first join (backend/modules/channels/calls/calls.py): it is not on yet.
+        rows = c.execute(
+            "SELECT * FROM live_meetings WHERE state!='ended' AND id NOT IN "
+            "(SELECT live_meeting_id FROM calls WHERE state='scheduled') ORDER BY updated_at DESC,id"
+        ).fetchall()
+        meetings = [_view(c, auth, who, row["id"]) for row in rows if _sees(c, who, row)]
+        return {"meetings": meetings, "count": len(meetings)}
+
+
+@router.get("/api/v2/live-meetings/bot-candidates")
+def bot_candidates(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+    with store.read() as c:
+        visible = auth.bot_accesses(c, who)
+        rows = []
+        for bot in H.bots(c, state="active"):
+            slug = bot["slug"]
+            access = visible.get(bot["id"], auth.FULL)
+            if not access["see"] or not access["write"]:
+                continue
+            config = c.execute("SELECT team,description FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
+            rows.append(
                 {
-                    "state": "live",
-                    "connected_by": who.actor,
-                    "visibility": body.visibility,
-                    "window_ms": window_ms,
-                    "cooldown_ms": body.cooldown_seconds * 1000,
-                    "reply_cap": body.reply_cap,
-                },
-            )
-            return _view(c, auth, who, rid)
-
-        return mutate(request, body, work)
-
-    @app.get("/api/v2/live-meetings")
-    def listing(request: Request):
-        who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-        with store.read() as c:
-            from backend.task_privacy import snapshot
-
-            snapshot(c)
-            # A scheduled call's meeting waits paused for its first join (backend/modules/channels/calls/calls.py): it is not on yet.
-            rows = c.execute(
-                "SELECT * FROM live_meetings WHERE state!='ended' AND id NOT IN "
-                "(SELECT live_meeting_id FROM calls WHERE state='scheduled') ORDER BY updated_at DESC,id"
-            ).fetchall()
-            meetings = [_view(c, auth, who, row["id"]) for row in rows if _sees(c, who, row)]
-            return {"meetings": meetings, "count": len(meetings)}
-
-    @app.get("/api/v2/live-meetings/bot-candidates")
-    def bot_candidates(request: Request):
-        who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-        with store.read() as c:
-            visible = auth.bot_accesses(c, who)
-            rows = []
-            for bot in H.bots(c, state="active"):
-                slug = bot["slug"]
-                access = visible.get(bot["id"], auth.FULL)
-                if not access["see"] or not access["write"]:
-                    continue
-                config = c.execute("SELECT team,description FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
-                rows.append(
-                    {
-                        "id": bot["id"],
-                        "slug": slug,
-                        "name": bot.get("display_name") or slug,
-                        "description": config["description"] if config else "",
-                        "team": config["team"] if config else None,
-                    }
-                )
-            return {"bots": rows}
-
-    @app.get("/api/v2/live-meetings/{rid}")
-    def detail(request: Request, rid: str):
-        with store.read() as c:
-            return _view(c, auth, request.state.identity, rid)
-
-    @app.post("/api/v2/live-meetings/{rid}/join")
-    def join(request: Request, rid: str, body: Join):
-        who = request.state.identity
-        human_only(who)
-        auth.domain(who)
-
-        def work(c):
-            row = _require_read(c, auth, who, rid)
-            if row["state"] == "ended":
-                raise Problem("meeting_state", "Ended meetings cannot be joined", 409)
-            cursor = c.execute("INSERT OR IGNORE INTO live_meeting_humans VALUES(?,?,?)", (rid, who.actor, H.now()))
-            if cursor.rowcount:
-                _event(c, rid, "meeting.joined", {"actor": who.actor})
-            return _view(c, auth, who, rid)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/live-meetings/{rid}/access")
-    def change_access(request: Request, rid: str, body: LiveMeetingAccess):
-        who = request.state.identity
-
-        def work(c):
-            row = _participant(c, auth, who, rid)
-            from . import calls
-
-            call = c.execute(
-                "SELECT id,thread_id FROM calls WHERE live_meeting_id=? AND state IN ('live','scheduled')", (rid,)
-            ).fetchone()
-            if call and (body.add or body.visibility == "team") and calls.assistant_room(c, call["thread_id"]):
-                # A live or booked call in a person's Assistant chat is theirs alone: its meeting widens to nobody.
-                raise Problem("call_private", "A call in an Assistant chat is private: share it once it ends", 409)
-            if who.actor != row["owner_actor"] and (
-                body.visibility is not None or any("human:" + H.actor_id(person) != who.actor for person in body.remove)
-            ):
-                raise Problem(
-                    "forbidden",
-                    "Only the person who connected this meeting can change visibility or remove others",
-                    403,
-                )
-            added, removed = [], []
-            for person in body.add:
-                actor = "human:" + H.actor_id(person)
-                if actor == row["owner_actor"]:
-                    continue
-                if not H.human(c, actor):
-                    raise Problem("not_found", f"{person} is not a person on this team", 404)
-                if c.execute(
-                    "INSERT OR IGNORE INTO live_meeting_access VALUES(?,?,?,?)", (rid, actor, who.actor, H.now())
-                ).rowcount:
-                    added.append(actor)
-            for person in body.remove:
-                actor = "human:" + H.actor_id(person)
-                gone = c.execute(
-                    "DELETE FROM live_meeting_access WHERE meeting_id=? AND actor=?", (rid, actor)
-                ).rowcount
-                gone += c.execute(
-                    "DELETE FROM live_meeting_humans WHERE meeting_id=? AND actor=?", (rid, actor)
-                ).rowcount
-                if gone:
-                    removed.append(actor)
-            visibility = body.visibility or row["visibility"]
-            if visibility != row["visibility"]:
-                c.execute("UPDATE live_meetings SET visibility=?,updated_at=? WHERE id=?", (visibility, H.now(), rid))
-            pruned = 0
-            if visibility == "private":
-                # Implicit team participation cannot expand the newly private audience.
-                pruned = c.execute(
-                    "DELETE FROM live_meeting_humans WHERE meeting_id=? AND actor<>? AND actor NOT IN "
-                    "(SELECT actor FROM live_meeting_access WHERE meeting_id=?)",
-                    (rid, row["owner_actor"], rid),
-                ).rowcount
-            if call and (pruned or any(actor != row["owner_actor"] for actor in removed)):
-                # Taken out, they were still in the call's meeting: it stays not one person's alone (rooms.call_person).
-                # The owner taking themselves out is not anyone else.
-                from backend import rooms
-
-                H.event(c, who.actor, rooms.CALL_SHARED, call["id"], {"removed": removed, "pruned": pruned})
-            from . import meeting_audience
-
-            meeting_audience.revoke_live(c, rid)
-            if added or removed or visibility != row["visibility"]:
-                _event(
-                    c,
-                    rid,
-                    "meeting.access",
-                    {"visibility": visibility, "added": added, "removed": removed, "changed_by": who.actor},
-                )
-            if who.actor in removed:
-                return {"id": rid, "left": True}
-            return _view(c, auth, who, rid)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/live-meetings/{rid}/chunks")
-    def chunks(request: Request, rid: str, body: ChunkBatch):
-        who = request.state.identity
-
-        def work(c):
-            row = _connector(c, auth, who, rid)
-            chunks = [chunk.model_dump() for chunk in body.chunks]
-            accepted, added = append_chunks(c, rid, row, who.actor, chunks)
-            return {
-                "id": rid,
-                "state": row["state"],
-                "seq": row["seq"] + len(added),
-                "accepted": accepted,
-                "event_id": _meeting(c, rid)["next_event_id"],
-            }
-
-        result = mutate(request, body, work)
-        routing.later(rid)
-        return result
-
-    @app.post("/api/v2/live-meetings/{rid}/chunks/{seq}/corrections")
-    def correct_chunk(request: Request, rid: str, seq: int, body: Correction):
-        who = request.state.identity
-
-        def work(c):
-            _connector(c, auth, who, rid, states=("live", "paused"))
-            current = c.execute("SELECT * FROM live_meeting_chunks WHERE meeting_id=? AND seq=?", (rid, seq)).fetchone()
-            if not current:
-                raise Problem("not_found", f"Transcript sequence {seq} was not found", 404)
-            data = (body.speaker, body.start_ms, body.end_ms, body.text)
-            version = c.execute(
-                "SELECT speaker,start_ms,end_ms,text FROM live_meeting_chunk_versions "
-                "WHERE meeting_id=? AND seq=? AND revision=?",
-                (rid, seq, body.revision),
-            ).fetchone()
-            if version:
-                if tuple(version) != data:
-                    raise Problem("revision_conflict", f"Revision {body.revision} already has different content", 409)
-                return {
-                    "id": rid,
-                    "seq": seq,
-                    "revision": body.revision,
-                    "replayed": True,
-                    "event_id": _meeting(c, rid)["next_event_id"],
+                    "id": bot["id"],
+                    "slug": slug,
+                    "name": bot.get("display_name") or slug,
+                    "description": config["description"] if config else "",
+                    "team": config["team"] if config else None,
                 }
-            expected = current["revision"] + 1
-            if body.revision != expected:
-                raise Problem(
-                    "revision_gap", f"Expected revision {expected}", 409, extra={"expected_revision": expected}
-                )
-            previous = c.execute(
-                "SELECT MAX(start_ms) FROM live_meeting_chunks WHERE meeting_id=? AND seq<?", (rid, seq)
-            ).fetchone()[0]
-            following = c.execute(
-                "SELECT MIN(start_ms) FROM live_meeting_chunks WHERE meeting_id=? AND seq>?", (rid, seq)
-            ).fetchone()[0]
-            if previous is not None and body.start_ms < previous or following is not None and body.start_ms > following:
-                raise Problem("sequence_order", "A correction must preserve transcript sequence time order", 422)
-            stamp = H.now()
-            c.execute(
-                "INSERT INTO live_meeting_chunk_versions VALUES(?,?,?,?,?,?,?,?,?)",
-                (rid, seq, body.revision, body.speaker, body.start_ms, body.end_ms, body.text, who.actor, stamp),
             )
-            c.execute(
-                "UPDATE live_meeting_chunks SET revision=?,speaker=?,start_ms=?,end_ms=?,text=?,created_at=? "
-                "WHERE meeting_id=? AND seq=?",
-                (body.revision, body.speaker, body.start_ms, body.end_ms, body.text, stamp, rid, seq),
+        return {"bots": rows}
+
+
+@router.get("/api/v2/live-meetings/{rid}")
+def detail(request: Request, rid: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return _view(c, auth, request.state.identity, rid)
+
+
+@router.post("/api/v2/live-meetings/{rid}/join")
+def join(request: Request, rid: str, body: Join, deps: Injected):
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    auth.domain(who)
+
+    def work(c):
+        row = _require_read(c, auth, who, rid)
+        if row["state"] == "ended":
+            raise Problem("meeting_state", "Ended meetings cannot be joined", 409)
+        cursor = c.execute("INSERT OR IGNORE INTO live_meeting_humans VALUES(?,?,?)", (rid, who.actor, H.now()))
+        if cursor.rowcount:
+            _event(c, rid, "meeting.joined", {"actor": who.actor})
+        return _view(c, auth, who, rid)
+
+    return _mutate(request, body, work)
+
+
+@router.post("/api/v2/live-meetings/{rid}/access")
+def change_access(request: Request, rid: str, body: LiveMeetingAccess, deps: Injected):
+    auth = deps.auth
+    who = request.state.identity
+
+    def work(c):
+        row = _participant(c, auth, who, rid)
+        from . import calls
+
+        call = c.execute(
+            "SELECT id,thread_id FROM calls WHERE live_meeting_id=? AND state IN ('live','scheduled')", (rid,)
+        ).fetchone()
+        if call and (body.add or body.visibility == "team") and calls.assistant_room(c, call["thread_id"]):
+            # A live or booked call in a person's Assistant chat is theirs alone: its meeting widens to nobody.
+            raise Problem("call_private", "A call in an Assistant chat is private: share it once it ends", 409)
+        if who.actor != row["owner_actor"] and (
+            body.visibility is not None or any("human:" + H.actor_id(person) != who.actor for person in body.remove)
+        ):
+            raise Problem(
+                "forbidden",
+                "Only the person who connected this meeting can change visibility or remove others",
+                403,
             )
+        added, removed = [], []
+        for person in body.add:
+            actor = "human:" + H.actor_id(person)
+            if actor == row["owner_actor"]:
+                continue
+            if not H.human(c, actor):
+                raise Problem("not_found", f"{person} is not a person on this team", 404)
+            if c.execute(
+                "INSERT OR IGNORE INTO live_meeting_access VALUES(?,?,?,?)", (rid, actor, who.actor, H.now())
+            ).rowcount:
+                added.append(actor)
+        for person in body.remove:
+            actor = "human:" + H.actor_id(person)
+            gone = c.execute("DELETE FROM live_meeting_access WHERE meeting_id=? AND actor=?", (rid, actor)).rowcount
+            gone += c.execute("DELETE FROM live_meeting_humans WHERE meeting_id=? AND actor=?", (rid, actor)).rowcount
+            if gone:
+                removed.append(actor)
+        visibility = body.visibility or row["visibility"]
+        if visibility != row["visibility"]:
+            c.execute("UPDATE live_meetings SET visibility=?,updated_at=? WHERE id=?", (visibility, H.now(), rid))
+        pruned = 0
+        if visibility == "private":
+            # Implicit team participation cannot expand the newly private audience.
+            pruned = c.execute(
+                "DELETE FROM live_meeting_humans WHERE meeting_id=? AND actor<>? AND actor NOT IN "
+                "(SELECT actor FROM live_meeting_access WHERE meeting_id=?)",
+                (rid, row["owner_actor"], rid),
+            ).rowcount
+        if call and (pruned or any(actor != row["owner_actor"] for actor in removed)):
+            # Taken out, they were still in the call's meeting: it stays not one person's alone (rooms.call_person).
+            # The owner taking themselves out is not anyone else.
+            from backend import rooms
+
+            H.event(c, who.actor, rooms.CALL_SHARED, call["id"], {"removed": removed, "pruned": pruned})
+        from . import meeting_audience
+
+        meeting_audience.revoke_live(c, rid)
+        if added or removed or visibility != row["visibility"]:
             _event(
                 c,
                 rid,
-                "meeting.chunk_corrected",
-                {
-                    "seq": seq,
-                    "revision": body.revision,
-                    "speaker": body.speaker,
-                    "start_ms": body.start_ms,
-                    "end_ms": body.end_ms,
-                    "text": body.text,
-                    "corrected_by": who.actor,
-                },
+                "meeting.access",
+                {"visibility": visibility, "added": added, "removed": removed, "changed_by": who.actor},
             )
+        if who.actor in removed:
+            return {"id": rid, "left": True}
+        return _view(c, auth, who, rid)
+
+    return _mutate(request, body, work)
+
+
+@router.post("/api/v2/live-meetings/{rid}/chunks")
+def chunks(request: Request, rid: str, body: ChunkBatch, deps: Injected):
+    auth = deps.auth
+    routing = request.app.state.live_meeting_routing
+    who = request.state.identity
+
+    def work(c):
+        row = _connector(c, auth, who, rid)
+        chunks = [chunk.model_dump() for chunk in body.chunks]
+        accepted, added = append_chunks(c, rid, row, who.actor, chunks)
+        return {
+            "id": rid,
+            "state": row["state"],
+            "seq": row["seq"] + len(added),
+            "accepted": accepted,
+            "event_id": _meeting(c, rid)["next_event_id"],
+        }
+
+    result = _mutate(request, body, work)
+    routing.later(rid)
+    return result
+
+
+@router.post("/api/v2/live-meetings/{rid}/chunks/{seq}/corrections")
+def correct_chunk(request: Request, rid: str, seq: int, body: Correction, deps: Injected):
+    auth = deps.auth
+    who = request.state.identity
+
+    def work(c):
+        _connector(c, auth, who, rid, states=("live", "paused"))
+        current = c.execute("SELECT * FROM live_meeting_chunks WHERE meeting_id=? AND seq=?", (rid, seq)).fetchone()
+        if not current:
+            raise Problem("not_found", f"Transcript sequence {seq} was not found", 404)
+        data = (body.speaker, body.start_ms, body.end_ms, body.text)
+        version = c.execute(
+            "SELECT speaker,start_ms,end_ms,text FROM live_meeting_chunk_versions "
+            "WHERE meeting_id=? AND seq=? AND revision=?",
+            (rid, seq, body.revision),
+        ).fetchone()
+        if version:
+            if tuple(version) != data:
+                raise Problem("revision_conflict", f"Revision {body.revision} already has different content", 409)
             return {
                 "id": rid,
                 "seq": seq,
                 "revision": body.revision,
-                "replayed": False,
+                "replayed": True,
                 "event_id": _meeting(c, rid)["next_event_id"],
             }
+        expected = current["revision"] + 1
+        if body.revision != expected:
+            raise Problem("revision_gap", f"Expected revision {expected}", 409, extra={"expected_revision": expected})
+        previous = c.execute(
+            "SELECT MAX(start_ms) FROM live_meeting_chunks WHERE meeting_id=? AND seq<?", (rid, seq)
+        ).fetchone()[0]
+        following = c.execute(
+            "SELECT MIN(start_ms) FROM live_meeting_chunks WHERE meeting_id=? AND seq>?", (rid, seq)
+        ).fetchone()[0]
+        if previous is not None and body.start_ms < previous or following is not None and body.start_ms > following:
+            raise Problem("sequence_order", "A correction must preserve transcript sequence time order", 422)
+        stamp = H.now()
+        c.execute(
+            "INSERT INTO live_meeting_chunk_versions VALUES(?,?,?,?,?,?,?,?,?)",
+            (rid, seq, body.revision, body.speaker, body.start_ms, body.end_ms, body.text, who.actor, stamp),
+        )
+        c.execute(
+            "UPDATE live_meeting_chunks SET revision=?,speaker=?,start_ms=?,end_ms=?,text=?,created_at=? "
+            "WHERE meeting_id=? AND seq=?",
+            (body.revision, body.speaker, body.start_ms, body.end_ms, body.text, stamp, rid, seq),
+        )
+        _event(
+            c,
+            rid,
+            "meeting.chunk_corrected",
+            {
+                "seq": seq,
+                "revision": body.revision,
+                "speaker": body.speaker,
+                "start_ms": body.start_ms,
+                "end_ms": body.end_ms,
+                "text": body.text,
+                "corrected_by": who.actor,
+            },
+        )
+        return {
+            "id": rid,
+            "seq": seq,
+            "revision": body.revision,
+            "replayed": False,
+            "event_id": _meeting(c, rid)["next_event_id"],
+        }
 
-        # A correction never routes: only chunks that arrive do.
-        return mutate(request, body, work)
+    # A correction never routes: only chunks that arrive do.
+    return _mutate(request, body, work)
 
-    @app.post("/api/v2/live-meetings/{rid}/bots")
-    def attach_bots(request: Request, rid: str, body: AttachBots):
-        who = request.state.identity
 
-        def work(c):
-            _participant(c, auth, who, rid)
-            attached, added = [], []
-            ids = [(H.resolve_bot(c, slug) or {}).get("id", slug) for slug in body.bots]
-            check_call_bot_limit(c, rid, ids)
-            from . import calls
+@router.post("/api/v2/live-meetings/{rid}/bots")
+def attach_bots(request: Request, rid: str, body: AttachBots, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    app = request.app
+    who = request.state.identity
 
-            if call := c.execute("SELECT thread_id FROM calls WHERE live_meeting_id=?", (rid,)).fetchone():
-                calls.alone_with_assistant(c, call["thread_id"], ids)
-            for slug, bot_id in zip(body.bots, ids, strict=True):
-                _active_bot(c, bot_id)
-                access = auth.bot_access(c, who, bot_id)
-                if not access["see"]:
-                    raise Problem("forbidden", f"You cannot see org-chart bot {slug}", 403)
-                if not access["write"]:
-                    raise Problem("forbidden", f"You can see {slug} but do not have Write access to contact it", 403)
-                stamp = H.now()
-                cursor = c.execute(
-                    "INSERT OR IGNORE INTO live_meeting_bots(meeting_id,bot,joined_by,joined_at) VALUES(?,?,?,?)",
-                    (rid, bot_id, who.actor, stamp),
-                )
-                if cursor.rowcount:
-                    added.append(bot_id)
-                if bot_id not in attached:  # one bot named twice (its slug and its id) is attached once
-                    attached.append(bot_id)
-            from . import call_sessions
+    def work(c):
+        _participant(c, auth, who, rid)
+        attached, added = [], []
+        ids = [(H.resolve_bot(c, slug) or {}).get("id", slug) for slug in body.bots]
+        check_call_bot_limit(c, rid, ids)
+        from . import calls
 
-            if voice := calls.voice_call(c, rid):
-                for bot_id in attached:
-                    call_sessions.ensure(c, store.settings, voice, bot_id)
-            if added:
-                _event(
-                    c,
-                    rid,
-                    "meeting.bot_joined",
-                    {"bots": added, "joined_by": who.actor, "rights": "meeting_read_and_reply"},
-                )
-                app.state.call_prep.attached_to_meeting(c, rid, added)
-            return {"id": rid, "bots": attached, "added": added, "event_id": _meeting(c, rid)["next_event_id"]}
+        if call := c.execute("SELECT thread_id FROM calls WHERE live_meeting_id=?", (rid,)).fetchone():
+            calls.alone_with_assistant(c, call["thread_id"], ids)
+        for slug, bot_id in zip(body.bots, ids, strict=True):
+            _active_bot(c, bot_id)
+            access = auth.bot_access(c, who, bot_id)
+            if not access["see"]:
+                raise Problem("forbidden", f"You cannot see org-chart bot {slug}", 403)
+            if not access["write"]:
+                raise Problem("forbidden", f"You can see {slug} but do not have Write access to contact it", 403)
+            stamp = H.now()
+            cursor = c.execute(
+                "INSERT OR IGNORE INTO live_meeting_bots(meeting_id,bot,joined_by,joined_at) VALUES(?,?,?,?)",
+                (rid, bot_id, who.actor, stamp),
+            )
+            if cursor.rowcount:
+                added.append(bot_id)
+            if bot_id not in attached:  # one bot named twice (its slug and its id) is attached once
+                attached.append(bot_id)
+        from . import call_sessions
 
-        return mutate(request, body, work)
-
-    @app.delete("/api/v2/live-meetings/{rid}/bots/{bot}")
-    def detach_bot(request: Request, rid: str, bot: str, body: DetachBot):
-        who = request.state.identity
-        slug = str(bot or "").strip().lower()
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", slug):
-            raise Problem("not_found", "Attached meeting bot not found", 404)
-
-        def work(c):
-            human_only(who)
-            auth.domain(who)
-            meeting = _require_read(c, auth, who, rid)
-            if meeting["state"] not in ("live", "paused"):
-                raise Problem("meeting_state", "Bots can only be removed from a live or paused meeting", 409)
-            bot_id = (H.resolve_bot(c, slug) or {}).get("id", slug)
-            membership = c.execute(
-                "SELECT joined_by FROM live_meeting_bots WHERE meeting_id=? AND bot=?", (rid, bot_id)
-            ).fetchone()
-            if not membership:
-                return {
-                    "id": rid,
-                    "bot": bot_id,
-                    "removed": False,
-                    "canceled_turns": [],
-                    "event_id": _meeting(c, rid)["next_event_id"],
-                }
-            if who.actor not in (meeting["owner_actor"], membership["joined_by"]):
-                raise Problem("forbidden", "Only the connector or the person who attached this bot can remove it", 403)
-            turns = c.execute(
-                "SELECT * FROM live_meeting_turns WHERE meeting_id=? AND bot=? "
-                "AND status IN ('pending','claimed') ORDER BY created_at,id",
-                (rid, bot_id),
-            ).fetchall()
-            canceled = []
-            for turn in turns:
-                if _finish_pass(c, rid, turn, "bot_detached"):
-                    canceled.append(turn["id"])
-            from . import call_sessions
-
-            call_sessions.stop(c, rid, bot_id)
-            c.execute("DELETE FROM live_meeting_bots WHERE meeting_id=? AND bot=?", (rid, bot_id))
-            for hook in BOT_LEFT_HOOKS:
-                hook(c, rid, bot_id)
+        if voice := calls.voice_call(c, rid):
+            for bot_id in attached:
+                call_sessions.ensure(c, store.settings, voice, bot_id)
+        if added:
             _event(
                 c,
                 rid,
-                "meeting.bot_left",
-                {
-                    "bot": bot_id,
-                    "removed_by": who.actor,
-                    "canceled_turns": canceled,
-                    "reason": "meeting_only_access_revoked",
-                },
+                "meeting.bot_joined",
+                {"bots": added, "joined_by": who.actor, "rights": "meeting_read_and_reply"},
             )
+            app.state.call_prep.attached_to_meeting(c, rid, added)
+        return {"id": rid, "bots": attached, "added": added, "event_id": _meeting(c, rid)["next_event_id"]}
+
+    return _mutate(request, body, work)
+
+
+@router.delete("/api/v2/live-meetings/{rid}/bots/{bot}")
+def detach_bot(request: Request, rid: str, bot: str, body: DetachBot, deps: Injected):
+    auth = deps.auth
+    who = request.state.identity
+    slug = str(bot or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", slug):
+        raise Problem("not_found", "Attached meeting bot not found", 404)
+
+    def work(c):
+        human_only(who)
+        auth.domain(who)
+        meeting = _require_read(c, auth, who, rid)
+        if meeting["state"] not in ("live", "paused"):
+            raise Problem("meeting_state", "Bots can only be removed from a live or paused meeting", 409)
+        bot_id = (H.resolve_bot(c, slug) or {}).get("id", slug)
+        membership = c.execute(
+            "SELECT joined_by FROM live_meeting_bots WHERE meeting_id=? AND bot=?", (rid, bot_id)
+        ).fetchone()
+        if not membership:
             return {
                 "id": rid,
                 "bot": bot_id,
-                "removed": True,
+                "removed": False,
+                "canceled_turns": [],
+                "event_id": _meeting(c, rid)["next_event_id"],
+            }
+        if who.actor not in (meeting["owner_actor"], membership["joined_by"]):
+            raise Problem("forbidden", "Only the connector or the person who attached this bot can remove it", 403)
+        turns = c.execute(
+            "SELECT * FROM live_meeting_turns WHERE meeting_id=? AND bot=? "
+            "AND status IN ('pending','claimed') ORDER BY created_at,id",
+            (rid, bot_id),
+        ).fetchall()
+        canceled = []
+        for turn in turns:
+            if _finish_pass(c, rid, turn, "bot_detached"):
+                canceled.append(turn["id"])
+        from . import call_sessions
+
+        call_sessions.stop(c, rid, bot_id)
+        c.execute("DELETE FROM live_meeting_bots WHERE meeting_id=? AND bot=?", (rid, bot_id))
+        for hook in BOT_LEFT_HOOKS:
+            hook(c, rid, bot_id)
+        _event(
+            c,
+            rid,
+            "meeting.bot_left",
+            {
+                "bot": bot_id,
+                "removed_by": who.actor,
                 "canceled_turns": canceled,
-                "event_id": _meeting(c, rid)["next_event_id"],
-            }
+                "reason": "meeting_only_access_revoked",
+            },
+        )
+        return {
+            "id": rid,
+            "bot": bot_id,
+            "removed": True,
+            "canceled_turns": canceled,
+            "event_id": _meeting(c, rid)["next_event_id"],
+        }
 
-        return mutate(request, body, work)
+    return _mutate(request, body, work)
 
-    @app.post("/api/v2/live-meetings/{rid}/control")
-    def control(request: Request, rid: str, body: Control):
-        who = request.state.identity
 
-        def work(c):
-            row = _connector(c, auth, who, rid)
-            if row["thread_id"]:
-                # A call's meeting follows its call: pausing, resuming or ending it here would leave the call behind.
-                raise Problem("call_meeting", "This meeting is a call. Control it through the call.", 409)
-            target = {"pause": "paused", "disconnect": "paused", "resume": "live", "end": "ended"}[body.action]
-            if row["state"] == target or (body.action == "end" and row["state"] == "ended"):
-                return _view(c, auth, who, rid)
-            allowed = {"pause": ("live",), "disconnect": ("live",), "resume": ("paused",), "end": ("live", "paused")}[
-                body.action
-            ]
-            if row["state"] not in allowed:
-                raise Problem("meeting_state", f"Cannot {body.action} a {row['state']} meeting", 409)
-            ended = H.now() if body.action == "end" else row["ended_at"]
-            c.execute(
-                "UPDATE live_meetings SET state=?,ended_at=?,updated_at=? WHERE id=?", (target, ended, H.now(), rid)
-            )
-            _event(c, rid, "meeting.state", {"state": target, "by": who.actor, "action": body.action})
-            if body.action == "end":
-                _end_open_turns(c, rid)
+@router.post("/api/v2/live-meetings/{rid}/control")
+def control(request: Request, rid: str, body: Control, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    app = request.app
+    routing = request.app.state.live_meeting_routing
+    who = request.state.identity
+
+    def work(c):
+        row = _connector(c, auth, who, rid)
+        if row["thread_id"]:
+            # A call's meeting follows its call: pausing, resuming or ending it here would leave the call behind.
+            raise Problem("call_meeting", "This meeting is a call. Control it through the call.", 409)
+        target = {"pause": "paused", "disconnect": "paused", "resume": "live", "end": "ended"}[body.action]
+        if row["state"] == target or (body.action == "end" and row["state"] == "ended"):
             return _view(c, auth, who, rid)
-
-        result = mutate(request, body, work)
+        allowed = {"pause": ("live",), "disconnect": ("live",), "resume": ("paused",), "end": ("live", "paused")}[
+            body.action
+        ]
+        if row["state"] not in allowed:
+            raise Problem("meeting_state", f"Cannot {body.action} a {row['state']} meeting", 409)
+        ended = H.now() if body.action == "end" else row["ended_at"]
+        c.execute("UPDATE live_meetings SET state=?,ended_at=?,updated_at=? WHERE id=?", (target, ended, H.now(), rid))
+        _event(c, rid, "meeting.state", {"state": target, "by": who.actor, "action": body.action})
         if body.action == "end":
-            _run_windows(app, rid, final=True)
-            with store.read() as c:
-                result = _view(c, auth, who, rid)
-        elif body.action == "resume":
-            routing.later(rid)
-        return result
+            _end_open_turns(c, rid)
+        return _view(c, auth, who, rid)
 
-    @app.post("/api/v2/live-meetings/{rid}/chat")
-    def chat(request: Request, rid: str, body: Chat):
-        who = request.state.identity
+    result = _mutate(request, body, work)
+    if body.action == "end":
+        _run_windows(app, rid, final=True)
+        with store.read() as c:
+            result = _view(c, auth, who, rid)
+    elif body.action == "resume":
+        routing.later(rid)
+    return result
 
-        def work(c):
-            _require_read(c, auth, who, rid)
-            row = _meeting(c, rid)
-            if row["state"] == "ended":
-                raise Problem("meeting_state", "Ended meetings cannot receive chat", 409)
-            if who.role == "bot":
-                if not body.turn_id:
-                    raise Problem("turn", "An attached bot reply must name its live meeting turn", 422)
-                reply = _reply(
-                    c, rid, who, body.turn_id, body.text, at_ms=body.at_ms, transcript_seq=body.transcript_seq
-                )
-                result = {"message": reply, "event_id": _meeting(c, rid)["next_event_id"]}
-                if reply is None:
-                    result["outcome"] = "pass"
-                return result
-            if who.role not in ("human", "owner"):
-                raise Problem("forbidden", "Only joined people and attached bots can chat", 403)
-            if not c.execute(
-                "SELECT 1 FROM live_meeting_humans WHERE meeting_id=? AND actor=?", (rid, who.actor)
-            ).fetchone():
-                raise Problem("forbidden", "Join this live meeting before chatting", 403)
-            if body.turn_id:
-                raise Problem("turn", "People do not reply to bot turn ids", 422)
-            if (
-                body.transcript_seq is not None
-                and not c.execute(
-                    "SELECT 1 FROM live_meeting_chunks WHERE meeting_id=? AND seq=?", (rid, body.transcript_seq)
-                ).fetchone()
-            ):
-                raise Problem("transcript_ref", "Unknown transcript sequence", 422)
-            cid, stamp = str(uuid.uuid4()), H.now()
-            at_ms = body.at_ms
-            c.execute(
-                "INSERT INTO live_meeting_chat(id,meeting_id,actor,role,text,at_ms,transcript_seq,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (cid, rid, who.actor, "human", body.text, at_ms, body.transcript_seq, stamp),
-            )
-            _event(
-                c,
-                rid,
-                "meeting.chat",
-                {
-                    "id": cid,
-                    "actor": who.actor,
-                    "role": "human",
-                    "text": body.text,
-                    "at_ms": at_ms,
-                    "transcript_seq": body.transcript_seq,
-                },
-            )
-            question = {
+
+@router.post("/api/v2/live-meetings/{rid}/chat")
+def chat(request: Request, rid: str, body: Chat, deps: Injected):
+    auth = deps.auth
+    routing = request.app.state.live_meeting_routing
+    who = request.state.identity
+
+    def work(c):
+        _require_read(c, auth, who, rid)
+        row = _meeting(c, rid)
+        if row["state"] == "ended":
+            raise Problem("meeting_state", "Ended meetings cannot receive chat", 409)
+        if who.role == "bot":
+            if not body.turn_id:
+                raise Problem("turn", "An attached bot reply must name its live meeting turn", 422)
+            reply = _reply(c, rid, who, body.turn_id, body.text, at_ms=body.at_ms, transcript_seq=body.transcript_seq)
+            result = {"message": reply, "event_id": _meeting(c, rid)["next_event_id"]}
+            if reply is None:
+                result["outcome"] = "pass"
+            return result
+        if who.role not in ("human", "owner"):
+            raise Problem("forbidden", "Only joined people and attached bots can chat", 403)
+        if not c.execute(
+            "SELECT 1 FROM live_meeting_humans WHERE meeting_id=? AND actor=?", (rid, who.actor)
+        ).fetchone():
+            raise Problem("forbidden", "Join this live meeting before chatting", 403)
+        if body.turn_id:
+            raise Problem("turn", "People do not reply to bot turn ids", 422)
+        if (
+            body.transcript_seq is not None
+            and not c.execute(
+                "SELECT 1 FROM live_meeting_chunks WHERE meeting_id=? AND seq=?", (rid, body.transcript_seq)
+            ).fetchone()
+        ):
+            raise Problem("transcript_ref", "Unknown transcript sequence", 422)
+        cid, stamp = str(uuid.uuid4()), H.now()
+        at_ms = body.at_ms
+        c.execute(
+            "INSERT INTO live_meeting_chat(id,meeting_id,actor,role,text,at_ms,transcript_seq,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (cid, rid, who.actor, "human", body.text, at_ms, body.transcript_seq, stamp),
+        )
+        _event(
+            c,
+            rid,
+            "meeting.chat",
+            {
+                "id": cid,
+                "actor": who.actor,
+                "role": "human",
                 "text": body.text,
-                "source_key": f"chat:{cid}",
-                "seq": body.transcript_seq,
-                "at_ms": None,
-                "heard": None,
-                "spoken": False,
-            }
-            if row["state"] == "live" and not _routed_elsewhere(c, rid, question):
-                _route_mentions(
-                    c, rid, body.text, source_key=f"chat:{cid}", transcript_seq=body.transcript_seq, at_ms=None
-                )
-            return {
-                "message": dict(c.execute("SELECT * FROM live_meeting_chat WHERE id=?", (cid,)).fetchone()),
-                "event_id": _meeting(c, rid)["next_event_id"],
-            }
+                "at_ms": at_ms,
+                "transcript_seq": body.transcript_seq,
+            },
+        )
+        question = {
+            "text": body.text,
+            "source_key": f"chat:{cid}",
+            "seq": body.transcript_seq,
+            "at_ms": None,
+            "heard": None,
+            "spoken": False,
+        }
+        if row["state"] == "live" and not _routed_elsewhere(c, rid, question):
+            _route_mentions(c, rid, body.text, source_key=f"chat:{cid}", transcript_seq=body.transcript_seq, at_ms=None)
+        return {
+            "message": dict(c.execute("SELECT * FROM live_meeting_chat WHERE id=?", (cid,)).fetchone()),
+            "event_id": _meeting(c, rid)["next_event_id"],
+        }
 
-        result = mutate(request, body, work)
-        if who.role in ("human", "owner"):
-            routing.later(rid, result["message"]["id"])
+    result = _mutate(request, body, work)
+    if who.role in ("human", "owner"):
+        routing.later(rid, result["message"]["id"])
+    return result
+
+
+@router.get("/api/v2/live-meetings/{rid}/turns")
+def turns(request: Request, rid: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if who.role != "bot":
+        raise Problem("identity", "Only attached bots pull meeting turns", 403)
+    with store.read() as c:
+        _require_read(c, auth, who, rid)
+        rows = c.execute(
+            # A turn this bot claimed through this API stays listed until it is answered or abandoned, so a
+            # client that lost the claim's answer or restarted finds it again. A runner's claim is not listed.
+            "SELECT * FROM live_meeting_turns WHERE meeting_id=? AND bot=? "
+            "AND (status='pending' OR status='claimed' AND claim_owner LIKE 'direct:%') ORDER BY created_at,id",
+            (rid, H.actor_id(who.actor)),
+        ).fetchall()
+        view = _view(c, auth, who, rid)
+        return {
+            "turns": [
+                {
+                    "id": r["id"],
+                    "status": r["status"],
+                    "window_index": r["window_index"],
+                    "transcript_seq": r["transcript_seq"],
+                    "source_key": r["source_key"],
+                    "transcript": [
+                        chunk
+                        for chunk in view["chunks"]
+                        if r["transcript_seq"] is None or chunk["seq"] <= r["transcript_seq"]
+                    ],
+                    "chat": view["chat"],
+                }
+                for r in rows
+            ]
+        }
+
+
+@router.post("/api/v2/live-meetings/{rid}/turns/{turn_id}/claim")
+def claim_turn(request: Request, rid: str, turn_id: str, body: ClaimTurn, deps: Injected):
+    auth = deps.auth
+    who = request.state.identity
+    if who.role != "bot":
+        raise Problem("identity", "Only bots claim meeting turns", 403)
+
+    def work(c):
+        job = _job_owner(c, who.attempt_id, rid)
+        result = claim_runner_turn(c, rid, turn_id, H.actor_id(who.actor), auth=auth, job=job)
+        if result["status"] == "claimed_elsewhere":
+            raise Problem("turn_claimed", "Another delivery of this bot is answering this meeting turn", 409)
+        if result["status"] == "claimed":
+            _cancel_queued_turn_job(c, turn_id, "Live meeting turn was claimed through the bot API")
         return result
 
-    @app.get("/api/v2/live-meetings/{rid}/turns")
-    def turns(request: Request, rid: str):
-        who = request.state.identity
-        if who.role != "bot":
-            raise Problem("identity", "Only attached bots pull meeting turns", 403)
+    return _mutate(request, body, work)
+
+
+@router.post("/api/v2/live-meetings/{rid}/finalize")
+def finalize(request: Request, rid: str, body: Join, deps: Injected):
+    auth = deps.auth
+    app = request.app
+    who = request.state.identity
+
+    def work(c):
+        row = _connector(c, auth, who, rid, states=("ended",))
+        if row["imported_meeting_id"]:
+            return {
+                "id": rid,
+                "meeting_id": row["imported_meeting_id"],
+                "existing": True,
+                "changed": False,
+                "event_id": row["next_event_id"],
+            }
+        chunks = [
+            dict(r)
+            for r in c.execute(
+                "SELECT speaker,start_ms,end_ms,text FROM live_meeting_chunks WHERE meeting_id=? AND text<>'' "
+                "ORDER BY seq",
+                (rid,),
+            )
+        ]
+        if not chunks:
+            raise Problem("transcript", "A live meeting needs transcript text before finalization", 409)
+        duration_ms = max(chunk["end_ms"] for chunk in chunks)
+        participants = []
+        for member in c.execute(
+            "SELECT actor FROM live_meeting_access WHERE meeting_id=? UNION "
+            "SELECT actor FROM live_meeting_humans WHERE meeting_id=?",
+            (rid, rid),
+        ):
+            person = H.human(c, H.actor_id(member[0])) if H.is_human(member[0]) else None
+            if person and person.get("email"):
+                participants.append(person["email"])
+        body_import = MeetingImport(
+            title=row["title"],
+            started_at=row["started_at"],
+            duration_seconds=duration_ms / 1000,
+            source="tico-live",
+            external_id=rid,
+            transcript=[
+                {
+                    "speaker": chunk["speaker"],
+                    "start_ms": chunk["start_ms"],
+                    "end_ms": chunk["end_ms"],
+                    "text": chunk["text"],
+                }
+                for chunk in chunks
+            ],
+            participants=participants,
+            review="pending",
+        )
+        result = app.state.import_meeting(c, who, body_import, [])
+        imported_id = result["id"]
+        c.execute("UPDATE live_meetings SET imported_meeting_id=?,updated_at=? WHERE id=?", (imported_id, H.now(), rid))
+        _event(
+            c,
+            rid,
+            "meeting.finalized",
+            {"id": rid, "meeting_id": imported_id, "source": "tico-live", "external_id": rid},
+        )
+        return {
+            "id": rid,
+            "meeting_id": imported_id,
+            "existing": result.get("existing", False),
+            "changed": result.get("changed", False),
+            "event_id": _meeting(c, rid)["next_event_id"],
+        }
+
+    return _mutate(request, body, work)
+
+
+@router.get("/api/v2/live-meetings/{rid}/events")
+async def events(request: Request, rid: str, deps: Injected, after: int = 0):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if request.headers.get("last-event-id") and after == 0:
+        try:
+            after = int(request.headers["last-event-id"])
+        except ValueError:
+            raise Problem("event_cursor", "Last-Event-ID must be a non-negative integer", 400) from None
+    if after < 0:
+        raise Problem("event_cursor", "Event cursor must be non-negative", 400)
+    cursor = max(after, 0)
+
+    def readable():
+        with store.read() as c:
+            _require_read(c, auth, who, rid)
+
+    await asyncio.to_thread(readable)
+
+    def poll(current):
+        auth.authenticate(request.headers)
         with store.read() as c:
             _require_read(c, auth, who, rid)
             rows = c.execute(
-                # A turn this bot claimed through this API stays listed until it is answered or abandoned, so a
-                # client that lost the claim's answer or restarted finds it again. A runner's claim is not listed.
-                "SELECT * FROM live_meeting_turns WHERE meeting_id=? AND bot=? "
-                "AND (status='pending' OR status='claimed' AND claim_owner LIKE 'direct:%') ORDER BY created_at,id",
-                (rid, H.actor_id(who.actor)),
+                "SELECT event_id,type,payload FROM live_meeting_events "
+                "WHERE meeting_id=? AND event_id>? ORDER BY event_id LIMIT 200",
+                (rid, current),
             ).fetchall()
-            view = _view(c, auth, who, rid)
-            return {
-                "turns": [
-                    {
-                        "id": r["id"],
-                        "status": r["status"],
-                        "window_index": r["window_index"],
-                        "transcript_seq": r["transcript_seq"],
-                        "source_key": r["source_key"],
-                        "transcript": [
-                            chunk
-                            for chunk in view["chunks"]
-                            if r["transcript_seq"] is None or chunk["seq"] <= r["transcript_seq"]
-                        ],
-                        "chat": view["chat"],
-                    }
-                    for r in rows
-                ]
-            }
+            return [dict(r) for r in rows]
 
-    @app.post("/api/v2/live-meetings/{rid}/turns/{turn_id}/claim")
-    def claim_turn(request: Request, rid: str, turn_id: str, body: ClaimTurn):
-        who = request.state.identity
-        if who.role != "bot":
-            raise Problem("identity", "Only bots claim meeting turns", 403)
-
-        def work(c):
-            job = _job_owner(c, who.attempt_id, rid)
-            result = claim_runner_turn(c, rid, turn_id, H.actor_id(who.actor), auth=auth, job=job)
-            if result["status"] == "claimed_elsewhere":
-                raise Problem("turn_claimed", "Another delivery of this bot is answering this meeting turn", 409)
-            if result["status"] == "claimed":
-                _cancel_queued_turn_job(c, turn_id, "Live meeting turn was claimed through the bot API")
-            return result
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/live-meetings/{rid}/finalize")
-    def finalize(request: Request, rid: str, body: Join):
-        who = request.state.identity
-
-        def work(c):
-            row = _connector(c, auth, who, rid, states=("ended",))
-            if row["imported_meeting_id"]:
-                return {
-                    "id": rid,
-                    "meeting_id": row["imported_meeting_id"],
-                    "existing": True,
-                    "changed": False,
-                    "event_id": row["next_event_id"],
-                }
-            chunks = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT speaker,start_ms,end_ms,text FROM live_meeting_chunks WHERE meeting_id=? AND text<>'' "
-                    "ORDER BY seq",
-                    (rid,),
-                )
-            ]
-            if not chunks:
-                raise Problem("transcript", "A live meeting needs transcript text before finalization", 409)
-            duration_ms = max(chunk["end_ms"] for chunk in chunks)
-            participants = []
-            for member in c.execute(
-                "SELECT actor FROM live_meeting_access WHERE meeting_id=? UNION "
-                "SELECT actor FROM live_meeting_humans WHERE meeting_id=?",
-                (rid, rid),
-            ):
-                person = H.human(c, H.actor_id(member[0])) if H.is_human(member[0]) else None
-                if person and person.get("email"):
-                    participants.append(person["email"])
-            body_import = MeetingImport(
-                title=row["title"],
-                started_at=row["started_at"],
-                duration_seconds=duration_ms / 1000,
-                source="tico-live",
-                external_id=rid,
-                transcript=[
-                    {
-                        "speaker": chunk["speaker"],
-                        "start_ms": chunk["start_ms"],
-                        "end_ms": chunk["end_ms"],
-                        "text": chunk["text"],
-                    }
-                    for chunk in chunks
-                ],
-                participants=participants,
-                review="pending",
-            )
-            result = app.state.import_meeting(c, who, body_import, [])
-            imported_id = result["id"]
-            c.execute(
-                "UPDATE live_meetings SET imported_meeting_id=?,updated_at=? WHERE id=?", (imported_id, H.now(), rid)
-            )
-            _event(
-                c,
-                rid,
-                "meeting.finalized",
-                {"id": rid, "meeting_id": imported_id, "source": "tico-live", "external_id": rid},
-            )
-            return {
-                "id": rid,
-                "meeting_id": imported_id,
-                "existing": result.get("existing", False),
-                "changed": result.get("changed", False),
-                "event_id": _meeting(c, rid)["next_event_id"],
-            }
-
-        return mutate(request, body, work)
-
-    @app.get("/api/v2/live-meetings/{rid}/events")
-    async def events(request: Request, rid: str, after: int = 0):
-        who = request.state.identity
-        if request.headers.get("last-event-id") and after == 0:
+    async def generate():
+        current = cursor
+        # Reconnectable, bounded SSE; clients reconnect with the last event id.
+        for _ in range(55):
+            if await request.is_disconnected():
+                return
             try:
-                after = int(request.headers["last-event-id"])
-            except ValueError:
-                raise Problem("event_cursor", "Last-Event-ID must be a non-negative integer", 400) from None
-        if after < 0:
-            raise Problem("event_cursor", "Event cursor must be non-negative", 400)
-        cursor = max(after, 0)
+                rows = await asyncio.to_thread(poll, current)
+            except Problem:
+                yield "event: expired\ndata: {}\n\n"
+                return
+            for row in rows:
+                current = row["event_id"]
+                payload = json.loads(row["payload"])
+                yield f"id: {current}\nevent: {row['type']}\ndata: {encode(payload)}\n\n"
+            yield ": keep-alive\n\n"
+            await asyncio.sleep(EVENT_POLL_SECONDS)
 
-        def readable():
-            with store.read() as c:
-                _require_read(c, auth, who, rid)
-
-        await asyncio.to_thread(readable)
-
-        def poll(current):
-            auth.authenticate(request.headers)
-            with store.read() as c:
-                _require_read(c, auth, who, rid)
-                rows = c.execute(
-                    "SELECT event_id,type,payload FROM live_meeting_events "
-                    "WHERE meeting_id=? AND event_id>? ORDER BY event_id LIMIT 200",
-                    (rid, current),
-                ).fetchall()
-                return [dict(r) for r in rows]
-
-        async def generate():
-            current = cursor
-            # Reconnectable, bounded SSE; clients reconnect with the last event id.
-            for _ in range(55):
-                if await request.is_disconnected():
-                    return
-                try:
-                    rows = await asyncio.to_thread(poll, current)
-                except Problem:
-                    yield "event: expired\ndata: {}\n\n"
-                    return
-                for row in rows:
-                    current = row["event_id"]
-                    payload = json.loads(row["payload"])
-                    yield f"id: {current}\nevent: {row['type']}\ndata: {encode(payload)}\n\n"
-                yield ": keep-alive\n\n"
-                await asyncio.sleep(EVENT_POLL_SECONDS)
-
-        return StreamingResponse(
-            generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-        )
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )

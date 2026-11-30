@@ -5,9 +5,10 @@ from collections.abc import Iterable
 from sqlite3 import Connection, Row
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 from pydantic import Field
 
+from backend import api_routing
 from backend import batch_work as _batch_work
 from backend import read_cache
 from backend import reach as _reach
@@ -16,6 +17,7 @@ from backend import task_privacy as _task_privacy
 from backend import threads as _threads
 from backend.api_contract import api_v2
 from backend.auth import Identity
+from backend.deps import Injected
 from backend.models import Contract
 from backend.store import H as _H
 from backend.store import Problem
@@ -364,39 +366,43 @@ def notes(c: Connection, auth: Any, who: Identity, call_id: str) -> list[Record]
     return out
 
 
-def install(app: FastAPI, auth: Any, write: Any) -> None:
-    @app.post(
-        "/api/v2/calls/{call_id}/follow-ups",
-        **api_v2("Calls", "createCallFollowUp", "Hand a live call's question to a bot's normal task", "CallFollowUp"),
-    )
-    def follow_up(request: Request, call_id: str, body: FollowUp) -> Any:
-        # A follow-up is a private task: the person's own Assistant turn files it and reads its receipt as the person
-        # (task_privacy.as_the_person), so the shared Assistant becomes no reader of it. The turn's own identity (its
-        # lease) is still validated under the write lock.
-        person: Identity | None = task_privacy.as_the_person(request.state.identity)
-        who: Identity = person or request.state.identity
+router = api_routing.router()
 
-        def work(c: Connection) -> dict[str, str]:
-            row, bot = may_file(c, auth, who, call_id, body.bot)
-            return file_task(c, auth, who, row, bot, body.ask)
 
-        def check(c: Connection) -> None:
-            may_file(c, auth, who, call_id, body.bot)
+@router.post(
+    "/api/v2/calls/{call_id}/follow-ups",
+    **api_v2("Calls", "createCallFollowUp", "Hand a live call's question to a bot's normal task", "CallFollowUp"),
+)
+def follow_up(request: Request, call_id: str, body: FollowUp, deps: Injected) -> Any:
+    auth: Any = deps.auth
+    write: Any = deps.mutate
+    # A follow-up is a private task: the person's own Assistant turn files it and reads its receipt as the person
+    # (task_privacy.as_the_person), so the shared Assistant becomes no reader of it. The turn's own identity (its
+    # lease) is still validated under the write lock.
+    person: Identity | None = task_privacy.as_the_person(request.state.identity)
+    who: Identity = person or request.state.identity
 
-        def receipt(made: Any) -> Identity | None:
-            """Who reads the receipt back: the person, for their own Assistant turn; for the Assistant's lease from this
-            call, the person the follow-up is filed for (file_task: its requester), whose work it is. A call's turn
-            otherwise reads no private task (rooms.run_scope)."""
-            if person:
-                return person
-            with auth.store.read() as c:
-                filed: Record = cast(Record, made) if isinstance(made, dict) else {}
-                task: Record | None = H.task(c, str(filed.get("task_id") or ""))
-                if not task or task["owner_id"] != H.assistant_actor(c) or not H.is_human(task["requester_id"]):
-                    return None
-                try:
-                    return auth.identity_for_actor(c, task["requester_id"])
-                except Problem:
-                    return None
+    def work(c: Connection) -> dict[str, str]:
+        row, bot = may_file(c, auth, who, call_id, body.bot)
+        return file_task(c, auth, who, row, bot, body.ask)
 
-        return write(request, body, work, check=check, receipt=receipt)
+    def check(c: Connection) -> None:
+        may_file(c, auth, who, call_id, body.bot)
+
+    def receipt(made: Any) -> Identity | None:
+        """Who reads the receipt back: the person, for their own Assistant turn; for the Assistant's lease from this
+        call, the person the follow-up is filed for (file_task: its requester), whose work it is. A call's turn
+        otherwise reads no private task (rooms.run_scope)."""
+        if person:
+            return person
+        with auth.store.read() as c:
+            filed: Record = cast(Record, made) if isinstance(made, dict) else {}
+            task: Record | None = H.task(c, str(filed.get("task_id") or ""))
+            if not task or task["owner_id"] != H.assistant_actor(c) or not H.is_human(task["requester_id"]):
+                return None
+            try:
+                return auth.identity_for_actor(c, task["requester_id"])
+            except Problem:
+                return None
+
+    return write(request, body, work, check=check, receipt=receipt)
