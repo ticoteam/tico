@@ -12,7 +12,7 @@ from backend import automation_actions as A
 from backend import automations as AU
 from backend import web_push
 from backend.store import H
-from backend.tests.helpers.api import post
+from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - pytest fixture
 
 
@@ -148,8 +148,8 @@ def test_notify_person_posts_to_assistant_room_without_waking_and_refuses_non_pe
     assert json.loads(msgs[0]["refs"])["notify_person"] is True
 
 
-def test_notify_person_dedupes_by_thread_and_enforces_daily_cap(api):
-    # Per-thread dedupe: second notification for the same mail thread is suppressed
+def test_notify_person_dedupes_by_message_or_24h_thread_window_and_enforces_daily_cap(api):
+    # Per-thread 24h rolling dedupe: second message in the same thread within 24h is suppressed
     msg_val = {"message": {"source": "mail", "mailbox": "ana@acme.example", "id": "m1", "thread": "th_vip"}}
     with api.app.state.store.transaction() as c:
         first = A.run(c, _person_auto(aid="auto_dedupe"), "run_1", "notify_person", {"text": "First"}, msg_val)
@@ -164,7 +164,43 @@ def test_notify_person_dedupes_by_thread_and_enforces_daily_cap(api):
     assert first["ok"] is True and first.get("deduped") is None
     assert second["ok"] is True and second.get("deduped") is True
 
-    # Daily cap: 10 notifications succeed, 11th is capped
+    # Audit/dedupe event is recorded with automation:<aid> actor (not human:<pid>)
+    ev = sql(api, "SELECT actor, detail FROM events WHERE action='automation.notify_person' AND target='auto_dedupe'")
+    assert len(ev) == 1 and ev[0]["actor"] == "automation:auto_dedupe"
+    assert json.loads(ev[0]["detail"])["message_id"] == "m1"
+
+    # Age the first event past 24h: same message_id is STILL deduped, but a new message in the same thread notifies!
+    old_ts = H.shift(H.now(), hours=-(A.NOTIFY_THREAD_DEDUPE_HOURS + 1))
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE events SET created_at=? WHERE action='automation.notify_person' AND target='auto_dedupe'",
+            (old_ts,),
+        )
+        same_msg = A.run(c, _person_auto(aid="auto_dedupe"), "run_3", "notify_person", {"text": "Replay m1"}, msg_val)
+        later_reply = A.run(
+            c,
+            _person_auto(aid="auto_dedupe"),
+            "run_4",
+            "notify_person",
+            {"text": "Urgent reply"},
+            {"message": {**msg_val["message"], "id": "m3"}},
+        )
+    assert same_msg["ok"] is True and same_msg.get("deduped") is True
+    assert later_reply["ok"] is True and later_reply.get("deduped") is None
+
+    # Daily cap: yesterday's events do not count; 10 today succeed, 11th is capped
+    yesterday = H.shift(H.now(), days=-1)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO events(actor,action,target,detail,created_at) VALUES(?,?,?,?,?)",
+            (
+                "automation:auto_cap",
+                "automation.notify_person",
+                "auto_cap",
+                json.dumps({"run": "old", "day": yesterday[:10], "push": False}),
+                yesterday,
+            ),
+        )
     results = []
     for i in range(A.NOTIFY_DAILY_CAP + 1):
         with api.app.state.store.transaction() as c:
@@ -181,7 +217,8 @@ def test_notify_person_dedupes_by_thread_and_enforces_daily_cap(api):
     assert results[-1]["ok"] is True and results[-1].get("capped") is True
     posted = sql(
         api,
-        "SELECT count(*) AS n FROM events WHERE action='automation.notify_person' AND target='auto_cap'",
+        "SELECT count(*) AS n FROM events WHERE action='automation.notify_person' AND target='auto_cap' AND created_at>=?",
+        (H.now()[:10] + "T00:00:00",),
     )[0]["n"]
     assert posted == A.NOTIFY_DAILY_CAP
 
@@ -217,12 +254,14 @@ def test_notify_person_triggers_web_push_only_when_push_true(api, monkeypatch):
     assert r_no["ok"] is True and r_no["pushed"] is False
     assert sent == []
 
-    # push: true -> dispatches Web Push via web_push.send
+    # push: true -> dispatches Web Push via web_push.send with url #/assistant
     futures = []
+    captured_payloads = []
     orig_send = web_push.send
 
-    def capture_send(*args, **kwargs):
-        futs = orig_send(*args, **kwargs)
+    def capture_send(st, vl, actors, payload, *args, **kwargs):
+        captured_payloads.append(payload)
+        futs = orig_send(st, vl, actors, payload, *args, **kwargs)
         futures.extend(futs)
         return futs
 
@@ -233,6 +272,7 @@ def test_notify_person_triggers_web_push_only_when_push_true(api, monkeypatch):
     for fut in futures:
         fut.result(timeout=5)
     assert sent == ["https://push.example.com/sub1"]
+    assert captured_payloads and captured_payloads[0]["url"] == "#/assistant"
 
 
 # ---------------------------------------------------------------------------- unified sweep on message automation
@@ -339,3 +379,122 @@ def test_message_automation_with_sweep_runs_receipt_filter_and_scheduled_sweep(a
         c.execute("UPDATE automation_runs SET status='running' WHERE id=?", (sweep_runs[0]["id"],))
         blocked = AU.queue_sweep(c, row, "2026-12-01T08:00:00.000000Z")
     assert blocked is None
+
+
+def test_patch_adding_sweep_resets_found_since_to_now(api):
+    """Adding `sweep` to an existing message automation resets `found_since` so old history is not swept;
+    changing the sweep's find query also resets it, while changing sweep times alone preserves it."""
+    created = post(
+        api,
+        "automations",
+        {
+            "name": "Existing inbox",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": "ana@acme.example"},
+            "steps": [],
+        },
+    )
+    aid = created["id"]
+    old_ts = "2025-01-01T00:00:00.000000Z"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE automations SET found_since=? WHERE id=?", (old_ts, aid))
+
+    sweep = {
+        "times": ["08:00"],
+        "tz": "UTC",
+        "steps": [
+            {"id": "sw_find", "type": "find", "source": "mail", "query": "in:inbox", "limit": 20},
+            {"id": "sw_gather", "type": "gather"},
+        ],
+    }
+
+    def _patch(body):
+        res = api.patch(f"/api/v2/automations/{aid}", json=body, headers=headers())
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    _patch({"sweep": sweep})
+    after_add = sql(api, "SELECT found_since FROM automations WHERE id=?", (aid,))[0]["found_since"]
+    assert after_add > old_ts
+
+    # Changing only sweep times keeps the existing found_since
+    sentinel = "2026-11-29T12:00:00.000000Z"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE automations SET found_since=? WHERE id=?", (sentinel, aid))
+    _patch({"sweep": {**sweep, "times": ["08:00", "16:00"]}})
+    after_times = sql(api, "SELECT found_since FROM automations WHERE id=?", (aid,))[0]["found_since"]
+    assert after_times == sentinel
+
+    # Changing the sweep find query resets found_since again
+    _patch(
+        {
+            "sweep": {
+                **sweep,
+                "steps": [
+                    {"id": "sw_find", "type": "find", "source": "mail", "query": "in:inbox is:unread", "limit": 20},
+                    {"id": "sw_gather", "type": "gather"},
+                ],
+            }
+        }
+    )
+    after_query = sql(api, "SELECT found_since FROM automations WHERE id=?", (aid,))[0]["found_since"]
+    assert after_query > sentinel
+
+
+def test_sweep_run_ignores_automation_batch_and_does_not_deadlock(api, fake_gmail):
+    """A message automation with both `batch` and `sweep` runs its scheduled sweep immediately without parking in
+    `waiting` on the batch gate, so subsequent sweeps are not blocked by the overlap guard."""
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    fake_gmail.add(
+        "ana@acme.example",
+        "m_batch_1",
+        sender="client@external.example",
+        subject="Hello",
+        snippet="Checking in",
+        labels=["INBOX"],
+        epoch=now_epoch + 120,
+    )
+    created = post(
+        api,
+        "automations",
+        {
+            "name": "Batched + Swept Inbox",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": "ana@acme.example"},
+            "batch": {"times": ["17:00"], "tz": "UTC"},
+            "steps": [],
+            "sweep": {
+                "times": ["08:00", "16:00"],
+                "tz": "UTC",
+                "steps": [
+                    {"id": "sw_find", "type": "find", "source": "mail", "query": "in:inbox", "limit": 20},
+                    {"id": "sw_gather", "type": "gather", "out": "digest"},
+                    {
+                        "id": "sw_notify",
+                        "type": "action",
+                        "do": "notify_person",
+                        "args": {"text": "Found {{digest.count}}"},
+                    },
+                ],
+            },
+        },
+    )
+    aid = created["id"]
+    store = api.app.state.store
+    due1 = "2026-11-30T08:00:00.000000Z"
+    with store.transaction() as c:
+        c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (due1, aid))
+    AU.tick(store, at=datetime(2026, 11, 30, 8, 1, tzinfo=timezone.utc), drain=True)
+
+    runs = sql(
+        api,
+        "SELECT id, status, trigger_ref FROM automation_runs WHERE automation_id=? AND trigger_ref LIKE 'sweep:%'",
+        (aid,),
+    )
+    assert len(runs) == 1 and runs[0]["status"] == "ok"
+
+    # A second sweep is NOT blocked by overlap guard because the first finished cleanly
+    with store.transaction() as c:
+        row = AU._row(c, aid)
+        second = AU.queue_sweep(c, row, "2026-11-30T16:00:00.000000Z")
+    assert second is not None

@@ -132,3 +132,55 @@ def test_sweep_validates_on_message_automation_and_rejects_invalid_shapes():
         message_flow({"id": "sw_find", "type": "action", "do": "note", "args": {"text": "hi"}}, sweep=sweep),
         "unique",
     )
+    # Invalid together shape inside sweep.steps is rejected at save time
+    refused(
+        message_flow(
+            sweep={
+                **sweep,
+                "steps": [
+                    {"id": "sw_find", "type": "find", "source": "mail", "query": "in:inbox", "together": True},
+                    {"id": "sw_gather", "type": "gather"},
+                ],
+            }
+        ),
+        "one bot_turn",
+    )
+    # Oversized prompt after gather is rejected at save time (both in schedule and in sweep)
+    too_big = "x" * (F.MAX_TEXT + 1)
+    refused(
+        {
+            "name": "Big gather",
+            "owner": "person:ana",
+            "trigger": {"type": "schedule", "cron": "0 8 * * *", "tz": "UTC"},
+            "steps": [
+                {"id": "f", "type": "find", "source": "mail", "query": "in:inbox"},
+                {"id": "g", "type": "gather"},
+                {"id": "t", "type": "bot_turn", "bot": "assistant:ana", "prompt": too_big},
+            ],
+        },
+        f"at most {F.MAX_TEXT}",
+    )
+    refused(
+        message_flow(
+            sweep={
+                **sweep,
+                "steps": [
+                    {"id": "sw_find", "type": "find", "source": "mail", "query": "in:inbox"},
+                    {"id": "sw_gather", "type": "gather"},
+                    {"id": "sw_turn", "type": "bot_turn", "bot": "assistant:ana", "prompt": too_big},
+                ],
+            }
+        ),
+        f"at most {F.MAX_TEXT}",
+    )
+    # Mail find inside a sweep on a slack:* inbox is rejected
+    refused(
+        {
+            "name": "Slack inbox",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": "slack:dm"},
+            "steps": [],
+            "sweep": sweep,
+        },
+        "Slack inbox",
+    )

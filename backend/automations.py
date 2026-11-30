@@ -386,6 +386,15 @@ def _check_due_link(c, aid, flow, before):
         raise Problem("forbidden", "Only the routine a rule's due date links may name it in rule_due_id", 403)
 
 
+def _sweep_find(flow):
+    """The (source, query) of a flow's sweep find step, or None."""
+    sweep = (flow or {}).get("sweep")
+    if not isinstance(sweep, dict):
+        return None
+    step = next((s for s in sweep.get("steps") or [] if isinstance(s, dict) and s.get("type") == "find"), None)
+    return (step.get("source"), step.get("query") or "") if step else None
+
+
 def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_version=False, via=None, audit=True):
     """Write the automation, with its audit row (`audit`: a bot's new draft has none). A change to what it does
     (trigger, steps, batch) is a new version; a rename, pause or cap is not. `current` makes that pending version the
@@ -442,15 +451,32 @@ def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_versio
             or (flow["enabled"] and not (before or {}).get("enabled"))
             or revived
         )
+        # Adding a sweep to an existing automation, or changing its find source/query, resets the find watermark to now
+        # so the first sweep does not replay history back to the automation's original creation time.
+        before_sweep = (before or {}).get("sweep")
+        new_sweep = flow.get("sweep")
+        reset_found = isinstance(new_sweep, dict) and (
+            not isinstance(before_sweep, dict) or _sweep_find(before) != _sweep_find(flow)
+        )
+        sweep_idle = any(
+            step.get("type") == "find" and step.get("idle_hours")
+            for step in (new_sweep or {}).get("steps") or []
+            if isinstance(step, dict)
+        )
+        found_reset = "" if sweep_idle else now
         c.execute(
             "UPDATE automations SET name=?,owner_id=?,group_id=?,trigger_type=?,enabled=?,builtin=?,flow=?,version=?,"
-            "updated_at=?,next_due_at=CASE WHEN ? THEN ? ELSE next_due_at END WHERE id=?",
-            (*columns, int(again), due, aid),
+            "updated_at=?,next_due_at=CASE WHEN ? THEN ? ELSE next_due_at END,"
+            "found_since=CASE WHEN ? THEN ? ELSE found_since END WHERE id=?",
+            (*columns, int(again), due, int(reset_found), found_reset, aid),
         )
     else:
         # A find starts at the automation's creation, so it does not act on what came before it. A stale-PR find is the
         # exception: its clock is each PR's own activity, so the PRs already idle when it is made are its first items.
-        idle = any(step.get("type") == "find" and step.get("idle_hours") for step in flow.get("steps") or [])
+        all_steps = [*(flow.get("steps") or []), *((flow.get("sweep") or {}).get("steps") or [])]
+        idle = any(
+            isinstance(step, dict) and step.get("type") == "find" and step.get("idle_hours") for step in all_steps
+        )
         c.execute(
             "INSERT INTO automations(name,owner_id,group_id,trigger_type,enabled,builtin,flow,version,updated_at,id,"
             "created_at,created_by_id,found_since,next_due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1030,7 +1056,7 @@ class HubServices:
         if engine is None:  # no decision model, or the month's decision cap is reached
             return None
         pairs = [(_trim(values), questions) for values, questions in items]
-        replies, calls = DG.ask(engine, pairs, label, E.GROUP)
+        replies, calls = DG.ask(engine, pairs, label, max(E.GROUP, len(pairs)))
         sent = [call for call in calls if call.sent]
         if sent:
             self.dirty = True
@@ -1303,9 +1329,9 @@ class HubServices:
             if source == "mail":
                 owned = owner_mailboxes(c, self.flow["owner"])
                 trig = self.flow.get("trigger") or {}
-                inbox = str(trig.get("inbox") or "").strip().lower()
-                if trig.get("type") == "message" and "@" in inbox:
-                    mailboxes = [m for m in owned if m.lower() == inbox]
+                if trig.get("type") == "message":
+                    inbox = str(trig.get("inbox") or "").strip().lower()
+                    mailboxes = [m for m in owned if m.lower() == inbox] if "@" in inbox else []
                 else:
                     mailboxes = owned
             return A.find(
@@ -1485,7 +1511,7 @@ class Hub:
             # What it does comes from the run's version; its owner, cap and the rest are as they are now.
             flow = {**{k: v for k, v in flow_of(row).items() if k not in VERSIONED}, **json.loads(version["flow"])}
             if str(run.get("trigger_ref") or "").startswith("sweep:") and isinstance(flow.get("sweep"), dict):
-                flow = {**flow, "steps": flow["sweep"].get("steps") or []}
+                flow = {**flow, "steps": flow["sweep"].get("steps") or [], "batch": None, "_sweep_run": True}
             checking = "only_if" not in state
             state = _only_if(self.app, flow, state)
             if checking and state.get("only_if") and state.get("status") != "skipped":

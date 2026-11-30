@@ -764,12 +764,13 @@ def _call_webhook(c, auto, run_id, args, values):
 
 
 NOTIFY_DAILY_CAP = 10  # default notifications per automation per UTC day
+NOTIFY_THREAD_DEDUPE_HOURS = 24  # suppress repeat alerts on the same thread within this rolling window
 
 
 def _notify_person(c, auto, run_id, args, values):
     """Post a message into the automation owner's Assistant room without waking the Assistant, strictly for
-    person-owned automations. Dedupes by mail thread id, enforces a daily cap per automation, and optionally
-    dispatches Web Push when `push: true`."""
+    person-owned automations. Dedupes by message id or (automation, thread) within a 24h rolling window, enforces a
+    daily cap per automation, and optionally dispatches Web Push when `push: true`."""
     owner = str((auto.get("flow") or {}).get("owner") or auto.get("owner_id") or "")
     kind, _, person_id = owner.partition(":")
     if kind != "person" or not person_id or not H.human(c, person_id):
@@ -778,29 +779,42 @@ def _notify_person(c, auto, run_id, args, values):
     text = _text(args, "text", "body") or str(said.get("text") or "")[:MAX_TEXT]
     if not text.strip():
         return _fail("notify_person needs text")
+    now = H.now()
     message = _message(values)
+    msg_id = str(message.get("id") or "").strip() if message else ""
     thread_id = str(message.get("thread") or "").strip() if message else ""
-    if thread_id:
-        already = c.execute(
+    if msg_id:
+        already_msg = c.execute(
             "SELECT 1 FROM events WHERE action='automation.notify_person' AND target=? "
+            "AND json_extract(detail, '$.message_id')=? LIMIT 1",
+            (auto["id"], msg_id),
+        ).fetchone()
+        if already_msg:
+            return {"ok": True, "detail": "already notified for this message", "deduped": True}
+    if thread_id:
+        cutoff = H.shift(now, hours=-NOTIFY_THREAD_DEDUPE_HOURS)
+        already = c.execute(
+            "SELECT 1 FROM events WHERE action='automation.notify_person' AND target=? AND created_at>=? "
             "AND json_extract(detail, '$.thread')=? LIMIT 1",
-            (auto["id"], thread_id),
+            (auto["id"], cutoff, thread_id),
         ).fetchone()
         if already:
             return {"ok": True, "detail": "already notified for this thread", "deduped": True}
-    day = H.now()[:10]
+    day = now[:10]
+    day_start = day + "T00:00:00"
     sent_today = c.execute(
         "SELECT count(*) FROM events WHERE action='automation.notify_person' AND target=? "
-        "AND json_extract(detail, '$.day')=?",
-        (auto["id"], day),
+        "AND created_at>=? AND json_extract(detail, '$.day')=?",
+        (auto["id"], day_start, day),
     ).fetchone()[0]
     if sent_today >= NOTIFY_DAILY_CAP:
         return {"ok": True, "detail": f"daily notification cap ({NOTIFY_DAILY_CAP}) reached", "capped": True}
     assistant_bot = auto.get("assistant_bot") or H.actor_id(H.assistant_actor(c))
     from . import assistant
 
-    actor = "human:" + person_id
-    room = assistant.ensure_room(c, actor, assistant_bot)
+    recipient = "human:" + person_id
+    auto_actor = "automation:" + auto["id"]
+    room = assistant.ensure_room(c, recipient, assistant_bot)
     refs = {
         "automation": auto["id"],
         "automation_run": run_id,
@@ -808,16 +822,22 @@ def _notify_person(c, auto, run_id, args, values):
         **({"mail_thread": thread_id} if thread_id else {}),
         **_chain_refs(auto),
     }
-    ok, detail = R._tell_bot(c, "automation:" + auto["id"], assistant_bot, text, refs, wake=False, room=room)
+    ok, detail = R._tell_bot(c, auto_actor, assistant_bot, text, refs, wake=False, room=room)
     if not ok:
         return _fail(detail)
     push = bool(args.get("push"))
     H.event(
         c,
-        actor,
+        auto_actor,
         "automation.notify_person",
         auto["id"],
-        {"run": run_id, "day": day, "push": push, **({"thread": thread_id} if thread_id else {})},
+        {
+            "run": run_id,
+            "day": day,
+            "push": push,
+            **({"message_id": msg_id} if msg_id else {}),
+            **({"thread": thread_id} if thread_id else {}),
+        },
     )
     pushed = False
     if push:
@@ -828,11 +848,11 @@ def _notify_person(c, auto, run_id, args, values):
             payload = {
                 "title": title,
                 "body": text[:300],
-                "url": f"#/chat/{room['id']}",
+                "url": "#/assistant",
                 "tag": f"auto-notify-{auto['id']}" + (f"-{thread_id}" if thread_id else ""),
             }
 
-            def _send_push(st=store, vl=vault, act=actor, pl=payload):
+            def _send_push(st=store, vl=vault, act=recipient, pl=payload):
                 from . import web_push
 
                 web_push.send(st, vl, [act], pl)

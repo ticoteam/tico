@@ -64,9 +64,17 @@ SCHEMAS.update(
                 },
                 "spend_cap": {"type": ["object", "null"]},
                 "batch": {"type": ["object", "null"]},
+                "sweep": {
+                    "type": ["object", "null"],
+                    "description": "Scheduled sweep on a message automation (times, tz, optional weekend_times, steps)",
+                },
                 "last_run": {"type": ["object", "null"]},
                 "counts": obj({"today": obj({"runs": "i", "dropped": "i"})}),
                 "next_run": {"type": ["string", "null"]},
+                "next_sweep": {
+                    "type": ["string", "null"],
+                    "description": "When a message automation's next scheduled sweep runs (UTC)",
+                },
                 "next_due_at": {
                     "type": ["string", "null"],
                     "description": "A due-date trigger's next due day (YYYY-MM-DD); next_run is when its run starts",

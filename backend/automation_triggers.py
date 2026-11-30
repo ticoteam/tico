@@ -896,7 +896,12 @@ def _run_flow(c: Any, run: Any) -> Any:
     }
     sweep = flow.get("sweep")
     if str(run["trigger_ref"] or "").startswith("sweep:") and isinstance(sweep, dict):
-        flow = {**flow, "steps": cast("dict[Any, Any]", sweep).get("steps") or cast("list[Any]", [])}
+        flow = {
+            **flow,
+            "steps": cast("dict[Any, Any]", sweep).get("steps") or cast("list[Any]", []),
+            "batch": None,
+            "_sweep_run": True,
+        }
     return flow
 
 

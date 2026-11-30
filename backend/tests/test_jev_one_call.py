@@ -396,7 +396,9 @@ class GroupingServices(JudgingServices):
     def judge_many(self, items, label):
         if self.off:
             return None
-        replies, _calls = DG.ask(lambda s, q, lb: {**self.jev(s, q, lb), "cost_usd": 0.01}, items, label, E.GROUP)
+        replies, _calls = DG.ask(
+            lambda s, q, lb: {**self.jev(s, q, lb), "cost_usd": 0.01}, items, label, max(E.GROUP, len(items))
+        )
         return replies
 
     def judge(self, values, questions, label):
@@ -424,10 +426,17 @@ def test_a_decide_step_after_a_find_asks_ten_items_in_one_call_each_its_own_answ
     assert len([r for r in run["steps"] if r["id"] == "after"]) == 10
 
 
-def test_a_decide_step_after_a_find_batches_up_to_eight_items_per_call():
+def test_a_decide_step_after_a_find_ships_one_item_per_call_until_the_replay_check():
+    services = GroupingServices(items=FOUND[:3])
+    E.execute(flow(FIND, {"id": "triage", "type": "decide", "questions": TRIAGE, "out": "d1"}), {}, services)
+    assert E.GROUP == 1 and len(services.jev.calls) == 3 and "items" not in services.jev.calls[0]
+
+
+def test_a_decide_step_after_a_find_in_a_sweep_batches_up_to_eight_items_per_call():
     services = GroupingServices(items=FOUND)
-    run = E.execute(flow(FIND, {"id": "triage", "type": "decide", "questions": TRIAGE, "out": "d1"}), {}, services)
-    assert E.GROUP == 8 and run["status"] == "ok"
+    sweep = {**flow(FIND, {"id": "triage", "type": "decide", "questions": TRIAGE, "out": "d1"}), "_sweep_run": True}
+    run = E.execute(sweep, {"sweep": {"at": "2026-11-30T08:00:00Z", "tz": "UTC"}}, services)
+    assert E.GROUP == 1 and E.SWEEP_GROUP == 8 and run["status"] == "ok"
     assert [c.get("items") for c in services.jev.calls] == [8, 2]
     decided = [r for r in run["steps"] if r["id"] == "triage"]
     assert [r["outputs"] for r in decided] == [item_alone(item, TRIAGE) for item in FOUND]

@@ -693,11 +693,36 @@ def question_set(ref):
     return data["questions"]
 
 
-def _check_sweep(sweep, kind, seen, targets, owner):
+def _check_gather_prompts(steps):
+    for step in steps or []:
+        if not isinstance(step, dict) or step.get("enabled", True) is False:
+            continue
+        if step.get("type") in ("bot_turn", "llm"):
+            _need(
+                len(step.get("prompt") or "") <= MAX_TEXT,
+                f"step {step['id']}",
+                f"after a gather step, the prompt is at most {MAX_TEXT} characters, so the items fit",
+            )
+        if step.get("type") == "paths":
+            for path in step.get("paths") or []:
+                _check_gather_prompts(path.get("steps"))
+            _check_gather_prompts((step.get("otherwise") or {}).get("steps"))
+
+
+def _check_gather(steps):
+    """After a gather step, any enabled bot_turn or llm prompt must leave room under MAX_TEXT so the gathered items
+    fit under MAX_PROMPT."""
+    for i, step in enumerate(steps or []):
+        if isinstance(step, dict) and step.get("enabled", True) is not False and step.get("type") == "gather":
+            _check_gather_prompts((steps or [])[i + 1 :])
+            return
+
+
+def _check_sweep(sweep, trigger, seen, targets, owner):
     """A message automation's scheduled sweep: clock times (with optional weekend times) and a step list that starts
     with a `find` step (and may use `decide`, `filter`, `gather`, `bot_turn`, `notify_person`, etc.)."""
     where = "sweep"
-    _need(kind == "message", where, "is for a message automation only")
+    _need(trigger["type"] == "message", where, "is for a message automation only")
     _need(
         isinstance(sweep, dict) and set(sweep) <= {"times", "tz", "weekend_times", "steps"},
         where,
@@ -722,8 +747,21 @@ def _check_sweep(sweep, kind, seen, targets, owner):
     sweep_steps = sweep.get("steps")
     counts = [0, False, "schedule", False]
     _check_steps(sweep_steps, "sweep steps", seen, 0, counts, targets)
+    _check_together({"trigger": {"type": "schedule"}, "steps": sweep_steps or []})
+    _check_gather(sweep_steps)
     on = [s for s in sweep_steps or [] if isinstance(s, dict) and s.get("enabled", True) is not False]
     _need(bool(on) and on[0].get("type") == "find", "sweep steps", "sweep steps start with a find step")
+    inbox = str(trigger.get("inbox") or "").strip().lower()
+    _need(
+        not (
+            inbox.startswith("slack:")
+            and any(
+                isinstance(s, dict) and s.get("type") == "find" and s.get("source") == "mail" for s in sweep_steps or []
+            )
+        ),
+        "sweep steps",
+        "a Slack inbox automation's sweep cannot find mail",
+    )
     _need(
         not (owner.startswith("group:") and next(choosing(sweep_steps), None)),
         "sweep steps",
@@ -774,8 +812,9 @@ def check(flow):
     counts = [0, False, flow["trigger"]["type"], False]  # steps so far, a find seen, trigger, a gather seen
     _check_steps(flow.get("steps", []), "steps", seen, 0, counts, targets)
     _check_together(flow)
+    _check_gather(flow.get("steps"))
     if flow.get("sweep") is not None:
-        _check_sweep(flow["sweep"], flow["trigger"]["type"], seen, targets, owner)
+        _check_sweep(flow["sweep"], flow["trigger"], seen, targets, owner)
     _need(
         not (owner.startswith("group:") and next(choosing(flow.get("steps")), None)),
         "steps",

@@ -493,8 +493,19 @@ def _act(services, do, args, values, step, key, producer=None):
     return {"do": do, **result}
 
 
-# Find items asked about in one Decide call (backend/decide_groups.py, through `services.judge_many`).
-GROUP = 8
+# Find items asked about in one Decide call (backend/decide_groups.py, through `services.judge_many`). One until the
+# replay check proves larger groups keep the same accuracy; sweep runs batch up to SWEEP_GROUP.
+GROUP = 1
+SWEEP_GROUP = 8
+
+
+def _group_size(flow, state):
+    """How many find items one Decide call batches: global GROUP when raised, SWEEP_GROUP on sweep runs, else GROUP."""
+    if GROUP > 1:
+        return GROUP
+    if (flow or {}).get("_sweep_run") or isinstance(((state or {}).get("payload") or {}).get("sweep"), dict):
+        return SWEEP_GROUP
+    return GROUP
 
 
 def _asks(flow, state, thread, step, services, after):
@@ -519,11 +530,12 @@ def _mark(judged, questions):
     return hashlib.sha256(json.dumps([judged, questions], sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _siblings(flow, state, thread, step):
-    """The other find items' threads ready at this same step, in order, up to GROUP - 1: asked in this thread's call."""
+def _siblings(flow, state, thread, step, limit=None):
+    """The other find items' threads ready at this same step, in order, up to limit - 1: asked in this thread's call."""
+    cap = (_group_size(flow, state) if limit is None else limit) - 1
     out = []
     for other in state["threads"]:
-        if len(out) >= GROUP - 1:
+        if len(out) >= cap:
             break
         if other is thread or other["state"] != READY or other["item"] is None or other.get("choice") is not None:
             continue
@@ -539,14 +551,16 @@ def _siblings(flow, state, thread, step):
 
 def _judge(flow, state, thread, step, services, judged, questions):
     """The call's result for this thread (None while Decide is off). A find item's thread asks in one call with the
-    other items ready at the same step (`_siblings`, GROUP at most), each keeping only its own answers: theirs are
-    kept on their threads (`grouped`) for when they reach the step. A failed call fails each item, as its own would."""
+    other items ready at the same step (`_siblings`, up to `_group_size` at most), each keeping only its own answers:
+    theirs are kept on their threads (`grouped`) for when they reach the step. A failed call fails each item, as its
+    own would."""
     label = f"automation.{step['id']}"
     many = getattr(services, "judge_many", None)
-    if GROUP <= 1 or thread["item"] is None or many is None:
+    group = _group_size(flow, state)
+    if group <= 1 or thread["item"] is None or many is None:
         return services.judge(judged, questions, label)
     pairs, others = [(judged, questions)], []
-    for other in _siblings(flow, state, thread, step):
+    for other in _siblings(flow, state, thread, step, group):
         asked = (other.get("decided") or {}).get(step["id"])
         own = step.get("questions") or services.question_set(step["set"])
         if asked is not None and asked["questions"] == own:
@@ -930,7 +944,7 @@ def _reads(steps, name, destinations=None):
 def _find(flow, state, thread, step, services):
     values = values_of(state, thread)
     idle = {"idle_hours": step["idle_hours"]} if step.get("idle_hours") else {}
-    items = list(services.find(step["source"], F.render(step.get("query") or "", values), _limit(step), **idle))
+    items = list(services.find(step["source"], F.render(step.get("query") or "", values), _limit(step, flow), **idle))
     if step.get("together"):
         _together(flow, state, thread, step, items, values)
         return
@@ -949,9 +963,16 @@ TOO_LONG = "The oldest item does not fit the prompt"
 MAIL_KEEPS = ("from", "subject", "date", "snippet", "mailbox", "id", "thread", "labels", "category")
 
 
-def _limit(step):
-    """How many items a find takes: its `limit`, else 20, or MAX_FIND for a together find."""
-    return step.get("limit", F.MAX_FIND if step.get("together") else 20)
+def _has_gather(flow):
+    return any(
+        isinstance(s, dict) and s.get("type") == "gather" and s.get("enabled", True) is not False
+        for s in (flow or {}).get("steps") or []
+    )
+
+
+def _limit(step, flow=None):
+    """How many items a find takes: its `limit`, else 20, or MAX_FIND for a together or gather find."""
+    return step.get("limit", F.MAX_FIND if step.get("together") or _has_gather(flow) else 20)
 
 
 def _together(flow, state, thread, step, items, values):
@@ -1090,10 +1111,18 @@ def _try_gather(flow, state, services):
     # Remove the parked per-item threads; keep any already-DONE/FAILED threads for watermark accounting.
     kept_others = [t for t in threads if t["state"] != GATHERED]
     if groups and not taken:
-        # Even the oldest item does not fit: fail gather and leave all gathered items unsettled.
+        # Even the oldest item does not fit: give it the normal FAILED try/drop path so `_found_done` retries and
+        # drops it after ITEM_TRIES instead of blocking the watermark forever, while later items stay untouched.
         _record(state, _thread(None, None, {}, [], next_idx), step, "failed", {"count": 0, "error": TOO_LONG})
-        unsettled = {**_thread(0, None, {}, [], next_idx), "state": FAILED, "found": overflow_places, "settled": False}
-        state["threads"] = kept_others + [unsettled]
+        oldest_places = groups[0][1]
+        rest_places = [p for _, ps in groups[1:] for p in ps]
+        failed_oldest = {**_thread(0, None, {}, [], next_idx), "state": FAILED, "found": oldest_places}
+        new_threads = kept_others + [failed_oldest]
+        if rest_places:
+            new_threads.append(
+                {**_thread(1, None, {}, [], next_idx), "state": DONE, "found": rest_places, "settled": False}
+            )
+        state["threads"] = new_threads
         services.checkpoint(state)
         return False
     payload_out = {"items": taken, "count": len(taken)}

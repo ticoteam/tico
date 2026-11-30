@@ -221,3 +221,63 @@ def test_gather_waits_for_per_item_llm_turn_before_releasing():
     assert gather_rec["outputs"]["count"] == 2
     assert len(services.turns) == 3
     assert services.turns[2]["who"] == "assistant:ana"
+
+
+def test_gather_oversized_oldest_item_retries_and_drops_without_blocking_watermark(api):
+    """When even the oldest item exceeds the prompt budget, `_try_gather` gives it the normal FAILED try/drop path so
+    `_found_done` drops it after ITEM_TRIES and advances past it, while later items stay untouched."""
+    items = [mail_item(1, snippet="A" * 400), mail_item(2, snippet="B" * 50)]
+    # Prompt already leaves almost no room under MAX_PROMPT - FIT_MARGIN, so even 1 item overflows
+    huge_prompt = "X" * (F.MAX_PROMPT - E.FIT_MARGIN - 5) + "{{digest.items}}"
+    flow = sweep_flow(
+        {"id": "find", "type": "find", "source": "mail", "query": "in:inbox", "limit": 10},
+        {"id": "gather", "type": "gather", "out": "digest"},
+        {"id": "turn", "type": "bot_turn", "bot": "assistant:ana", "prompt": huge_prompt},
+    )
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO automations(id,name,owner_id,trigger_type,enabled,builtin,flow,version,created_at,created_by_id,updated_at,found_since) "
+            "VALUES('auto_big','Big','person:ana','schedule',1,0,?,1,'2026-11-30T00:00:00Z','human:ana','2026-11-30T00:00:00Z','')",
+            (json.dumps(flow),),
+        )
+
+    # First run: oldest item (m01) fails and increments tried; m02 stays untouched (no try)
+    state1 = E.execute(flow, {}, Services(items=items))
+    assert state1["status"] == "failed"
+    with store.transaction() as c:
+        AU._found_done(c, "auto_big", state1, ended=True)
+        mark1 = AU._mark(c.execute("SELECT found_since FROM automations WHERE id='auto_big'").fetchone()[0])
+    assert mark1["at"] == "" and mark1["tried"] == {"m01": 1}
+
+    # Second run (ITEM_TRIES == 2): m01 is dropped and watermark advances past m01, stopping before m02
+    state2 = E.execute(flow, {}, Services(items=items))
+    assert state2["status"] == "failed"
+    with store.transaction() as c:
+        AU._found_done(c, "auto_big", state2, ended=True)
+        mark2 = AU._mark(c.execute("SELECT found_since FROM automations WHERE id='auto_big'").fetchone()[0])
+    assert (mark2["at"], mark2["id"]) == (items[0]["at"], items[0]["id"])
+    assert mark2["tried"] == {}
+    assert "m02" not in {ident for _, ident in mark2["done"]}
+
+
+def test_find_default_limit_is_max_find_when_followed_by_gather():
+    """Without an explicit `limit`, a find followed by gather defaults to F.MAX_FIND (50), while a plain find keeps 20."""
+    seen_limits = []
+
+    class RecordingServices(Services):
+        def find(self, source, query, limit, idle_hours=None):
+            seen_limits.append(limit)
+            return []
+
+    gather_flow = sweep_flow(
+        {"id": "find", "type": "find", "source": "mail", "query": "in:inbox"},
+        {"id": "gather", "type": "gather"},
+    )
+    plain_flow = sweep_flow(
+        {"id": "find", "type": "find", "source": "mail", "query": "in:inbox"},
+        {"id": "n", "type": "action", "do": "note", "args": {"text": "hi"}},
+    )
+    E.execute(gather_flow, {}, RecordingServices())
+    E.execute(plain_flow, {}, RecordingServices())
+    assert seen_limits == [F.MAX_FIND, 20]
