@@ -4,6 +4,7 @@ from .store import H
 from . import models as M
 from .store import Problem
 from fastapi import Request
+from . import api_routing
 from . import ask_ingest
 from . import batch_routes
 import json
@@ -392,7 +393,8 @@ def register(
 
         return mutate(request, body, work)
 
-    batch_routes.register(app, auth, mutate, send, store, task_view)
+    batch_routes.wire(app, send=send, task_view=task_view)
+    api_routing.include(app, batch_routes.router)
 
     def conversation_target(c, who, cid):
         conv = auth.conversation(c, who, cid, write=True)

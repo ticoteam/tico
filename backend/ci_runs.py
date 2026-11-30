@@ -27,14 +27,15 @@ from typing import TYPE_CHECKING, Any, cast
 from fastapi import Request
 from pydantic import Field
 
-from . import area_hooks, hubdb, task_caps
+from . import api_routing, area_hooks, hubdb, task_caps
 from .models import Contract
+from .deps import Injected
 from .store import Problem
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-    from .auth import Auth
+    from .deps import Deps
     from .config import Settings
     from .github_app import GitHubApp
     from .store import Store
@@ -516,41 +517,54 @@ def sentences(c: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------------------------------- the routes
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    def current_settings() -> "Settings":
-        return store.settings
+def _current_settings(store: "Store") -> "Settings":
+    return store.settings
 
-    ACTIVE["minutes"] = current_settings().ci_minutes_per_ticket
-    ACTIVE["rate"] = current_settings().ci_rate_per_job_minute
 
-    @app.post("/api/v2/ci/permits")
-    def ci_permit(request: Request, body: Permit) -> Any:
-        """A builder's remote run asks to start (scripts/remote.py). Refused with one line when its ticket has used its
-        minutes or today's CI share has no room; the answer is `allowed` either way. Only a bot working the ticket or a
-        person who can read it may ask (may_ask)."""
-        who = request.state.identity
-        cast(Any, auth).domain(who)
-        settings = current_settings()
+def wire(app: "FastAPI") -> None:
+    """The CI rates the server runs with, set once per app where the old install call stood."""
+    deps: "Deps" = app.state.deps
+    store = deps.store
+    ACTIVE["minutes"] = _current_settings(store).ci_minutes_per_ticket
+    ACTIVE["rate"] = _current_settings(store).ci_rate_per_job_minute
 
-        def asker(c: sqlite3.Connection) -> None:
-            # Checked before a replayed Idempotency-Key's answer too: access is current on every retry.
-            task = _task(c, body.task_id)
-            if task is not None:
-                may_ask(c, who, auth, task)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())
+router = api_routing.router()
 
-        return mutate(request, body, work, check=asker)
 
-    @app.post("/api/v2/ci/extensions")
-    def ci_extension(request: Request, body: Extension) -> Any:
-        """A manager above a ticket's builder grants the ticket one extension of its CI minutes."""
-        who = request.state.identity
-        cast(Any, auth).domain(who)
-        settings = current_settings()
+@router.post("/api/v2/ci/permits")
+def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
+    """A builder's remote run asks to start (scripts/remote.py). Refused with one line when its ticket has used its
+    minutes or today's CI share has no room; the answer is `allowed` either way. Only a bot working the ticket or a
+    person who can read it may ask (may_ask)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    cast(Any, auth).domain(who)
+    settings = _current_settings(deps.store)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            return extend(c, who.actor, body.task_id, settings.ci_minutes_per_ticket, _now())
+    def asker(c: sqlite3.Connection) -> None:
+        # Checked before a replayed Idempotency-Key's answer too: access is current on every retry.
+        task = _task(c, body.task_id)
+        if task is not None:
+            may_ask(c, who, auth, task)
 
-        return mutate(request, body, work)
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())
+
+    return mutate(request, body, work, check=asker)
+
+
+@router.post("/api/v2/ci/extensions")
+def ci_extension(request: Request, body: Extension, deps: Injected) -> Any:
+    """A manager above a ticket's builder grants the ticket one extension of its CI minutes."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    cast(Any, auth).domain(who)
+    settings = _current_settings(deps.store)
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        return extend(c, who.actor, body.task_id, settings.ci_minutes_per_ticket, _now())
+
+    return mutate(request, body, work)

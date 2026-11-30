@@ -2195,7 +2195,7 @@ def _input_readable(c, owner, given):
 
 def install(app, store, auth, mutate):
     from fastapi import Request
-    from . import automation_overview as AO
+    from . import api_routing, automation_overview as AO
 
     hub = Hub(app, store)
     store.automations = hub
@@ -2409,7 +2409,7 @@ def install(app, store, auth, mutate):
 
         return mutate(request, body, work)
 
-    AO.install(app, store, auth)  # /runs and /stats, before /{aid} reads them as ids
+    api_routing.include(app, AO.router)  # /runs and /stats, before /{aid} reads them as ids
 
     @app.get(
         "/api/v2/automations/{aid}",
