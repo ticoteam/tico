@@ -30,6 +30,12 @@ let offline = false;
 let live = false;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retryStep = 0;
+// One count per signed-in session: a sign-out (clearHeld, or the stream's 'signed-out') moves it on, and never back.
+// A write started under an older count finds the cache cleared under it (data/optimistic.ts) and leaves it alone.
+let epoch = 0;
+
+/** The current session's number: it only grows, by one at each sign-out. */
+export const sessionEpoch = (): number => epoch;
 
 function cancelRetry(): void {
   if (retryTimer !== undefined) {
@@ -66,6 +72,7 @@ export function onConnectionStatus(fn: (status: ConnectionStatus) => void): () =
 export function connectionChanged(status: ConnectionStatus): void {
   offline = status === 'offline';
   live = status === 'live';
+  if (status === 'signed-out') epoch++;
   if (status !== 'live') {
     cancelRetry();
     retryStep = 0;
@@ -151,6 +158,7 @@ export function useHeldCount(): HeldCount {
 
 /** Sign-out and tests: drop what is held. Each one's write() reverts. */
 export function clearHeld(): void {
+  epoch++;
   flushGen++;
   // A send of the dropped generation may never answer: it no longer holds back new writes or a new flush.
   flushing = false;

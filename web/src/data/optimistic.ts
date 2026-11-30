@@ -1,6 +1,6 @@
 import { hashKey, type QueryKey } from '@tanstack/react-query';
 import { newId } from '@/lib/ids';
-import { hold, isNetworkError, isOffline, shouldHold } from './held';
+import { hold, isNetworkError, isOffline, sessionEpoch, shouldHold } from './held';
 import { queryClient } from './query-client';
 
 export { isNetworkError };
@@ -95,6 +95,9 @@ export async function write<T>(w: Write<T>): Promise<T> {
   if (isOffline() && !holdable) throw new NeedsConnection();
   const keys = keysOf(w.key);
   const idem = newId();
+  // The session this write belongs to: after a sign-out its answer, or its refusal, touches no cache (the cleared one
+  // now belongs to whoever signs in next).
+  const epoch = sessionEpoch();
   const show = (queryKey: QueryKey) => {
     // A read in flight would land over the change: cancel it (the stream or a later read brings it back).
     void queryClient.cancelQueries({ queryKey });
@@ -115,6 +118,10 @@ export async function write<T>(w: Write<T>): Promise<T> {
   try {
     answer = await (holdable && shouldHold() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) ? hold(send) : Promise.reject(err))));
   } catch (err) {
+    if (sessionEpoch() !== epoch) {
+      for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, true);
+      throw err;
+    }
     for (const { queryKey, keyHash, before, after, entry } of shown) {
       finishEntry(keyHash, entry, true);
       const current = queryClient.getQueryData(queryKey);
@@ -136,6 +143,7 @@ export async function write<T>(w: Write<T>): Promise<T> {
     throw err;
   }
   for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, false);
+  if (sessionEpoch() !== epoch) return answer;
   for (const queryKey of keys) {
     // Only what was read: a change shown after the answer never makes up a list that was not on screen.
     if (w.wait && queryClient.getQueryData(queryKey) !== undefined) show(queryKey);
