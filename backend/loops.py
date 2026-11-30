@@ -24,12 +24,15 @@ mail's kick, granola) is not a Periodic yet."""
 
 import asyncio
 import contextvars
+import logging
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import hubdb_audit, wake_rules
+
+log = logging.getLogger("tico.loops")
 
 # What backend/app.py's request_guard sets for a request, each with its default: a pass never inherits them.
 REQUEST_SCOPED: tuple[tuple[contextvars.ContextVar[Any], Any], ...] = (
@@ -102,7 +105,11 @@ class Periodic:
 
 @contextmanager
 def request_guard(loop: Periodic) -> Generator[None]:
-    """One pass of `loop`, guarded as a request is (see the module)."""
+    """One pass of `loop`, guarded as a request is (see the module). A loop has one pass at a time: a guard entered while
+    another is open for the same loop raises before it changes anything. A failing `on_error` is logged, and the loop
+    goes on; a cancel from it still passes through."""
+    if loop.running:
+        raise RuntimeError(f"loop {loop.name!r} already has a pass in flight")
     tokens = [(var, var.set(default)) for var, default in REQUEST_SCOPED]
     loop.running = True
     try:
@@ -110,7 +117,10 @@ def request_guard(loop: Periodic) -> Generator[None]:
     except Exception as exc:  # noqa: BLE001 - a pass's failure goes to its loop's on_error, never ends the loop
         loop.failures += 1
         loop.last_error = type(exc).__name__
-        loop.on_error(exc)
+        try:
+            loop.on_error(exc)
+        except Exception:  # noqa: BLE001 - a reporter that fails must not end the loop it reports for
+            log.error("Loop %s could not report its failed pass", loop.name, exc_info=True)
     finally:
         loop.running = False
         loop.passes += 1
@@ -133,9 +143,9 @@ class Loops:
             raise ValueError(f"a loop named {loop.name!r} already runs in this lifespan")
         if self.stop.is_set():
             raise RuntimeError(f"the lifespan is stopping: loop {loop.name!r} does not start")
-        self.loops[loop.name] = loop
         task = self.workers.task(loop.name, loop.run(self.stop, self.workers.offload))
-        self.tasks[loop.name] = task
+        # Published only once the workers took it: a refused start leaves the registry as it was.
+        self.loops[loop.name], self.tasks[loop.name] = loop, task
         return task
 
     def names(self) -> list[str]:
