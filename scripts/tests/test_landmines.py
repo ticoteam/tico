@@ -1330,6 +1330,24 @@ def test_jobs_update_rule_counts_each_statement_of_a_multi_statement_string():
             'c.execute("UPDATE jobs SET error=\'retry; later\' WHERE message_id=?", (m,))\n',
             'c.execute("UPDATE jobs SET state=? WHERE (message_id=? AND attempt_id=?)", (s, m, a))\n',
         ),
+        (  # a -- inside a literal is text, not a comment that hides the WHERE; a quoted attempt column still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'-- retry\' WHERE message_id=?", (m,))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "message_id"=? AND "attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a quoted message column is the same key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=?\', (s, m))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=? AND "jobs"."attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a clear inside a block comment never runs
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  /*\n  clearTimeout(retryTimer);\n  */\n  retryTimer = setTimeout(connect, wait);\n",
+            "  /* the old timer goes first */\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
         (  # a clear covers the next assignment only
             "live-timer-reassigned-uncleared",
             LIVE,

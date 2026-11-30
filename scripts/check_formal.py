@@ -89,6 +89,25 @@ def config_lines(text):
     return out
 
 
+# The words that open a section of a .cfg; any other line continues the section above it.
+CFG_SECTION = re.compile(
+    r"^(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|PROPERT(Y|IES)|CHECK_DEADLOCK|SYMMETRY|VIEW|ALIAS"
+    r"|(ACTION_)?CONSTRAINTS?|POSTCONDITION)\b"
+)
+
+
+def invariants_continue(lines):
+    """Whether a line below an INVARIANT(S) line names more of them: promises() reads only the line itself."""
+    section = ""
+    for line in lines:
+        opened = CFG_SECTION.match(line)
+        if opened:
+            section = opened.group(1)
+        elif section.startswith("INVARIANT"):
+            return True
+    return False
+
+
 def lint(formal=FORMAL):
     """Problems with the layout of formal/: one string each."""
     problems = []
@@ -111,6 +130,10 @@ def lint(formal=FORMAL):
         for cfg, lines in ((good, g), (broken, b)):
             if "CHECK_DEADLOCK FALSE" not in lines:
                 problems.append(f"{cfg.name}: needs CHECK_DEADLOCK FALSE (a model may stop when its work is done)")
+            if invariants_continue(lines):
+                problems.append(
+                    f"{cfg.name}: names its invariants on the INVARIANTS line itself, not on lines below it"
+                )
         if [x for x in g if x != "ApplyFixes = TRUE"] != [x for x in b if x != "ApplyFixes = FALSE"]:
             problems.append(f"{broken.name}: differs from {good.name} in more than ApplyFixes")
     for path, spec, cfg, _ in FIXTURES:

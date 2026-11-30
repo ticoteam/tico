@@ -76,6 +76,17 @@ def test_a_broken_config_may_differ_only_in_apply_fixes(tmp_path):
     assert check_formal.lint(formal) == ["Queue.broken.cfg: differs from Queue.cfg in more than ApplyFixes"]
 
 
+def test_invariants_listed_over_several_lines_are_refused(tmp_path):
+    # promises() reads the INVARIANTS line alone, so a name on a line below it would never be checked on its own.
+    formal = spec_dir(tmp_path)
+    for name, flag in (("Queue.cfg", "TRUE"), ("Queue.broken.cfg", "FALSE")):
+        (formal / name).write_text(GOOD.replace("TRUE", flag).replace("TypeOK Promise", "TypeOK\n  Promise"))
+    assert check_formal.lint(formal) == [
+        "Queue.cfg: names its invariants on the INVARIANTS line itself, not on lines below it",
+        "Queue.broken.cfg: names its invariants on the INVARIANTS line itself, not on lines below it",
+    ]
+
+
 def test_each_spec_needs_both_configs_and_no_deadlock_check(tmp_path):
     formal = spec_dir(tmp_path, ("Queue", "Lease"))
     (formal / "Lease.broken.cfg").unlink()
@@ -167,6 +178,7 @@ def test_the_race_run_must_match_what_the_pin_says_held_ts_does(tmp_path, fake, 
 
 
 def test_a_fixed_queue_under_the_old_pin_says_what_to_change(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(check_formal, "HELD_DROP_FIXED", False)
     monkeypatch.setenv("CONFORM_clear_during_flush__HeldWrites", "0")
     results = check_formal.live_results(fake, live_runs(tmp_path), spec_dir(tmp_path, ("HeldWrites",)))
     assert results[1].detail == "held.ts now keeps the write: set HELD_DROP_FIXED = True in scripts/check_formal.py"

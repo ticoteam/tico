@@ -672,12 +672,13 @@ def new_hubdb_defs(root, base):
 JOBS_UPDATE = re.compile(r"\bUPDATE\s+jobs\b", re.I)
 JOBS_WHERE = re.compile(r"\bWHERE\b(.*)", re.I | re.S)
 # The key, bare or qualified (jobs.message_id, j.message_id); a trigger's NEW.message_id or OLD.message_id is a value.
-JOBS_KEY = re.compile(r"(?<![.\w])(?:(\w+)\.)?message_id\b", re.I)
+JOBS_KEY = re.compile(r'(?<![.\w"])(?:"?(\w+)"?\.)?"?message_id\b', re.I)
 # What makes the statement safe is a conjunct the whole WHERE requires: the attempt that owns the job, or
 # state='queued' (a queued job belongs to no attempt yet: a requeue clears attempt_id). One inside an OR, a
 # parenthesised OR, or a comment guards nothing.
 JOBS_GUARD = re.compile(
-    r"(?:\w+\.)?attempt_id\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)|(?:\w+\.)?state\s*=\s*'queued'\s*(?:$|\b(?:RETURNING|ORDER|LIMIT)\b)",
+    r"""(?:"?\w+"?\.)?"?attempt_id"?\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)"""
+    r"""|(?:"?\w+"?\.)?"?state"?\s*=\s*'queued'\s*(?:$|\b(?:RETURNING|ORDER|LIMIT)\b)""",
     re.I | re.S,
 )
 
@@ -757,10 +758,32 @@ def _without_subqueries(clause):
     return "".join(out)
 
 
+def _blank_sql_comments(sql):
+    """`sql` with each comment outside quoted text turned to spaces (line breaks kept): a `--` inside a literal is
+    text."""
+    out, i, quote = list(sql), 0, None
+    while i < len(sql):
+        ch = sql[i]
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif sql.startswith("--", i) or sql.startswith("/*", i):
+            end = sql.find("\n", i) if ch == "-" else sql.find("*/", i + 2)
+            end = len(sql) if end < 0 else end + (0 if ch == "-" else 2)
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _jobs_offsets(sql):
     """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id and requires neither the
     attempt nor state='queued' (SQL comments read as blanks)."""
-    sql = SQL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), sql)
+    sql = _blank_sql_comments(sql)
     found = []
     for match in JOBS_UPDATE.finditer(sql):
         where = JOBS_WHERE.search(sql[match.end() : _statement_end(sql, match.end())])
@@ -796,7 +819,7 @@ def _sql_strings(tree):
 def jobs_by_message(path, text):
     """The line each such statement starts on."""
     if path.endswith(".sql"):
-        sql = SQL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+        sql = _blank_sql_comments(text)
         return [sql.count("\n", 0, at) + 1 for at in _jobs_offsets(sql)]
     tree = parsed(text)
     if tree is None:
@@ -842,8 +865,12 @@ def _indent(line):
     return len(line) - len(line.lstrip())
 
 
+JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
 def live_timers(path, text):
-    lines = script_lines(text)
+    # A clear inside a block comment never runs: blank whole block comments first, keeping the line count.
+    lines = script_lines(JS_BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text))
     joined = "\n".join(lines)
     found = set()
     for match in LIVE_TIMER.finditer(joined):
