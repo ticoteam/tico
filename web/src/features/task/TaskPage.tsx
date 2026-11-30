@@ -16,7 +16,7 @@ import { Document, faultHides, type PageState, type PageTab, ReadFault } from '@
 import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
-import { changeWords, closeTask, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
+import { changeWords, closeTask, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
 import { onAnswered } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
@@ -276,7 +276,8 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
         const next = nextInList(t.id, list);
         if (!next) return close();
         leaving.current = true;
-        void navigate({ to: '/task/$task', params: { task: next } });
+        // the next row is opened from Needs you too: it goes on in turn
+        void navigate({ to: '/task/$task', params: { task: next }, state: { [FROM_NEEDS_YOU]: true } as never });
       }),
     [t, me, client, close, navigate, list, stillOpen, router],
   );

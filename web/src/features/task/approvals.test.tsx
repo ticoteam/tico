@@ -942,6 +942,19 @@ describe('the decision', () => {
     await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
   });
 
+  it('opened by a related task’s link on a task from Needs you, Approve leaves it open: Needs you’s next row does not open @approvals', async () => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() => pressRow(router, '/tasks/p1/9'));
+    // task 9's Related row, a link to task 12
+    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
+  });
+
   it.each([
     ['a search hit', (router: AnyRouter) => router.navigate({ to: '.', search: ((s: Record<string, unknown>) => withOpen(s, { task: '12', list: 'search:order' })) as never })],
     ['a link elsewhere on the page', (router: AnyRouter) => router.navigate({ href: '/tasks/p1/12' })],

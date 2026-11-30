@@ -36,6 +36,9 @@ export interface Write<T> {
    * and a refusal is said beside them rather than in a row that has gone.
    */
   wait?: boolean;
+  /** The Idempotency-Key to send it with: the same one again for a resend of the same thing after an answer that never
+      came (a form's Create pressed again), so the server does it once. A fresh one when left out. */
+  idempotencyKey?: string;
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -94,7 +97,7 @@ export async function write<T>(w: Write<T>): Promise<T> {
   const holdable = w.offline === 'hold';
   if (isOffline() && !holdable) throw new NeedsConnection();
   const keys = keysOf(w.key);
-  const idem = newId();
+  const idem = w.idempotencyKey ?? newId();
   // The session this write belongs to: after a sign-out its answer, or its refusal, touches no cache (the cleared one
   // now belongs to whoever signs in next).
   const epoch = sessionEpoch();

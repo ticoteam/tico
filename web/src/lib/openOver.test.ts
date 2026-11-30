@@ -1,7 +1,7 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { hearListClicks, openTasksOver } from './openOver';
-import { closeTask, OVER_PAGE, type Steps } from './places';
+import { closeTask, FROM_NEEDS_YOU, openedFromNeedsYou, OVER_PAGE, type Steps } from './places';
 import { changeWords, withOpen } from './taskAddress';
 
 /** A router with a page, a board and a task's old addresses, opening tasks over the page as the app's does. */
@@ -72,6 +72,35 @@ describe('a task opened from a page', () => {
     await r.navigate({ to: '/task/$task', params: { task: '9' } } as never);
     expect(r.state.location.search).toEqual({ task: 9, list: 'eng' });
     list.remove();
+  });
+
+  it('marks a task opened from Needs you: kept on its own tabs and the next row an answer opens, never on a task linked from it', async () => {
+    hearListClicks(document);
+    const r = await at('/tasks/eng');
+    const list = document.createElement('div');
+    list.dataset.list = '';
+    const row = document.createElement('a');
+    let went: Promise<void> | undefined;
+    row.addEventListener('click', () => (went = r.navigate({ to: '/task/$task', params: { task: '7' } } as never)));
+    list.append(row);
+    document.body.append(list);
+    row.click();
+    await went;
+    list.remove();
+    expect(openedFromNeedsYou(steps(r))).toBe(true);
+    // its own tab, by its old address or by its words
+    await r.navigate({ to: '/tasks/$pipeline/$task/$tab', params: { pipeline: 'eng', task: '7', tab: 'details' } } as never);
+    expect(openedFromNeedsYou(steps(r))).toBe(true);
+    await r.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'spec' })) as never } as never);
+    expect(openedFromNeedsYou(steps(r))).toBe(true);
+    // the next row, as an answer opens it
+    await r.navigate({ to: '/task/$task', params: { task: '8' }, state: { [FROM_NEEDS_YOU]: true } } as never);
+    expect(r.state.location.search).toEqual({ task: 8 });
+    expect(openedFromNeedsYou(steps(r))).toBe(true);
+    // a related task's link on it
+    await r.navigate({ href: '/task/9' });
+    expect(r.state.location.search).toEqual({ task: 9 });
+    expect(openedFromNeedsYou(steps(r))).toBe(false);
   });
 
   it("hands the task's own words to a search update written for its old address, its tab in its path", async () => {

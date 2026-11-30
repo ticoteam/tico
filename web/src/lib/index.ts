@@ -5,7 +5,7 @@ export { fmtAge, fmtDate, fmtMoney, fmtWhen, type When } from './format';
 export { newId } from './ids';
 export { poll } from './poll';
 export { tabId } from './tab';
-export { boardSearch, changeBoardSearch, closeTask, forgetPlaces, hearPlaces, heldRow, holdList, holdRow, keepRows, keepTop, keptOrder, keptRows, listShown, NEEDS_YOU, nextInList, noteList, notePlace, openedFromNeedsYou, othersListed, OVER_PAGE, type ListRow, type Steps } from './places';
+export { boardSearch, changeBoardSearch, closeTask, forgetPlaces, FROM_NEEDS_YOU, hearPlaces, heldRow, holdList, holdRow, keepRows, keepTop, keptOrder, keptRows, listShown, NEEDS_YOU, nextInList, noteList, notePlace, openedFromNeedsYou, othersListed, OVER_PAGE, type ListRow, type Steps } from './places';
 export { changeWords, coldOf, coldPage, isTaskKey, openOf, pageSearch, withOpen, type TaskOpen, type TaskWords } from './taskAddress';
 export { stepBackIs, watchSteps } from './backTo';
 export { csvRows, delimiterOf } from './csv';

@@ -29,6 +29,8 @@ const pipeline = z.string().check(z.minLength(1), z.maxLength(100), z.describe('
 const task = z.string().check(z.minLength(1), z.maxLength(100), z.describe('a task id'));
 const tasks = z.array(task).check(z.maxLength(500));
 const actor = z.string().check(z.minLength(1), z.maxLength(120), z.describe('an actor id: human:<id> or bot:<slug>'));
+/** A create's Idempotency-Key: the same one again files it once (a resend after an answer that never came). */
+const once = z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.describe('a request key: sent again with the same task, it is filed once')));
 const where = (p: string) => `/tasks/${encodeURIComponent(p)}`;
 
 /** A pipeline's page (`/tasks/<pipeline>`) or the Roadmap is on screen, not a task or another page. */
@@ -175,9 +177,10 @@ export const create = defineAction({
     pipeline,
     owner: clearable(actor),
     stage: clearable(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a stage id'))),
+    once,
   }),
-  run: async (_ctx, input) => {
-    const { task, notMoved } = await said(() => createTask(input, listsOf(input.pipeline)), "Couldn't create the task");
+  run: async (_ctx, { once, ...input }) => {
+    const { task, notMoved } = await said(() => createTask(input, listsOf(input.pipeline), once), "Couldn't create the task");
     if (notMoved) toast(reason(notMoved, 'Filed in the first stage'));
     return task;
   },
@@ -509,8 +512,8 @@ export const newTaggedTask = defineAction({
   id: 'tags.newTask',
   title: 'New task with a tag on it',
   kind: 'change',
-  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor) }),
-  run: (_ctx, { tag, key, ...input }) => said(() => createTaggedTask(tag, key, input), "Couldn't create the task"),
+  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor), once }),
+  run: (_ctx, { tag, key, once, ...input }) => said(() => createTaggedTask(tag, key, input, once), "Couldn't create the task"),
   did: (_input, out) => (out?.number ? `Filed #${out.number}` : 'Filed a task'),
   target: (_input, out) => (out ? { kind: 'task', id: out.number ?? out.id } : null),
 });

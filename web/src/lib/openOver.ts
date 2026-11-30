@@ -58,9 +58,14 @@ export function openTasksOver(r: AnyRouter): void {
     const open = openOf(here.search as Record<string, unknown>);
     const was = here.state as unknown as Record<string, unknown> | undefined;
     const over = (): boolean => !!was?.[OVER_PAGE];
-    // From Needs you: pressed in its list, or a step on from a task opened from it (an answer's next row, a tab) while
-    // Needs you stays its list. A board's list, a search's or a teammate's names one, and drops it.
-    const fromNeedsYou = (list: string | undefined): boolean => !list && (clickedList === '' || (clickedList === undefined && !!open && !!was?.[FROM_NEEDS_YOU]));
+    // From Needs you: pressed in its list, the next row an answer opens (it says so in its state), or the same task opened
+    // from it (a tab, a file) while Needs you stays its list. Another task by a link on it (a related task), a board's
+    // list, a search's or a teammate's: not.
+    const fromNeedsYou = (task: string, list: string | undefined): boolean => {
+      if (list) return false;
+      if (clickedList === '' || (opts.state as Record<string, unknown> | undefined)?.[FROM_NEEDS_YOU] === true) return true;
+      return clickedList === undefined && !!open && open.task === task && !!was?.[FROM_NEEDS_YOU];
+    };
     if (!coldOf(to.pathname)) {
       // a task over this page, by its words in this page's address (a list switched, a file closed, a search hit):
       // the one history path an opened task takes, its step's mark and the page's hash kept, another task in its place
@@ -72,7 +77,7 @@ export function openTasksOver(r: AnyRouter): void {
         // the page stays where it was scrolled, its anchor too
         hashScrollIntoView: false,
         replace: !!open || !!opts.replace,
-        state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(next.list) },
+        state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(next.task, next.list) },
         resetScroll: false,
       } as never);
     }
@@ -89,7 +94,7 @@ export function openTasksOver(r: AnyRouter): void {
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
       // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it
-      state: { [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(list) },
+      state: { [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(cold.task, list) },
       resetScroll: false,
     } as never);
   }) as Navigate;

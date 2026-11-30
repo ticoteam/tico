@@ -14,12 +14,13 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 
 type Reply = { status: number; body: unknown };
-let posts: { url: string; body: unknown }[] = [];
+let posts: { url: string; body: unknown; key: string | null }[] = [];
 function serve(reply: (url: string) => Reply | Promise<Reply> | undefined) {
   posts = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
-    if (method === 'POST') posts.push({ url: String(url), body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    if (method === 'POST')
+      posts.push({ url: String(url), body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, key: new Headers(init?.headers).get('Idempotency-Key') });
     const r = (method === 'POST' ? await reply(String(url)) : undefined) ?? { status: 200, body: {} };
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -63,7 +64,7 @@ function show(node: ReactNode) {
   );
 }
 
-const openNew = (more: { stage?: string; initialTitle?: string } = {}) => {
+const openNew = (more: { stage?: string; initialTitle?: string; tag?: { id: string; key: string } } = {}) => {
   const onOpenChange = vi.fn();
   show(<NewTask open onOpenChange={onOpenChange} pipelines={[ENG]} pipeline="eng" owner={null} {...more} />);
   return onOpenChange;
@@ -107,6 +108,9 @@ describe('New task', () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.body).toEqual({ title: 'Check the copy', pipeline: 'eng' });
     expect(create.getAttribute('aria-busy')).toBe('true');
+    // neither Cancel nor Escape takes it away while it is sent: its answer decides
+    expect((within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(within(dialog).getByLabelText('Title'), { key: 'Escape' });
     expect(onOpenChange).not.toHaveBeenCalled();
     await act(async () => land({ status: 200, body: { task: made() } }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -126,4 +130,51 @@ describe('New task', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(posts.map((p) => p.url)).toEqual(['/api/v2/tasks', '/api/v2/tasks/n1/move']);
   });
+
+  it('Create again after no sure answer resends it with the same key; a changed title or a refusal takes a new one', async () => {
+    const answers: Reply[] = [
+      { status: 502, body: 'Bad Gateway' },
+      { status: 502, body: 'Bad Gateway' },
+      { status: 422, body: { error: { code: 'bad_title', detail: 'That title is taken.' } } },
+      { status: 200, body: { task: made() } },
+    ];
+    serve(() => answers.shift());
+    const onOpenChange = openNew({ initialTitle: 'Check the copy' });
+    const dialog = await screen.findByRole('dialog');
+    const create = within(dialog).getByRole('button', { name: 'Create' }) as HTMLButtonElement;
+    const press = async (n: number) => {
+      fireEvent.click(create);
+      await waitFor(() => expect(posts).toHaveLength(n));
+      await waitFor(() => expect(create.disabled).toBe(false));
+    };
+    await press(1);
+    await press(2);
+    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the copy again' } });
+    await press(3);
+    fireEvent.click(create);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    const [a, b, c, d] = posts.map((p) => p.key);
+    expect(a).toBeTruthy();
+    expect(b).toBe(a);
+    expect(new Set([a, c, d]).size).toBe(3);
+  });
+
+  it.each([['a tag’s', { id: 'tg1', key: 'bug' }], ['a pipeline’s', undefined]] as const)(
+    'held by a company rule from %s New task: nothing is filed, the reason is said and the draft stays',
+    async (_from, tag) => {
+      serve(() => ({ status: 200, body: { held: { id: 'h1', reason: 'Never name a customer to another customer.' } } }));
+      const shown = { tag: { id: 'tg1', key: 'bug' }, editable: true, next_offset: null, tasks: [] };
+      queryClient.setQueryData(['tags', 'tg1'], shown);
+      const onOpenChange = openNew(tag ? { tag } : {});
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Tell Acme about Globex' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Never name a customer to another customer.'));
+      await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(false));
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect((within(dialog).getByLabelText('Title') as HTMLInputElement).value).toBe('Tell Acme about Globex');
+      // the pending row is taken back out of the tag's list
+      expect((queryClient.getQueryData(['tags', 'tg1']) as typeof shown).tasks).toEqual([]);
+    },
+  );
 });
