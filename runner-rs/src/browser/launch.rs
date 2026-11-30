@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -366,16 +366,41 @@ impl Drop for Launched {
     }
 }
 
-/// Kill Chrome and every helper process in its process group (`process_group(0)`), only while the child has not been
-/// reaped so its pgid cannot have been recycled.
+/// Kill Chrome and every helper process in its process group (`process_group(0)`). Only while Chrome is not reaped
+/// (tokio's `id()` is `None` once it is): an exited but unreaped leader still holds its group id, so the signal reaches
+/// helpers that outlived it and never a group that reused the id.
 fn kill_group(child: &mut tokio::process::Child) {
-    if matches!(child.try_wait(), Ok(None)) {
-        if let Some(pid) = child.id() {
-            // SAFETY: Chrome was spawned with `process_group(0)`, so its pid is its process group id, and it has not
-            // been reaped yet.
-            unsafe { libc::kill(-(pid as libc::c_int), libc::SIGKILL) };
-        }
+    if let Some(pid) = child.id() {
+        // SAFETY: Chrome was spawned with `process_group(0)`, so its pid is its process group id, and it has not
+        // been reaped yet.
+        unsafe { libc::kill(-(pid as libc::c_int), libc::SIGKILL) };
         let _ = child.start_kill();
+    }
+}
+
+/// Whether Chrome exits within `within`, leaving it unreaped so its group can still be signalled.
+async fn exits_within(child: &tokio::process::Child, within: Duration) -> bool {
+    let Some(pid) = child.id() else { return true };
+    let by = Instant::now() + within;
+    loop {
+        // SAFETY: waitid with WNOWAIT only reads the state of this process's own child; it reaps nothing.
+        let exited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            ) == 0
+                && info.si_pid() != 0
+        };
+        if exited {
+            return true;
+        }
+        if Instant::now() >= by {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -598,20 +623,17 @@ async fn start(
     })
 }
 
-/// Close Chrome so it writes its profile (cookies, the open page) for the next start; its whole process group is
-/// killed and reaped if it will not.
+/// Close Chrome so it writes its profile (cookies, the open page) for the next start, then kill what is left of its
+/// process group (all of it if Chrome will not exit) and reap it.
 pub async fn close(launched: &mut Launched) {
     let _ = launched
         .browser
         .call_within("Browser.close", json!({}), None, Duration::from_secs(5))
         .await;
-    if tokio::time::timeout(Duration::from_secs(10), launched.child.wait())
-        .await
-        .is_err()
-    {
-        kill_group(&mut launched.child);
-        let _ = launched.child.wait().await;
-    }
+    // Waited for without reaping it, so the group kill after it still reaches helpers that outlived Chrome.
+    let _ = exits_within(&launched.child, Duration::from_secs(10)).await;
+    kill_group(&mut launched.child);
+    let _ = launched.child.wait().await;
 }
 
 #[cfg(test)]
@@ -895,6 +917,103 @@ time.sleep(60)
             unsafe { libc::kill(helper_pid, 0) },
             0,
             "dropping Launched must kill Chrome helper processes in its process group"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Alive and not a zombie (a killed helper waits for init to reap it).
+    #[cfg(target_os = "linux")]
+    fn running(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        });
+        exists && !zombie
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn gone_within(pid: libc::pid_t, within: Duration) -> bool {
+        let by = Instant::now() + within;
+        while running(pid) {
+            if Instant::now() >= by {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_helper_that_outlives_chrome_is_killed_on_close_and_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-chrome-leader-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-chrome");
+        // Answers Browser.getVersion; on Browser.close it exits at once, leaving its helper running in its group.
+        crate::util::write_script(
+            &exe,
+            r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+if "--version" in sys.argv:
+    print("Chromium 156.0.0.0")
+    sys.exit(0)
+helper = subprocess.Popen(["/bin/sleep", "60"])
+with open(os.path.join(os.path.dirname(sys.argv[0]), "helper.pid"), "w") as f:
+    f.write(str(helper.pid))
+buf = b""
+while True:
+    chunk = os.read(3, 4096)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\0" in buf:
+        raw, buf = buf.split(b"\0", 1)
+        msg = json.loads(raw.decode())
+        if msg.get("method") == "Browser.close":
+            os._exit(0)
+        if msg.get("method") == "Browser.getVersion":
+            os.write(4, json.dumps({"id": msg["id"], "result": {"product": "Chrome/156.0.0.0"}}).encode() + b"\0")
+"#,
+        );
+        let helper = || -> libc::pid_t {
+            std::fs::read_to_string(dir.join("helper.pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+
+        // close: Chrome exits on Browser.close, its helper does not.
+        let mut launched = launch(&exe, &dir.join("profile"), None).await.unwrap();
+        let first = helper();
+        assert!(running(first));
+        close(&mut launched).await;
+        assert!(
+            gone_within(first, Duration::from_secs(3)).await,
+            "close must kill a helper that outlived Chrome"
+        );
+        drop(launched);
+
+        // drop: Chrome has exited (not yet reaped) when Launched goes.
+        let launched = launch(&exe, &dir.join("profile"), None).await.unwrap();
+        let second = helper();
+        assert_ne!(first, second);
+        let _ = launched
+            .browser
+            .call_within("Browser.close", json!({}), None, Duration::from_millis(200))
+            .await;
+        assert!(exits_within(&launched.child, Duration::from_secs(5)).await);
+        assert!(running(second));
+        drop(launched);
+        assert!(
+            gone_within(second, Duration::from_secs(3)).await,
+            "dropping Launched must kill a helper that outlived Chrome"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -335,16 +335,6 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
                     return;
                 };
 
-                if STOPPING.load(Ordering::SeqCst) {
-                    close(&mut session, &profile).await;
-                    drain_close(&mut rx);
-                    return;
-                }
-
-                if let Some(s) = &session {
-                    s.release().await;
-                }
-
                 let stopped = stop().notified();
                 tokio::pin!(stopped);
                 stopped.as_mut().enable();
@@ -353,8 +343,14 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
                     drain_close(&mut rx);
                     return;
                 }
+                // Both wait on Chrome or the hub, so a stop cuts either short.
                 tokio::select! {
-                    _ = report(&host, &cmd, done, session.as_mut()) => {}
+                    _ = async {
+                        if let Some(s) = &session {
+                            s.release().await;
+                        }
+                        report(&host, &cmd, done, session.as_mut()).await
+                    } => {}
                     _ = &mut stopped => {
                         close(&mut session, &profile).await;
                         drain_close(&mut rx);

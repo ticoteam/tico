@@ -1864,11 +1864,14 @@ impl PiHost {
             let (proc, turn) = (proc.clone(), turn_id.to_string());
             async move {
                 tokio::time::sleep(CLEAR_TIMEOUT + ABORT_GRACE).await;
-                if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
+                // Decided and done under the process's lock, which a next turn takes to start: never its lease.
+                let live = proc.live();
+                if live.run.as_ref().is_some_and(|r| r.turn == turn) {
                     let revoked = proc.revoke();
                     proc.stopper
                         .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
                 }
+                drop(live);
             }
         });
         let reply = proc
@@ -1884,14 +1887,14 @@ impl PiHost {
     /// queue.
     pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
         let refused = || HostError::SteerRefused("the pi turn has ended".into());
-        // A Stop is clearing pi's queue: a message put in now could start a turn after the abort.
-        if self.inner().interrupted.contains(turn_id) {
-            return Err(refused());
-        }
+        // Under the process's lock (then the host's, the order pi's reader takes them), where a Stop marks its turn
+        // before it sends its `clear_queue`: a steer goes in ahead of that clear or not at all. A Stop is clearing
+        // pi's queue: a message put in after it could start a turn after the abort.
         let steerable = |live: &Live| {
             live.run
                 .as_ref()
                 .is_some_and(|r| r.turn == turn_id && !r.compact)
+                && !self.interrupted(turn_id)
         };
         let running = |p: &Proc| steerable(&p.live());
         // Never with the host's lock held: pi's reader takes the process's lock, then the host's.
@@ -1922,12 +1925,17 @@ impl PiHost {
             // The turn ended as pi took it: still in pi's queue, it is the next turn's; gone from it, pi read it in.
             // Only clear when no newer turn has started on this process: otherwise `clear_queue` would wipe the newer
             // turn's queue.
-            let cleared = proc
+            let cleared = match proc
                 .ask_when(json!({"type": "clear_queue"}), ASK_TIMEOUT, |live| {
                     live.run.is_none()
                 })
                 .await
-                .unwrap_or_default();
+            {
+                // A newer turn runs on this process: pi read the message in, or it waits in pi's queue for that turn.
+                // Either way it is delivered once; given back it would be sent again.
+                Err(e) if e == TURN_ENDED => return Ok(()),
+                r => r.unwrap_or_default(),
+            };
             if cleared["data"]["steering"]
                 .as_array()
                 .is_none_or(|q| q.iter().any(|m| text_of(m) == text))
@@ -3543,7 +3551,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steer_is_turn_scoped_and_does_not_wipe_newer_turns_queue() {
+    async fn a_steer_acknowledged_after_a_newer_turn_starts_is_delivered_once_and_clears_nothing() {
         let dir =
             std::env::temp_dir().join(format!("pi-steer-scope-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3612,13 +3620,14 @@ for raw in sys.stdin:
         // Start turn 2 on the same process; this causes fake pi to finally reply to turn 1's steer.
         let turn2 = host.start_turn(&thread, "second", None).await.unwrap();
         assert_ne!(turn1, turn2);
-        // Turn 1's steer must be refused AND must NOT send `clear_queue` during turn 2.
+        // pi took turn 1's steer (read in, or queued for turn 2): it is delivered, never given back to be sent again,
+        // and no `clear_queue` goes in during turn 2.
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), steer_task)
                 .await
                 .unwrap()
                 .unwrap(),
-            Err(HostError::SteerRefused(_))
+            Ok(())
         ));
         // Also verify a stale-turn steer against turn 2 is refused without sending `steer`.
         assert!(matches!(

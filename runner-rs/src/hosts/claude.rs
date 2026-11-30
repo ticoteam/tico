@@ -1285,6 +1285,9 @@ struct Inner {
     /// Called during `sweep` before deciding whether to keep `live` (ordering tests).
     #[cfg(test)]
     during_sweep: Option<Arc<dyn Fn(&ClaudeHost) + Send + Sync>>,
+    /// Called after `live` is parked and before the turn is finished (ordering tests).
+    #[cfg(test)]
+    parked: Option<Arc<dyn Fn(&ClaudeHost) + Send + Sync>>,
 }
 
 /// A tool call reported as started, kept until its end is reported once.
@@ -2584,6 +2587,7 @@ impl ClaudeHost {
                 .pipe
                 .as_ref()
                 .map_or((false, false), |p| (p.kept.is_some(), p.reaping.is_some()));
+            let mut stopped_after_eof = false;
             let rc = if held {
                 // Kept running for the thread's next turn.
                 0
@@ -2595,6 +2599,7 @@ impl ClaudeHost {
                 match tokio::time::timeout(CLOSE_WAIT, live.exit_code()).await {
                     Ok(code) => code,
                     Err(_) => {
+                        stopped_after_eof = true;
                         let revoked = live
                             .tokens
                             .as_ref()
@@ -2608,8 +2613,14 @@ impl ClaudeHost {
                     }
                 }
             };
-            // Killed on its wait, after its answer: the turn completed.
-            let rc = if kept && rc == -libc::SIGKILL { 0 } else { rc };
+            // Killed on its wait, after its answer, or stopped by this host for staying up after its output closed:
+            // the turn completed. Whether it succeeded is still its result's to say.
+            let by_host = stopped_after_eof && (rc == -libc::SIGTERM || rc == -libc::SIGKILL);
+            let rc = if (kept && rc == -libc::SIGKILL) || by_host {
+                0
+            } else {
+                rc
+            };
             let clean = result
                 .as_ref()
                 .is_some_and(|r| !crate::util::truthy(r.get("is_error")))
@@ -2747,6 +2758,13 @@ impl ClaudeHost {
                 if let Some(mut live) = stop_live {
                     live.key = None;
                     live.stop().await;
+                }
+                #[cfg(test)]
+                {
+                    let hook = self.inner().parked.clone();
+                    if let Some(hook) = hook {
+                        hook(self);
+                    }
                 }
             }
             self.finish(&tid, &turn, result, rc, &tail, failure);
@@ -3708,6 +3726,15 @@ impl ClaudeHost {
         if !p.open || p.interrupting.is_some() {
             if p.interrupting.is_none() {
                 p.kill();
+                // Parked for the next turn between its answer and `finish`: it is dying now, so never reused or kept.
+                let pid = p.pid;
+                if pid.is_some() && inner.live.as_ref().is_some_and(|l| l.pid == pid) {
+                    if let Some(mut dying) = inner.live.take() {
+                        drop(inner);
+                        dying.key = None;
+                        tokio::spawn(async move { dying.stop().await });
+                    }
+                }
             }
             return;
         }
@@ -8437,13 +8464,12 @@ sys.stdin.read()
             std::env::temp_dir().join(format!("claude-eof-hang-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("claude");
-        // Emits a result, closes stdout, and stays alive ignoring stdin EOF until SIGTERM.
+        // Emits a result, closes stdout, and stays alive ignoring stdin EOF until SIGTERM, which ends it (no trap).
         crate::util::write_script(
             &path,
             r#"#!/bin/sh
 case "$1" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac
 echo $$ > pid
-trap 'echo termed > termed; exit 0' TERM
 IFS= read -r _
 printf '{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}\n'
 printf '{"type":"result","subtype":"success","is_error":false,"result":"Done","usage":{"input_tokens":1,"output_tokens":1}}\n'
@@ -8473,9 +8499,22 @@ while true; do sleep 0.1; done
         })
         .await;
         assert!(finished.is_ok(), "non-kept read_loop hung on stdout EOF");
-        assert!(
-            dir.join("termed").exists(),
+        let pid: libc::pid_t = std::fs::read_to_string(dir.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only checks that the process exists.
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
             "read_loop should terminate lingering process after CLOSE_WAIT"
+        );
+        // Stopped by the host after a successful result: the turn completed, with its answer.
+        assert!(
+            got.iter()
+                .any(|e| e["kind"] == "turn_completed" && e["status"] == "completed"),
+            "{got:?}"
         );
         host.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -8483,6 +8522,18 @@ while true; do sleep 0.1; done
 
     #[tokio::test]
     async fn interrupt_during_sweep_does_not_park_dying_live_in_keeper() {
+        an_interrupt_at(|h, hook| h.inner().during_sweep = Some(hook)).await;
+    }
+
+    #[tokio::test]
+    async fn interrupt_after_parking_takes_the_dying_live_out_before_finish() {
+        an_interrupt_at(|h, hook| h.inner().parked = Some(hook)).await;
+    }
+
+    /// A kept-process turn whose interrupt comes at the point `install` hooks: what it stops is never parked or kept.
+    async fn an_interrupt_at(
+        install: impl FnOnce(&ClaudeHost, Arc<dyn Fn(&ClaudeHost) + Send + Sync>),
+    ) {
         let dir = std::env::temp_dir().join(format!(
             "claude-sweep-int-{}",
             uuid::Uuid::new_v4().simple()
@@ -8527,10 +8578,13 @@ with open("stopped", "w") as f:
             Some(keeper.clone()),
         );
         host.start().await.unwrap();
-        host.inner().during_sweep = Some(Arc::new(|h: &ClaudeHost| {
-            let (tid, turn) = h.inner().turn.clone().unwrap();
-            h.interrupt(&tid, &turn);
-        }));
+        install(
+            &host,
+            Arc::new(|h: &ClaudeHost| {
+                let (tid, turn) = h.inner().turn.clone().unwrap();
+                h.interrupt(&tid, &turn);
+            }),
+        );
         let mut settings = Settings {
             cwd: dir.display().to_string(),
             ..Default::default()
@@ -8559,6 +8613,10 @@ with open("stopped", "w") as f:
             0,
             "release must not park an interrupted process in Keeper"
         );
+        let by = std::time::Instant::now() + Duration::from_secs(5);
+        while !dir.join("stopped").exists() && std::time::Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(
             dir.join("stopped").exists(),
             "interrupted Live must be stopped"
