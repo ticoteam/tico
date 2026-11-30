@@ -3521,10 +3521,10 @@ def install(app, store, auth, mutate, settings):
 
     from .models import Empty
 
-    from . import plan_exits
+    from . import api_routing, plan_exits
 
     vault = app.state.vault
-    plan_exits.install(app, store, auth, mutate)
+    api_routing.include(app, plan_exits.router)
 
     @app.get(
         "/api/v2/model-subscriptions",

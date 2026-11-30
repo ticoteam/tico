@@ -2513,7 +2513,8 @@ def _install_features(
     from .modules.feedback import feedback
 
     api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
-    profiles.install(app, store, auth, mutate, settings_admin)
+    profiles.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, profiles.router)
     from . import screening
 
     screening.install(app, store, auth, mutate)  # prompt-injection screening at webhooks, mail, ideas and watchers
@@ -2525,7 +2526,7 @@ def _install_features(
     entity_routes.install(app, store, auth, mutate)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
-    products.install(app, store, auth, mutate)  # Company › Products: `tico products` (backend/products.py)
+    api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
     from . import finance_ads_routes
 
     finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
@@ -2592,7 +2593,8 @@ def _install_features(
     webhooks.install(app, settings, store, auth, mutate)
     from . import outbound_actions
 
-    outbound_actions.install(app, store, auth, mutate)
+    outbound_actions.wire(app)
+    api_routing.include(app, outbound_actions.router)
     # GitHub App per company: manifest setup, installation tokens for runners (docs/github-app.md).
     from .github_app import install_github_app
 
