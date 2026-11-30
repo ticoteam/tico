@@ -566,6 +566,38 @@ def test_a_second_review_by_the_builders_maker_or_no_builder_named_is_not_met_an
     assert one["reason"] == "No second review that names its model.", "the maker is not named while there is no second"
 
 
+def test_the_maker_part_asks_for_the_builders_and_the_second_reviews_models_by_name():
+    """Task #4990: a Nov 27 page that never named the builder's model, but said "the primary reviewer is Codex (OpenAI),
+    a different model maker", scored 0.87 to 0.92 on the maker part and passed. The question Jev is sent, on Tico's
+    Review bar and on Engineering's with its added paragraph, asks for both models by name: a line comparing makers, a
+    builder named only by its maker or its tool, or models given only for reviews do not name the builder's model. The
+    second review by the builder's maker still does not have the part."""
+    from backend import pipeline_settings as PS
+
+    live = PS.REVIEW_RUBRIC + "\n\nA bug or follow-up with no Product spec is reviewed against its own task text."
+    for bar in (LIVE_REVIEW_BAR, live):
+        maker = P._asked(bar, REVIEW_TEXT)["part_maker"]["instructions"]
+        for words in (
+            "names, by its model name, the model that built the change",
+            "names the second review's model",
+            "by its model name, and that second model is by a different maker than the builder's",
+            "a line that says the makers differ without naming the builder's model does not name it",
+            "a page that names the builder only by its maker",
+            "Take the builder's model only from a line about the builder",
+            "(Claude Code, Codex, Cursor) names no builder model",
+            "whose second review is by the builder's maker, does not have this part",
+            "The first review may share the builder's maker",
+        ):
+            assert words in maker, (words, maker)
+    # A second review by the builder's maker beside a first review by another scored up to 0.55: never met.
+    req = {"id": "r", "name": "Review page", "rubric": live}
+    page = {**ATTACHMENT, "text": REVIEW_TEXT}
+    near = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.55}))
+    assert near["verdict"] == "unsure" and "builder" in near["reason"], near
+    assert P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.6}))["verdict"] == "met"
+    assert P.judge_once(None, req, page, engine=_parts_engine({"two": 0.55}))["verdict"] == "met", "only maker is 0.6"
+
+
 def test_a_qa_page_passes_its_parts_at_0_6_but_its_checks_only_at_0_75():
     """Task #3451: QA's parts are yes at 0.6 (24% of Nov 19 to 25's pages were unsure at 0.75, 9% at 0.6), but the checks
     part keeps 0.75: a page reporting an older commit's checks scored 0.57 to 0.71 and was met below it."""
