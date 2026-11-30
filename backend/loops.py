@@ -1,0 +1,149 @@
+# pyright: strict
+"""The lifespan's periodic background loops (backend/app.py `_lifespan`): each one a `Periodic`, kept in one `Loops`
+registry per run of the lifespan, each pass run under `request_guard`.
+
+- A `Periodic` is a loop's whole schedule in one place: its worker's name, its pass (`work`, a blocking call run on a
+  thread), the seconds between passes (`every`: a number, or a callable read after each pass, so a loop that sets its
+  own pace keeps doing so), whether it rests before its first pass (`wait_first`) and what a failed pass does
+  (`on_error`: by default nothing, and the next pass tries again). It counts its passes and failures and says whether
+  a pass is in flight, so a test reads where a loop is instead of guessing from the clock.
+- `Loops` is one lifespan run's registry. It starts each Periodic as a worker of that run (backend/lifespan_workers.py
+  `Workers`: its way out waits for the worker, cancels it at the deadline and fences a pass's thread), refuses a second
+  loop of one name, and every loop in it ends on the run's one stop event. A rest ends the moment that event is set; a
+  pass in flight finishes first. Another run of the lifespan (a test serving one app twice) has a registry of its own:
+  nothing is kept per process, unlike backend/background.py's thread workers.
+- `request_guard` is to one pass what backend/app.py's `request_guard` middleware is to a request. The pass runs with
+  every value that middleware sets for a request (REQUEST_SCOPED: who acts through which assistant, by token, in which
+  run, for whose delegation, and the wake cause) at its default, so what a pass writes is the server's own and never
+  carries an identity from whatever started the loop; the values are put back after. An Exception the pass raises is
+  handed to the loop's `on_error` and ends the pass, never the loop. A cancel (the way out's deadline) and every other
+  BaseException pass through.
+
+A loop woken by a bell, running async work, or keeping its own state between passes (read_deps, file_library, postal
+mail's kick, granola) is not a Periodic yet."""
+
+import asyncio
+import contextvars
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from . import hubdb_audit, wake_rules
+
+# What backend/app.py's request_guard sets for a request, each with its default: a pass never inherits them.
+REQUEST_SCOPED: tuple[tuple[contextvars.ContextVar[Any], Any], ...] = (
+    (hubdb_audit.VIA, ""),
+    (hubdb_audit.BY_TOKEN, False),
+    (hubdb_audit.RUN, ""),
+    (hubdb_audit.DELEGATION, None),
+    (wake_rules.CAUSE, ""),
+)
+
+
+class Runner(Protocol):
+    """What a lifespan run gives its loops (backend/lifespan_workers.py `Workers`)."""
+
+    def task(self, name: str, work: Coroutine[Any, Any, Any]) -> "asyncio.Task[Any]": ...
+
+    def offload(self, name: str, work: Callable[..., Any], *args: object) -> Awaitable[Any]: ...
+
+
+async def rest(stop: asyncio.Event, seconds: float) -> bool:
+    """Wait up to `seconds` for `stop`; whether it was set."""
+    try:
+        await asyncio.wait_for(stop.wait(), seconds)
+    except TimeoutError:
+        pass
+    return stop.is_set()
+
+
+def _ignore(_exc: Exception) -> None:
+    """The default on a failed pass: the next one tries again, and the pass keeps its own error (a state row)."""
+
+
+@dataclass(eq=False)
+class Periodic:
+    """One background loop: `work()` on a thread every `every` seconds until the lifespan's stop (see the module)."""
+
+    name: str
+    work: Callable[[], object]
+    every: float | Callable[[], float]
+    wait_first: bool = False
+    on_error: Callable[[Exception], object] = _ignore
+    rest: Callable[[asyncio.Event, float], Awaitable[bool]] = rest
+    passes: int = field(default=0, init=False)  # passes ended, failed ones too
+    failures: int = field(default=0, init=False)
+    last_error: str = field(default="", init=False)  # the type name of the last failure, never its message
+    running: bool = field(default=False, init=False)  # a pass is in flight
+
+    def interval(self) -> float:
+        return self.every() if callable(self.every) else self.every
+
+    async def run(self, stop: asyncio.Event, offload: Callable[..., Awaitable[Any]]) -> None:
+        """The loop: rest first when it waits first, then a pass and a rest, until `stop` is set."""
+        if self.wait_first and await self.rest(stop, self.interval()):
+            return
+        while not stop.is_set():
+            with request_guard(self):
+                await offload(self.name, self.work)
+            if await self.rest(stop, self.interval()):
+                return
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "passes": self.passes,
+            "failures": self.failures,
+            "last_error": self.last_error,
+            "running": self.running,
+        }
+
+
+@contextmanager
+def request_guard(loop: Periodic) -> Iterator[None]:
+    """One pass of `loop`, guarded as a request is (see the module)."""
+    tokens = [(var, var.set(default)) for var, default in REQUEST_SCOPED]
+    loop.running = True
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - a pass's failure goes to its loop's on_error, never ends the loop
+        loop.failures += 1
+        loop.last_error = type(exc).__name__
+        loop.on_error(exc)
+    finally:
+        loop.running = False
+        loop.passes += 1
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
+class Loops:
+    """One lifespan run's periodic loops: started on its workers, ended by its `stop` (see the module)."""
+
+    def __init__(self, workers: Runner, stop: asyncio.Event) -> None:
+        self.workers, self.stop = workers, stop
+        self.loops: dict[str, Periodic] = {}
+        self.tasks: dict[str, asyncio.Task[Any]] = {}
+
+    def start(self, loop: Periodic) -> "asyncio.Task[Any]":
+        """Start `loop` as this run's worker of its name. A second loop of one name, or a start after the stop, is a
+        bug in the lifespan, and raises."""
+        if loop.name in self.loops:
+            raise ValueError(f"a loop named {loop.name!r} already runs in this lifespan")
+        if self.stop.is_set():
+            raise RuntimeError(f"the lifespan is stopping: loop {loop.name!r} does not start")
+        self.loops[loop.name] = loop
+        task = self.workers.task(loop.name, loop.run(self.stop, self.workers.offload))
+        self.tasks[loop.name] = task
+        return task
+
+    def names(self) -> list[str]:
+        return sorted(self.loops)
+
+    def get(self, name: str) -> Periodic:
+        return self.loops[name]
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Each loop's counts, and whether its worker has ended, by name."""
+        return [{**self.loops[name].snapshot(), "ended": self.tasks[name].done()} for name in self.names()]

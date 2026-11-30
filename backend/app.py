@@ -442,6 +442,12 @@ def _configure_app(
     return screen_sessions
 
 
+def _forget_loops(app, loops):
+    """The way out of the run that made `loops`: app.state stops naming them, unless a later run's are there."""
+    if getattr(app.state, "loops", None) is loops:
+        app.state.loops = None
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -549,6 +555,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             workers.job("start_jobs", start_jobs.run, store, onboarding, telemetry, app.state.vault)
         stop = asyncio.Event()
         workers.on_stop("loops", stop.set)
+        # This run's periodic loops (backend/loops.py): each a worker on `workers`, all ended by `stop`.
+        from . import loops as loops_registry
+
+        loops = loops_registry.Loops(workers, stop)
+        app.state.loops = loops
+        workers.on_exit("loops_state", lambda: _forget_loops(app, loops))
         # Always runs: local 90-day retention must not depend on the inbound key or HQ (sync itself stays off).
         workers.task("inbound", app.state.inbound.loop(stop))
         # Before the relay starts, so a start that fails after it still closes the client (closing twice is harmless: the
@@ -659,17 +671,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 except TimeoutError:
                     pass
 
-        async def directory_loop():
-            while not stop.is_set():
-                try:
-                    await workers.offload("directory", app.state.directory.tick, True)
-                except Exception as exc:
-                    telemetry.capture("directory", exc)
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=60)
-                except TimeoutError:
-                    pass
-
         # A rehearsal never runs them, whatever else says so (docs/install.md, "Rehearse a migration").
         timers = settings.scheduler_enabled and not settings.rehearsal
         webhooks_on = timers or settings.rehearsal
@@ -712,21 +713,21 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             ad_import.start(store, app.state.vault, rehearsal=settings.rehearsal)
         if timers:
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
-            workers.task("hook_relay", app.state.hook_relay.loop(stop))
+            loops.start(app.state.hook_relay.periodic())
             # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
             workers.task("postal_mail", app.state.postal_mail.loop(stop))
             workers.task("letters", app.state.letters.loop(stop))
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
-            workers.task("sleep_idle", app.state.sleep_idle.loop(stop))
+            loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
-            workers.task("cloud_machines", app.state.cloud_machines.loop(stop))
+            loops.start(app.state.cloud_machines.periodic())
             workers.task("scheduler", schedule_loop())
-            workers.task("directory", directory_loop())
+            loops.start(app.state.directory.periodic(telemetry))
             workers.task("granola", app.state.granola.loop(stop))
         # Its loop closes it too, but not when the loop is cancelled at the deadline (closing twice is harmless).
         workers.on_exit("granola", app.state.granola.close)
         if timers and not settings.demo:
-            workers.task("docs", app.state.doc_sources.loop(stop))
+            loops.start(app.state.doc_sources.periodic())
         workers.on_stop("docs", app.state.doc_sources.stop.set)
         # A demo runs no scheduler: nothing fires, and nothing waits for a bot that will never run.
         import threading
@@ -980,6 +981,7 @@ def _install_request_guard(
 
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
+    app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
     app.state.timing = Timing()
     app.state.timing.recorder = recorder
     app.state.flight = recorder
