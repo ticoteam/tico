@@ -1071,7 +1071,11 @@ def claim(request: Request, body: M.Claim, deps: Injected):
         if c.in_transaction:
             c.rollback()
 
+        fresh_claim = False
+
         def work(write):
+            nonlocal fresh_claim
+            fresh_claim = True
             if not selected:
                 return request.app.state.execution.claim(
                     write,
@@ -1118,11 +1122,37 @@ def claim(request: Request, body: M.Claim, deps: Injected):
                 with deps.store.transaction() as c:
                     credential, shell_value = credentials(c)
             if primary and not credential:
-                deps.store.write(
-                    request.state.identity,
-                    lambda write: request.app.state.execution.return_payer_claim(write, runner_id, attempt["id"]),
-                )
-                return {"attempt": None, "waiting": model_subscriptions.PAYER_UNAVAILABLE}
+                waiting = {"attempt": None, "waiting": model_subscriptions.PAYER_UNAVAILABLE}
+                key = request.headers.get("idempotency-key")
+
+                def undo(write):
+                    returned = request.app.state.execution.return_payer_claim(
+                        write, runner_id, attempt["id"], cancel_stopped=fresh_claim
+                    )
+                    if key and (
+                        returned
+                        or (
+                            fresh_claim
+                            and write.execute(
+                                "SELECT 1 FROM attempts WHERE id=? AND runner_id=? "
+                                "AND state='expired' AND started_at IS NULL",
+                                (attempt["id"], runner_id),
+                            ).fetchone()
+                        )
+                    ):
+                        write.execute(
+                            "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? "
+                            "AND operation=? AND key=?",
+                            (
+                                encode(waiting),
+                                deps.store._principal(request.state.identity),
+                                request.url.path,
+                                key,
+                            ),
+                        )
+
+                deps.store.write(request.state.identity, undo)
+                return waiting
             if shell_value:
                 credential = {**(credential or {}), "shell": shell_value}
             if credential:

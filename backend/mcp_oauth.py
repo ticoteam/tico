@@ -220,8 +220,12 @@ def decide(c, auth, settings, who, grant_id, allow):
 
 
 def _may_hold(c, auth, human):
-    """Whether this person may still hold a personal token (the owner's rule may have changed since they said yes)."""
-    who = auth.identity_for_actor(c, "human:" + human)
+    """Whether this person may still hold a personal token (the owner's rule or their standing may have changed)."""
+    auth.sync_access(c)
+    try:
+        who = auth.identity_for_actor(c, "human:" + human)
+    except Problem:
+        return False
     return bool(who) and personal_tokens.can_create(c, auth, who)
 
 
@@ -287,6 +291,8 @@ def exchange(c, auth, form):
         made = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         if not VERIFIER.fullmatch(verifier) or not secrets.compare_digest(made, grant["code_challenge"]):
             raise OAuthError("invalid_grant", "The PKCE code_verifier does not match")
+        if not _may_hold(c, auth, grant["human"]):
+            raise OAuthError("invalid_grant", "Your team now lets only the owner and admins connect agents")
         return _tokens(c, grant, client, rotate=False)
     if kind == "refresh_token":
         grant = c.execute(

@@ -646,11 +646,16 @@ def register(
                     company_pause.resume_bot(c, who.actor, bot)
                     c.execute("UPDATE bots SET state='active' WHERE id=?", (bot,))
                 if body.action == "pause":
-                    c.execute(
-                        "UPDATE attempts SET lease_until=? WHERE bot_id=? AND state IN ('leased','running')",
-                        (H.now(), bot),
-                    )
-                    execution.expire(c)
+                    paused_ids = [
+                        r[0]
+                        for r in c.execute(
+                            "UPDATE attempts SET lease_until=? WHERE bot_id=? AND state IN ('leased','running') "
+                            "RETURNING id",
+                            (H.now(), bot),
+                        ).fetchall()
+                    ]
+                    if paused_ids:
+                        execution.expire(c, attempt_ids=paused_ids, paused=True)
                 H.status_set(c, H.TICO_ACTOR, bot, state="paused" if body.action == "pause" else "idle")
             c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
             H.event(c, who.actor, "bot." + body.action, bot)
