@@ -28,7 +28,8 @@ everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main
 
 `scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself or
 `web/src/data/held.ts` changes, and only with an everystate already on the computer: it never downloads one, and says
-"skipped" otherwise. GitHub CI does not run the models yet; wiring them in needs a workflow change by a person.
+"skipped" otherwise. GitHub CI runs the full `formal` job (all models, fixtures, and live conform traces) on every
+ready pull request from this repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
 
 Each model has two configs, and the script checks both:
 
