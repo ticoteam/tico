@@ -85,7 +85,7 @@ export function MayFacts({ may }: { may?: MailboxDetail['may'] }) {
 const KEY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Waits for Google', failing: 'Failing' };
 const MY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Connecting', failed: 'Failed', none: 'Not connected' };
 
-/** How Email connects: the Workspace key (company) and the person's own Google sign-in; changes in its ⋯. */
+/** How Email connects: the Workspace key (company) and the person's own Google sign-in; inline connect when disconnected, other actions in its ⋯. */
 export function useGoogle() {
   const google = useQuery(googleQuery);
   const mine = useQuery(myGoogleQuery);
@@ -95,9 +95,22 @@ export function useGoogle() {
   const key = g.pending ?? g.workspace;
   const me = mine.data;
   const meOn = me && me.status !== 'none' && me.status !== 'failed';
+  const canConnectWorkspace = g.can_admin && !key;
+  const canConnectMe = !!me?.configured && !meOn;
   const facts = (
     <Facts>
-      <LabelValue label="Workspace">{key ? `${key.domain}, ${(KEY_STATE[key.status] ?? key.status).toLowerCase()}` : 'Not connected'}</LabelValue>
+      <LabelValue
+        label="Workspace"
+        trail={
+          canConnectWorkspace && (
+            <Button variant="primary" onClick={() => setDialog('setup')}>
+              Connect Workspace
+            </Button>
+          )
+        }
+      >
+        {key ? `${key.domain}, ${(KEY_STATE[key.status] ?? key.status).toLowerCase()}` : 'Not connected'}
+      </LabelValue>
       {g.pending && (
         <LabelValue label="Allow in Google">
           <a href={g.pending.delegation_url} target="_blank" rel="noopener noreferrer">
@@ -107,7 +120,20 @@ export function useGoogle() {
       )}
       {key?.checked_at && <LabelValue label="Checked">{when(key.checked_at)}</LabelValue>}
       {key?.last_error && <LabelValue label="Problem">{key.last_error}</LabelValue>}
-      {me && <LabelValue label="Your account">{me.status === 'failed' && me.message ? me.message : (MY_STATE[me.status] ?? me.status)}</LabelValue>}
+      {me && (
+        <LabelValue
+          label="Your account"
+          trail={
+            canConnectMe && (
+              <Button variant={canConnectWorkspace ? 'plain' : 'primary'} onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
+                Connect Google
+              </Button>
+            )
+          }
+        >
+          {me.status === 'failed' && me.message ? me.message : (MY_STATE[me.status] ?? me.status)}
+        </LabelValue>
+      )}
     </Facts>
   );
   const actions = (g.can_admin || me) && (
