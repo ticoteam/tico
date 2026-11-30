@@ -1603,12 +1603,14 @@ def refile(
             version=row.get("version"),
         )
     ts = H.now()
+    # The visit ends before what it filed closes, as in `move`: a closed hand-off it depends on releases it
+    # (task_depends.release), and a task with an open visit would be moved on from inside this refile (HotMic #95).
+    if row.get("visit"):
+        _close_visit(conn, row["visit"], MOVED, by, why, ts)
     if row["status"] == "open":
         # Why a hand-off it filed closes, kept on that task: a private task that filed it is not named (as in `move`).
         named = not H.task_private(conn, row) and row.get("title")
         stage_effects.undo(conn, row, by, f"{named or 'The task that filed it'} moved", sub_tasks=False)
-    if row.get("visit"):
-        _close_visit(conn, row["visit"], MOVED, by, why, ts)
     if row.get("snooze"):
         _end_snooze(conn, row["snooze"], by, ts)  # a snooze sets a task aside in one stage: it ends with the visit
     assignee = _feature_owner(row)
