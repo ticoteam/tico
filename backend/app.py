@@ -2351,9 +2351,19 @@ def _install_features(
     from . import archive
 
     api_routing.include(app, archive.router)
-    from .media import install_media
+    from . import file_details, file_library, file_signings, files, media, page_apps, pages
 
-    install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
+    # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
+    # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
+    media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    api_routing.include(app, files.router)
+    api_routing.include(app, file_library.router)
+    api_routing.include(app, file_details.router)
+    api_routing.include(app, pages.router)
+    api_routing.include(app, page_apps.router)  # the page apps' routes after the pages' own
+    api_routing.include(app, files.late_router)
+    api_routing.include(app, file_signings.router)
+    api_routing.include(app, media.router)
     from . import downloads
 
     downloads.wire(app)

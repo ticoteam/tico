@@ -146,50 +146,34 @@
                 }
             },
             {
-                "code": "reportOptionalCall",
+                "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 25,
-                    "endColumn": 61,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalCall",
-                "range": {
-                    "startColumn": 54,
-                    "endColumn": 117,
+                    "startColumn": 38,
+                    "endColumn": 46,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 42,
-                    "endColumn": 50,
+                    "startColumn": 76,
+                    "endColumn": 84,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportPossiblyUnboundVariable",
                 "range": {
-                    "startColumn": 80,
-                    "endColumn": 88,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportPossiblyUnboundVariable",
-                "range": {
-                    "startColumn": 98,
-                    "endColumn": 109,
+                    "startColumn": 94,
+                    "endColumn": 105,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 44,
-                    "endColumn": 63,
+                    "startColumn": 40,
+                    "endColumn": 59,
                     "lineCount": 1
                 }
             },
