@@ -14,7 +14,7 @@ from .. import automation_flow as F
 from ..store import H, Problem
 
 HERE = Path(__file__).resolve().parent
-ORDER = ("founder", "support", "sales", "blank")
+ORDER = ("founder", "support", "sales", "team-inbox", "blank")
 # A role is a catalog template (backend/company_file/roles.json). The bots made from its templates fill it: each
 # template's bots in chart order by id, the first template's before the next's. The work goes to the first of them that
 # can take it (_pick), so a bot that cannot is skipped, not failed.
@@ -24,7 +24,7 @@ ROLES = {
     "finance_lead": ("finance-owner",),
     "marketing_lead": ("growth-manager",),
     "support_lead": ("success-manager", "support-owner"),
-    "sales_lead": ("growth-manager",),
+    "sales_lead": ("growth-manager", "inbound-sales-owner"),
 }
 # The actions that act as someone: a task is opened as the owner's actor, a reply is drafted as it (automation_actions
 # _create_task and _actor). A group with no lead to act as cannot run them.

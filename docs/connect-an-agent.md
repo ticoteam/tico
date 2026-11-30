@@ -21,7 +21,7 @@ make a personal token, and it sees what they see; the owner may limit tokens to 
    for 5 minutes; **Check again** starts another 5 minutes.
 
 Connected external agents are listed under the tiles with when each was last used. **Revoke** stops one at
-once. The same tokens are under **Settings > Computers > API tokens**, where the owner and the Admins also see everyone's
+once. The same tokens are under **Settings > Account > API tokens**, where the owner and the Admins also see everyone's
 tokens and revoke any of them.
 
 ## The server
@@ -134,7 +134,7 @@ For an agent that cannot send a header (Dots, ChatGPT, the Claude app), the serv
 4. The agent gets an access token (an hour) and a refresh token (90 days from its last use).
 
 The result is a personal token: the agent is you, with your rights, and nothing more. It is one line in **Settings >
-Computers > API tokens** named after the agent and the day; **Revoke** there stops it and its refresh at once. The
+Account > API tokens** named after the agent and the day; **Revoke** there stops it and its refresh at once. The
 owner's rule that limits personal tokens to admins limits this too. Every machine-facing path is under `/api/v2/`, so a
 runner hostname that passes only `/api/v2` needs nothing more; `/oauth/authorize` is on the team's own address.
 
@@ -154,7 +154,7 @@ POST <team URL>/api/v2/setup/handoff        (no sign-in; the secret is the crede
 ```
 
 Then it connects as [any other agent](#the-server) with `Authorization: Bearer <token>`. The token is the owner's own: it
-is named `Setup agent · <date>`, lasts 90 days, is listed under **Settings > Computers > API tokens**, and **Revoke**
+is named `Setup agent · <date>`, lasts 90 days, is listed under **Settings > Account > API tokens**, and **Revoke**
 there stops it at once. It has the owner's rights and the limits of every personal token (it cannot make or revoke
 tokens). The owner's person row exists from the server's first start, so this works before the owner has ever signed in.
 

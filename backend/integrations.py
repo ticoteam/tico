@@ -294,6 +294,7 @@ def custom_page(item):
         "writes": "allowed"
         if any(verb not in READ_VERBS for connection in item["connections"] for verb in connection["can"])
         else "never",
+        "owner": "owner",
         "owner_id": "owner",
         "aliases": [],
         "queries": [],

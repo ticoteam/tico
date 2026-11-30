@@ -228,11 +228,17 @@ def test_the_answers_match_the_published_contract(api):
     assert get(api, "automations")["automations"] == before, "a fill saves nothing"
     # The listing and an unknown template.
     listing = get(api, "automations/templates")["templates"]
-    assert [t["id"] for t in listing] == ["founder", "support", "sales", "blank"]
+    assert [t["id"] for t in listing] == ["founder", "support", "sales", "team-inbox", "blank"]
     assert all(t["destinations"] for t in listing)
     fill(api, "nope", "person:ana", "ana@acme.example", expected=404)
     # The CLI fills the same template as the API.
-    assert [t["id"] for t in cli(api, "ana-test", "templates")["templates"]] == ["founder", "support", "sales", "blank"]
+    assert [t["id"] for t in cli(api, "ana-test", "templates")["templates"]] == [
+        "founder",
+        "support",
+        "sales",
+        "team-inbox",
+        "blank",
+    ]
     via_cli = cli(api, "ana-test", "template", "founder", "--owner", "person:ana", "--inbox", "ana@acme.example")
     assert via_cli == filled
 
@@ -729,3 +735,42 @@ def test_a_role_two_templates_hold_is_filled_from_the_first_template_first(role,
     """A role's bots come from its templates in ROLES' order: the second template's bots only after the first's."""
     assert T._candidates({new: ["new-bot"]}, role) == ["new-bot"]
     assert T._candidates({new: ["new-bot"], old: ["old-bot"]}, role) == ["old-bot", "new-bot"]
+
+
+def test_team_inbox_template_validates_and_routes_to_owning_team_bots(api):
+    """The team-inbox template loads, fills roles across support/sales/legal/finance/engineering, validates cleanly,
+    and runs deterministic filter rules for promotions/receipts/auto-replies before its decide step."""
+    set_templates(api, STAFF)
+    tpl = T.load("team-inbox")
+    assert tpl is not None and tpl["id"] == "team-inbox"
+    flow = fill(api, "team-inbox", "person:ana", "ana@acme.example")
+    F.check(flow)
+    dests = by_id(flow["destinations"])
+    assert [d["id"] for d in flow["destinations"]] == [
+        "me",
+        "support",
+        "sales",
+        "legal",
+        "finance",
+        "engineering",
+        "archive",
+    ]
+    assert dests["support"]["then"][0]["args"]["owner"] == "bot:ops"
+    assert dests["sales"]["then"][0]["args"]["owner"] == "bot:product-design"
+    assert dests["legal"]["then"][0]["args"]["owner"] == "bot:assistant"
+    assert dests["finance"]["then"][0]["args"]["owner"] == "bot:finance"
+    assert dests["engineering"]["then"][0]["args"]["owner"] == "bot:cpo"
+    assert [step["type"] for step in flow["steps"]] == ["filter", "decide", "filter", "llm"]
+    # Deterministic filter archives receipts without invoking decide.
+    services = Services(answers={})
+    receipt = {
+        "message": {
+            **MAIL["message"],
+            "subject": "Payment received for invoice #42",
+            "snippet": "Thanks for your order.",
+        }
+    }
+    run = E.execute(flow, receipt, services)
+    assert run["status"] == "ok"
+    assert services.judged == []
+    assert [do for do, _ in services.acted] == ["archive"]

@@ -101,7 +101,8 @@ tasks they own. The owned tasks are one kind of many.
 38. **"What may bots put on me?"**: `tico settings find "reach"` for the setting, then `tico team show --person <id>` for who reaches whom.
 39. **"What changed in Tico?"**: `tico changelog list --unread`, and `tico --version` for the release this install runs. Updating Tico is not yours: on a computer a person runs `tico-computer update`; a hosted server updates itself.
 40. **"I need Tico support" / "this is broken in Tico."**: link `[Message Tico support](#/support)`. Do not file a support report yourself. Say what to include: the page, the device, the browser, the steps. Claim no test or check you did not run.
-41. **"Teach you how I like things."**: `tico assistant learn "<line>"`, in their words. Say you saved it and where to change it.
+41. **"Teach you how I like things."**: `tico assistant learn "<line>"`, in their words. For mail voice or soft triage preferences, prefix with `Mail voice:` or `Mail pref:` (~10 lines max). Never save deterministic inbox rules ("always archive X", "always notify me when Y emails") in `learned`: propose them as `filter` rules on the mailbox's Message automation (`acting-for-them.md`, `skills/triage-my-inbox/SKILL.md`). Say you saved it and where to change it.
+41a. **"Set up my inbox" / "triage my inbox" / "summarize my email" / "draft a reply"**: follow `skills/set-up-my-inbox/SKILL.md`, `skills/triage-my-inbox/SKILL.md`, `skills/mail-digest/SKILL.md` and `skills/draft-in-my-voice/SKILL.md`. Deterministic rules live ONLY in `filter` steps on the Message automation, never duplicated in `learned`.
 
 ## People, access, money, routines
 
