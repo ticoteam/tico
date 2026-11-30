@@ -26,10 +26,11 @@ everystate HeldWrites.tla                              # one model, reads HeldWr
 everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main before its fix
 ```
 
-`scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself or
-`web/src/data/held.ts` changes, and only with an everystate already on the computer: it never downloads one, and says
-"skipped" otherwise. GitHub CI runs the full `formal` job (all models, fixtures, and live conform traces) on every
-ready pull request from this repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
+`scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, or a traced web
+module (`held.ts`, `stream.ts`, `session.ts`) or its trace test changes, and only with an everystate already on the
+computer: it never downloads one, and says "skipped" otherwise. GitHub CI runs the full `formal` job (all models,
+fixtures, and live conform traces) on every ready pull request from this repository and on every merge queue group
+(`.github/workflows/pr-checks.yml`).
 
 Each model has two configs, and the script checks both:
 
@@ -82,6 +83,30 @@ prints what it saw; the script records both fresh on every run:
   12), which the recorded fixture `formal/traces/HeldWrites-clear-during-flush.jsonl` still checks.
   `HELD_DROP_FIXED` in `scripts/check_formal.py` says which of the two `held.ts` does (`True` since the queue fix),
   and the check names the change when the code and the pin disagree.
+
+Two more harnesses do the same for the other web models, and every run of each must conform to the fixed model
+(exit 0):
+
+- `web/src/live/stream.trace.test.ts` (`VITE_LIVE_STREAM_TRACE=1`, `LIVE_STREAM_TRACE <run> {json}`) drives the real
+  `stream.ts` against `LiveStream.tla`. It replaces `setTimeout` with a list it fires by hand, so each step fires one
+  timer, and holds the `expired` probes to answer them later. `lifecycle`: connect, an event, failures with backoff,
+  offline, expiry and stop. `races`: a stop while a retry or a restart is pending, two connects overlapping, the
+  restart timer firing after a failure (its `connect()` is the model's `Wake`), an `expired` probe answering after a
+  wake and a failure, and a sign-out with a second probe still out.
+- `web/src/features/calls/session.trace.test.ts` (`VITE_CALL_TRACE=1`, `CALL_TRACE <run> {json}`) drives the real
+  `session.ts` against `TicoWebCallLifecycle.tla`, with the microphone, the server's join and the room's connect
+  each answered by hand. `call`: join, leave, join again and leave while the room connects. `races`: a start overtaken
+  at the microphone and a join overtaken at the server. `sign-out`: a sign-out while a call switches to another.
+  `load-fail`: a failed LiveKit load, which must not be kept.
+
+A step the model has no action for (a topic event, `restartLive()`, an event from a replaced stream or room) is not
+logged; the harness checks that it changed nothing the model sees. What a module keeps to itself (`started`, the retry
+handle, the join's step, the held stream) is left to the model.
+
+`formal/traces/LiveStream-races.jsonl` and `formal/traces/TicoWebCallLifecycle-<run>.jsonl` are the same harnesses'
+runs recorded on the code before FV-7's fixes (`df2be63930^`). Each must not conform to the fixed model (exit 20) and
+must break its own promise under the model of main (exit 12): AtMostOneRetryTimer, NoGhostOnServer (`call`),
+NoLeakedMicTrack (`races`), NoCallAfterSignOut (`sign-out`) and NoPoisonedLoader (`load-fail`).
 
 Only these schedules are checked against the code: a change to `held.ts` that alters what happens in either one stops
 it conforming, so the model and the test change in the same pull request. A change that shows only in another order

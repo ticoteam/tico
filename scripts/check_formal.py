@@ -1,10 +1,11 @@
-"""Model-check the TLA+ specs under formal/ with everystate, and check that a recorded run of the real held-changes
-queue (web/src/data/held.ts) is a behaviour of formal/HeldWrites.tla. docs/formal-verification.md says what each spec
-is for and how to read a failure.
+"""Model-check the TLA+ specs under formal/ with everystate, and check that recorded runs of the real web code are
+behaviours of their models: the held-changes queue (web/src/data/held.ts, formal/HeldWrites.tla), the live stream
+(web/src/live/stream.ts, formal/LiveStream.tla) and the call session (web/src/features/calls/session.ts,
+formal/TicoWebCallLifecycle.tla). docs/formal-verification.md says what each spec is for and how to read a failure.
 
-    python3 scripts/check_formal.py              every spec, the trace fixtures, and a fresh held.ts trace
+    python3 scripts/check_formal.py              every spec, the trace fixtures, and fresh runs of the three harnesses
     python3 scripts/check_formal.py --offline    the same, with an everystate already installed (never npx's download)
-    python3 scripts/check_formal.py --no-trace   leave out the held.ts run (it needs web/node_modules)
+    python3 scripts/check_formal.py --no-trace   leave out the fresh runs (they need web/node_modules)
     python3 scripts/check_formal.py --lint       only the layout rules below; needs no everystate
 
 Each spec is checked three ways:
@@ -16,12 +17,14 @@ Each spec is checked three ways:
   line of the broken config, and must then pass there;
 - the layout: both configs exist, they set CHECK_DEADLOCK FALSE, and they differ only in ApplyFixes and comments.
 
-The held.ts trace test records two runs of the real queue. `queue` (hold, flush, a network failure, a success, a
+Each harness (HARNESSES below) is a Vitest file that drives the real module and prints its runs. Every run of the
+stream and call harnesses must conform to the fixed model (exit 0). The held.ts trace test records two runs of the real
+queue. `queue` (hold, flush, a network failure, a success, a
 refusal, a sign-out) must conform to HeldWrites.cfg. `clear-during-flush` is the race the model found; what it must
 give is pinned by HELD_DROP_FIXED below, so a change to held.ts in either direction is seen.
 
 everystate is found on PATH, then in node_modules/.bin (the repository's or web/'s), then run as `npx --yes
-everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for the trace,
+everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for the traces,
 web/node_modules) is not here, so not everything was checked.
 """
 
@@ -39,7 +42,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "formal"
 VERSION = "0.4.3"
-TRACE_TEST = "src/data/held.trace.test.ts"
 # Whether web/src/data/held.ts keeps a write held while an older send is in flight across a sign-out (FV-7's queue
 # fix, on main since #5640). True: the clear-during-flush run must conform to the fixed model (0). False was main
 # before the fix, which dropped it: the run was refused by the fixed model (20) and broke NoSilentDrop under the model
@@ -48,9 +50,20 @@ HELD_DROP_FIXED = True
 # Recorded runs kept as files, with the exit `everystate conform` must give for each config. The clear-during-flush
 # run is what main's held.ts did before the fix (a write held while a send was in flight was dropped unsent): the fixed
 # model refuses it (20), and the model of main allows it and so breaks NoSilentDrop (12).
+# The LiveStream and TicoWebCallLifecycle runs are the harnesses' race runs recorded on main before FV-7's fixes
+# (stream.ts and session.ts at df2be63930^): each is refused by the fixed model and breaks its own promise under the
+# model of main (races: AtMostOneRetryTimer; call: NoGhostOnServer; races: NoLeakedMicTrack; sign-out:
+# NoCallAfterSignOut; load-fail: NoPoisonedLoader).
 FIXTURES = [
     ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.cfg", 20),
     ("traces/HeldWrites-clear-during-flush.jsonl", "HeldWrites", "HeldWrites.broken.cfg", 12),
+    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.cfg", 20),
+    ("traces/LiveStream-races.jsonl", "LiveStream", "LiveStream.broken.cfg", 12),
+    *(
+        (f"traces/TicoWebCallLifecycle-{run}.jsonl", "TicoWebCallLifecycle", cfg, want)
+        for run in ("call", "races", "sign-out", "load-fail")
+        for cfg, want in (("TicoWebCallLifecycle.cfg", 20), ("TicoWebCallLifecycle.broken.cfg", 12))
+    ),
 ]
 TIMEOUT_S = 300
 
@@ -223,35 +236,85 @@ def conform(everystate, trace, name, cfg, want, formal=FORMAL):
     return Result(label, False, f"wanted exit {want}, got {code}: " + " ".join(lines[:6]))
 
 
-TRACE_LINE = re.compile(r"^HELD_TRACE ([\w-]+) (\{.*\})\s*$", re.M)
-LIVE_RUNS = ("queue", "clear-during-flush")
+@dataclass(frozen=True)
+class Harness:
+    """A Vitest file under web/ that drives the real code and, with `env`=1, prints each observation as one
+    `<prefix> <run> {json}` line, for the runs named in `runs`."""
+
+    label: str
+    test: str
+    env: str
+    prefix: str
+    spec: str
+    runs: tuple[str, ...]
 
 
-def trace_lines(output):
-    """{run: the observations the trace test printed for it (`HELD_TRACE <run> {json}`), in order, as JSON Lines}."""
+HELD = Harness(
+    "held.ts trace",
+    "src/data/held.trace.test.ts",
+    "VITE_HELD_TRACE",
+    "HELD_TRACE",
+    "HeldWrites",
+    ("queue", "clear-during-flush"),
+)
+HARNESSES = (
+    HELD,
+    Harness(
+        "stream.ts trace",
+        "src/live/stream.trace.test.ts",
+        "VITE_LIVE_STREAM_TRACE",
+        "LIVE_STREAM_TRACE",
+        "LiveStream",
+        ("lifecycle", "races"),
+    ),
+    Harness(
+        "session.ts trace",
+        "src/features/calls/session.trace.test.ts",
+        "VITE_CALL_TRACE",
+        "CALL_TRACE",
+        "TicoWebCallLifecycle",
+        ("call", "races", "sign-out", "load-fail"),
+    ),
+)
+LIVE_RUNS = HELD.runs
+
+
+def trace_lines(output, prefix="HELD_TRACE"):
+    """{run: the observations the trace test printed for it (`<prefix> <run> {json}`), in order, as JSON Lines}."""
     runs = {}
-    for name, line in TRACE_LINE.findall(output):
+    for name, line in re.findall(rf"^{re.escape(prefix)} ([\w-]+) (\{{.*\}})\s*$", output, re.M):
         runs[name] = runs.get(name, "") + f"{line}\n"
     return runs
 
 
-def held_trace(dest, root=ROOT):
-    """Run the held.ts trace test with VITE_HELD_TRACE=1 and write each run it observed to `dest`/<run>.jsonl: the real
-    queue, one observation per step."""
+def record_trace(harness, dest, root=ROOT):
+    """Run the harness's test with its env set and write each run it observed to `dest`/<run>.jsonl: the real code,
+    one observation per step."""
     web = root / "web"
     vitest = web / "node_modules" / ".bin" / "vitest"
     if not vitest.is_file():
-        raise Missing("web/node_modules is missing (run scripts/dev_setup.sh): the held.ts trace was not recorded")
-    env = {**os.environ, "VITE_HELD_TRACE": "1"}
-    code, out, err = run([str(vitest), "run", "--maxWorkers=1", "--silent=false", TRACE_TEST], web, env)
-    runs = trace_lines(out + err)
-    if code != 0 or sorted(runs) != sorted(LIVE_RUNS):
+        raise Missing(f"web/node_modules is missing (run scripts/dev_setup.sh): the {harness.label} was not recorded")
+    env = {**os.environ, harness.env: "1"}
+    code, out, err = run([str(vitest), "run", "--maxWorkers=1", "--silent=false", harness.test], web, env)
+    runs = trace_lines(out + err, harness.prefix)
+    if code != 0 or sorted(runs) != sorted(harness.runs):
         tail = (out + err).strip().splitlines()[-15:]
         raise RuntimeError(
-            f"the held.ts trace test failed or printed runs {sorted(runs)}, not {list(LIVE_RUNS)}:\n" + "\n".join(tail)
+            f"the {harness.label} test failed or printed runs {sorted(runs)}, not {list(harness.runs)}:\n"
+            + "\n".join(tail)
         )
     for name, lines in runs.items():
         (Path(dest) / f"{name}.jsonl").write_text(lines, encoding="utf-8")
+
+
+def harness_results(everystate, harness, dest, formal=FORMAL):
+    """The recorded runs against the model: held.ts as live_results says, every other run conforms to <Spec>.cfg."""
+    if harness == HELD:
+        return live_results(everystate, dest, formal)
+    return [
+        conform(everystate, dest / f"{name}.jsonl", harness.spec, f"{harness.spec}.cfg", 0, formal)
+        for name in harness.runs
+    ]
 
 
 def live_results(everystate, dest, formal=FORMAL):
@@ -287,22 +350,23 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
         if (formal / path).is_file():
             results.append(conform(everystate, formal / path, name, cfg, want, formal))
     if trace:
-        with tempfile.TemporaryDirectory(prefix="held-trace-") as tmp:
-            try:
-                held_trace(Path(tmp), root)
-            except Missing as exc:
-                results.append(Result("held.ts trace", None, f"not checked: {exc}"))
-            except RuntimeError as exc:
-                results.append(Result("held.ts trace", False, str(exc)))
-            else:
-                results.extend(live_results(everystate, Path(tmp), formal))
+        for harness in HARNESSES:
+            with tempfile.TemporaryDirectory(prefix="web-trace-") as tmp:
+                try:
+                    record_trace(harness, Path(tmp), root)
+                except Missing as exc:
+                    results.append(Result(harness.label, None, f"not checked: {exc}"))
+                except RuntimeError as exc:
+                    results.append(Result(harness.label, False, str(exc)))
+                else:
+                    results.extend(harness_results(everystate, harness, Path(tmp), formal))
     return results
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--offline", action="store_true", help="use an installed everystate only")
-    parser.add_argument("--no-trace", action="store_true", help="leave out the held.ts trace run")
+    parser.add_argument("--no-trace", action="store_true", help="leave out the fresh web trace runs")
     parser.add_argument("--lint", action="store_true", help="only the layout rules")
     args = parser.parse_args(argv)
     if args.lint:
