@@ -194,6 +194,21 @@ describe('in the desktop app', () => {
     await vi.waitFor(() => expect(order).toEqual(['switch co1', 'go /task/12']));
   });
 
+  it('shows nothing when sign-out lands while the desktop app is asked which company this is', async () => {
+    let answer!: (v: unknown[]) => void;
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => (answer = r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    list = [ask('a1')];
+    dispatch('needs', [{ changed: ['a1'] }]);
+    const before = noticesSettled();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    connectionChanged('signed-out');
+    answer([{ id: 'co1', name: 'Fernhill', self: true }]);
+    await before;
+    expect(FakeNote.shown).toHaveLength(0);
+  });
+
   it('one company: the title alone', async () => {
     (window as { tico?: TicoDesktop }).tico = {
       companies: { list: async () => [{ id: 'co1', name: 'Fernhill', self: true }], switchTo: async () => undefined },

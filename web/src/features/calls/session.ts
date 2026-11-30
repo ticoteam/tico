@@ -196,7 +196,9 @@ export async function join(callId: string): Promise<void> {
     const j = await joinCall(callId);
     if (g !== gen) {
       // Overtaken after the server marked us joined: tell it, unless a newer start is joining this same call.
-      if (!(state.callId === callId && isActive(state))) void leaveCall(callId).catch(() => undefined);
+      // That newer start owns the membership now, so its leave() tells the server.
+      if (state.callId === callId && isActive(state)) joinedOnServer = callId;
+      else void leaveCall(callId).catch(() => undefined);
       return;
     }
     joinedOnServer = callId;

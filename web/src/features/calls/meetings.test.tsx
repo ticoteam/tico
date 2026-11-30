@@ -715,6 +715,37 @@ describe('A meeting beside List', () => {
     await waitFor(() => expect(writes().filter((r) => r.url.endsWith('/meetings/mt2/edit'))).toHaveLength(2));
   });
 
+  it('saves an edit typed while an earlier note save was in flight, even when that save fails', async () => {
+    const m1 = meeting({ title: 'Meeting A', note: 'A' });
+    seedMeeting(m1);
+    let failB!: () => void;
+    const heldB = new Promise<void>((r) => (failB = r));
+    answer = (url, init) => {
+      if (!(url.endsWith('/meetings/mt1/edit') && init?.method === 'POST')) return undefined;
+      const note = (JSON.parse(String(init.body)) as { note: string }).note;
+      if (note === 'B') return heldB.then(() => json({ error: { code: 'bad_request', message: 'save failed' } }, 400));
+      return json({ ...m1, note });
+    };
+    show('/calendar?view=list&panel=meeting%3Amt1');
+    const panel = await screen.findByRole('complementary', { name: 'Meeting A' });
+    const box = within(panel).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    const notesSent = () => writes().filter((r) => r.url.endsWith('/meetings/mt1/edit')).map((r) => (r.body as { note: string }).note);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(box, { target: { value: 'B' } });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(notesSent()).toEqual(['B']);
+      fireEvent.change(box, { target: { value: 'C' } });
+      await vi.advanceTimersByTimeAsync(900);
+    } finally {
+      vi.useRealTimers();
+    }
+    failB();
+    await waitFor(() => expect(notesSent()).toEqual(['B', 'C']));
+    expect(box.isConnected).toBe(true);
+  });
+
   it('saves an undo typed while an earlier note save is still in flight', async () => {
     const m1 = meeting({ title: 'Meeting A', note: 'A' });
     seedMeeting(m1);

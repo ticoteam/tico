@@ -610,9 +610,10 @@ function saveNote(meeting: string, latest: { current: string }, saved: { current
   inFlight.current = v;
   void press('calls.editNote', { meeting, note: v }).then((ok) => {
     inFlight.current = null;
-    if (!ok) return;
-    saved.current = v;
-    saveNote(meeting, latest, saved, inFlight);
+    if (ok) saved.current = v;
+    // A newer edit waited for this one: send it now. A failed text that is still the newest is not resent here
+    // (the next edit or closing the panel sends it), so a refusal never loops.
+    if (ok || latest.current.trim() !== v) saveNote(meeting, latest, saved, inFlight);
   });
 }
 

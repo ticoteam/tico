@@ -208,6 +208,28 @@ describe('call session state machine', () => {
     expect(callState().phase).toBe('live');
   });
 
+  it('tells the server on leave when only the overtaken join of the same call reached it', async () => {
+    const firstJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
+    const secondJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
+    mocks.joinCall.mockReturnValueOnce(firstJoin.promise).mockReturnValueOnce(secondJoin.promise);
+    prime('c1');
+    const stale = join('c1');
+    await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
+    await leave();
+    prime('c1');
+    const again = join('c1');
+    await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(2));
+    // The first answer lands while the second start is still waiting for its own: the server has us joined.
+    firstJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
+    await stale;
+    expect(mocks.leaveCall).not.toHaveBeenCalled();
+    // The person gives up before the second answer: the server must hear it.
+    await leave();
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
+    secondJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
+    await again;
+  });
+
   it('stops microphone tracks if leave() or another prime() races with pending getUserMedia', async () => {
     const firstMic = deferred<ReturnType<typeof makeStream>>();
     getUserMedia.mockReturnValueOnce(firstMic.promise);

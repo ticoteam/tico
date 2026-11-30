@@ -95,7 +95,7 @@ async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promi
   for (const it of items) {
     if (g !== noticeGen) return;
     if (!ASKS.has(it.kind) || known.has(it.id) || ownAsk(it, who)) continue;
-    await notify({ title: 'Needs you', body: it.line, tag: `need-${it.id}`, url: askAddress(it) });
+    await notify({ title: 'Needs you', body: it.line, tag: `need-${it.id}`, url: askAddress(it) }, () => g === noticeGen);
   }
 }
 
