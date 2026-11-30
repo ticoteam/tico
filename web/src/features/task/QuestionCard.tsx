@@ -5,7 +5,7 @@ import { Button } from '@/kit/Button';
 import { AskCard, useAnswering } from './AskCard';
 import { holdQuery } from './holds';
 import { answerInChat, answerQuestion } from './queries';
-import { questionLine } from './waits';
+import { choiceLabel, questionLine } from './waits';
 
 /* A ❓ an agent put to the person on a task, answered in place (backend/question_marks.py): the question, up to three
    answers the agent offers as buttons, and a reply box. A tap sends that answer as the person's reply on the task's
@@ -88,8 +88,8 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
       </AskCard>
     );
   }
-  // The agent's pick is the filled button, last in the row as on every card.
-  const [pick, ...rest] = choices;
+  // The agent's pick is the filled button, last in the row as on every card. Two answers with one label are one button.
+  const [pick, ...rest] = [...new Set(choices.map(choiceLabel))];
   const typed = text.trim();
   return (
     <AskCard

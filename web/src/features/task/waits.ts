@@ -71,6 +71,10 @@ export const questionFor = (t: Pick<TaskData, 'waits'>, me: string | undefined):
     red). */
 export const questionLine = (line: string | null | undefined) => (line ?? '').replace(/^\s*❓️?\s*/u, '');
 
+/** A ❓'s suggested answer as its button says it and its tap sends it: the words before the first `|`. An agent may
+    write `Label|hint`, and the hint is for the agent, never the person's reply; a choice with no label is kept whole. */
+export const choiceLabel = (raw: string): string => raw.split('|')[0]?.trim() || raw.trim();
+
 /** What on a task waits on the person `me` now, from what is already read: an ask (its own, or an email's OK hung on it
     whose email is still to go out), else a ❓ to them, else nothing. */
 export function waitsNow(client: QueryClient, id: string, me: string | undefined): 'ask' | 'question' | null {
