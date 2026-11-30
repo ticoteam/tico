@@ -2831,6 +2831,23 @@ def test_an_edit_to_a_threads_split_module_keeps_the_tests_an_edit_to_threads_ra
             assert "backend/tests/test_gmail_watch.py" in plan, event
 
 
+@pytest.mark.parametrize(
+    "changed",
+    ["backend/models_base.py", "backend/models_tasks.py", "backend/models_goals.py", "backend/models_team.py"],
+)
+def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(changed, repo_map):
+    # M-9a moved models.py's task, goal and team requests (and the Contract base) into sibling modules that models.py
+    # re-exports. Every caller imports them through models.py, so without the link an edit to TaskCreate's new home
+    # reached 22 tests on a pull request (models.py: 49) and 64 in the queue (models.py: 488).
+    facade = "backend/models.py"
+    assert facade in repo_map.run_by[changed]  # models.py imports it
+    for event in checks.NARROW:
+        before = light_plan([facade], event, repo_map, added=[])
+        after = light_plan([changed], event, repo_map, added=[])
+        assert set(after["python"]) == set(before["python"]), event
+        assert after["narrow"]["left_transitive"] == before["narrow"]["left_transitive"], event
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_cli_command_change_runs_the_cli_spec_test_even_in_a_light_plan(event, repo_map):
     # Nov 13: #3598 added `tico growth source push src_1 --file signups.csv` in clients/commands/strategy.py; its light
