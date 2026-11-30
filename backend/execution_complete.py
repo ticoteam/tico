@@ -97,6 +97,8 @@ def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = Fals
         usage_reason=self.no_usage_reason(body),
     )
     E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended
+    # Filed for good: what the claim handed a Gateway run, kept past its lapse for this result, goes now.
+    E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     E.H.event(
         c,
         E.H.TICO_ACTOR,

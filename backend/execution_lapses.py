@@ -178,7 +178,10 @@ def expire(
             from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
             stamp_attempt(c, row["id"], row["runner_id"], "end")
-            E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
+            # What the claim handed a Gateway run stays while its result may still settle it: a late completion
+            # (`completing`) and an `uncertain` run (restored, or decided later: file_result, review._decide) read it.
+            if not completing and state != "uncertain":
+                E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
             agent_ops, reason = False, ""
             lapsed = row["state"] == "leased" and state == "queued" and not benched
             # Pausing the bot ends its leases itself (bot_settings_routes): Tico took the run, not the computer.
