@@ -548,7 +548,8 @@ def test_a_routine_turn_reads_the_turn_it_was_woken_for_and_no_other_of_its_pers
                 person["sign_in"] = False
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(doc),))
     for run, own in ((new, newer), (old, earlier)):  # the earlier turn too: its routine works on Ana's inbox
-        assert api.get("/api/v2/tasks/" + own["id"], headers=headers(run["token"])).status_code == 404
+        refusal = get(api, "tasks/" + own["id"], run["token"], expected=403)
+        assert refusal["error"]["code"] == "identity"
 
 
 def test_an_earlier_routine_turn_whose_routine_run_cannot_be_found_reads_nothing(api):
