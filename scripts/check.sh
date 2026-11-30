@@ -176,17 +176,17 @@ else
 fi
 
 # 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
-# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts and
-# of the backend's execution and call code conform to their models. Offline: it uses an everystate already installed
-# and never downloads one. Under a minute.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$'
+# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts, of
+# the backend's execution and call code and of the runner (runner-rs fv_trace tests, when cargo is here) conform to
+# their models. Offline: it uses an everystate already installed and never downloads one.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$|^runner-rs/src/(fv_trace|follow|keeper|hosts/codex|hosts/acp_host)(\.rs$|/)'
 if ! touched "$formal_inputs"; then
-  skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend code changed"
+  skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend or runner code changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
   job "formal layout (configs)" python3 scripts/check_formal.py --lint
   skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
 else
-  # Each live run needs its own tools (the web runs web/node_modules, the backend runs pytest): one that is missing
+  # Each live run needs its own tools (the web runs web/node_modules, the backend runs pytest, the runner runs cargo): one that is missing
   # is a SKIP line printed under the job, never a failure, and never takes the other runs with it.
   job "formal models (everystate)" python3 scripts/check_formal.py --offline --skip-missing
 fi

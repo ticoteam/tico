@@ -2,15 +2,18 @@
 of their models: on the web, the held-changes queue (web/src/data/held.ts, formal/HeldWrites.tla), the live stream
 (web/src/live/stream.ts, formal/LiveStream.tla) and the call session (web/src/features/calls/session.ts,
 formal/TicoWebCallLifecycle.tla); in the backend, the claim, steer and completion code (formal/ExecutionSteerAndClaim.tla)
-and the Tico Meet call code (formal/TicoMeetCallAccess.tla). docs/formal-verification.md says what each spec is for and
-how to read a failure.
+and the Tico Meet call code (formal/TicoMeetCallAccess.tla); in the runner, the Codex hand-off, ACP host and update
+follower (runner-rs, `cargo test fv_trace`) of formal/CodexReleaseHost.tla, AcpHostLifecycle.tla and
+RunnerUpdateDrain.tla. docs/formal-verification.md says what each spec is for and how to read a failure.
 
-    python3 scripts/check_formal.py              every spec, the trace fixtures, and fresh runs of every harness
-    python3 scripts/check_formal.py --offline    the same, with an everystate already installed (never npx's download)
-    python3 scripts/check_formal.py --no-trace   leave out the fresh runs (the web ones need web/node_modules, the
-                                                 backend ones a pytest with the backend's packages)
-    python3 scripts/check_formal.py --lint       only the layout rules below; needs no everystate
-    python3 scripts/check_formal.py --skip-missing   exit 0 when only a missing tool left a run unchecked (pre-push)
+    python3 scripts/check_formal.py                 every spec, the trace fixtures, and fresh runs of every harness
+    python3 scripts/check_formal.py --offline       the same, with an everystate already installed (never npx's download)
+    python3 scripts/check_formal.py --no-trace      leave out the fresh web and backend runs (the web ones need
+                                                    web/node_modules, the backend ones a pytest with the backend's packages)
+    python3 scripts/check_formal.py --no-rust       leave out the runner-rs runs
+    python3 scripts/check_formal.py --require-rust  a computer without cargo counts the runner-rs runs as not checked
+    python3 scripts/check_formal.py --lint          only the layout rules below; needs no everystate
+    python3 scripts/check_formal.py --skip-missing  exit 0 when only a missing tool left a run unchecked (pre-push)
 
 Each spec is checked three ways:
 
@@ -32,9 +35,12 @@ write each run as JSON Lines into the folder TICO_FORMAL_TRACE_DIR names (backen
 run must conform to the fixed model (0); a run in REFUSED_BY_MAIN shows a fix, so the model of main before it must
 refuse it (20). pytest is the repository's .venv Python's, else this Python's.
 
+The runner-rs runs need cargo. Without it they are skipped and say so, and the exit status does not count them, so a
+computer or CI job with no Rust toolchain still passes on the rest; --require-rust makes that skip "not checked".
+
 everystate is found on PATH, then in node_modules/.bin (the repository's or web/'s), then run as `npx --yes
 everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for a trace,
-web/node_modules or pytest) is not here, so not everything was checked.
+web/node_modules or pytest, or with --require-rust, cargo) is not here, so not everything was checked.
 """
 
 import argparse
@@ -120,7 +126,34 @@ REFUSED_BY_MAIN = {
     ("TicoMeetCallAccess", "rejoin-before-removal-check"),
     ("TicoMeetCallAccess", "end-while-recorder-starts"),
 }
+# The runner's recorded runs: runner-rs `cargo test fv_trace` with FV_TRACE_DIR set writes each as
+# <Model>-<run>.jsonl (runner-rs/src/fv_trace.rs). Each is (model, run, hidden, {config: the exit it must give}).
+# `hidden` is everystate conform's -hidden: the ACP host's configure() checks and spawns in one call and its stop()
+# signals the group and reaps in one call, so the model's CfgCheck or KillGroup before the observed step is not seen.
+# A race run whose schedule must reach the race is also checked against the model of main before the fix, which must
+# refuse it (20) at that step: a run that main's model allows never got to the race. (20, N) pins the refusal to the
+# run's line N, the race step itself, so a run refused earlier for another reason does not pass for it.
+RUST_TRACES = [
+    ("CodexReleaseHost", "handoff", 0, {"CodexReleaseHost.cfg": 0}),
+    ("CodexReleaseHost", "lost-before-release", 0, {"CodexReleaseHost.cfg": 0}),
+    ("CodexReleaseHost", "lost-kept", 0, {"CodexReleaseHost.cfg": 0}),
+    ("CodexReleaseHost", "lost-after-park", 0, {"CodexReleaseHost.cfg": 0}),
+    ("CodexReleaseHost", "turn-running", 0, {"CodexReleaseHost.cfg": 0}),
+    # TurnEnds1 comes inside release's wait for the interrupted turn, before Park1.
+    ("CodexReleaseHost", "interrupt-ends", 1, {"CodexReleaseHost.cfg": 0}),
+    ("CodexReleaseHost", "interrupt-timeout", 0, {"CodexReleaseHost.cfg": 0}),
+    ("AcpHostLifecycle", "normal", 1, {"AcpHostLifecycle.cfg": 0}),
+    ("AcpHostLifecycle", "configure-race", 2, {"AcpHostLifecycle.cfg": 0}),
+    ("AcpHostLifecycle", "cancel-answered", 1, {"AcpHostLifecycle.cfg": 0, "AcpHostLifecycle.broken.cfg": (20, 6)}),
+    ("AcpHostLifecycle", "cancel-stuck", 1, {"AcpHostLifecycle.cfg": 0}),
+    ("RunnerUpdateDrain", "normal", 0, {"RunnerUpdateDrain.cfg": 0}),
+    ("RunnerUpdateDrain", "decide-race", 0, {"RunnerUpdateDrain.cfg": 0, "RunnerUpdateDrain.broken.cfg": (20, 6)}),
+    ("RunnerUpdateDrain", "drain", 0, {"RunnerUpdateDrain.cfg": 0}),
+]
+RUST_TEST = ["cargo", "test", "--locked", "fv_trace", "--", "--test-threads=1"]
 TIMEOUT_S = 300
+# A first `cargo test` builds the whole runner-rs test binary.
+RUST_TIMEOUT_S = 1800
 
 
 class Missing(Exception):
@@ -137,6 +170,7 @@ class Result:
     ok: bool | None  # None: not checked
     detail: str
     missing: bool = False  # not checked because a tool is not here (never a run that timed out): --skip-missing
+    optional: bool = False  # not checked here counts for nothing (the runner-rs runs on a computer without cargo)
 
 
 def not_checked(name, exc):
@@ -231,14 +265,18 @@ def lint(formal=FORMAL):
             problems.append(f"backend trace: {spec}.tla is missing")
         if not (formal.parent / test).is_file():
             problems.append(f"backend trace: {test} is missing")
+    for spec, run_name, _, wants in RUST_TRACES:
+        for needed in (f"{spec}.tla", *wants):
+            if not (formal / needed).is_file():
+                problems.append(f"runner-rs run {spec}-{run_name}: {needed} is missing")
     return problems
 
 
-def run(cmd, cwd, env=None):
+def run(cmd, cwd, env=None, timeout=TIMEOUT_S):
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, env=env, check=False)
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired:
-        raise TimedOut(f"{' '.join(Path(str(part)).name for part in cmd[-3:])} ran past {TIMEOUT_S} s") from None
+        raise TimedOut(f"{' '.join(Path(str(part)).name for part in cmd[-3:])} ran past {timeout} s") from None
     return done.returncode, done.stdout, done.stderr
 
 
@@ -298,11 +336,13 @@ def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
     return Result(label, ok, detail)
 
 
-def conform(everystate, trace, name, cfg, want, formal=FORMAL, breaks=None):
-    """Conform `trace` to `name` under `cfg`: everystate must exit `want`, and at exit 12 the invariant the run breaks
-    must be `breaks`."""
+def conform(everystate, trace, name, cfg, want, formal=FORMAL, breaks=None, hidden=0):
+    """Conform `trace` to `name` under `cfg` (with everystate's -hidden `hidden`): everystate must exit `want`, or with
+    `want` (20, N) refuse the trace at its line N, and at exit 12 the invariant the run breaks must be `breaks`."""
+    want, at = want if isinstance(want, tuple) else (want, None)
     label = f"conform {Path(trace).name} to {name} ({cfg})"
-    cmd = [*everystate, "conform", "-json", "-trace", str(trace), "-config", cfg, f"{name}.tla"]
+    extra = ["-hidden", str(hidden)] if hidden else []
+    cmd = [*everystate, "conform", "-json", *extra, "-trace", str(trace), "-config", cfg, f"{name}.tla"]
     try:
         code, out, err = run(cmd, formal)
     except TimedOut as exc:
@@ -312,9 +352,13 @@ def conform(everystate, trace, name, cfg, want, formal=FORMAL, breaks=None):
         if broke == breaks:
             return Result(label, True, f"exit 12, breaks {broke}, as expected")
         return Result(label, False, f"wanted {breaks} broken (exit 12), got exit 12 breaking {broke or '?'}")
-    if code == want:
-        return Result(label, True, f"exit {code} as expected")
     found = last_json(out)
+    if code == want and at is not None and found.get("line") != at:
+        return Result(
+            label, False, f"refused at line {found.get('line', '?')}, not at line {at}: {found.get('message')}"
+        )
+    if code == want:
+        return Result(label, True, f"exit {code} as expected" + (f" at line {at}" if at else ""))
     why = found.get("message") or " ".join((out + err).strip().splitlines()[:6])
     return Result(label, False, f"wanted exit {want}, got {code}: {why}")
 
@@ -472,7 +516,34 @@ def python_results(everystate, dest, formal=FORMAL):
     return results
 
 
-def check(everystate, trace=True, formal=FORMAL, root=ROOT):
+def rust_trace(dest, root=ROOT):
+    """Run runner-rs's `fv_trace` tests with FV_TRACE_DIR=`dest`: each writes the run of the real code it drove."""
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise Missing("cargo is not installed: the runner-rs runs were not recorded")
+    env = {**os.environ, "FV_TRACE_DIR": str(dest)}
+    code, out, err = run([cargo, *RUST_TEST[1:]], root / "runner-rs", env, timeout=RUST_TIMEOUT_S)
+    want = sorted(f"{spec}-{name}.jsonl" for spec, name, _, _ in RUST_TRACES)
+    got = sorted(p.name for p in Path(dest).glob("*.jsonl"))
+    if code != 0 or got != want:
+        tail = (out + err).strip().splitlines()[-15:]
+        raise RuntimeError(
+            f"the runner-rs fv_trace tests exited {code} and wrote {got}, not {want}:\n" + "\n".join(tail)
+        )
+
+
+def rust_results(everystate, dest, formal=FORMAL):
+    """Each recorded runner-rs run against each config RUST_TRACES names, with the exit it must give."""
+    results = []
+    for spec, name, hidden, wants in RUST_TRACES:
+        for cfg, want in wants.items():
+            results.append(
+                conform(everystate, Path(dest) / f"{spec}-{name}.jsonl", spec, cfg, want, formal, hidden=hidden)
+            )
+    return results
+
+
+def check(everystate, trace=True, formal=FORMAL, root=ROOT, rust=False, require_rust=False):
     results = [Result("layout", False, p) for p in lint(formal)]
     for spec in sorted(formal.glob("*.tla")):
         results.append(check_spec(everystate, spec.stem, f"{spec.stem}.cfg", True, formal))
@@ -505,13 +576,41 @@ def check(everystate, trace=True, formal=FORMAL, root=ROOT):
                 results.append(Result("backend traces", False, str(exc)))
             else:
                 results.extend(python_results(everystate, Path(tmp), formal))
+    if rust:
+        with tempfile.TemporaryDirectory(prefix="rust-trace-") as tmp:
+            try:
+                rust_trace(Path(tmp), root)
+            except TimedOut as exc:
+                results.append(not_checked("runner-rs runs", exc))
+            except Missing as exc:
+                why = "" if require_rust else " (skipped: without --require-rust a computer with no cargo passes)"
+                results.append(
+                    Result("runner-rs runs", None, f"not checked: {exc}{why}", missing=True, optional=not require_rust)
+                )
+            except RuntimeError as exc:
+                results.append(Result("runner-rs runs", False, str(exc)))
+            else:
+                results.extend(rust_results(everystate, Path(tmp), formal))
     return results
+
+
+def exit_status(results, skip_missing=False):
+    """0 all passed, 1 something failed, 2 something that counts was not checked. With `skip_missing`, a run left
+    unchecked only because a tool is not here does not count (never a timeout)."""
+    if any(r.ok is False for r in results):
+        return 1
+    left_out = [r for r in results if r.ok is None and not r.optional and not (skip_missing and r.missing)]
+    return 2 if left_out else 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--offline", action="store_true", help="use an installed everystate only")
     parser.add_argument("--no-trace", action="store_true", help="leave out the fresh web and backend trace runs")
+    parser.add_argument("--no-rust", action="store_true", help="leave out the runner-rs runs")
+    parser.add_argument(
+        "--require-rust", action="store_true", help="count the runner-rs runs as not checked when cargo is missing"
+    )
     parser.add_argument("--lint", action="store_true", help="only the layout rules")
     parser.add_argument(
         "--skip-missing",
@@ -527,7 +626,7 @@ def main(argv=None):
         return 1 if problems else 0
     try:
         everystate = find_everystate(args.offline)
-        results = check(everystate, trace=not args.no_trace)
+        results = check(everystate, trace=not args.no_trace, rust=not args.no_rust, require_rust=args.require_rust)
     except Missing as exc:
         print(f"check_formal: not checked: {exc}", file=sys.stderr)
         return 2
@@ -535,11 +634,14 @@ def main(argv=None):
         mark = {True: "ok  ", False: "FAIL", None: "SKIP"}[result.ok]
         print(f"{mark} {result.name}: {result.detail}")
     failed = [r for r in results if r.ok is False]
-    unchecked = [r for r in results if r.ok is None]
-    passed = len(results) - len(failed) - len(unchecked)
-    print(f"check_formal: {passed} passed, {len(failed)} failed, {len(unchecked)} not checked")
-    left_out = [r for r in unchecked if not (args.skip_missing and r.missing)]
-    return 1 if failed else 2 if left_out else 0
+    unchecked = [r for r in results if r.ok is None and not r.optional]
+    skipped = [r for r in results if r.ok is None and r.optional]
+    passed = len(results) - len(failed) - len(unchecked) - len(skipped)
+    print(
+        f"check_formal: {passed} passed, {len(failed)} failed, {len(unchecked)} not checked"
+        + (f", {len(skipped)} skipped" if skipped else "")
+    )
+    return exit_status(results, args.skip_missing)
 
 
 if __name__ == "__main__":

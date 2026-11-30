@@ -1834,6 +1834,9 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    /// RunnerUpdateDrain's recorded runs (formal/RunnerUpdateDrain.tla).
+    mod fv_trace;
+
     /// A check that saw the Docker updater restarting the runner still closes claims when a launch failure since then
     /// made its verdict stale: here `/update` failed while the check's `/status` (answering `restarting`) waited.
     #[tokio::test]

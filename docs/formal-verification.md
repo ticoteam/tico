@@ -17,7 +17,7 @@ Three tiers, cheapest first:
 
 ```sh
 npm install -g everystate@0.4.3           # once; or let the script use npx
-python3 scripts/check_formal.py           # every model, the trace fixtures, fresh held.ts and backend runs
+python3 scripts/check_formal.py           # every model, the trace fixtures, fresh held.ts, backend and runner-rs runs
 python3 scripts/check_formal.py --offline # only an installed everystate (what the pre-push hook runs)
 python3 scripts/check_formal.py --lint    # the config rules alone, no everystate needed
 python3 scripts/check_formal.py --skip-missing # exit 0 when a missing tool (pytest, web/node_modules) left a run out
@@ -28,12 +28,13 @@ everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main
 ```
 
 `scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, a traced web
-module (`held.ts`, `stream.ts`, `session.ts`) or its trace test, a backend trace harness or the backend code it traces
-changes, and only with an everystate already on the computer: it never downloads one, and says "skipped" otherwise.
-It passes `--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`,
-the backend runs without pytest) is a SKIP line under the job, and the other runs still go. GitHub CI runs the full
-`formal` job (all models, fixtures, and live conform traces) on every ready pull request from this repository and on
-every merge queue group (`.github/workflows/pr-checks.yml`).
+module (`held.ts`, `stream.ts`, `session.ts`) or its trace test, a backend trace harness or the backend code it traces,
+or a traced runner-rs file (`fv_trace.rs`, `follow`, `keeper.rs`, `hosts/codex`, `hosts/acp_host`) changes, and only
+with an everystate already on the computer: it never downloads one, and says "skipped" otherwise. It passes
+`--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`, the backend
+runs without pytest, the runner runs without cargo) is a SKIP line under the job, and the other runs still go. GitHub
+CI runs the full `formal` job (all models, fixtures, and live conform traces) on every ready pull request from this
+repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
 
 Each model has two configs, and the script checks both:
 
@@ -150,6 +151,28 @@ Each fixture that must exit 12 names the invariant its run breaks (the last fiel
 `scripts/check_formal.py`), and the check reads that name from `everystate conform -json`. A run that breaks some other
 promise first fails, so one bug's trace cannot stand in for another's. The layout check refuses an exit-12 fixture with
 no name, or with a name its config does not check.
+
+### The runner's recorded runs (runner-rs)
+
+The `fv_trace_*` tests in `runner-rs` drive the real runner code through the schedules of three models and, with
+`FV_TRACE_DIR` set, write each run as `<Model>-<run>.jsonl` (`runner-rs/src/fv_trace.rs`). `scripts/check_formal.py`
+runs them (`cargo test --locked fv_trace`) and conforms each run as `RUST_TRACES` says:
+
+| Model | Code | Runs |
+|---|---|---|
+| CodexReleaseHost | `CodexHost::release`, `Keeper`, `finish_turn` (`src/hosts/codex/tests/fv_trace.rs`) | `handoff`, `lost-before-release`, `lost-kept`, `lost-after-park` (the race: the lease is lost just after the keeper took the process, and the next turn takes and parks it before release reads `lost`); with attempt 1's turn still in flight: `turn-running` (nobody interrupted it: release refuses at once), `interrupt-ends` (release waits for the interrupted turn to end, then parks), `interrupt-timeout` (it never ends: release gives up after INTERRUPT_WAIT) |
+| AcpHostLifecycle | `AcpHost` start_thread/configure, stop, interrupt, the cancel timer (`src/hosts/acp_host/tests/fv_trace.rs`) | `normal`, `configure-race` (two threads start at once), `cancel-answered` (the race: A's timer comes due after A ended and B started), `cancel-stuck` |
+| RunnerUpdateDrain | `Follower::decide`, `Follower::blocks_claims` (`src/follow/tests/fv_trace.rs`) | `normal`, `decide-race` (the race: a check parked on the updater while the claim loop launches the update), `drain` |
+
+Every run must conform to the fixed model (exit 0). The `decide-race` and `cancel-answered` runs must also be refused
+by the model of main before the fix (exit 20) at the race step itself, pinned as `(20, line)`: a schedule that stopped
+reaching the race, or one refused earlier for another reason, would show. The ACP host's `configure()` checks and spawns in one call and `stop()` signals
+the group and reaps in one call, so its runs are checked with `-hidden 1` (`configure-race`: 2) for the model's
+`CfgCheck` and `KillGroup`; `interrupt-ends` uses `-hidden 1` for the turn's end inside release's wait. The tests also assert what each run gave, so plain `cargo test` (CI's runner-rs suite) keeps
+the schedules honest without everystate.
+
+Without cargo the runner-rs runs are skipped and say so, and the check still passes on the rest (a computer or CI job
+with no Rust toolchain). `--require-rust` makes that skip "not checked" (exit 2); `--no-rust` leaves them out.
 
 | Exit | `everystate conform` |
 |---|---|

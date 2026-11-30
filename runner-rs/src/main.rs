@@ -56,6 +56,8 @@ mod fetchrepo;
 mod files_publish;
 mod flight;
 mod follow;
+#[cfg(test)]
+mod fv_trace;
 mod gateway_relay;
 mod gitcred;
 mod gitlocks;
