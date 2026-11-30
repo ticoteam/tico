@@ -7,15 +7,16 @@ start, restart or sweep any of it.
   (gateway_sync.py: the key's self cap and its usage meter), the bank worker (sync.py: Mercury, Stripe and Brex, with its
   first backfill paced at BACKFILL_PAUSE), the books worker (books_sync.py: the mirror's pass, the next page at once while
   the books are still read in full) and the ad spend import (ad_import.py). They run when the timers do and in a
-  rehearsal, where they only record what they would send as withheld (the ad import starts none). Their stops are this
-  run's: signalled with the other stops, joined after the workers.
+  rehearsal, where they only record what they would send as withheld (the ad import starts none). They stop with the
+  run's other background Loops (backend/background.py `stop_all`, one join deadline for all).
 - Finance upkeep (`Upkeep`, the "finance_upkeep" loop, every UPKEEP_SECONDS while the timers run): restarts a Gateway or
   bank worker that died, sets Finance up and builds the Finance Owner, drains waiting `finance.*` events, ends expired
   holds, posts usage and prepaids, watches documents, opens next month's period, looks for subscriptions, and hourly
   ends the actions whose OK was given or taken back (`ok_sweep`, durably). Each step has its own short transaction; one
   run of "finance_upkeep" is recorded per pass for Settings > Routines.
 - A demo (no scheduler) runs the bank worker and the short demo jobs (waiting events, documents) every DEMO_SECONDS,
-  only when a developer's local Mercury (TICO_MERCURY_BASE, scripts/finance_e2e.sh) stands in for the real one.
+  only when a developer's local Mercury (TICO_MERCURY_BASE, scripts/finance_e2e.sh) stands in for the real one. With
+  no background stop in such a run, Finance stops that worker itself.
 
 The vault each worker uses is the one this run's app was built with; what Finance seals reads the vault bound to the
 store that handed out the connection (store/tico.py `_cipher`), never one another app left behind."""
@@ -56,26 +57,26 @@ def stamp(at: datetime) -> str:
 def start(run: Run) -> None:
     """Finance's part of one run of the lifespan (see the module)."""
     gateway_sync, sync, books_sync, ad_import = _workers()
-    stopping = False
     if run.timers or run.rehearsal:
+        # Stopped on the way out with every other background Loop, under their one join deadline: the app registers
+        # backend/background.py's `stop_all` for each run whose timers or rehearsal run (backend/app.py `_lifespan`).
         gateway_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
         sync.start(run.store, run.vault, rehearsal=run.rehearsal)
         books_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
         ad_import.start(run.store, run.vault, rehearsal=run.rehearsal)
-        stopping = True
     if run.timers:
         upkeep = Upkeep(run.store, onboarding=run.onboarding, auth=run.auth)
         run.loops.start(upkeep.periodic(_reporter(run.telemetry, "finance_upkeep")))
     if run.demo and run.vault is not None and _local_mercury():
         sync.start(run.store, run.vault)  # already running when the timers are on too: a second start is a no-op
-        stopping = True
         run.loops.start(
             Periodic("finance_demo", lambda: demo_tick(run.store), every=DEMO_SECONDS, on_error=_logged("finance_demo"))
         )
-    if stopping:
-        # Told to stop with the other stops (a join of no time), then joined after the workers end.
-        run.workers.on_stop("finance", lambda: stop(0))
-        run.workers.on_exit_thread("finance", stop)
+        if not (run.timers or run.rehearsal):
+            # No background stop in a demo's run: Finance stops its own workers, signalled with the other stops, then
+            # joined after the workers end.
+            run.workers.on_stop("finance", lambda: stop(0))
+            run.workers.on_exit_thread("finance", stop)
 
 
 def stop(timeout: float = background.STOP_WAIT) -> None:

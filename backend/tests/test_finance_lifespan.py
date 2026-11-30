@@ -93,10 +93,8 @@ def test_a_scheduler_tick_runs_no_finance_upkeep(api, monkeypatch):
     assert called == [] and finance_runs(store) == []
 
 
-def test_a_timers_on_lifespan_starts_finance_with_its_own_store_and_vault_and_stops_it(tmp_path, monkeypatch):
+def test_a_timers_on_lifespan_starts_finance_with_its_own_store_and_vault(tmp_path, monkeypatch):
     seen = recorded_starts(monkeypatch)
-    stops: list[float] = []
-    monkeypatch.setattr(lifespan, "stop", lambda timeout=background.STOP_WAIT: stops.append(timeout))
     app = timers_on(tmp_path)
     with TestClient(app):
         store, vault = app.state.store, app.state.vault
@@ -105,7 +103,6 @@ def test_a_timers_on_lifespan_starts_finance_with_its_own_store_and_vault_and_st
         # The upkeep's first pass restarts a worker that died, then records its run.
         wait_for(lambda: finance_runs(store), "Finance upkeep recorded its first pass", seconds=15)
         assert ("ensure", "gateway") in seen and ("ensure", "bank") in seen
-    assert stops == [0, background.STOP_WAIT], "signalled with the other stops, then joined after the workers"
 
 
 def test_a_rehearsal_runs_the_workers_only_to_withhold_and_no_upkeep(tmp_path, monkeypatch):
@@ -166,7 +163,7 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
     assert seen == [("bank", books, vault, False)]
     ((loop,),) = (run.loops.started,)
     assert (loop.name, loop.interval()) == ("finance_demo", lifespan.DEMO_SECONDS)
-    assert run.workers.stops == run.workers.exits == ["finance"]
+    assert run.workers.stops == run.workers.exits == ["finance"], "no background stop in a demo: Finance's own"
     ran: list[str] = []
     for name in ("drain_events", "watch_documents"):
         monkeypatch.setattr(FA, name, lambda c, *a, _name=name: ran.append(_name))
@@ -263,6 +260,7 @@ def test_the_bank_worker_the_lifespan_starts_paces_its_backfill_pauses_and_wakes
             assert sync.BELL.rung == rung, "not before the commit"
         wait_for(lambda: len(steps) > rested, "the commit's doorbell woke the worker", seconds=15)
         assert steps[rested] is False, "a ring steps every connection"
+    assert sync._worker.stopped() and "finance-banking" not in background.running(), "stopped on the way out"
 
 
 def test_the_books_worker_the_lifespan_starts_reads_the_next_page_at_once_while_reading_in_full(tmp_path, monkeypatch):
