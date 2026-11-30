@@ -16,7 +16,7 @@ import {
   type WebPreferences,
 } from 'electron';
 import { contextMenuItems, type ContextAction } from './contextMenu';
-import { decideNavigation, decideNewWindow, signInOver, type NavContext, type NavDecision } from './navigation';
+import { decideNavigation, decideNewWindow, leftSignIn, signInOver, type NavContext, type NavDecision } from './navigation';
 import { permissionAllowed } from './permissions';
 import { log } from './log';
 
@@ -63,11 +63,17 @@ export function hardenSession(ses: Session, origin: string, userAgent: string): 
       return;
     }
     // macOS asks the person once per app; the page's own request is the Join or camera tap.
+    // A prompt that throws refuses: the page's request is always answered.
     void (async () => {
-      const types = mediaTypes ?? [];
-      const mic = !types.includes('audio') || (await systemPreferences.askForMediaAccess('microphone'));
-      const cam = !types.includes('video') || (await systemPreferences.askForMediaAccess('camera'));
-      callback(mic && cam);
+      try {
+        const types = mediaTypes ?? [];
+        const mic = !types.includes('audio') || (await systemPreferences.askForMediaAccess('microphone'));
+        const cam = !types.includes('video') || (await systemPreferences.askForMediaAccess('camera'));
+        callback(mic && cam);
+      } catch {
+        log('warn', `the camera or microphone prompt failed for a page of ${origin}`);
+        callback(false);
+      }
     })();
   });
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
@@ -184,10 +190,17 @@ export function guardNavigation(wc: WebContents, hooks: GuardHooks): { signingIn
     return { action: 'deny' };
   });
   wc.on('will-navigate', (e) => {
-    if (e.isMainFrame) act(decide(e.url, decideNavigation), () => e.preventDefault());
+    if (!e.isMainFrame) return;
+    if (signingIn && leftSignIn(wc.getURL(), e.url, hooks.context().origin)) signingIn = false;
+    act(decide(e.url, decideNavigation), () => e.preventDefault());
   });
   wc.on('will-redirect', (e) => {
     if (e.isMainFrame) act(decide(e.url, decideNavigation), () => e.preventDefault());
+  });
+  // A sign-in page that did not load (offline, refused) ends the chain: it never reached the provider. -3 is a
+  // navigation replaced by another, which goes on.
+  wc.on('did-fail-load', (_e, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) signingIn = false;
   });
   wc.on('did-navigate', (_e, url) => {
     if (signInOver(url, hooks.context().origin)) signingIn = false;

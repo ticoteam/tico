@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
 import * as C from './companies';
 
 type Deferred<T = void> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
@@ -106,6 +107,7 @@ const mocks = vi.hoisted(() => {
     reload = vi.fn();
     setWindowOpenHandler = vi.fn();
     send(channel: string, value: unknown): void {
+      if (this.destroyed) throw new Error('Object has been destroyed');
       this.sent.push([channel, value]);
     }
     async loadURL(url: string): Promise<void> {
@@ -160,7 +162,31 @@ const mocks = vi.hoisted(() => {
     static getFocusedWindow = () => null;
   }
 
+  /** The small call window: a BrowserWindow with its own page, ended by close() or destroy(). */
+  class FakeBrowserWindow extends FakeBaseWindow {
+    readonly webContents: FakeWebContents;
+    private ended = false;
+    constructor(opts?: { webPreferences?: { partition?: string } }) {
+      super();
+      this.webContents = new FakeWebContents(opts?.webPreferences?.partition ?? 'default');
+    }
+    override isDestroyed = () => this.ended;
+    setAlwaysOnTop = vi.fn();
+    loadURL = vi.fn(async (url: string) => this.webContents.setURL(url));
+    destroy(): void {
+      if (this.ended) return;
+      this.ended = true;
+      this.emit('closed');
+    }
+    close(): void {
+      let prevented = false;
+      this.emit('close', { preventDefault: () => (prevented = true) });
+      if (!prevented) this.destroy();
+    }
+  }
+
   return {
+    FakeBrowserWindow,
     EventEmitter,
     FakeSession,
     FakeWebContents,
@@ -193,7 +219,7 @@ vi.mock('electron', () => ({
     setBadgeCount: vi.fn(),
   },
   BaseWindow: mocks.FakeBaseWindow,
-  BrowserWindow: mocks.FakeBaseWindow,
+  BrowserWindow: mocks.FakeBrowserWindow,
   WebContentsView: mocks.FakeWebContentsView,
   dialog: {
     showMessageBox: vi.fn(async () => ({ response: mocks.getDialogResponse() })),
@@ -224,7 +250,7 @@ vi.mock('electron', () => ({
   systemPreferences: { askForMediaAccess: vi.fn(async () => true) },
 }));
 
-import { session } from 'electron';
+import { nativeTheme, session } from 'electron';
 import { Shell } from './shell';
 
 describe('Shell state synchronization and lastUrl tracking', () => {
@@ -370,5 +396,197 @@ describe('Shell state synchronization and lastUrl tracking', () => {
     wc.loadedUrls.length = 0;
     shell.retryLocal();
     expect(wc.loadedUrls).toEqual([navigated]);
+  });
+});
+
+type FakeWc = InstanceType<typeof mocks.FakeWebContents>;
+const unloadEvent = () => ({ preventDefault: vi.fn() });
+
+describe('Shell lifecycle: local pages, removal, quitting', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    mocks.reset();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tico-shell-test-'));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const makeShell = (file: C.CompaniesFile) =>
+    new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed: vi.fn() });
+  const two = () => C.addCompany(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file, 'https://beta.example', 'cbeta').file;
+  const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc;
+  const localView = () => mocks.views.find((v) => v.webContents.session.partition === 'tico-local')!;
+
+  it('a hidden Cannot reach page is unloaded and can no longer reload the company', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+    const local = localView().webContents;
+    const page = local.getURL();
+    expect(shell.isLocalPage(local as unknown as WebContents, page, true)).toBe(true);
+
+    // the company answers again (a quiet retry): Cannot reach goes
+    wc.emit('did-start-loading');
+    wc.emit('did-finish-load');
+    expect(shell.localState).toBeNull();
+    expect(local.getURL()).toBe('about:blank');
+    expect(shell.isLocalPage(local as unknown as WebContents, page, true)).toBe(false);
+
+    // the old page's 'online' handler, had it run: nothing reloads
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual([]);
+  });
+
+  it('Try again on a shown Cannot reach page leaves a company that came back meanwhile alone', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    // a quiet retry commits its page; Cannot reach stays until that load finishes
+    wc.emit('did-start-loading');
+    wc.emit('did-navigate', {}, 'https://acme.example/next/tasks', 200, 'OK');
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual([]);
+  });
+
+  it('Try again on a shown Cannot reach page never loads a company that was unloaded', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+    // unloadExtra() never unloads the company on screen; this pins the guard should that ever change
+    (shell as unknown as { entries: Map<string, { loaded: boolean }> }).entries.get('cacme')!.loaded = false;
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual([]);
+  });
+
+  it('Try again on a shown Cannot reach page reloads a company still failing', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/next/', true);
+    wc.loadedUrls.length = 0;
+    shell.retryLocal();
+    expect(wc.loadedUrls).toEqual(['https://acme.example/']); // its first page (no place saved yet)
+    expect(shell.localState).toBeNull();
+  });
+
+  it('removing or signing out a company destroys its call window before its session is cleared', async () => {
+    const shell = makeShell(two());
+    const close = vi.spyOn(shell.call, 'close');
+    const told = () => wcOf(shell, 'cbeta').sent.filter(([ch]) => ch === 'call:state').map(([, v]) => v);
+    wcOf(shell, 'cbeta').setURL('https://beta.example/next/');
+
+    shell.openCall('cbeta', 'call-1');
+    expect(shell.call.live).toBe(true);
+    shell.signingOut('cbeta');
+    expect(shell.call.live).toBe(false);
+    expect(shell.call.belongsTo('cbeta')).toBe(false);
+    expect(told()).toEqual(['open', 'closed']);
+
+    shell.openCall('cbeta', 'call-2');
+    let endedFirst: boolean | null = null;
+    mocks.setClearStorageGate(async () => {
+      endedFirst = !shell.call.live && !shell.call.belongsTo('cbeta');
+    });
+    await shell.remove('cbeta');
+    expect(endedFirst).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("a company's beforeunload cannot hold the app's quit or its unloading", () => {
+    let file = C.emptyFile();
+    for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
+    const shell = makeShell(file); // c7 active and six loaded
+    shell.switchTo('c6'); // the seventh: the one shown longest ago unloads
+    const unloaded = [1, 2, 3, 4, 5, 7].map((i) => wcOf(shell, `c${i}`)).find((wc) => wc.loadedUrls.at(-1) === 'about:blank');
+    expect(unloaded).toBeDefined();
+    const held = unloadEvent();
+    unloaded!.emit('will-prevent-unload', held);
+    expect(held.preventDefault).toHaveBeenCalled();
+
+    const active = wcOf(shell, 'c6');
+    const asked = unloadEvent();
+    active.emit('will-prevent-unload', asked);
+    expect(asked.preventDefault).not.toHaveBeenCalled();
+    shell.setQuitting();
+    const quitting = unloadEvent();
+    active.emit('will-prevent-unload', quitting);
+    expect(quitting.preventDefault).toHaveBeenCalled();
+  });
+
+  it("a call window's 'return' for a company that is gone does nothing", () => {
+    const shell = makeShell(two());
+    const notify = (shell as unknown as { notifyCall(id: string, s: string): void }).notifyCall.bind(shell);
+    expect(() => notify('cgone', 'return')).not.toThrow();
+    expect(shell.activeId).toBe('cbeta');
+  });
+
+  it('a server check the person left behind is aborted and never adds the server', async () => {
+    const answer = deferred<Response>();
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init: RequestInit) => {
+        signals.push(init.signal!);
+        return answer.promise;
+      }),
+    );
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    shell.showLocal({ page: 'add' });
+    const adding = shell.addServer('https://beta.example');
+    shell.cancelLocal(); // back to Acme while the check runs
+    expect(signals[0]!.aborted).toBe(true);
+    answer.resolve(new Response(JSON.stringify({ service: 'tico' }), { status: 200 }));
+    expect((await adding).ok).toBe(false);
+    expect(shell.companies.map((c) => c.url)).toEqual(['https://acme.example']);
+    expect(shell.activeId).toBe('cacme');
+  });
+
+  it('a server check that ends after quit began never adds the server', async () => {
+    const answer = deferred<Response>();
+    vi.stubGlobal('fetch', vi.fn(() => answer.promise));
+    const shell = makeShell(C.emptyFile());
+    const adding = shell.addServer('https://beta.example');
+    shell.setQuitting();
+    answer.resolve(new Response(JSON.stringify({ service: 'tico' }), { status: 200 }));
+    expect((await adding).ok).toBe(false);
+    expect(shell.companies).toEqual([]);
+  });
+
+  it('a server check still current adds the server', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ service: 'tico' }), { status: 200 })));
+    const shell = makeShell(C.emptyFile());
+    expect(await shell.addServer('https://beta.example')).toEqual({ ok: true });
+    expect(shell.companies.map((c) => c.url)).toEqual(['https://beta.example']);
+  });
+
+  it('quitting saves the last place at once', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const at = 'https://acme.example/next/tasks/9';
+    wcOf(shell, 'cacme').emit('did-navigate-in-page', {}, at, true);
+    shell.setQuitting();
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'companies.json'), 'utf8')) as C.CompaniesFile;
+    expect(saved.companies[0]!.lastUrl).toBe(at);
+  });
+
+  it('skips a destroyed page or window on full screen, dom-ready and a theme change', () => {
+    const shell = makeShell(two());
+    const gone = wcOf(shell, 'cacme');
+    gone.close();
+    expect(() => shell.win.emit('enter-full-screen')).not.toThrow();
+    expect(() => gone.emit('dom-ready')).not.toThrow();
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    win.isDestroyed = () => true;
+    win.setBackgroundColor.mockClear();
+    nativeTheme.emit('updated');
+    expect(win.setBackgroundColor).not.toHaveBeenCalled();
   });
 });

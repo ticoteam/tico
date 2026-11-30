@@ -60,6 +60,7 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
 | `TicoWebCallLifecycle` | `web/src/features/calls/session.ts` | NoCallAfterSignOut, NoLeakedMicTrack, NoGhostOnServer, NoPoisonedLoader |
 | `TurnAdmissionAndProbes` | `backend/start_places.py` reserve, `execution_lapses.py` expire and return_payer_claim, `execution.py` start_claimed | OrgTurnsStopRespected, GatewayMetaParity, FailingProbeNotBurned, LoginProbeLiveness |
+| `DesktopShellAndCallLifecycle` | `desktop/src/main/shell.ts`, `callWindow.ts`, `web/src/desktop/index.ts` | NoZombieCallWindow, RendererCallIdParity, NoUnsolicitedReloadOfLiveCompany, CancelledAddNeverCommits, NoLatchedQuitWithLiveCall |
 
 Each spec's header names the function every action stands for, and what the model leaves out. The fixes the
 `ApplyFixes = TRUE` side describes land in their own pull requests; until one does, that model describes the design the

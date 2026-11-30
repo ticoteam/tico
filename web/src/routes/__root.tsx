@@ -176,8 +176,8 @@ function Root() {
   const gate = useStartGate();
   const me = useQuery(meQuery);
   useFlowCountRefresh(!gate.screen && me.isSuccess);
-  useDesktopReports(gate.screen === 'signin' || gate.screen === 'signed-out');
   const callWindow = useLocation({ select: (l) => isCallWindow(l.pathname, l.searchStr) });
+  useDesktopReports(gate.screen === 'signin' || gate.screen === 'signed-out', callWindow);
   if (gate.screen) return <StartScreen screen={gate.screen} error={gate.error} retry={gate.retry} busy={gate.busy} />;
   return callWindow ? <CallWindow /> : <App />;
 }
@@ -196,9 +196,10 @@ function CallWindow() {
 }
 
 /* In the desktop app: who is signed in here, this company's Needs you count for the Dock badge, its files origin.
-   Nothing is read or sent in a browser. */
-function useDesktopReports(signedOut: boolean) {
-  const on = !!desktop();
+   Nothing is read or sent in a browser, and the small call window sends none of them: the app takes them only from a
+   company's main page (its call is known to the app already). */
+function useDesktopReports(signedOut: boolean, callWindow: boolean) {
+  const on = !!desktop() && !callWindow;
   const callLive = isCallActive(useCall());
   useEffect(() => {
     if (on) reportCallToDesktop(callLive);

@@ -4,6 +4,7 @@
 // without a `publish` setting); then nothing is ever fetched and the state stays 'none'. The feed is the latest GitHub
 // release's latest-*.yml (electron-builder.yml); a release without one yet is no update, not an error (updateErrors.ts).
 // An unsigned macOS build cannot install updates; its state reads 'error'.
+import { autoUpdater as nativeUpdater } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { UpdateState } from '../bridge';
 import { log } from './log';
@@ -13,11 +14,18 @@ const EVERY = 6 * 60 * 60 * 1000;
 
 export class Updater {
   state: UpdateState = { state: 'none' };
+  /** A check is in flight: another waits for the next timer or click. */
+  private checking = false;
 
   constructor(
     readonly enabled: boolean,
     private readonly callLive: () => boolean,
     private readonly changed: () => void,
+    /**
+     * Marks the app quitting once the install really goes ahead, so no page's beforeunload can hold that quit. Never
+     * earlier: an installer that fails to start leaves the app running, and it must stay usable.
+     */
+    private readonly quitting: () => void = () => undefined,
   ) {}
 
   start(): void {
@@ -26,7 +34,14 @@ export class Updater {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => this.set({ state: 'downloading', version: info.version }));
+    // electron-updater emits this on Electron's autoUpdater only when the install goes ahead: after the installer
+    // started (Windows, Linux), or from Squirrel.Mac's own quitAndInstall, before any window closes.
+    nativeUpdater.on('before-quit-for-update', () => this.quitting());
     autoUpdater.on('update-downloaded', (info) => this.set({ state: 'ready', version: info.version }));
+    // No newer release: an earlier error is over. A download under way or a ready update is kept.
+    autoUpdater.on('update-not-available', () => {
+      if (this.state.state === 'error') this.set({ state: 'none' });
+    });
     autoUpdater.on('error', (error) => {
       if (feedMissing(error)) log('info', 'no update feed on the latest release yet');
       else log('warn', `update failed: ${error.message}`);
@@ -38,12 +53,15 @@ export class Updater {
   }
 
   async check(): Promise<void> {
-    if (!this.enabled || this.state.state === 'ready') return;
+    if (!this.enabled || this.checking || this.state.state === 'downloading' || this.state.state === 'ready') return;
+    this.checking = true;
     try {
       await autoUpdater.checkForUpdates();
     } catch (error) {
       // The 'error' event has already logged it and set the state.
       if (!feedMissing(error)) log('warn', `update check failed: ${(error as Error).message}`);
+    } finally {
+      this.checking = false;
     }
   }
 

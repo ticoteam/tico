@@ -63,8 +63,11 @@ function start(): void {
   // The feed is the app-update.yml electron-builder writes from `publish`; without it updates stay off.
   const feed = app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
   if (app.isPackaged && !feed) log('info', 'updates off: this build has no update feed');
-  const updater = new Updater(feed && !process.env.TICO_NO_UPDATES, () => shell?.callLive ?? false, () =>
-    log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+  const updater = new Updater(
+    feed && !process.env.TICO_NO_UPDATES,
+    () => shell?.callLive ?? false,
+    () => log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+    () => shell?.setQuitting(),
   );
   const portal = portalOrigin(process.env.TICO_PORTAL_URL);
   shell = new Shell({
