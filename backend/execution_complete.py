@@ -573,10 +573,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         )
                 # The org rule check's verdict (backend/org_rule_check.py), whether the reply is posted now or
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
-                from . import org_rule_check
-
                 rule_gate = None
                 if rule_check and not refused:
+                    from . import org_rule_check
+
                     checked = (
                         rule_check
                         if target in rule_check["recipients"]
@@ -585,30 +585,30 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     rule_gate = org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                         c, checked, text, {"attempt": aid, "message": msg["id"], "text": body.text}, tell=True
                     )
-                if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType]
-                    held = True
-                    note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                    if E.H.is_human(target) and reaches:
-                        E.H._write_message(  # pyright: ignore[reportPrivateUsage]
-                            c,
-                            E.H.TICO_ACTOR,
-                            target,
-                            note,
-                            conv,
-                            "notice",
-                            {
-                                "org_rule": {"hold": rule_gate["hold_id"], "bot": row["bot_id"]},
-                                **({"task": task["id"]} if task else {}),
-                            },
-                            None,
-                            None,
-                        )
-                    body = body.model_copy(update={"text": note})
-                    self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-                    replyable = False
-                elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType]
-                    text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
-                    body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                    if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType]
+                        held = True
+                        note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                        if E.H.is_human(target) and reaches:
+                            E.H._write_message(  # pyright: ignore[reportPrivateUsage]
+                                c,
+                                E.H.TICO_ACTOR,
+                                target,
+                                note,
+                                conv,
+                                "notice",
+                                {
+                                    "org_rule": {"hold": rule_gate["hold_id"], "bot": row["bot_id"]},
+                                    **({"task": task["id"]} if task else {}),
+                                },
+                                None,
+                                None,
+                            )
+                        body = body.model_copy(update={"text": note})
+                        self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                        replyable = False
+                    elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType]
+                        text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+                        body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType]
