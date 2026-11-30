@@ -32,7 +32,8 @@ from . import task_rule_gate
 from . import views
 from .store import H, Problem
 from .api_contract import api_v2
-from .deps import Injected, of as deps_of
+from .auth import Auth
+from .deps import Deps, Injected
 
 
 DRAFT_PAGE_KINDS = ("brand_draft",)
@@ -116,10 +117,9 @@ def kpi_editable(c, who, record):
 router = api_routing.router()
 
 
-def _mutate(request, body, work):
+def _mutate(request, deps: Deps, body, work):
     """Every goals write, then the Strategy Owner's asks brought up to date in the same transaction: a reading
     logged or a proposal decided closes its task at once, not at the next hourly pass."""
-    deps = deps_of(request)
     auth = deps.auth
     settings = deps.settings
     write = deps.mutate
@@ -127,7 +127,7 @@ def _mutate(request, body, work):
     def work_then_ask(c):
         # A save the owner agreed to in words (backend/goal_read_back.py): checked again inside this write, so two
         # saves of one step never both land, and recorded with the history rows it wrote.
-        claim = GR.active() and _agreed_save(c, request)
+        claim = GR.active() and _agreed_save(c, request, auth)
         mark = c.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0] if claim else 0
         out = work(c)
         if claim:
@@ -478,7 +478,7 @@ def company_update(request: Request, body: M.CompanyUpdate, deps: Injected):
             C.update(c, who.actor, description=body.description)
         return _company_view(c, who)
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 # ------------------------------------------------------------------ how much the Strategy Owner does
@@ -510,7 +510,7 @@ def strategy_bot_level(request: Request, body: M.StrategyBotLevel, deps: Injecte
         strategy_bot.set_level(c, who.actor, body.level)
         return strategy_bot.named(c, strategy_bot.view(c))
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -541,7 +541,7 @@ def strategy_bot_checks(request: Request, body: M.StrategyBotChecks, deps: Injec
         strategy_bot.set_checks(c, who.actor, body.on)
         return strategy_bot.named(c, strategy_bot.view(c))
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 def _strategy_itself(c, who, what):
@@ -569,7 +569,7 @@ def strategy_bot_level3_offer(request: Request, body: M.Empty, deps: Injected):
         _strategy_itself(c, who, "offers level 3, in its Monday note")
         return {"level3_offer": CS.offer_made(c, who.actor)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 # ------------------------------------------------------------------ what the Strategy Owner does alone (level 3)
@@ -642,7 +642,7 @@ def strategy_bot_decide(request: Request, body: M.StrategyBotDecision, deps: Inj
         )
         return {**CA.receipt(CA.entry(c, made, auth.task_sql(c, who))), **org_rule_check.answer(gate)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.get(
@@ -695,7 +695,7 @@ def strategy_bot_undo(request: Request, action_id: str, body: M.Empty, deps: Inj
             )
         return CA.entry(c, CA.undo(c, who.actor, action_id), auth.task_sql(c, who))
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.get(
@@ -895,10 +895,8 @@ def _goal_link(settings, gid):
     return settings.public_url.rstrip("/") + "/#/goals/" + gid
 
 
-def _agreed_save(c, request):
+def _agreed_save(c, request, auth: Auth):
     """The read-back save the middleware let through (backend/app.py), checked again in this write."""
-    deps = deps_of(request)
-    auth = deps.auth
     who, record = request.state.identity, GR.active()
     claim = GR.agreement(
         c,
@@ -1387,7 +1385,7 @@ def goals_refresh(request: Request, body: M.GoalRefresh, deps: Injected):
             raise Problem("forbidden", f"The {strategy_bot.name(c)} or the owner runs the status pass", 403)
         return G.refresh(c, body.goal_ids)
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.get(
@@ -1441,7 +1439,7 @@ def goal_create(request: Request, body: M.GoalCreate, deps: Injected):
         row = G.create(c, who.actor, body.title, owner, body.parent_id, body.body, top=body.top, bet_id=body.bet_id)
         return {"goal": _goal_view(c, auth, who, row)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1470,7 +1468,7 @@ def goal_status(request: Request, gid: str, body: M.GoalStatus, deps: Injected):
             )
         return {"goal": _goal_view(c, auth, who, G.set_status(c, who.actor, gid, body.status, body.note))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1500,7 +1498,7 @@ def goal_reopen(request: Request, gid: str, body: M.GoalReopen, deps: Injected):
             )
         return {"goal": _goal_view(c, auth, who, G.reopen(c, who.actor, gid, body.status, body.note, body.undo))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1528,7 +1526,7 @@ def goal_status_auto(request: Request, gid: str, body: M.Empty, deps: Injected):
             )
         return {"goal": _goal_view(c, auth, who, G.hand_back(c, who.actor, gid))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1598,7 +1596,7 @@ def goal_update(request: Request, gid: str, body: M.GoalUpdate, deps: Injected):
             )
         }
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1628,7 +1626,7 @@ def goal_why(request: Request, gid: str, body: M.GoalWhy, deps: Injected):
         C.set_why(c, who.actor, gid, body.why)
         return {"goal": _goal_view(c, auth, who, G.goal(c, gid), auth.task_sql(c, who))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 # ------------------------------------------------------------------ check-ins
@@ -1677,7 +1675,7 @@ def goal_checkin(request: Request, gid: str, body: M.GoalCheckin, deps: Injected
             source = auth.target(c, who, body.from_actor)
         return {"checkin": G.checkin_add(c, who.actor, gid, body.body, body.signal, source, body.kpi_id)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 # ------------------------------------------------------------------ KPIs on goals
@@ -1720,7 +1718,7 @@ def goal_kpi_link(request: Request, gid: str, body: M.GoalKpiLink, deps: Injecte
         )
         return {"kpi": _views_of(c, gid, made["id"])}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 def _views_of(c, goal_id, kpi_id):
@@ -1759,7 +1757,7 @@ def goal_kpi_target(request: Request, gid: str, kid: str, body: M.KpiTarget, dep
         G.kpi_link(c, who.actor, gid, kid, body.model_dump())
         return {"kpi": _views_of(c, gid, kid)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1779,7 +1777,7 @@ def goal_kpi_unlink(request: Request, gid: str, kid: str, body: M.Empty, deps: I
         G.kpi_unlink(c, who.actor, gid, kid)
         return {"goal": _goal_view(c, auth, who, G.goal(c, gid))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 # ------------------------------------------------------------------ KPIs
@@ -1929,7 +1927,7 @@ def kpi_create(request: Request, body: M.KpiCreate, deps: Injected):
         )
         return _kpi_detail(c, auth, who, made)
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.get(
@@ -1980,11 +1978,10 @@ def kpi_update(request: Request, kid: str, body: M.KpiUpdate, deps: Injected):
         K.save_tree(c, who.actor, kid, {k: getattr(body, k) for k in K.TREE_FIELDS if k in body.model_fields_set})
         return _kpi_detail(c, auth, who, K.kpi(c, kid))
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
-def _kpi_archive_change(request, kid, body, archived):
-    deps = deps_of(request)
+def _kpi_archive_change(request, deps: Deps, kid, body, archived):
     auth = deps.auth
     who = request.state.identity
 
@@ -1999,7 +1996,7 @@ def _kpi_archive_change(request, kid, body, archived):
             G.apply_auto(c, link["goal_id"])
         return _kpi_detail(c, auth, who, updated)
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -2011,9 +2008,9 @@ def _kpi_archive_change(request, kid, body, archived):
         "KpiDetail",
     ),
 )
-def kpi_archive(request: Request, kid: str, body: M.Empty):
+def kpi_archive(request: Request, kid: str, body: M.Empty, deps: Injected):
     """Hide a stored KPI from active lists and freshness checks. Its history and links stay intact."""
-    return _kpi_archive_change(request, kid, body, True)
+    return _kpi_archive_change(request, deps, kid, body, True)
 
 
 @router.post(
@@ -2025,9 +2022,9 @@ def kpi_archive(request: Request, kid: str, body: M.Empty):
         "KpiDetail",
     ),
 )
-def kpi_restore(request: Request, kid: str, body: M.Empty):
+def kpi_restore(request: Request, kid: str, body: M.Empty, deps: Injected):
     """Restore an archived KPI to active lists without changing its history or links."""
-    return _kpi_archive_change(request, kid, body, False)
+    return _kpi_archive_change(request, deps, kid, body, False)
 
 
 @router.get(
@@ -2076,7 +2073,7 @@ def kpi_log(request: Request, kid: str, body: M.KpiReading, deps: Injected):
         fields = body.model_dump(exclude={"value", "note", "source", "at"})
         return {"reading": G.kpi_log(c, who.actor, kid, body.value, body.note, body.source, body.at, **fields)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.get(
@@ -2166,7 +2163,7 @@ def proposal_create(request: Request, body: M.GoalProposal, deps: Injected):
             raise Problem("not_found", "Unknown goal", 404)
         return {"proposal": G.propose(c, who.actor, body.kind, body.goal_id, body.kpi_id, body.payload, body.reason)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -2235,7 +2232,7 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
         )
         return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post("/api/v2/proposals/turned-down")
@@ -2287,7 +2284,7 @@ def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected)
         done = G.decide(c, who.actor, item["id"], "reject", note)
         return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -2323,4 +2320,4 @@ def proposal_reason(request: Request, pid: str, body: M.GoalProposalReason, deps
             )
         return {"proposal": _reason_view(c, who, G.add_reason(c, who.actor, pid, body.note), hidden)}
 
-    return _mutate(request, body, work)
+    return _mutate(request, deps, body, work)
