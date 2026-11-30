@@ -4828,30 +4828,17 @@ async fn stopped_checkout(tmp: &Path, task: &str) -> (PathBuf, PathBuf, Env) {
 }
 
 #[tokio::test]
-async fn a_task_worktree_whose_checkout_was_stopped_is_made_again_for_its_next_turn() {
+async fn a_stopped_checkout_is_never_handed_to_a_turn_or_removed() {
     let tmp = Tmp::new();
     let (main, session, env) = stopped_checkout(&tmp.0, "t1").await;
-
-    let (tracked, problem) = sessions::ensure(&main, &session, "t1", &env).await.unwrap();
-    assert_eq!((tracked.as_str(), problem.as_str()), ("origin/main", ""));
-    assert_eq!(
-        sh(&session, &["status", "--porcelain"]),
-        "",
-        "a whole checkout"
-    );
-    assert_eq!(
-        std::fs::read_to_string(session.join("evidence-1.txt")).unwrap(),
-        "x".repeat(4096)
-    );
-    assert!(!sh(&main, &["worktree", "list", "--porcelain"]).contains("locked"));
-}
-
-#[tokio::test]
-async fn a_stopped_checkout_holding_anything_else_is_left_as_it_is() {
-    let tmp = Tmp::new();
-    let (main, session, env) = stopped_checkout(&tmp.0, "t1").await;
-    // A turn an older runner ran in the half-made checkout wrote a note there.
-    std::fs::write(session.join("notes.md"), "unsaved\n").unwrap();
+    // A turn an older runner gave the half-made checkout may have left work no check can tell from Git's own
+    // half-written files: a cut-short file, a changed mode, a deleted file, a commit on the task's branch.
+    std::fs::set_permissions(
+        session.join("evidence-0.txt"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let tip = sh(&main, &["rev-parse", "tico-session/t1"]);
 
     let problem = sessions::ensure(&main, &session, "t1", &env)
         .await
@@ -4860,32 +4847,13 @@ async fn a_stopped_checkout_holding_anything_else_is_left_as_it_is() {
     assert!(problem.contains("never finished"), "{problem}");
     assert!(!sessions::remove(&main, &session, "t1", &env).await);
     assert_eq!(
-        std::fs::read_to_string(session.join("notes.md")).unwrap(),
-        "unsaved\n"
+        std::fs::read_to_string(session.join("evidence-1.txt")).unwrap(),
+        "x".repeat(1000),
+        "the cut-short file is as it was"
     );
-
-    // An edit to a file of the commit is kept the same way, cut short or not.
-    let tmp = Tmp::new();
-    let (main, session, env) = stopped_checkout(&tmp.0, "t2").await;
-    std::fs::write(session.join("evidence-0.txt"), "y".repeat(10)).unwrap();
-    assert!(!sessions::remove(&main, &session, "t2", &env).await);
-    assert!(session.join("evidence-0.txt").is_file());
-}
-
-#[tokio::test]
-async fn a_finished_tasks_stopped_checkout_is_removed_with_its_branch() {
-    let tmp = Tmp::new();
-    let (main, session, env) = stopped_checkout(&tmp.0, "t1").await;
-
-    assert!(sessions::remove(&main, &session, "t1", &env).await);
-    assert!(!session.exists());
-    assert_eq!(sh(&main, &["branch", "--list", "tico-session/t1"]), "");
-    assert_eq!(
-        sh(&main, &["worktree", "list", "--porcelain"])
-            .matches("worktree ")
-            .count(),
-        1
-    );
+    assert!(!session.join("evidence-2.txt").exists());
+    assert_eq!(sh(&main, &["rev-parse", "tico-session/t1"]), tip);
+    assert!(sh(&main, &["worktree", "list", "--porcelain"]).contains("locked initializing"));
 }
 
 #[tokio::test]
@@ -4925,6 +4893,19 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
     std::fs::write(admin.join("locked"), "initializing").unwrap();
     assert!(sessions::remove(&main, &session, "t1", &env).await);
     assert!(!session.exists());
+    // With Git's index lock still in it, nothing could be committed there: it is named, not handed on or removed.
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    std::fs::write(admin.join("locked"), "initializing").unwrap();
+    std::fs::write(admin.join("index.lock"), "").unwrap();
+    let problem = sessions::ensure(&main, &session, "t1", &env)
+        .await
+        .unwrap()
+        .1;
+    assert!(problem.contains("index lock"), "{problem}");
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert!(session.exists() && admin.join("locked").exists());
+    std::fs::remove_file(admin.join("index.lock")).unwrap();
+    assert!(sessions::remove(&main, &session, "t1", &env).await);
     // A lock a person set for another reason is kept.
     sessions::ensure(&main, &session, "t1", &env).await.unwrap();
     sh(
@@ -4984,4 +4965,27 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
         1
     );
     assert_eq!(sh(&main, &["branch", "--list", "tico-session/t1"]), "");
+
+    // The task's branch from an earlier worktree, with a commit only it has, is kept when the add for it fails.
+    sh(&main, &["branch", "tico-session/t2", "origin/main"]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "../t2-old", "tico-session/t2"],
+    );
+    let old = projects.join("t2-old");
+    std::fs::write(old.join("work.txt"), "local only\n").unwrap();
+    sh(&old, &["add", "work.txt"]);
+    sh(&old, &["commit", "-qm", "local only"]);
+    let tip = sh(&old, &["rev-parse", "HEAD"]);
+    sh(&main, &["worktree", "remove", old.to_str().unwrap()]);
+    let session = sessions::path_for(&projects, "ops", "t2");
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(Some(2)));
+    let problem = sessions::ensure(&main, &session, "t2", &env)
+        .await
+        .unwrap()
+        .1;
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
+    assert_eq!(problem, "TimeoutExpired");
+    assert!(!session.exists());
+    assert_eq!(sh(&main, &["rev-parse", "tico-session/t2"]), tip);
 }
