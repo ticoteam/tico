@@ -1,5 +1,6 @@
 """The server hears new mail from Gmail itself (backend/gmail_watch.py): each message once, nothing of it kept."""
 
+import collections
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -838,16 +839,24 @@ def test_a_finished_run_of_any_kind_drops_the_body_it_read(api):
     assert kept["run_b"]["payload"]["message"]["body"] == "Private words"  # unfinished: the run still reads it
 
 
-def test_fifty_mailboxes_take_one_pass_within_the_drain_budget(api, fake_gmail, monkeypatch):
+def test_fifty_mailboxes_take_one_pass_of_four_calls_each_within_the_drain_budget(api, fake_gmail, monkeypatch):
     monkeypatch.setattr(google_workspace, "authority", lambda c, mailbox: "workspace")
     with api.app.state.store.transaction() as c:
         for n in range(50):
             MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
     for n in range(50):
         fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
+    # The pass's work is counted: its budget's clock stands still, so the pass hears all 50 whatever the load, and each
+    # mailbox costs the same four calls (its profile, the list, the new message, the list that ends it). Its time on
+    # the real clock is held to one drain budget: a kept timing assert, the drain's own limit, not a guessed wait.
+    monkeypatch.setattr(drains, "_monotonic", lambda: 0.0)
+    before, budget = len(fake_gmail.calls), drains.Budget(drains.BUDGET)
     started = time.monotonic()
-    heard_now = gmail_watch.drain(api.app.state.store, budget=drains.Budget(drains.BUDGET))
-    assert heard_now == 50 and time.monotonic() - started < drains.BUDGET
+    heard_now = gmail_watch.drain(api.app.state.store, budget=budget)
+    assert time.monotonic() - started < drains.BUDGET, "50 mailboxes take one pass within one drain budget"
+    assert heard_now == 50
+    calls = collections.Counter(path.split("/")[4] for path, _, _ in fake_gmail.calls[before:])
+    assert calls == {f"inbox{n}@acme.example": 4 for n in range(50)}, calls
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM mailboxes WHERE checked_at IS NULL").fetchone()[0] == 0
 

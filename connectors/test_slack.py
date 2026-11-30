@@ -8,7 +8,6 @@ python3 -m unittest discover -s connectors
 import contextlib, io, json, os, stat, sys, tempfile, unittest, urllib.error, urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -17,6 +16,43 @@ from clients.tests.helpers.wire import Raw, Refusal, Wire  # noqa: E402
 
 TZ = "America/Los_Angeles"
 NOW = datetime(2026, 9, 2, 10, 30, tzinfo=slack.zone(TZ))  # a Wednesday morning in LA
+
+
+_UNSET = object()
+
+
+class Swap:
+    """A `with` block, reusable, in which `owner.name` is `value`; it is put back after each block. Standard library
+    only, so `python3 -m unittest discover -s connectors` needs nothing installed."""
+
+    def __init__(self, owner, name, value):
+        self.owner, self.name, self.value = owner, name, value
+
+    def __enter__(self):
+        self.old = getattr(self.owner, self.name, _UNSET)
+        setattr(self.owner, self.name, self.value)
+        return self.value
+
+    def __exit__(self, *exc):
+        if self.old is _UNSET:
+            delattr(self.owner, self.name)
+        else:
+            setattr(self.owner, self.name, self.old)
+
+
+@contextlib.contextmanager
+def environment(**values):
+    """A `with` block in which each named environment variable has its value; each is put back (or removed) after."""
+    old = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def run(*argv):
@@ -35,7 +71,7 @@ def connector_at(answers):
     def client(timeout=30):
         return wire.client(timeout=timeout)
 
-    return wire, mock.patch.object(slack, "client", client)  # double: the HTTP transport only; the client is real
+    return wire, Swap(slack, "client", client)  # double: the HTTP transport only; the client is real
 
 
 def query_of(sent):
@@ -44,9 +80,7 @@ def query_of(sent):
 
 
 def no_pause():
-    return mock.patch.object(
-        slack, "_sleep", lambda seconds: None
-    )  # double: the pause between polls; a test does not wait
+    return Swap(slack, "_sleep", lambda seconds: None)  # double: the pause between polls; a test does not wait
 
 
 class Times(unittest.TestCase):
@@ -150,9 +184,8 @@ class Saving(unittest.TestCase):
 
 class Calls(unittest.TestCase):
     def test_without_a_tico_credential_nothing_is_asked(self):
-        with mock.patch.dict(
-            os.environ, {"HUB_API_URL": "", "HUB_TOKEN": ""}
-        ):  # double: the OS environment; the connector reads its credential from it
+        # double: the OS environment; the connector reads its credential from it
+        with environment(HUB_API_URL="", HUB_TOKEN=""):
             code, _, err = run("channels")
         self.assertEqual(code, 1)
         self.assertIn("no Tico credential", err)
@@ -255,7 +288,7 @@ class Calls(unittest.TestCase):
         with (
             connected,
             no_pause(),
-            mock.patch.object(
+            Swap(
                 sys, "stdin", io.StringIO("from stdin")
             ),  # double: the process's stdin; the command reads its text from it
         ):
@@ -291,7 +324,7 @@ class Files(unittest.TestCase):
         self.assertEqual(wire.sent[0].path, "/api/v2/slack/files/F0FILE0001")
         with (
             connected,
-            mock.patch.object(
+            Swap(
                 slack, "FILES_DIR", self.dir / "default"
             ),  # double: the default folder is computed under the system temp folder at import; a test's stands in
         ):
@@ -349,9 +382,7 @@ class Workspace(unittest.TestCase):
             outside.mkdir()
             (workspace / "bot-real" / "bot.yaml").write_text("tools: []\n")
             (outside / "bot.yaml").write_text("tools: []\n")
-            with mock.patch.object(
-                browser, "PROJECTS", workspace
-            ):  # double: PROJECTS is read from the environment at import; a temp folder stands in
+            with Swap(browser, "PROJECTS", workspace):  # double: PROJECTS is read from the environment at import
                 self.assertEqual(browser.load_manifest("real"), {"tools": []})
                 for slug in ("real/../../outside", "../outside", "/tmp", "", "real/.."):
                     with self.assertRaises(browser.Refused, msg=slug):
@@ -367,12 +398,9 @@ class Workspace(unittest.TestCase):
             workspace = Path(root)
             (workspace / "bot-sales-helper").mkdir()
             (workspace / "bot-sales-helper" / "bot.yaml").write_text("tools: [own]\n")
-            with mock.patch.object(
-                browser, "PROJECTS", workspace
-            ):  # double: PROJECTS is read from the environment at import; a temp folder stands in
-                with mock.patch.dict(
-                    os.environ, {"HUB_BOT": bot, "HUB_BOT_FOLDER": "bot-sales-helper"}
-                ):  # double: the OS environment; the runner names the bot's folder through it
+            with Swap(browser, "PROJECTS", workspace):  # double: PROJECTS is read from the environment at import
+                # double: the OS environment; the runner names the bot's folder through it
+                with environment(HUB_BOT=bot, HUB_BOT_FOLDER="bot-sales-helper"):
                     self.assertEqual(browser.load_manifest(bot), {"tools": ["own"]})
 
 

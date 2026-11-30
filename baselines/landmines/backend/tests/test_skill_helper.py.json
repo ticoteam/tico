@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_skill_helper.py": {
-    "timing-assert": 1
-  }
-}

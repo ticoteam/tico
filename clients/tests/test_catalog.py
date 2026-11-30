@@ -9,7 +9,6 @@ import re
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 
 import yaml
@@ -126,7 +125,8 @@ class Materialize(unittest.TestCase):
         install.mkdir()
         self.workspace.parent.mkdir(parents=True)
         self.workspace.symlink_to(install, target_is_directory=True)
-        with patch.object(repo_safety, "ROOT", install):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(repo_safety, "ROOT", install)
             with self.assertRaisesRegex(ValueError, "inside the Tico install"):
                 self.make()
             other_case = install.with_name("INSTALL")
@@ -205,7 +205,8 @@ class Refresh(unittest.TestCase):
     def test_a_bot_root_or_named_folder_cannot_resolve_into_the_install(self):
         alias = self.path.parent / "bot-alias"
         alias.symlink_to(self.path, target_is_directory=True)
-        with patch.object(repo_safety, "ROOT", self.path):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(repo_safety, "ROOT", self.path)
             for path in (self.path, alias):
                 with self.assertRaisesRegex(ValueError, "inside the Tico install"):
                     catalog.refresh("assistant", path, NAMES, directory=self.catalog)

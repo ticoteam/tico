@@ -8,7 +8,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
+
+import pytest
 
 from clients import environments as ENV
 
@@ -20,11 +21,10 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        patch = mock.patch.dict(  # double: the OS environment; the module finds its roots through it
-            os.environ, {"TICO_ENVIRONMENTS_DIR": str(self.root / "environments"), "HOME": str(self.root / "home")}
-        )
-        patch.start()
-        self.addCleanup(patch.stop)
+        patch = pytest.MonkeyPatch()
+        self.addCleanup(patch.undo)
+        patch.setenv("TICO_ENVIRONMENTS_DIR", str(self.root / "environments"))  # double: the OS environment; the
+        patch.setenv("HOME", str(self.root / "home"))  # module finds its roots through it
         (self.root / "home").mkdir()
 
     def create(self, slug="acme", **kwargs):

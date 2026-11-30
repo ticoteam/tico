@@ -1,5 +1,0 @@
-{
-  "clients/tests/test_hermes_agent.py": {
-    "no-unittest-mock": 12
-  }
-}

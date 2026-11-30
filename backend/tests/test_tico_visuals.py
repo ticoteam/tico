@@ -9,6 +9,8 @@ import time
 import urllib.parse
 import urllib.request
 
+import time_machine
+
 from backend import file_metadata, tico_storage
 from backend import visuals as V
 from backend.tests.helpers.api import headers, post  # noqa: F401
@@ -58,14 +60,15 @@ def visuals_in(bucket):
     return {k: v for k, v in bucket.objects.items() if k.startswith("c/acme/visuals/")}
 
 
-def check_link(location):
-    """The signed link's path, checked as the edge does (Dev 457 R6): host, path and expiry under HMAC."""
+def check_link(location, signed_at):
+    """The signed link's path, checked as the edge does (Dev 457 R6): host, path and expiry under HMAC. The link was
+    signed with the clock standing at `signed_at`."""
     link = urllib.parse.urlsplit(location)
     query = dict(urllib.parse.parse_qsl(link.query))
     assert (link.scheme, link.netloc) == ("https", ADDRESS) and link.path.startswith("/visuals/"), location
     name = link.path.rsplit("/", 1)[1]
     assert link.path == f"/visuals/{name[:2]}/{name}" and len(name) == 64
-    assert 0 < int(query["e"]) - time.time() <= tico_storage.LINK_SECONDS and query["k"] == "k1"
+    assert int(query["e"]) == signed_at + tico_storage.LINK_SECONDS and query["k"] == "k1"
     mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
     assert query["s"] == base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
     assert "tico-files-us" not in location and "amazonaws" not in location
@@ -73,11 +76,13 @@ def check_link(location):
 
 
 def follow(api, src, who_ok=True):
-    sent = api.get(src, follow_redirects=False)
+    signed_at = int(time.time())
+    with time_machine.travel(signed_at, tick=False):  # the clock stands still while the link is signed
+        sent = api.get(src, follow_redirects=False)
     assert sent.status_code == 302, (sent.status_code, sent.text)
     assert sent.headers["cache-control"] == "private, no-store" and sent.headers["referrer-policy"] == "no-referrer"
     assert "set-cookie" not in sent.headers
-    return sent.headers["location"], check_link(sent.headers["location"])
+    return sent.headers["location"], check_link(sent.headers["location"], signed_at)
 
 
 def test_a_page_and_an_svg_uploaded_to_tico_storage_show_inline_from_the_companys_address(api, tico):

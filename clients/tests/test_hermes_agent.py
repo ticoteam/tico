@@ -18,7 +18,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest import mock
+import pytest
 
 from clients import hermes_agent as H
 
@@ -277,35 +277,28 @@ class Base(unittest.TestCase):
         self.profile = self.home / ".hermes" / "profiles" / "scout"
         self.profile.mkdir(parents=True)
         (self.profile / "config.yaml").write_text("model:\n  default: some-model\n  provider: some\n")
-        env = mock.patch.dict(
-            os.environ,
-            {
-                "HOME": str(self.home),
-                "HERMES_HOME": str(self.home / ".hermes"),
-                "TICO_AGENT_CONFIG_DIR": str(self.config_dir),
-                "PATH": "/usr/bin:/bin",
-            },
-        )  # no real `hermes` for the child to run; double: the OS environment, which the connector reads per call
-        env.start()
-        self.addCleanup(env.stop)
-        patch = mock.patch.object(H, "CONFIG_DIR", self.config_dir)  # double: computed at import; a temp folder instead
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.patch = pytest.MonkeyPatch()
+        self.addCleanup(self.patch.undo)
+        # no real `hermes` for the child to run; double: the OS environment, which the connector reads per call
+        for name, value in {
+            "HOME": str(self.home),
+            "HERMES_HOME": str(self.home / ".hermes"),
+            "TICO_AGENT_CONFIG_DIR": str(self.config_dir),
+            "PATH": "/usr/bin:/bin",
+        }.items():
+            self.patch.setenv(name, value)
+        self.patch.setattr(H, "CONFIG_DIR", self.config_dir)  # double: computed at import; a temp folder instead
         self.hub = Hub()
         self.addCleanup(self.hub.close)
         self.fake = Fake()
         self.platform("darwin")
 
     def platform(self, name):
-        for target in (
-            mock.patch.object(H, "_platform", lambda: name),  # double: the operating system the connector runs on
-            mock.patch.object(H, "_run", self.fake.run),  # double: launchctl, systemctl and the agent CLIs (see Fake)
-            mock.patch.object(  # double: the PATH lookup, so only the CLIs the Fake plays are found
-                H, "_which", lambda n: "/usr/bin/" + n if n in ("systemctl", "hermes", "openclaw") else None
-            ),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        self.patch.setattr(H, "_platform", lambda: name)  # double: the operating system the connector runs on
+        self.patch.setattr(H, "_run", self.fake.run)  # double: launchctl, systemctl and the agent CLIs (see Fake)
+        self.patch.setattr(  # double: the PATH lookup, so only the CLIs the Fake plays are found
+            H, "_which", lambda n: "/usr/bin/" + n if n in ("systemctl", "hermes", "openclaw") else None
+        )
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -329,9 +322,8 @@ class Pair(Base):
     def test_missing_yaml_reports_incomplete_tools_and_preserves_other_servers(self):
         config = self.profile / "config.yaml"
         config.write_text("mcp_servers:\n  other:\n    url: https://example.com/mcp\n")
-        with mock.patch.dict(
-            "sys.modules", {"yaml": None}
-        ):  # double: forces the missing-yaml branch; yaml is installed
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setitem(sys.modules, "yaml", None)  # double: forces the missing-yaml branch; yaml is installed
             out = self.install("--no-timer", "--sync", "off")
         self.assertIn("Paired, finish connecting tools:", out)
         self.assertIn("-m pip install PyYAML", out)
@@ -346,9 +338,8 @@ class Pair(Base):
             {"state": "pending"},
             {"state": "approved", "bot": "scout", "token": TOKEN},
         ]
-        with mock.patch.object(
-            H, "_sleep", lambda s: None
-        ):  # double: the pause between polls; the fake hub answers now
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_sleep", lambda s: None)  # double: the pause between polls; the fake hub answers now
             code, out, err = self.run_cli("pair", "--profile", "scout", "--url", self.hub.url)
         self.assertEqual(code, 0, err)
         self.assertIn("Tell Agent Ops", out)
@@ -376,9 +367,8 @@ class Pair(Base):
 
     def test_an_expired_code_stops_cleanly_and_changes_nothing(self):
         self.hub.pair_states = [{"state": "pending"}, {"state": "expired"}]
-        with mock.patch.object(
-            H, "_sleep", lambda s: None
-        ):  # double: the pause between polls; the fake hub answers now
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_sleep", lambda s: None)  # double: the pause between polls; the fake hub answers now
             code, out, err = self.run_cli("pair", "--profile", "scout", "--url", self.hub.url)
         self.assertEqual(code, 1)
         self.assertIn("expired", err)
@@ -495,18 +485,21 @@ class Backoff(Base):
         self.assertEqual(self.hub.count("/api/v2/agents/heartbeat"), before + 1)
         # The next minute is skipped without calling the hub.
         now = H._now()
-        with mock.patch.object(H, "_now", lambda: now + 60):  # double: the clock; the backoff lasts an hour
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_now", lambda: now + 60)  # double: the clock; the backoff lasts an hour
             self.assertEqual(self.beat()[0], 0)
         self.assertEqual(self.hub.count("/api/v2/agents/heartbeat"), before + 1)
         self.assertIn("backoff", self.credential())
         # After an hour it tries once more, still archived, and waits another hour.
-        with mock.patch.object(H, "_now", lambda: now + 3601):  # double: the clock; the backoff lasts an hour
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_now", lambda: now + 3601)  # double: the clock; the backoff lasts an hour
             code, out, err = self.beat()
         self.assertEqual(code, 1)
         self.assertEqual(self.hub.count("/api/v2/agents/heartbeat"), before + 2)
         # Restored: the next attempt after the wait succeeds and normal service resumes.
         self.hub.heartbeat = (200, {"server_time": "t", "bot": "scout", "waiting": {"messages": 0, "tasks": 0}})
-        with mock.patch.object(H, "_now", lambda: now + 3601 + 3601):  # double: the clock; the backoff lasts an hour
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_now", lambda: now + 3601 + 3601)  # double: the clock; the backoff lasts an hour
             code, out, err = self.beat()
         self.assertEqual(code, 0, err)
         self.assertIn("answers again", out)

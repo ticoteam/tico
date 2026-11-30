@@ -57,7 +57,9 @@ def test_writes_under_a_warn_rule_answer_without_waiting_for_the_judge(ruled, mo
     everyone_rule(api)
     task = task_for_ops(api)  # a new task is not left for later yet: checked before it is made
     before = len(judge.calls)
-    judge.hold = threading.Event()  # the judge answers only when released (or after 5 s, the check's deadline)
+    # The judge answers only once the test releases it, after every write has answered. A write that waited for it
+    # would wait out the hold instead (30 s), and that check would say it was never released.
+    judge.hold, judge.hold_for = threading.Event(), 30
     asked_on, ask = [], K._ask
 
     def asking(*args, **kwargs):
@@ -66,7 +68,6 @@ def test_writes_under_a_warn_rule_answer_without_waiting_for_the_judge(ruled, mo
 
     monkeypatch.setattr(K, "_ask", asking)
     try:
-        started = time.monotonic()
         comment(api, task, SAFE)
         asked = post(
             api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "OK the draft?", "kind": "ok", "version": 1}
@@ -78,12 +79,12 @@ def test_writes_under_a_warn_rule_answer_without_waiting_for_the_judge(ruled, mo
             headers=headers("ops-test"),
         )
         assert done.status_code == 200, done.text
-        assert time.monotonic() - started < 3, "a write waited for the judge"
         assert asked["requirement_id"] and "rule_warning" not in done.json()
     finally:
         judge.hold.set()
     settle(api)
     assert len(judge.calls) - before == 3  # each write checked once, after it was saved
+    assert judge.released == [True] * 3, "a write waited for the judge"
     # Waited for on the drain thread (or by `settle` here), never in a request: the write was answered first.
     # `judge.locked` is no guide here: the next request's write may be queued while the drain thread asks.
     assert set(asked_on) <= {"org-rule-late", threading.main_thread().name}, asked_on

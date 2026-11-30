@@ -21,9 +21,12 @@ URL = "https://hooks.acme.example/tico"
 
 def verify(secret, headers_, body, now=None, tolerance=300):
     """A Standard Webhooks verifier written from the spec text, not from our signer: the signed content is
-    `id.timestamp.body`, the key is the base64 payload after `whsec_`, the header holds space-separated `v1,<sig>`."""
+    `id.timestamp.body`, the key is the base64 payload after `whsec_`, the header holds space-separated `v1,<sig>`.
+    The timestamp is checked against `now`, else the receiver's own clock, never the sender's: a receiver rejects a
+    stale delivery however the sender's clock is set."""
     sent = int(headers_["webhook-timestamp"])
-    assert abs((now or time.time()) - sent) <= tolerance
+    received = time.time() if now is None else now
+    assert abs(received - sent) <= tolerance, "the timestamp is not within the tolerance"
     key = base64.b64decode(secret.split("_", 1)[1])
     want = base64.b64encode(
         hmac.new(

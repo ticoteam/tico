@@ -4,7 +4,8 @@ import io
 import json
 import unittest
 import urllib.error
-from unittest import mock
+
+import pytest
 
 from clients import tico
 from clients.tico import APIError, Client, gmail_read_timeout
@@ -54,7 +55,8 @@ class Retries(unittest.TestCase):
     def test_a_cloudflare_530_is_retried_and_keeps_its_title(self):
         client = self.client([(502, {}), (530, CLOUDFLARE_530), (530, CLOUDFLARE_530)])
         pauses = []
-        with mock.patch.object(tico, "_sleep", pauses.append), self.assertRaises(APIError) as caught:
+        with pytest.MonkeyPatch.context() as patch, self.assertRaises(APIError) as caught:
+            patch.setattr(tico, "_sleep", pauses.append)
             client.post("jobs/claim", {})
         self.assertEqual(len(client.opener.calls), 3)
         self.assertEqual(len(pauses), 2)
@@ -70,7 +72,8 @@ class Retries(unittest.TestCase):
     def test_a_404_is_not_retried(self):
         client = self.client([(404, {"error": {"code": "not_found", "detail": "No such attempt"}})])
         pauses = []
-        with mock.patch.object(tico, "_sleep", pauses.append), self.assertRaises(APIError) as caught:
+        with pytest.MonkeyPatch.context() as patch, self.assertRaises(APIError) as caught:
+            patch.setattr(tico, "_sleep", pauses.append)
             client.post("attempts/x/renew", {})
         self.assertEqual(len(client.opener.calls), 1)
         self.assertEqual(pauses, [])

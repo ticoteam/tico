@@ -2,7 +2,7 @@
 (backend/task_asks.py). A test then hands the outcome to Finance itself (`FA.approval_decided`), the way the scheduler's
 sweep does, so `give` keeps the OK's own step (task_asks.ON_OK) from running it first."""
 
-from unittest import mock
+import pytest
 
 from backend import hubdb as H
 from backend import task_asks
@@ -14,8 +14,8 @@ def give(c, person, requirement_id):
     found = task_asks.grant(c, str(requirement_id))
     assert found, requirement_id
     shown = task_asks.show(c, person, str(requirement_id), found["content"], own_click=True)
-    with mock.patch.dict(task_asks.ON_OK):
-        task_asks.ON_OK.pop("finance", None)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delitem(task_asks.ON_OK, "finance", raising=False)
         task_asks.give_ok(c, person, str(requirement_id), shown, own_click=True)
 
 

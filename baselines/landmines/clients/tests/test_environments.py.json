@@ -1,5 +1,0 @@
-{
-  "clients/tests/test_environments.py": {
-    "no-unittest-mock": 2
-  }
-}

@@ -185,16 +185,20 @@ def test_the_loop_waits_before_its_first_pass_and_the_first_wait_is_sixty_second
     assert stop.events == [("wait", 7), ("sweep",), ("wait", 10)]
 
 
+class _StopsDuringTheWait(_Stop):
+    """A stop that comes while `loop` waits: the wait it is in returns at once, as threading.Event's does."""
+
+    def wait(self, timeout):
+        self.set()
+        return super().wait(timeout)
+
+
 def test_a_stop_during_the_first_wait_ends_the_loop_at_once_without_a_pass(api, monkeypatch):
     passes = []
     monkeypatch.setattr(read_deps, "sweep", lambda *a, **k: passes.append(1) or 0)
-    stop = threading.Event()
-    timer = threading.Timer(0.05, stop.set)
-    timer.start()
-    started = time.monotonic()
+    stop = _StopsDuringTheWait()
     read_deps.loop(api.app.state.store, stop, first_wait=60)
-    timer.join()
-    assert time.monotonic() - started < 10  # the wait is 60 s: a stop that waited it out would fail here
+    assert stop.events == [("wait", 60)]  # the first wait only: no pass, and no wait after it
     assert passes == []
 
 
