@@ -112,9 +112,11 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
-/// The runner's own folder in the system's temp folder, where every `agy` it starts unpacks its runtime (about 1 GB a
-/// start): one folder per start, removed once that agy has gone, and whatever a killed run left is cleared at the next
-/// runner start (`clear_scratch`), as T3 Code clears its leftover runtime folders. One per runner user, made by it.
+/// The runner's own folder in the system's temp folder, where a sign-in check's `agy` runs (one folder per check,
+/// removed when it ends). Releases before T3 Code's 30 Nov 2026 change also gave every `agy` start its TMPDIR here; agy,
+/// and every shell command it runs, now keeps the computer's own temp folder, as the bot's other turns do. Whatever a
+/// killed check or an earlier release left is cleared at the next runner start (`clear_scratch`), as T3 Code sweeps the
+/// folders its earlier releases left. One per runner user, made by it.
 pub fn scratch_root() -> PathBuf {
     scratch_root_in(&std::env::temp_dir())
 }
@@ -177,7 +179,7 @@ fn lock_now(file: &std::fs::File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `login` or `check`) in the scratch root, 0700
+/// A new folder for one `agy` start (`what`: a sign-in's `check`) in the scratch root, 0700
 /// and, where turns are isolated, the bot user's.
 pub fn scratch(what: &str) -> Result<Scratch, String> {
     scratch_in(&std::env::temp_dir(), what)
@@ -224,8 +226,8 @@ fn still_at(file: &std::fs::File, path: &Path) -> bool {
     }
 }
 
-/// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
-/// A folder another live process holds stays.
+/// At runner start, before any turn: what a killed check, or an earlier release's agy (its TMPDIR, with the runtime it
+/// unpacked there), left goes, so it never fills the disk. A folder another live process holds stays.
 pub fn clear_scratch() {
     let cleared = clear_scratch_in(&std::env::temp_dir());
     if cleared > 0 {
@@ -280,12 +282,13 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output, `tmp` as its TMPDIR and, on Linux, a CA
-/// bundle its own Python may not find. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
+/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
+/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
+/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
 /// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
 /// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
 /// signed in with one of those, is not told it runs over SSH.
-pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
+pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
     let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
     if plan {
@@ -307,7 +310,6 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     ] {
         out.insert(k.into(), v.into());
     }
-    out.insert("TMPDIR".into(), tmp.display().to_string());
     if let Some(ca) = ca_bundle(env) {
         out.insert("SSL_CERT_FILE".into(), ca);
     }
@@ -889,7 +891,7 @@ impl Proc {
     }
 
     /// Blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if blanking failed),
-    /// then until it has gone: whatever it was given (its home, its TMPDIR, the turn's folder) is not removed while it
+    /// then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
     /// runs.
     async fn reap(&self) {
         let mut exited = self.exited.clone();
@@ -1916,13 +1918,12 @@ impl AntigravityHost {
         Ok(())
     }
 
-    /// `agy acp` for a turn on `home` with `tmp` as its TMPDIR, reading HUB_TOKEN from `token` when given (crate::warm),
+    /// `agy acp` for a turn on `home`, reading HUB_TOKEN from `token` when given (crate::warm),
     /// in a process group of its own, so a stop reaches the tools it started too.
     fn command(
         &self,
         settings: &Settings,
         home: &str,
-        tmp: &Path,
         token: Option<&Path>,
     ) -> Result<tokio::process::Command, HostError> {
         // A plan's turn (model_subscriptions.rs TURN_HOMES): its sign-in is the file in its own home, and nothing else
@@ -1947,14 +1948,12 @@ impl AntigravityHost {
             .stderr(Stdio::piped())
             .current_dir(&settings.cwd)
             .env_clear()
-            .envs(acp_env(&env, home, settings.plan_home.is_some(), tmp));
+            .envs(acp_env(&env, home, settings.plan_home.is_some()));
         super::new_group(&mut command);
         Ok(command)
     }
 
-    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own in the scratch root (it unpacks its runtime there on every start), removed once it and its group have
-    /// gone, else at the next runner start.
+    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1970,23 +1969,13 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = match scratch("run") {
-            Ok(tmp) => tmp,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&tokens);
-                return Err(failed(format!("could not make Antigravity's TMPDIR: {e}")));
-            }
-        };
-        let started = self
-            .command(settings, home, tmp.path(), Some(&file))
-            .and_then(|mut c| {
-                c.spawn()
-                    .map_err(|e| failed(format!("could not start agy: {e}")))
-            });
+        let started = self.command(settings, home, Some(&file)).and_then(|mut c| {
+            c.spawn()
+                .map_err(|e| failed(format!("could not start agy: {e}")))
+        });
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                drop(tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -2029,7 +2018,6 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
@@ -3366,9 +3354,8 @@ mod tests {
             Arc::new(Keeper::new(f.root.join("agy-warm"), 4)),
         );
         let home = home_for(&settings).unwrap();
-        let tmp = f.root.join("tmp");
         super::super::isolationtests::prefix(
-            &host.command(&settings, &home, &tmp, None).unwrap(),
+            &host.command(&settings, &home, None).unwrap(),
             &acp_argv(&f.argv(), &home),
         );
         if !f.actual() {
@@ -3381,12 +3368,8 @@ mod tests {
         settings
             .env
             .insert("TEST_PRIVATE".into(), record.display().to_string());
-        f.run(
-            host.command(&settings, &home, &tmp, None).unwrap(),
-            &[],
-            &[],
-        )
-        .await;
+        f.run(host.command(&settings, &home, None).unwrap(), &[], &[])
+            .await;
         use std::os::unix::fs::MetadataExt;
         assert_eq!(
             record.metadata().unwrap().uid(),
@@ -3724,6 +3707,7 @@ for line in sys.stdin:
         // The computer's Google Cloud credentials (Application Default Credentials), which no plan turn may use.
         env.insert("AGY_ADC_AUTH".into(), "1".into());
         env.insert("BROWSER".into(), "firefox".into());
+        env.insert("TMPDIR".into(), "/var/computer-tmp".into());
         let mut got = subs::apply(
             &rig.dir,
             &items,
@@ -3747,24 +3731,23 @@ for line in sys.stdin:
             };
             let (host, _rx) = rig.host();
             let home = home_for(&settings).unwrap();
-            host.command(&settings, &home, &rig.dir.join("tmp"), None)
-                .map(|command| {
-                    let command = command.as_std();
-                    let args: Vec<String> = command
-                        .get_args()
-                        .map(|a| a.to_string_lossy().to_string())
-                        .collect();
-                    let envs = command
-                        .get_envs()
-                        .map(|(k, v)| {
-                            (
-                                k.to_string_lossy().to_string(),
-                                v.map(|v| v.to_string_lossy().to_string()),
-                            )
-                        })
-                        .collect::<BTreeMap<String, Option<String>>>();
-                    (args, envs)
-                })
+            host.command(&settings, &home, None).map(|command| {
+                let command = command.as_std();
+                let args: Vec<String> = command
+                    .get_args()
+                    .map(|a| a.to_string_lossy().to_string())
+                    .collect();
+                let envs = command
+                    .get_envs()
+                    .map(|(k, v)| {
+                        (
+                            k.to_string_lossy().to_string(),
+                            v.map(|v| v.to_string_lossy().to_string()),
+                        )
+                    })
+                    .collect::<BTreeMap<String, Option<String>>>();
+                (args, envs)
+            })
         };
         // A plan turn's agy, and one started again on the same turn whatever its environment says, runs over SSH on
         // the plan's home, with its sign-in in a file there, and nothing else.
@@ -3783,10 +3766,8 @@ for line in sys.stdin:
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
             assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
-            assert_eq!(
-                plan["TMPDIR"].as_deref(),
-                Some(rig.dir.join("tmp").to_str().unwrap())
-            );
+            // The computer's own temp folder, as any other turn of the bot.
+            assert_eq!(plan["TMPDIR"].as_deref(), Some("/var/computer-tmp"));
             for key in ["GEMINI_API_KEY", "AGY_ADC_AUTH", "BROWSER"] {
                 assert!(plan.get(key).is_none_or(Option::is_none), "{plan:?}");
             }
@@ -3952,17 +3933,21 @@ for line in sys.stdin:
         );
     }
 
+    /// agy, and every shell command it runs, keeps the turn's own temp folder, as a Claude or Codex turn of the same
+    /// bot does (T3 Code since 30 Nov 2026): what a command leaves there outlives the process.
     #[tokio::test]
-    async fn agy_unpacks_its_runtime_in_the_runners_own_scratch_folder() {
+    async fn agy_and_its_shells_keep_the_turns_own_temp_folder() {
         let rig = Rig::new();
-        let s = rig.settings(&[]);
+        let own = rig.dir.join("computer-tmp");
+        std::fs::create_dir_all(&own).unwrap();
+        let s = rig.settings(&[("TMPDIR", own.display().to_string())]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
         host.start_turn(&thread, "hi", None).await.unwrap();
         turn_events(&mut rx).await;
-        let tmp = PathBuf::from(rig.read(".tmpdir"));
-        assert_eq!(tmp.parent(), Some(scratch_root().as_path()), "{tmp:?}");
+        assert_eq!(PathBuf::from(rig.read(".tmpdir")), own);
         host.stop().await;
+        assert!(own.is_dir(), "the turn's temp folder stays");
     }
 
     /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
