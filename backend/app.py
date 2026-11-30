@@ -94,7 +94,7 @@ from . import (
     web_routes,
 )
 from .api_contract import api_v2
-from backend.task_actions_routes import register_core as register_task_routes
+from backend import task_actions_routes
 from backend import task_latest_routes
 
 
@@ -303,7 +303,7 @@ def _configure_app(
     )
 
     api_routing.include(app, task_latest_routes.router)  # before /api/v2/tasks/{tid} would take "latest" for an id
-    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = register_task_routes(
+    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = task_actions_routes.core(
         app,
         assistant_direct,
         assistant_instruction,
