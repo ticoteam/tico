@@ -167,7 +167,10 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
 
     oidc.register(app, auth)
     owner_link.register(app, auth)
-    setup_handoff.register(app, auth, store, mutate)
+    from . import api_routing
+
+    setup_handoff.wire(app)
+    api_routing.include(app, setup_handoff.router)
     mcp_oauth.register(app, auth, store)
 
     @app.get(

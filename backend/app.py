@@ -2255,9 +2255,9 @@ def _install_features(
     from . import run_view
 
     run_view.install(app, store, auth)
-    from .documents import install_documents
+    from . import documents
 
-    install_documents(app, store, auth, mutate)
+    api_routing.include(app, documents.router)
     from .docs import install_docs
 
     install_docs(app, store, auth, mutate)
@@ -2313,9 +2313,9 @@ def _install_features(
     from .downloads import install_downloads
 
     install_downloads(app, store)
-    from .team_icon import install_team_icon
+    from . import team_icon
 
-    install_team_icon(app, store)
+    api_routing.include(app, team_icon.router)
     from .modules.channels.calls.meeting_items import install_meeting_items
 
     install_meeting_items(app, store, mutate, task_create, auth)
@@ -2416,7 +2416,7 @@ def _install_features(
     setup_gaps.install(app, store, auth)  # what of the setup still waits on a person, and which bot asks for it
     from . import ask_snoozes, needs_order, stage_order
 
-    ask_snoozes.install(app, store, auth, mutate)  # a person's snooze of one ask in their own Needs you
+    api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
     needs_order.install(app, store, auth)  # the Needs you page's ask for Tico to sort it
     stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
@@ -2606,9 +2606,10 @@ def _install_features(
     from . import history_log
 
     history_log.install(app, store, auth)
-    from .bot_hours import install as install_bot_hours
+    from . import bot_hours
 
-    install_bot_hours(app, store, auth)
+    bot_hours.wire(app)
+    api_routing.include(app, bot_hours.router)
     from .usage import install as install_usage
 
     install_usage(app, store, auth, mutate, settings)
@@ -2720,7 +2721,7 @@ def _install_features(
 
     install_performance(app, store, auth, mutate, execution)
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
-    app_view.install(app, store, auth)
+    api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
     from .browser_exit import install as install_browser_exit
 
