@@ -30,9 +30,10 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import httpx
+from fastapi import Request
 from pydantic import Field
 
-from backend import background, team_rules
+from backend import api_routing, background, team_rules
 from . import support
 from backend.auth import Identity
 from backend.models import Contract
@@ -609,27 +610,37 @@ class Access:
             return {"session": view(c, row), "log": [dict(r) for r in rows]}
 
 
-def install(app, store, settings, auth):
-    from fastapi import Request
+def wire(app):
+    """The app's Access, made once per app where the old install stood (its lock holds one live session per install);
+    the routes below read it from `app.state.support_access`."""
+    deps = app.state.deps
+    app.state.support_access = Access(app, deps.store, deps.settings, deps.auth)
 
-    access = Access(app, store, settings, auth)
 
-    @app.get("/api/v2/support/access")
-    def support_access_status(request: Request):
-        """Whether Tico support has access now (the banner every person sees), the button under a request, and the
-        sessions started from this person's requests (each request's log)."""
-        return access.status(request.state.identity)
+router = api_routing.router()
 
-    @app.post("/api/v2/support/access")
-    def support_access_start(request: Request, body: AccessStart):
-        return access.start(request.state.identity, body)
 
-    @app.post("/api/v2/support/access/{sid}/stop")
-    def support_access_stop(request: Request, sid: str):
-        return access.stop(request.state.identity, sid)
+@router.get("/api/v2/support/access")
+def support_access_status(request: Request):
+    """Whether Tico support has access now (the banner every person sees), the button under a request, and the
+    sessions started from this person's requests (each request's log)."""
+    access = request.app.state.support_access
+    return access.status(request.state.identity)
 
-    @app.get("/api/v2/support/access/{sid}/log")
-    def support_access_log(request: Request, sid: str):
-        return access.log(request.state.identity, sid)
 
-    return access
+@router.post("/api/v2/support/access")
+def support_access_start(request: Request, body: AccessStart):
+    access = request.app.state.support_access
+    return access.start(request.state.identity, body)
+
+
+@router.post("/api/v2/support/access/{sid}/stop")
+def support_access_stop(request: Request, sid: str):
+    access = request.app.state.support_access
+    return access.stop(request.state.identity, sid)
+
+
+@router.get("/api/v2/support/access/{sid}/log")
+def support_access_log(request: Request, sid: str):
+    access = request.app.state.support_access
+    return access.log(request.state.identity, sid)
