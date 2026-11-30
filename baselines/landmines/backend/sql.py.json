@@ -1,5 +1,0 @@
-{
-  "backend/sql.py": {
-    "no-install-closure": 1
-  }
-}
