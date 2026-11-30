@@ -4684,3 +4684,91 @@ def test_a_burst_return_waits_when_the_computer_it_left_is_the_shared_one_being_
         c.execute("DELETE FROM cloud_machine_deletions")
         assert compute_pool.return_guests(c, burst)
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == shared
+
+
+def _resize_to_large_and_wake(cloud):
+    """A stopped own machine at `default`, its size set to `large`, with work waiting: the next look starts it."""
+    enrolled(cloud)
+    cloud.manager.synced = None
+    cloud.tick()
+    stopped_when_idle(cloud)
+    post(cloud.api, "bots/ops/cloud-machine", {"size": "large"})
+    assert (cloud.row()["size"], cloud.row()["machine_size"]) == ("large", "default")
+    work(cloud, text="Another thing")
+    cloud.hq.calls.clear()
+
+
+def _person_picks(cloud, size):
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", size=size)
+
+
+def test_a_size_chosen_while_hq_starts_at_another_size_is_kept(cloud, monkeypatch):
+    # HQ answers the start at the old size; a person chose another size while HQ answered. The start keeps the
+    # machine's real size, but must not put its rollback (back to `default`, `large` refused) over the person's pick.
+    _resize_to_large_and_wake(cloud)
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        _person_picks(cloud, "xlarge")
+        return real(machine_id, None, **options)  # started at the size it had
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert cloud.tick(10) == ["start"]
+    row = cloud.row()
+    assert (row["size"], row["machine_size"], row["grow_refused_size"]) == ("xlarge", "default", None)
+
+
+def test_a_size_chosen_while_hq_refuses_the_size_is_kept(cloud, monkeypatch):
+    # HQ refuses the start's size; a person chose another size while HQ answered. The refusal must not put the
+    # machine's old size back over the person's pick.
+    _resize_to_large_and_wake(cloud)
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        _person_picks(cloud, "xlarge")
+        raise CM.Refused("cpu_cap", 409)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert real is not None
+    cloud.tick(10)
+    assert ("start", "m1", "large") not in cloud.hq.calls  # the wrapper took the call
+    row = cloud.row()
+    assert (row["size"], row["grow_refused_size"]) == ("xlarge", None)
+
+
+def test_a_refusal_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
+    # The machine was replaced (a new id) while HQ refused the old one's start: the refusal is about a machine the row
+    # no longer holds, so the new machine's row is left as it is.
+    _resize_to_large_and_wake(cloud)
+
+    def start(machine_id, size=None, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("cpu_cap", 409)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    cloud.tick(10)
+    row = cloud.row()
+    assert (row["machine_id"], row["size"], row["problem"], row["grow_refused_size"]) == ("m9", "large", "", None)
+
+
+def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_running(cloud, monkeypatch):
+    # The start half of an offline restart: the computer checks in while HQ answers the start, which clears
+    # "restarting". The start's answer must not put "restarting" back on a machine that is up.
+    computer = silent_with_waiting_work(cloud)
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING
+    real = cloud.hq.start
+
+    def start(machine_id, size=None, **options):
+        answer = real(machine_id, size, **options)
+        reported(cloud, computer)  # the runner's heartbeat lands while HQ's answer is on its way
+        assert cloud.row()["problem"] == ""
+        return answer
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    assert cloud.tick(1) == ["stop", "start"]
+    row = cloud.row()
+    assert (row["problem"], row["problem_at"], row["state"]) == ("", None, "running")
+    assert CM.machine_view(row)["restarting"] is False

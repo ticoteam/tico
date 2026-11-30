@@ -1152,6 +1152,7 @@ class Manager:
                 CM.save(c, key, next_try_at=at + CM.BACKOFF, enroll_by=None, create_asked_at=None)
             return
         fields = self.described(machine)
+        rollback: dict[str, Any] = {}
         if action == "start":
             woke_for = current["wake_key"] if managed else CM.wake_for(current, found)[0]
             fields.update(active_at=at, wake_key=woke_for, woke_at=at)
@@ -1159,7 +1160,7 @@ class Manager:
                 fields["heartbeat_at"] = at
             if resize and machine["size"] != resize:
                 # HQ started it at another size: keep that, or every look would drain it to ask again.
-                fields.update(
+                rollback.update(
                     size=machine["size"],
                     grow_refused_size=resize,
                     grow_blocked_until=at + CM.GROW_RETRY,
@@ -1179,19 +1180,31 @@ class Manager:
                 ):
                     self.adopt(c, live, machine, at)
             else:
+                # HQ was answering outside the write lock: a person may have changed the size, a runner's check-in
+                # cleared the restart, or the machine was replaced. The answer changes only what is still as it was.
+                live = CM.row(c, key)
+                if not live or live["machine_id"] != current["machine_id"]:
+                    return
                 if managed:
-                    live = CM.row(c, key)
-                    if not live or live["machine_id"] != machine["id"]:
+                    if live["machine_id"] != machine["id"]:
                         return
                     fields.update(self.burst_state(c, live, machine, at, {"start_asked_at": None}))
+                if live["size"] == current["size"]:
+                    fields.update(rollback)  # a size a person chose meanwhile is theirs: no rollback over it
+                problem = CM.OFFLINE_RESTARTING if offline_restart or restarting else ""
+                problem_at = CM.stamp(at) if offline_restart else restarting_since
+                if restarting and live["problem"] != CM.OFFLINE_RESTARTING:
+                    # Its computer checked in while HQ answered the start (CM.checked_in): it is up, not restarting.
+                    problem, problem_at = live["problem"], live["problem_at"]
+                    fields["state"] = "running"
                 CM.save(
                     c,
                     key,
                     **fields,
                     failures=0,
                     next_try_at=None,
-                    problem=CM.OFFLINE_RESTARTING if offline_restart or restarting else "",
-                    problem_at=CM.stamp(at) if offline_restart else restarting_since,
+                    problem=problem,
+                    problem_at=problem_at,
                     stop_until=None,
                     start_asked_at=None,
                 )
@@ -1350,10 +1363,15 @@ class Manager:
             else:
                 fields["grow_note"] = CM.STOP_REFUSED
         with self.store.transaction() as c:
-            if managed and action == "heartbeat":
-                live = CM.row(c, key)
-                if not live or live["machine_id"] != current["machine_id"]:
-                    return
+            # HQ refused outside the write lock: the row may have changed meanwhile. A refusal is about the machine it
+            # was asked of, and a size a person chose meanwhile is theirs, so no size rollback goes over it.
+            live = CM.row(c, key)
+            if not live or (action != "create" and live["machine_id"] != current["machine_id"]):
+                return
+            if live["size"] != current["size"]:
+                plan = None
+                for name in ("size", "grow_refused_size", "grow_blocked_until", "grow_note"):
+                    fields.pop(name, None)
             if managed and action in ("create", "start"):
                 if fields.get(action + "_asked_at", at) is None:
                     fields["burst_launch_at"] = None  # HQ refused before a worker needed to become ready.
