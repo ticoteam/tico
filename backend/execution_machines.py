@@ -1,0 +1,587 @@
+# pyright: strict
+"""Computers as they enrol and report in: when a machine's waking stretch began and whether it has settled, the
+enrolment code a person issues and the enrolment that uses it, a runner's heartbeat and the contact a claim or an
+event stream stamps, and which bots are assigned to which computer.
+
+These were methods of execution.Execution; the class keeps each as an attribute that is the same function, and
+the code reaches execution's names through `_E()` at call time, so a test that patches `execution.<name>` or
+`Execution.<name>` still reaches it.
+"""
+
+import json
+import secrets
+from datetime import timezone
+from typing import Any, cast
+
+# What execution.Execution binds as its methods.
+__all__ = [
+    "waking",
+    "awake",
+    "issue_enrollment",
+    "enroll",
+    "heartbeat",
+    "assigned",
+    "assign",
+    "stamp",
+    "stamp_due",
+    "contact",
+]
+
+
+def _E() -> Any:
+    from . import execution
+
+    return cast(Any, execution)
+
+
+def waking(row: Any, now: Any):
+    """When the machine's current stretch of unbroken contact began, given its last one.
+
+    `last_seen_at` is contact of any kind, a heartbeat or a claim, so a silence between two
+    wakes is visible whichever call happens to arrive first. NULL is a machine that has
+    been here all along: one enrolling now, and every machine already running when this
+    column arrived. Only a real silence starts a new stretch.
+    """
+    E = _E()
+    if row["last_seen_at"] and row["last_seen_at"] <= E.H.shift(now, seconds=-E.AWAKE_GAP):
+        return now
+    return row["awake_since"]
+
+
+def awake(awake_since: Any, now: Any, platform: Any = None):
+    """Whether a machine has been reporting in long enough to be given work. The settle is for a machine that
+    dark-wakes for seconds, a Mac (or one whose platform is unknown). A Linux machine back from a silence is a
+    cloud machine started, or a server or runner restarted by an update: it is given work at once. Settling it
+    held every turn queued meanwhile, a person's message included, two minutes more after each update."""
+    E = _E()
+    return platform == "linux" or not awake_since or awake_since <= E.H.shift(now, seconds=-E.AWAKE_SETTLE)
+
+
+def issue_enrollment(self: Any, c: Any, who: Any, body: Any):
+    E = _E()
+    self.refuse_in_rehearsal("Enrolments")
+    if who.role not in ("owner", "human"):
+        raise E.Problem("identity", "A person must enroll a machine", 403)
+    operator = body.operator or E.H.actor_id(who.actor)
+    if not self.auth.bot_admin(who) and operator != E.H.actor_id(who.actor):
+        raise E.Problem("forbidden", "You can enroll only your own machines", 403)
+    if not E.H.human(c, operator):
+        raise E.Problem("not_found", "Operator is not on the roster", 404)
+    code = secrets.token_urlsafe(32)
+    expires = E.H.shift(E.H.now(), minutes=15)
+    c.execute(
+        "INSERT INTO enrollments(code_hash,owner_id,expires_at) VALUES(?,?,?)", (E.digest(code), operator, expires)
+    )
+    E.H.event(c, who.actor, "runner.enrollment", operator)
+    return {"code": code, "expires_at": expires, "owner_id": operator}
+
+
+def enroll(self: Any, body: Any):
+    E = _E()
+    self.refuse_in_rehearsal("Enrolments")
+    with self.store.transaction() as c:
+        row = c.execute("SELECT * FROM enrollments WHERE code_hash=?", (E.digest(body.code),)).fetchone()
+        hosted = c.execute("SELECT label FROM hosting_enrollments WHERE code_hash=?", (E.digest(body.code),)).fetchone()
+        if hosted and hosted['label'] != body.label:
+            raise E.Problem("enrollment", "Enrollment is for another computer", 403)
+        if not row or row["expires_at"] <= E.H.now():
+            raise E.Problem("enrollment", "Enrollment code is invalid or expired", 401)
+        # Deterministic credential makes a lost enrollment response safely retryable.
+        token = E.digest("tico-runner:" + body.code)
+        # A code minted for a cloud machine (backend/cloud_machines.py): the computer is named for it whatever label
+        # the machine sends, and given to the bots set to run there only: a bot's own is closed to other bots, the
+        # shared one takes members' bots.
+        from . import cloud_machines
+
+        cloud_bot = cast(Any, cloud_machines).enrolling(c, E.digest(body.code))
+        label = cast(Any, cloud_machines).label_for(c, cloud_bot) if cloud_bot else body.label
+        if row["consumed_at"]:
+            runner = c.execute(
+                "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (row["runner_id"],)
+            ).fetchone()
+            # The same machine retrying sends the name it enrolled with, which a person may have renamed since.
+            if not runner or (body.label not in (runner["label"], E.enrolled_as(c, runner["id"])) and not cloud_bot):
+                raise E.Problem("enrollment", "Enrollment code was already used", 409)
+            return {
+                "runner_id": runner["id"],
+                "token": token,
+                "operator": row["owner_id"],
+            }  # runner wire: its config keeps it
+        rid = E.H.new_id()
+        # A new computer takes members' bots, so a team gets going without asking; an admin closes it per
+        # computer (Settings > Computers). Its Screen starts at Control when it first offers one
+        # (backend/screen.py).
+        # Computers that existed before these defaults keep what they had.
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at,platform,device_id,accepts_member_bots,"
+            "screen_default_pending) VALUES(?,?,?,?,?,?,?,?,1)",
+            (
+                rid,
+                label,
+                row["owner_id"],
+                E.digest(token),
+                E.H.now(),
+                body.platform,
+                body.device_id,
+                int(cast(Any, cloud_machines).opens(cloud_bot)) if cloud_bot else 1,
+            ),
+        )
+        c.execute(
+            "UPDATE enrollments SET consumed_at=?,runner_id=? WHERE code_hash=?", (E.H.now(), rid, E.digest(body.code))
+        )
+        E.H.event(c, "human:" + row["owner_id"], "runner.enrolled", rid)
+        if cloud_bot:
+            cast(Any, cloud_machines).enrolled(c, self, rid, cloud_bot)  # not onboarding's: only its own bots go on it
+        elif self.runner_enrolled:
+            self.runner_enrolled(c, rid, row["owner_id"])
+        if not cloud_bot and not hosted:
+            from .plan_exits import ensure_default
+
+            ensure_default(c, row["owner_id"])
+        return {"runner_id": rid, "token": token, "operator": row["owner_id"]}
+
+
+def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None):
+    E = _E()
+    row = self.runner(c, who)
+    # An upgraded runner fills a legacy enrollment once. A missing or changed report never erases its identity.
+    if body.device_id and row["device_id"] is None:
+        c.execute("UPDATE runners SET device_id=? WHERE id=? AND device_id IS NULL", (body.device_id, who.runner_id))
+    now = E.H.now()
+    awake_since = self.waking(row, now)
+    self.record_contact(now)
+    offered_before = E.screen.available(row)
+    stored = (row["version"], row["platform"], row["capacity"], row["readiness"], row["capabilities"])
+    restart_since, checkout_before = row["restart_since"], row["checkout"]
+    del row
+    from .subscriptions import record  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    readiness = E.readiness_document(body.readiness)
+    from .repositories import save_metadata, metadata  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    key = 'computer-repositories:' + who.runner_id
+    previous = cast(Any, metadata)(c, key)
+    report: Any = (
+        {'repositories': [r.model_dump() for r in body.repositories]}
+        if body.repositories is not None
+        else previous or {'repositories': 'unknown'}
+    )
+    if report != previous:
+        save_metadata(c, key, report)
+    # Store what the runner actually reported: optional fields a runner left unset,
+    # such as the per-profile rows older runners cannot produce, never enter the record.
+    # Routines are the hub's own rows now; what a runner before 0.5.4 read from a
+    # repository manifest is accepted and dropped.
+    for row in readiness.get('bots', {}).values():
+        for key in ('schedules', 'schedule_error', 'routine_revisions', 'routine_preparation_error'):
+            row.pop(key, None)
+        if not row.get('profile'):
+            row.pop('profile', None)
+        if row.get('sign_in') == 'unknown':
+            row.pop('sign_in', None)
+        if row.get('published') is None:
+            row.pop('published', None)
+        if not row.get('tools'):
+            row.pop('tools', None)
+        if not row.get('mail_request'):
+            row.pop('mail_request', None)
+    from .subscriptions import weekly_snapshot  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    for row in readiness.get('runtimes', {}).values():
+        if not row.get('profiles'):
+            row.pop('profiles', None)
+        if row.get('authenticated') != 'rejected':
+            row.pop('rejected_at', None)
+            row.pop('rejected_reason', None)
+        if not row.get('credential_source'):
+            row.pop('credential_source', None)
+        # The own login's usage windows, checked as a named profile's are: a reset beyond the window is not its.
+        for window in ('weekly', 'five_hour'):
+            reading = weekly_snapshot(row.get(window), window, keep_attempt=True)
+            if reading:
+                row[window] = reading
+            else:
+                row.pop(window, None)
+    if readiness.get('worktrees') is None:
+        readiness.pop('worktrees', None)
+    if not readiness.get('harnesses'):
+        readiness.pop('harnesses', None)
+    if not readiness.get('mail_key'):
+        readiness.pop('mail_key', None)
+    # The platform named at enrollment stands: backend/sql.py decides on it (a heartbeat
+    # from a stolen credential must not turn a shared server into a personal Mac).
+    # Most beats repeat the last report: then only the contact times move (readiness_at too: the page tells a
+    # report from one before a change by it).
+    reported = (
+        body.version,
+        stored[1] or body.platform,
+        body.capacity,
+        E.encode(readiness),
+        E.encode(sorted(set(body.capabilities))),
+    )
+    # The beat's state is one upsert into runner_states (the runner's contact, the restart under way, its checkout and,
+    # when the report changed, the report). Identity fields are filled only when still unknown.
+    state = {"last_seen_at": now, "awake_since": awake_since, "readiness_at": now}
+    # A restart under way is kept until the heartbeat that no longer carries it: the restarted runner's first. A time
+    # ahead of the server's clock reads as now.
+    if body.restart:
+        since = E.H.parse_ts(body.restart.since)
+        since = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if since and since.tzinfo else now
+        state["restart_since"] = restart_since if restart_since is not None else min(since, now)
+    else:
+        state["restart_since"] = None
+    if body.checkout:
+        # How long it has been behind is the server's to remember: a runner checks every ten minutes.
+        checkout = body.checkout.model_dump()
+        before: Any = E.H._json(checkout_before, {}) or {}
+        if checkout["behind"]:
+            checkout["behind_since"] = before.get("behind_since") if before.get("behind") else now
+        state["checkout"] = E.encode(checkout)
+    elif body.release:
+        # A runner that reports its release and no checkout follows the server's release now, not main: an old
+        # "behind main" note is stale (backend/runner_versions.py).
+        state["checkout"] = None
+    if reported != stored:
+        state.update(version=body.version, capacity=body.capacity, readiness=reported[3], capabilities=reported[4])
+    E.runner_states.save(c, who.runner_id, **state)
+    record(c, who.runner_id, body.profiles, body.readiness)
+    if E.encode(readiness.get("runtimes") or {}) != E.encode(E.readiness_document(stored[3]).get("runtimes") or {}):
+        E.model_subscriptions.remember_turn_usage(c, who.runner_id, readiness.get("runtimes") or {})
+    from . import cloud_machines
+
+    cast(Any, cloud_machines).checked_in(c, who.runner_id)
+    if reported != stored:
+        if not stored[1] and body.platform:
+            c.execute(
+                "UPDATE runners SET platform=? WHERE id=? AND coalesce(platform,'')=''",
+                (body.platform, who.runner_id),
+            )
+        # A login it now reports signed in ends the reconnect cards that waited on it (backend/reconnects.py).
+        E.reconnects.login_report(c, who.runner_id, readiness)
+    if not offered_before and E.screen.CAPABILITY in body.capabilities:
+        E.screen.first_offer(c, who.runner_id)
+    from . import bot_tools
+
+    cast(Any, bot_tools).reconcile(c, {bot: row.get('tools') for bot, row in readiness.get('bots', {}).items()})
+    if self.readiness_reported:
+        self.readiness_reported(c, who.runner_id, readiness)
+    if body.release:
+        E.runner_versions.record(c, who.runner_id, body)
+    else:
+        E.runner_versions.forget_entry(c, who.runner_id)
+        E.runner_versions.remember_kind(c, who.runner_id, body.kind)
+    if body.mail_agent_instructions:
+        from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+        people = cast(Any, roster)(c)
+        for bot, content in body.mail_agent_instructions.items():
+            if not E.P.inbox_person(bot, people) or len(content) > 100_000:
+                continue
+            assigned = c.execute(
+                "SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, who.runner_id)
+            ).fetchone()
+            if assigned:
+                c.execute(
+                    "INSERT INTO mail_agent_instructions(bot,content,runner_id,updated_at) "
+                    "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
+                    "content=excluded.content,runner_id=excluded.runner_id,"
+                    "updated_at=excluded.updated_at WHERE "
+                    "mail_agent_instructions.content<>excluded.content OR "
+                    "mail_agent_instructions.runner_id<>excluded.runner_id",
+                    (bot, content, who.runner_id, now),
+                )
+    for bot, content in body.agent_instructions.items():
+        if len(content) > 100_000:
+            continue
+        assigned = c.execute("SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, who.runner_id)).fetchone()
+        if assigned:
+            c.execute(
+                "INSERT INTO bot_agent_instructions(bot,content,runner_id,updated_at) "
+                "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
+                "content=excluded.content,runner_id=excluded.runner_id,"
+                "updated_at=excluded.updated_at WHERE "
+                "bot_agent_instructions.content<>excluded.content OR "
+                "bot_agent_instructions.runner_id<>excluded.runner_id",
+                (bot, content, who.runner_id, now),
+            )
+    from . import worktrees
+
+    worktree_actions: Any = cast(Any, worktrees).heartbeat(
+        c,
+        who,
+        body.worktrees,
+        readiness.get('worktrees', False),
+        self.store.settings.github_owner,
+        live_tasks=live_tasks,
+    )
+    # A worktree whose task neither this computer nor its owning bot here can read is left out and counted, so one
+    # such task cannot fail the whole readiness report (task_privacy.require_payload refuses the response).
+    sendable = E.privacy.readable_worktree_actions(c, who, worktree_actions)
+    skipped = len(worktree_actions) - len(sendable)
+    # A Restart a person pressed goes to the runner once; it restarts when no turn is running.
+    restart = c.execute(
+        "SELECT restart_requested_at,performance,turns_at_once FROM runners WHERE id=?", (who.runner_id,)
+    ).fetchone()
+    if restart and restart["restart_requested_at"]:
+        c.execute("UPDATE runners SET restart_requested_at=NULL WHERE id=?", (who.runner_id,))
+    # The assignments are read after the commit (computers_routes.py heartbeat route), off the write lock.
+    return {
+        "server_time": E.H.now(),
+        "start_places": True,
+        "runtime_credential_source": True,
+        "subscription_accounts": True,
+        "subscription_usage_sources": True,
+        **({"subscription_usage_attempts": True} if E.plan_exits.enabled(c) else {}),
+        **(
+            {"model_exit": True}
+            if E.plan_exits.MODEL_CAPABILITY in body.capabilities and E.plan_exits.supervised(c, who.runner_id)
+            else {}
+        ),
+        "worktree_record_stamp": True,
+        "worktree_actions": sendable,
+        # Whether the runner samples its performance (backend/performance.py).
+        "performance": bool(restart) and restart["performance"] != "off",
+        # Whether this computer's owner shares its internet with bots: the runner holds its exit link open
+        # (backend/browser_exit.py).
+        "browser_exit": E.browser_exit.sharing(c, who.runner_id),
+        # The bots here with an exit set: the runner stops the proxies of the rest.
+        "browser_exit_bots": E.browser_exit.bots_on(c, who.runner_id),
+        # The owner's "Turns at once" (null: automatic, the computer's own capacity).
+        "turns_at_once": restart["turns_at_once"] if restart else None,
+        **({"worktree_actions_skipped": skipped} if skipped else {}),
+        **({"restart": True} if restart and restart["restart_requested_at"] else {}),
+    }
+
+
+def assigned(self: Any, c: Any, who: Any):
+    E = _E()
+    runner = self.runner(c, who)
+    # The environment owner hosts any bot; every other operator hosts only their own.
+    owner = self.auth.owner_id(c)
+    rows = c.execute(
+        f"SELECT a.*,b.state,b.slug,{E.BS.CONFIG} AS config,bc.owner_id,bc.onboarding_state,"
+        "g.bot IS NOT NULL AS burst_guest FROM assignments a "
+        f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
+        "LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id "
+        "WHERE a.runner_id=? ORDER BY a.bot",
+        (who.runner_id,),
+    ).fetchall()
+    result: list[Any] = []
+    from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    people = cast(Any, roster)(c)
+    # The runner gets a concrete runtime and model; a bot that names none runs on the
+    # company default, so changing the default moves it without editing the bot.
+    company = E.providers.load(c, self.store.settings)
+    from .shared_bots import _json, follow, source_of  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType] - untyped module
+
+    # Every hosted bot's configuration and its original's, read once (shared_bots.follow, bot_repository).
+    configs: dict[Any, Any] = {}
+    payers = E.agent_subscriptions.read(c, [row["bot"] for row in rows])
+
+    def load(slugs: Any):
+        for part in E.H.chunks(slugs):
+            configs.update(
+                (r["bot"], r)
+                for r in c.execute(
+                    f"SELECT bot,{E.BS.CONFIG} AS config,repo,created_by FROM bot_config bc {E.BS.JOIN} WHERE bot IN (%s)"
+                    % ",".join("?" * len(part)),
+                    part,
+                )
+            )
+
+    load([row["bot"] for row in rows])
+    load(sorted({source_of(_json(r["config"])) for r in configs.values()} - {""} - set(configs)))
+    app, creators = (E._github_app(c),), {}
+    from .repositories import Homes
+
+    homes = Homes(c)
+    for row in rows:
+        takes = runner['accepts_member_bots'] and self.auth.member_bot(c, row['bot'], configs.get(row['bot']), creators)
+        if row['owner_id'] != runner['owner_id'] and runner['owner_id'] != owner and not takes:
+            continue
+        stored = json.loads(row['config'])
+        # A runner accepts a checkout whose bot.yaml names the bot's id, its config's name or its named folder
+        # (runner-rs readiness.rs configuration_valid). A bot seeded from the catalog stores no name, or its id as
+        # its name (a fresh v0.6.200 install stores name botops), and its template's bot.yaml names its slug
+        # (agent-ops, while its id stays botops): send the slug as the name, so its fresh checkout is ready on every
+        # runner already out there. A bot.yaml naming the id still matches, as the runner also accepts the id.
+        original = stored
+        stored = E.assignment_name(stored, row["bot"], row["slug"])
+        config = E.runner_versions.wire_template(
+            E.providers.fill(company, follow(c, row['bot'], dict(stored), configs.get))
+        )
+        # Runner wire (backend/runner_wire.py): the stored text under its old name, beside the decoded `config`, with
+        # the same template name.
+        wired = E.runner_wire.assignment(row)
+        sent = E.runner_versions.wire_template(stored)
+        if stored is not original or sent is not stored:
+            wired["config_json"] = json.dumps(sent)
+        assignment = dict(row)
+        burst_guest = assignment.pop("burst_guest")
+        result.append(
+            {
+                **assignment,
+                **wired,
+                **({"burst_guest": True} if burst_guest else {}),
+                'computer_label': runner['label'],
+                'computer_logins_v1': True,
+                'config': config,
+                'repository': E.runner_repository(c, self.store.settings, row['bot'], configs.get, app, homes),
+                'mail_agent': bool(E.P.inbox_person(row['bot'], people)),
+                # The runtimes its own or its team's subscription signs in: no sign-in needed here for them.
+                **(
+                    E.model_subscriptions.assignment_fields(c, runner, config, bot=row["bot"], inputs=payers)
+                    if row["bot"] != E.relationship_runs.BOT
+                    else {}
+                ),
+            }
+        )
+    return result
+
+
+def assign(self: Any, c: Any, who: Any, bot: Any, body: Any):
+    E = _E()
+    bot = (E.H.resolve_bot(c, bot) or cast("dict[Any, Any]", {})).get("id", bot)
+    from .shared_bots import check_runner  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    check_runner(c, bot, body.runner_id)
+    if not (self.auth.operator(c, who, bot) or self.auth.bot_manager(c, who, bot)):
+        raise E.Problem("forbidden", "You do not manage this bot's machines", 403)
+    from .agents import external_harness  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    if external_harness(c, bot):
+        raise E.Problem(
+            "harness",
+            "This bot is run by an external agent; it has no computer to "
+            "assign. Give it an agent credential in Settings instead",
+            422,
+        )
+    runner = c.execute(
+        "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (body.runner_id,)
+    ).fetchone()
+    if not runner:
+        raise E.Problem("not_found", "Computer is not registered", 404)
+    operator = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()[0]
+    member_bot = self.auth.member_bot(c, bot)
+    if (
+        member_bot
+        and not runner["accepts_member_bots"]
+        and runner["owner_id"] != operator
+        and not self.auth.bot_admin(who)
+    ):
+        # A member's bot goes on its own operator's computer, or on one an admin has opened to members' bots:
+        # never on another member's.
+        raise E.Problem(
+            "computer_closed",
+            "That computer does not take bots members create. Ask an admin to place "
+            "this bot, or to let the computer accept members' bots (Settings > Computers)",
+            409,
+        )
+    # A computer hosts its operator's bots and the owner's; a member's bot may also go on a computer an
+    # admin has opened to members' bots, and an admin may put a member's bot on any computer.
+    if runner["owner_id"] not in (operator, self.auth.owner_id(c)) and not (
+        member_bot and (runner["accepts_member_bots"] or self.auth.bot_admin(who))
+    ):
+        raise E.Problem("forbidden", "This machine's operator is not authorized to host this bot", 403)
+    from . import cloud_machines
+
+    cast(Any, cloud_machines).check_host(c, bot, body.runner_id)
+    old = c.execute("SELECT * FROM assignments WHERE bot=?", (bot,)).fetchone()
+    generation = old["generation"] if old else 0
+    if body.expected_generation != generation:
+        raise E.Problem("version_conflict", "Assignment changed; refresh before transferring", 409)
+    if old and c.execute("SELECT 1 FROM burst_guests WHERE bot=?", (bot,)).fetchone():
+        raise E.Problem("busy", "This bot's Burst turn is waiting to return to Base", 409)
+    active = c.execute(
+        "SELECT * FROM attempts WHERE bot_id=? AND state IN ('leased','running') AND lease_until>?", (bot, E.H.now())
+    ).fetchone()
+    if active:
+        raise E.Problem("busy", "Drain the current run or wait for its lease to expire before transfer", 409)
+    if not old or old["runner_id"] != body.runner_id:
+        from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+        E.inbox_isolation.check(c, bot, body.runner_id, roster(c))
+        from . import browser_commands
+
+        browser_commands.check_placement(c, bot, body.runner_id)  # the browser host takes no other bots
+        if clash := E.H.folder_clash(c, bot, body.runner_id):
+            # Two bots in one folder would run in, and commit to, the same checkout.
+            raise E.Problem(
+                "folder_taken",
+                f"{clash} already works in this bot's folder on that computer; place it on another computer",
+                409,
+            )
+        if old and (blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id)):
+            raise E.Problem("repository_unpublished", blocked, 409)
+    self.expire(c)
+    assigned = c.execute(
+        "INSERT INTO assignments VALUES(?,?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
+        "runner_id=excluded.runner_id,generation=assignments.generation+1,updated_at=excluded.updated_at,"
+        "updated_by=excluded.updated_by RETURNING *",
+        (bot, body.runner_id, generation + 1, E.H.now(), who.actor),
+    ).fetchone()
+    if not old or old["runner_id"] != body.runner_id:
+        if old:
+            c.execute("DELETE FROM burst_guests WHERE bot=? AND runner_id=?", (bot, old["runner_id"]))
+        E.task_reads.status_moved(c, [bot])  # a computer now: its tasks are no longer Paused for want of one
+        from .model_login import hold_removals  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+        hold_removals(c, self.store.settings, {bot})
+        # Another computer is another login: the limit the bot showed was the old one's.
+        E.lift_after_connection_change(c, self.store.settings, who.actor, bot)
+    pinned = getattr(body, "pinned", None)
+    if pinned is True:
+        c.execute("INSERT OR IGNORE INTO assignment_pins(bot) VALUES(?)", (bot,))
+    elif pinned is False:
+        c.execute("DELETE FROM assignment_pins WHERE bot=?", (bot,))
+    E.H.event(c, who.actor, "bot.assigned", bot, {"runner": body.runner_id, "generation": assigned["generation"]})
+    from . import built_on
+
+    cast(Any, built_on).forget(c, bot)  # placed: its computer reports the checkout from now on
+    if old and old["runner_id"] != body.runner_id:
+        E.forget_report(c, old["runner_id"], bot)
+    cast(Any, cloud_machines).placed(c, bot, body.runner_id, who.actor)
+    return dict(assigned)
+
+
+def stamp(self: Any, c: Any, who: Any, runner: Any, now: Any):
+    """Record contact: `last_seen_at`, at most every CONTACT_EVERY, and a new waking period after a silence."""
+    E = _E()
+    awake_since = self.waking(runner, now)
+    if awake_since != runner["awake_since"]:
+        E.H.event(
+            c,
+            E.H.TICO_ACTOR,
+            "runner.waking",
+            who.runner_id,
+            {"last_seen_at": runner["last_seen_at"], "awake_since": awake_since},
+        )
+    if self.stamp_due(runner, now):
+        E.runner_states.save(c, who.runner_id, last_seen_at=now, awake_since=awake_since)
+    return awake_since
+
+
+def stamp_due(self: Any, runner: Any, now: Any):
+    E = _E()
+    return (
+        self.waking(runner, now) != runner["awake_since"]
+        or not runner["last_seen_at"]
+        or runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+    )
+
+
+def contact(self: Any, c: Any, who: Any, *, check: Any = False):
+    """A runner's open event stream is contact, as a claim or a heartbeat is: its keepalives keep
+    `last_seen_at` (Health, waking periods) current while the runner sends little else, and keep
+    `served_at` current so a lapsed lease is not mistaken for this server's stall. Problem 403
+    for a revoked computer. With `check`, on a read connection: whether a write is due, writing nothing."""
+    E = _E()
+    runner = self.runner(c, who)
+    if not runner:
+        raise E.Problem("forbidden", "This computer is no longer registered", 403)
+    now = E.H.now()
+    self.record_contact(now)
+    if check:
+        return self.stamp_due(runner, now)
+    self.stamp(c, who, runner, now)
