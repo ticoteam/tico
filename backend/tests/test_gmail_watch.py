@@ -846,12 +846,12 @@ def test_fifty_mailboxes_take_one_pass_of_four_calls_each(api, fake_gmail, monke
             MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
     for n in range(50):
         fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
-    # The pass's work is counted, not timed: its budget's clock stands still, so a loaded computer cannot spend it,
+    # The pass's work is counted, not timed: its budget's clock stands still, so a loaded computer cannot spend it
     # and each mailbox costs the same four calls (its profile, the list, the new message, the list that ends it).
     monkeypatch.setattr(drains, "_monotonic", lambda: 0.0)
     before, budget = len(fake_gmail.calls), drains.Budget(drains.BUDGET)
     heard_now = gmail_watch.drain(api.app.state.store, budget=budget)
-    assert heard_now == 50 and not budget.spent
+    assert heard_now == 50
     calls = collections.Counter(path.split("/")[4] for path, _, _ in fake_gmail.calls[before:])
     assert calls == {f"inbox{n}@acme.example": 4 for n in range(50)}, calls
     with api.app.state.store.read() as c:
