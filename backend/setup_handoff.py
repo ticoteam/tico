@@ -198,10 +198,12 @@ router = api_routing.router()
 @router.post(PATH)
 def setup_handoff(request: Request, response: Response, body: M.SetupHandoff, deps: Injected) -> dict[str, Any]:
     """Trade the one-time setup secret for the owner's personal token. No sign-in: the secret is the credential."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     from . import client_ip as client_ips
     from .mcp import PATH as MCP_PATH
 
-    settings: "Settings" = deps.auth.settings
+    settings: "Settings" = auth.settings
     failures = services(request).failures
     address = cast(Callable[[Request, "Settings"], str], cast(Any, client_ips).client_ip)
     if not settings.setup_handoff_hash:
@@ -209,8 +211,8 @@ def setup_handoff(request: Request, response: Response, body: M.SetupHandoff, de
     ip = address(request, settings)
     if failures.blocked(ip):
         raise Problem("rate_limited", "Too many tries from this address. Wait a few minutes.", 429)
-    with deps.store.transaction() as c:
-        made = redeem(c, deps.auth, body.secret)
+    with store.transaction() as c:
+        made = redeem(c, auth, body.secret)
     if not made:
         failures.note(ip)
         raise Problem("gone", GONE, 410)
@@ -228,8 +230,9 @@ def setup_handoff(request: Request, response: Response, body: M.SetupHandoff, de
 @router.get(PATH)
 def setup_handoff_status(request: Request, deps: Injected) -> dict[str, Any]:
     """Whether the handoff is waiting, used, expired or off, and which token it made."""
+    store: Any = deps.store
     owner(request)
-    with deps.store.read() as c:
+    with store.read() as c:
         return view(c)
 
 

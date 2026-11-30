@@ -124,8 +124,9 @@ def pipeline_save(request: Request, pipeline_id: str, body: M.PipelineRecord, de
     """Make the pipeline or change it: the whole record, with the `settings_version` it was read at (a bot must
     give it; a person may leave it out). A new pipeline's id is lowercase words joined by dashes, and none of the
     0.5 paths (RESERVED): those answer 404."""
+    auth: Any = deps.auth
     who: Any = request.state.identity
-    deps.auth.domain(who)
+    auth.domain(who)
 
     def write(c: Any) -> dict[str, Any]:
         made = c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
@@ -170,8 +171,9 @@ def pipeline_save(request: Request, pipeline_id: str, body: M.PipelineRecord, de
 def pipeline_from_preset(request: Request, pipeline_id: str, body: M.PipelineFromPreset, deps: Injected):
     """Make a pipeline from a preset the company does not have, under this new id: Product (`features`) beside the
     Product and Engineering pair it replaced, whose open tasks finish there. The company's owner and Admins."""
+    auth: Any = deps.auth
     who: Any = request.state.identity
-    deps.auth.domain(who)
+    auth.domain(who)
 
     def write(c: Any) -> dict[str, Any]:
         if pipeline_id in RESERVED or not NEW_ID.match(pipeline_id):
@@ -192,8 +194,9 @@ def pipeline_from_preset(request: Request, pipeline_id: str, body: M.PipelineFro
 )
 def pipeline_retire(request: Request, pipeline_id: str, body: M.PipelineRetire, deps: Injected):
     """Take a pipeline out of use once it holds no open task."""
+    auth: Any = deps.auth
     who: Any = request.state.identity
-    deps.auth.domain(who)
+    auth.domain(who)
 
     def write(c: Any) -> dict[str, Any]:
         place = body.move_tasks_to

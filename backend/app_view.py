@@ -182,9 +182,11 @@ router = api_routing.router()
 )
 def app_view_setting(request: Request, bot: str, deps: Injected) -> dict[str, Any]:
     """Whether this bot may view the app, read only, and who turned it on."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     who: Identity = request.state.identity
-    with deps.store.read() as c:
-        return setting(c, bot_id(c, deps.auth, who, bot))
+    with store.read() as c:
+        return setting(c, bot_id(c, auth, who, bot))
 
 
 @router.post(
@@ -197,15 +199,17 @@ def app_view_setting(request: Request, bot: str, deps: Injected) -> dict[str, An
 )
 def app_view_turn(request: Request, bot: str, body: M.BotAppView, deps: Injected) -> dict[str, Any]:
     """Turn “Can view the app (read only)” on or off for a bot. An owner or admin only, as themselves."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     from . import views as _views_untyped
 
     views: Any = _views_untyped
     who: Identity = request.state.identity
     views.human_only(who)
-    if not deps.auth.bot_admin(who) or who.support or (who.via and not who.confirmed):
+    if not auth.bot_admin(who) or who.support or (who.via and not who.confirmed):
         raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
-    with deps.store.transaction() as c:
-        return turn(c, who, bot_id(c, deps.auth, who, bot), body.on)
+    with store.transaction() as c:
+        return turn(c, who, bot_id(c, auth, who, bot), body.on)
 
 
 @router.post(
@@ -218,11 +222,12 @@ def app_view_turn(request: Request, bot: str, body: M.BotAppView, deps: Injected
 )
 def app_view_open(request: Request, deps: Injected) -> dict[str, Any]:
     """Open a read-only view of the app for this bot, from inside its run. The token is shown once."""
+    store: Any = deps.store
     who: Identity = request.state.identity
     from . import auth as _auth_untyped
 
     auth_module: Any = _auth_untyped
 
-    with deps.store.transaction() as c:
+    with store.transaction() as c:
         auth_module.validate_identity(c, who)  # the run is still this bot's, under the write's lock
         return open_view(c, who)

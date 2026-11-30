@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import warnings
+from typing import Any
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -87,8 +88,9 @@ router = api_routing.router()
 
 @router.get("/api/v2/team/icon")
 def get_icon(request: Request, deps: Injected):
+    store: Any = deps.store
     storage = request.app.state.blobs
-    with deps.store.read() as c:
+    with store.read() as c:
         row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
     if not row:
         raise Problem("not_found", "No team icon is set", 404)
@@ -103,6 +105,7 @@ def get_icon(request: Request, deps: Injected):
 
 @router.post("/api/v2/team/icon")
 async def set_icon(request: Request, deps: Injected):
+    store: Any = deps.store
     storage = request.app.state.blobs
     who = request.state.identity
     if who.role != "owner":
@@ -151,12 +154,10 @@ async def set_icon(request: Request, deps: Injected):
         return {"url": "/api/v2/team/icon", "content_type": "image/png"}
 
     def write():
-        result = deps.store.mutate(
-            who, request.url.path, request.headers.get("idempotency-key"), {"digest": digest}, save
-        )
+        result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), {"digest": digest}, save)
         # Cleanup follows the committed replacement. Retries also finish a pending cleanup
         # when the idempotency response is replayed, without storing another logo.
-        with deps.store.transaction() as c:
+        with store.transaction() as c:
             row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
             icon = json.loads(row[0])
             cleanup(c, icon)
