@@ -466,7 +466,7 @@ def growth_customers_load(request: Request, body: M.GrowthCustomersLoad, deps: I
     this source gave before; nothing is loaded when any rule refuses it, and the refusal names the rule and the
     column, never a value."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> dict[str, Any]:
@@ -481,7 +481,7 @@ def growth_customers_load(request: Request, body: M.GrowthCustomersLoad, deps: I
 def growth_customers_delete(request: Request, body: M.Empty, deps: Injected) -> Any:
     """Owner or admin: delete every customer fact at once; the figures fall back to typed values."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> dict[str, Any]:

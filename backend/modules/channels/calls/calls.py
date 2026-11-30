@@ -2741,7 +2741,7 @@ def list_calls(request: Request, thread_id: str, deps: Injected, limit: int = 25
     anything. `next_scheduled` is the thread's soonest scheduled call, whatever the page."""
     store = deps.store
     auth = deps.auth
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     human_only(who)
     auth.domain(who)
@@ -2793,7 +2793,7 @@ def start_call(request: Request, thread_id: str, body: StartCall, deps: Injected
     sent at once from both making one). A scheduled start writes its calendar event the same way."""
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     key = request.headers.get("idempotency-key") or ""
     if body.starts_at is not None or body.ends_at is not None:
@@ -2846,7 +2846,7 @@ def _schedule_call(request, who, key, thread_id, body):
     deps = deps_of(request)
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     entry = calls.start_lock(who.actor, key)
     try:
         with entry[0]:
@@ -2890,7 +2890,7 @@ def _schedule_call(request, who, key, thread_id, body):
 )
 def upcoming_calls(request: Request, deps: Injected):
     store = deps.store
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with store.read() as c:
         return calls.upcoming(c, who)
@@ -2903,7 +2903,7 @@ def upcoming_calls(request: Request, deps: Injected):
 def ringing_calls(request: Request, deps: Injected):
     """The live calls ringing the caller now (page load and reconnect), in threads they can read."""
     store = deps.store
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with store.read() as c:
         return calls.ringing(c, who)
@@ -2920,7 +2920,7 @@ def ringing_calls(request: Request, deps: Injected):
 )
 def live_calls(request: Request, deps: Injected, thread: str = Query("", max_length=200)):
     store = deps.store
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with store.read() as c:
         return calls.live(c, who, thread)
@@ -2932,7 +2932,7 @@ def live_calls(request: Request, deps: Injected, thread: str = Query("", max_len
 )
 def call_detail(request: Request, call_id: str, deps: Injected):
     store = deps.store
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with store.read() as c:
         return calls.readable_view(c, who, call_id)
@@ -2952,8 +2952,8 @@ def join_call(request: Request, call_id: str, body: Empty, deps: Injected):
     cancelled on its calendar is refused, one moved starts with its new times."""
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
-    prep = request.app.state.call_prep
+    calls: Calls = request.app.state.calls
+    prep: call_prep.Prep = request.app.state.call_prep
     who = request.state.identity
     # The person's lock first (it waits out a LiveKit removal still out for them), then the call's, so a slow
     # removal holds up only this person's rejoin, never the call's other joins or its end.
@@ -2990,7 +2990,7 @@ def join_call(request: Request, call_id: str, body: Empty, deps: Injected):
 def refresh_token(request: Request, call_id: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     human_only(who)
     auth.domain(who)
@@ -3012,7 +3012,7 @@ def refresh_token(request: Request, call_id: str, deps: Injected):
 @router.post("/api/v2/calls/{call_id}/leave", **api_v2("Calls", "leaveCall", "Leave a call you joined", "Call"))
 def leave_call(request: Request, call_id: str, body: Empty, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     result = write(request, body, lambda c: calls.leave(c, who, call_id))
     calls.drop_from_media(call_id, who.actor)  # LiveKit drops the person now; a failure is retried by the sweep
@@ -3029,7 +3029,7 @@ def end_call(request: Request, call_id: str, body: Empty, deps: Injected):
     transcribed within END_WAIT_SECONDS, else `ending`, and it ends on its own once that is in."""
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with calls.call_lock(call_id):  # the decision and the end, serialized with join and change; the rest after
         with store.read() as c:
@@ -3061,7 +3061,7 @@ def end_call(request: Request, call_id: str, body: Empty, deps: Injected):
 )
 def set_call_stage(request: Request, call_id: str, body: CallStage, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     return write(request, body, lambda c: calls.set_stage(c, who, call_id, body.kind, body.file_id))
 
@@ -3072,7 +3072,7 @@ def set_call_stage(request: Request, call_id: str, body: CallStage, deps: Inject
 )
 def clear_call_stage(request: Request, call_id: str, body: Empty, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     return write(request, body, lambda c: calls.clear_stage(c, who, call_id))
 
@@ -3083,7 +3083,7 @@ def _cancel_call(request, who, call_id, body):
     deps = deps_of(request)
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     gone = None
     if not calls.replayed(request, who):
         with store.read() as c:
@@ -3105,7 +3105,7 @@ def change_call(request: Request, call_id: str, body: ChangeCall, deps: Injected
     refuses leaves the call as it was. A Tico calendar's event changes in the call's write."""
     store = deps.store
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     with calls.call_lock(call_id):
         plan = occ = None
@@ -3128,7 +3128,7 @@ def change_call(request: Request, call_id: str, body: ChangeCall, deps: Injected
 )
 def retry_call_action_items(request: Request, call_id: str, body: Empty, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     return write(request, body, lambda c: calls.retry_action_items(c, who, call_id))
 
@@ -3139,7 +3139,7 @@ def retry_call_action_items(request: Request, call_id: str, body: Empty, deps: I
 )
 def attach_call_bots(request: Request, call_id: str, body: CallBots, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     return write(request, body, lambda c: calls.attach_bots(c, who, call_id, body.bots))
 
@@ -3149,6 +3149,6 @@ def attach_call_bots(request: Request, call_id: str, body: CallBots, deps: Injec
 )
 def detach_call_bot(request: Request, call_id: str, bot: str, body: Empty, deps: Injected):
     write = deps.mutate
-    calls = request.app.state.calls
+    calls: Calls = request.app.state.calls
     who = request.state.identity
     return write(request, body, lambda c: calls.detach_bot(c, who, call_id, bot))

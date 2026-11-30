@@ -1284,7 +1284,7 @@ def growth_rows_push(request: Request, body: M.GrowthCorePush, deps: Injected) -
     text or rows. They replace the source's
     rows for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> Row:
@@ -1299,7 +1299,7 @@ def growth_costs_push(request: Request, body: M.GrowthCorePush, deps: Injected) 
     rows. They replace the source's costs
     for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> Row:

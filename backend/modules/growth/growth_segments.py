@@ -208,7 +208,7 @@ def growth_segments(request: Request, deps: Injected, include_retired: bool = Fa
 def growth_segment_add(request: Request, body: M.GrowthSegmentCreate, deps: Injected) -> Any:
     """Owner, admin or the Growth Manager: a new segment."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> Row:
@@ -222,7 +222,7 @@ def growth_segment_add(request: Request, body: M.GrowthSegmentCreate, deps: Inje
 def growth_segment_update(request: Request, slug: str, body: M.GrowthSegmentUpdate, deps: Injected) -> Any:
     """Owner, admin or the Growth Manager: change a segment, only the fields sent."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> Row:
@@ -236,7 +236,7 @@ def growth_segment_update(request: Request, slug: str, body: M.GrowthSegmentUpda
 def growth_segment_retire(request: Request, slug: str, body: M.Empty, deps: Injected) -> Any:
     """Owner or admin: retire a segment; its customers keep counting under it."""
     auth: Any = deps.auth
-    mutate: Any = deps.mutate
+    mutate = deps.mutate
     who = request.state.identity
 
     def work(c: sqlite3.Connection) -> Row:

@@ -23,6 +23,8 @@ module's current one (a test's patch of gcal_live included)."""
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from fastapi import APIRouter
+
 from backend import channel_hooks
 
 from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
@@ -401,7 +403,7 @@ class Calls:
     def importer_error(self, code: str) -> str:
         return str(_meeting_importers.ERROR_TEXT.get(code, ""))
 
-    def importer_routes(self, app: Any, importer: Any) -> Any:
+    def importer_routes(self, app: Any, importer: Any) -> APIRouter:
         _meeting_importers.wire(app, importer)
         return _meeting_importers.router
 
