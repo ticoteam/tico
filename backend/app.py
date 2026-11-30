@@ -2335,9 +2335,10 @@ def _install_features(
 
     google_connect.install(app, store, mutate)
     connectors.install(app, store, execution, mutate)
-    from .modules.channels.calendar.calendar_api import install_calendar
+    from .modules.channels.calendar import calendar_api
 
-    install_calendar(app, store, mutate)
+    calendar_api.wire(app)
+    api_routing.include(app, calendar_api.router)
     from .imports import install_imports
 
     install_imports(app, store, auth, execution, mutate)
@@ -2687,12 +2688,14 @@ def _install_features(
     from .hook_relay import install as install_hook_relay
 
     install_hook_relay(app, settings, store, auth)
-    from .modules.channels.mail.postal_mail import install as install_postal_mail
+    from .modules.channels.mail import postal_mail
 
-    install_postal_mail(app, settings, store, auth)
-    from .modules.channels.mail.letters import install as install_letters
+    postal_mail.wire(app)
+    api_routing.include(app, postal_mail.router)
+    from .modules.channels.mail import letters
 
-    install_letters(app, settings, store, auth, mutate)
+    letters.wire(app)
+    api_routing.include(app, letters.router)
     from .sleep_idle import install as install_sleep_idle
 
     install_sleep_idle(app, settings, store, auth)
