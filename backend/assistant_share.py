@@ -11,22 +11,25 @@ the person also turns on `include_learned`; the company layer is never shared.
 Each read is an audit event (`assistant.shared_read`), and the person's list shows each bot's last read, so a share is
 never forgotten. The tables are not in SQL (backend/sql.py denies a table it does not name)."""
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
+from . import api_routing
 from . import models as M
 from . import rooms
 from .store import H as _H
 from .store import Problem
 from .store import message_page as _message_page  # pyright: ignore[reportUnknownVariableType]
+from .deps import Injected
 
 if TYPE_CHECKING:
     import sqlite3
+    from contextlib import AbstractContextManager
 
     from .auth import Identity
     from .config import Settings
+    from .store import Store
 
 H: Any = _H
 message_page: Any = _message_page  # pyright: ignore[reportUnknownVariableType]
@@ -238,58 +241,85 @@ def read(
     }
 
 
-def install(app: FastAPI, store: Any, auth: Any, mutate: Callable[..., Any]) -> None:
-    settings = store.settings
+def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
 
-    @app.get("/api/v2/assistant/viewers")
-    def viewers_show(request: Request):
-        """The bots you chose to view your Assistant chat, read only, each with its last read."""
-        who = request.state.identity
-        with store.read() as c:
-            return viewers(c, _owner_only(who, settings))
 
-    @app.post("/api/v2/assistant/viewers")
-    def viewers_add(request: Request, body: M.AssistantViewerAdd):
-        """Let one more bot view your Assistant chat, read only. Only you, on your own."""
-        who = request.state.identity
+def _transaction(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
+    return cast("AbstractContextManager[sqlite3.Connection]", store.transaction())
 
-        def work(c: "sqlite3.Connection") -> dict[str, Any]:
-            return add(c, who, body.bot, settings)
 
-        return mutate(request, body, work)
+router = api_routing.router()
 
-    @app.delete("/api/v2/assistant/viewers/{bot}")
-    def viewers_remove(request: Request, bot: str):
-        """Take a bot off your list: its next read is refused."""
-        who = request.state.identity
 
-        def work(c: "sqlite3.Connection") -> dict[str, Any]:
-            return remove(c, who, bot, settings)
+@router.get("/api/v2/assistant/viewers")
+def viewers_show(request: Request, deps: Injected):
+    """The bots you chose to view your Assistant chat, read only, each with its last read."""
+    store = deps.store
+    settings: "Settings" = store.settings
+    who = request.state.identity
+    with _read(store) as c:
+        return viewers(c, _owner_only(who, settings))
 
-        return mutate(request, M.Empty(), work)
 
-    @app.put("/api/v2/assistant/viewers/learned")
-    def viewers_learned(request: Request, body: M.AssistantViewerLearned):
-        """Whether the bots you chose also read what your Assistant has learned about you."""
-        who = request.state.identity
+@router.post("/api/v2/assistant/viewers")
+def viewers_add(request: Request, body: M.AssistantViewerAdd, deps: Injected):
+    """Let one more bot view your Assistant chat, read only. Only you, on your own."""
+    settings: "Settings" = deps.store.settings
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c: "sqlite3.Connection") -> dict[str, Any]:
-            return set_learned(c, who, body.include_learned, settings)
+    def work(c: "sqlite3.Connection") -> dict[str, Any]:
+        return add(c, who, body.bot, settings)
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.get("/api/v2/assistant/shared")
-    def shared_list(request: Request):
-        """For a bot: the people who chose it to view their Assistant chat."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return shared_with(c, who, settings)
 
-    @app.get("/api/v2/assistant/shared/{person}")
-    def shared_read(request: Request, person: str, before: str | None = None, limit: int = READ_LIMIT):
-        """For a bot a person chose: one page of their Assistant chat, read only, and recorded in the audit log."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.transaction() as c:
-            return read(c, who, person, settings, before=before, limit=limit)
+@router.delete("/api/v2/assistant/viewers/{bot}")
+def viewers_remove(request: Request, bot: str, deps: Injected):
+    """Take a bot off your list: its next read is refused."""
+    settings: "Settings" = deps.store.settings
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: "sqlite3.Connection") -> dict[str, Any]:
+        return remove(c, who, bot, settings)
+
+    return mutate(request, M.Empty(), work)
+
+
+@router.put("/api/v2/assistant/viewers/learned")
+def viewers_learned(request: Request, body: M.AssistantViewerLearned, deps: Injected):
+    """Whether the bots you chose also read what your Assistant has learned about you."""
+    settings: "Settings" = deps.store.settings
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: "sqlite3.Connection") -> dict[str, Any]:
+        return set_learned(c, who, body.include_learned, settings)
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/assistant/shared")
+def shared_list(request: Request, deps: Injected):
+    """For a bot: the people who chose it to view their Assistant chat."""
+    store = deps.store
+    settings: "Settings" = store.settings
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(store) as c:
+        return shared_with(c, who, settings)
+
+
+@router.get("/api/v2/assistant/shared/{person}")
+def shared_read(request: Request, person: str, deps: Injected, before: str | None = None, limit: int = READ_LIMIT):
+    """For a bot a person chose: one page of their Assistant chat, read only, and recorded in the audit log."""
+    store = deps.store
+    settings: "Settings" = store.settings
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _transaction(store) as c:
+        return read(c, who, person, settings, before=before, limit=limit)

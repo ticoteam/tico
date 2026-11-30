@@ -345,6 +345,43 @@ MOVED += (
     "modules.support.support_access",
     "modules.support.support",
 )
+# Core route modules A to F whose install closures became module routers (no-install-closure, wave 3).
+MOVED += (
+    "access_requests",
+    "access_routes",
+    "account_routes",
+    "api_tools",
+    "archive",
+    "ask_ingest",
+    "assistant_changes",
+    "assistant_share",
+    "automation_overview",
+    "batch_routes",
+    "billing_routes",
+    "bot_copy",
+    "bot_seats_routes",
+    "bot_status_routes",
+    "bot_task_tabs",
+    "bot_tools",
+    "brand",
+    "cards",
+    "chat_goals",
+    "ci_runs",
+    "cloud_agents",
+    "company_server",
+    "company_storage",
+    "compute_pool",
+    "computers_routes",
+    "connectors",
+    "connectors_floor",
+    "context_search",
+    "counsel",
+    "directory",
+    "doc_sources",
+    "downloads",
+    "dream",
+    "file_details",
+)
 
 
 def test_moved_route_modules_answer_from_module_handlers(api):

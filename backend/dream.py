@@ -19,15 +19,20 @@ start it; the question it asks that person goes through the same exemption.
 """
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Request
 
+from . import api_routing
 from . import models as M
 from . import task_privacy as privacy
 from .shared_bots import declared, route, source_of
 from .store import H, Problem
 from .views import human_only
 from .api_contract import api_v2
+from .deps import Injected
 
 LABEL = "dream"
 TITLE = "Tidy {name}'s instructions and memory"  # a dream's title names its bot, so a list tells one from the next
@@ -346,60 +351,86 @@ def start(c, who, owner, task_create, reason=None, wake_refs=None):
     return row, None
 
 
-def install(app, store, auth, mutate, task_create, cap_before_preflight):
+@dataclass(frozen=True)
+class Services:
+    task_create: Callable[..., Any]
+    cap_before_preflight: Callable[..., Any]
+
+
+def wire(app: Any, task_create: Callable[..., Any], cap_before_preflight: Callable[..., Any]) -> None:
+    """Where the old install stood: the store's dream_create, and the task create and preflight cap the routes below
+    read from `app.state.dream_services`."""
+    store = app.state.deps.store
     store.dream_create = task_create
+    app.state.dream_services = Services(task_create=task_create, cap_before_preflight=cap_before_preflight)
 
-    @app.get(
-        "/api/v2/bots/{bot}/dream",
-        **api_v2(
-            "Bots",
-            "getBotDream",
-            "The bot's open dream, or else its newest one finished in the last day; dream is null otherwise",
-            "BotDreamView",
-        ),
-    )
-    def dream_get(request: Request, bot: str):
-        """The bot's open dream, or else its newest one finished in the last day; `{"dream": null}` otherwise. It
-        reads the bot the caller's own dream goes to (shared_bots.route, as POST), so someone else's dream on the
-        original never stands in for the one on the caller's branch."""
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            bot = _bot(c, bot)
-            auth.require_read(c, who, bot)
-            owner = route(c, who.actor, "bot:" + bot) or "bot:" + bot
-            return view(c, who, latest(c, auth, who, owner))
 
-    @app.post(
-        "/api/v2/bots/{bot}/dream",
-        **api_v2(
-            "Bots",
-            "startBotDream",
-            "Start a dream: a `dream` task for the bot, with the rights `POST /api/v2/tasks` needs. Its open dream is returned instead of a second; 409 stateless for a bot that keeps no memory",
-            "BotDreamView",
-        ),
-    )
-    def dream_start(request: Request, bot: str, body: M.Empty):
-        """Start a dream: a task for the bot, filed as `POST /api/v2/tasks` files one, with the caller's rights to give
-        it work. The bot's open dream, when it has one, is returned instead of a second."""
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            slug = _bot(c, bot)
-            if stateless(c, slug):
-                raise Problem("stateless", "This bot keeps no memory", 409)
-        cap_before_preflight(request, who, "bot:" + slug)
+def _services(request: Request) -> Services:
+    return request.app.state.dream_services
 
-        def work(c):
-            original = auth.target(c, who, "bot:" + slug, need="write")
-            owner = auth.target(c, who, route(c, who.actor, original), need="write")
-            if found := _open(c, [owner]):
-                try:
-                    auth.task(c, who, found["id"])  # Read on the bot, as the task page asks, before its questions
-                except Problem:
-                    raise Problem("busy", "This bot is already dreaming", 409) from None
-                return view(c, who, found)
-            row, held = start(c, who, owner, task_create)
-            return view(c, who, row) if row else held
 
-        return mutate(request, body, work)
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/bots/{bot}/dream",
+    **api_v2(
+        "Bots",
+        "getBotDream",
+        "The bot's open dream, or else its newest one finished in the last day; dream is null otherwise",
+        "BotDreamView",
+    ),
+)
+def dream_get(request: Request, deps: Injected, bot: str):
+    """The bot's open dream, or else its newest one finished in the last day; `{"dream": null}` otherwise. It
+    reads the bot the caller's own dream goes to (shared_bots.route, as POST), so someone else's dream on the
+    original never stands in for the one on the caller's branch."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        bot = _bot(c, bot)
+        auth.require_read(c, who, bot)
+        owner = route(c, who.actor, "bot:" + bot) or "bot:" + bot
+        return view(c, who, latest(c, auth, who, owner))
+
+
+@router.post(
+    "/api/v2/bots/{bot}/dream",
+    **api_v2(
+        "Bots",
+        "startBotDream",
+        "Start a dream: a `dream` task for the bot, with the rights `POST /api/v2/tasks` needs. Its open dream is returned instead of a second; 409 stateless for a bot that keeps no memory",
+        "BotDreamView",
+    ),
+)
+def dream_start(request: Request, deps: Injected, bot: str, body: M.Empty):
+    """Start a dream: a task for the bot, filed as `POST /api/v2/tasks` files one, with the caller's rights to give
+    it work. The bot's open dream, when it has one, is returned instead of a second."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    task_create = _services(request).task_create
+    cap_before_preflight = _services(request).cap_before_preflight
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        slug = _bot(c, bot)
+        if stateless(c, slug):
+            raise Problem("stateless", "This bot keeps no memory", 409)
+    cap_before_preflight(request, who, "bot:" + slug)
+
+    def work(c):
+        original = auth.target(c, who, "bot:" + slug, need="write")
+        owner = auth.target(c, who, route(c, who.actor, original), need="write")
+        if found := _open(c, [owner]):
+            try:
+                auth.task(c, who, found["id"])  # Read on the bot, as the task page asks, before its questions
+            except Problem:
+                raise Problem("busy", "This bot is already dreaming", 409) from None
+            return view(c, who, found)
+        row, held = start(c, who, owner, task_create)
+        return view(c, who, row) if row else held
+
+    return mutate(request, body, work)

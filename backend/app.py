@@ -25,6 +25,7 @@ from . import tools_delegation
 from . import setup_failures
 from . import sources as SRC
 from . import ask_ingest, owner_link, setup_handoff
+from . import account_routes, org_routes
 from . import org_rule_check
 from . import cors, roadmaps
 from . import rule_breaks
@@ -239,23 +240,29 @@ def _configure_app(
 
     from .modules.demo import demo_billing
 
-    billing_routes.register(app, admin_only, auth, mutate, settings, store, demo_billing)
+    billing_routes.wire(app, admin_only=admin_only, demo_billing=demo_billing)
+    api_routing.include(app, billing_routes.router)
 
-    access_routes.register_people(
-        admin_only,
+    access_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        lambda *args, **kwargs: propose_card(*args, **kwargs),
-        lambda *args, **kwargs: risky(*args, **kwargs),
-        settings,
-        store,
+        admin_only=admin_only,
+        owner_only=owner_only,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        propose_card=lambda *args, **kwargs: propose_card(*args, **kwargs),
+        risky=lambda *args, **kwargs: risky(*args, **kwargs),
     )
+    api_routing.include(app, access_routes.people_router)
 
-    access_routes.register(
-        app, admin_only, auth, mutate, onboarding, owner_only, recruiter, settings, settings_admin, store
-    )
+    api_routing.include(app, access_routes.router)
+    account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
+    api_routing.include(app, account_routes.router)
+    oidc.register(app, auth)
+    owner_link.register(app, auth)
+    setup_handoff.wire(app)
+    api_routing.include(app, setup_handoff.router)
+    mcp_oauth.register(app, auth, store)
+    api_routing.include(app, account_routes.session_router)
+    org_routes.register(app, auth, settings, settings_admin, store)
 
     people_routes.wire(
         app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
@@ -340,16 +347,12 @@ def _configure_app(
 
     task_links_routes.register(app, auth, mover, mutate, person_only, settings, store, task_view)
 
-    bot_seats_routes.register_lifecycle(
+    bot_seats_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        onboarding,
-        settings,
-        settings_admin,
-        store,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        settings_admin=settings_admin,
     )
+    api_routing.include(app, bot_seats_routes.router)
 
     (
         act_for_requester,
@@ -377,9 +380,12 @@ def _configure_app(
         store,
         task_view,
     )
-    bot_status_routes.register(app, auth, delegated_identity, mutate, settings_admin, store, reset_bot_sessions)
+    bot_status_routes.wire(
+        app, delegated_identity=delegated_identity, settings_admin=settings_admin, reset_bot_sessions=reset_bot_sessions
+    )
+    api_routing.include(app, bot_status_routes.router)
 
-    computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
+    api_routing.include(app, computers_routes.router)
 
     computer_rows, place_now = fleet_runner_routes.placement(
         admin_only,
@@ -2246,15 +2252,18 @@ def _install_features(
     from . import skill_runtime
 
     skill_runtime.install(app, store, execution, mutate)  # company skills a runner stages, and their use
-    from .chat_goals import install as install_chat_goals
+    from . import chat_goals
 
-    install_chat_goals(app, store, auth, mutate, send)
-    from .bot_task_tabs import install as install_bot_task_tabs
+    chat_goals.wire(app, send=send)
+    api_routing.include(app, chat_goals.router)
+    from . import bot_task_tabs
 
-    install_bot_task_tabs(app, store, auth, mutate, settings, task_views)
-    from .cards import install as install_cards
+    bot_task_tabs.wire(app, task_views)
+    api_routing.include(app, bot_task_tabs.router)
+    from . import cards
 
-    install_cards(app, store, auth, mutate, settings, task_view)
+    cards.wire(app, task_view)
+    api_routing.include(app, cards.router)
 
     @app.get("/api/v2/runners/me/memory-tidy-keeps")
     def retired_memory_tidy_keeps(request: Request):
@@ -2274,9 +2283,9 @@ def _install_features(
     from .docs import install_docs
 
     install_docs(app, store, auth, mutate)
-    from .context_search import install_context_search
+    from . import context_search
 
-    install_context_search(app, store, auth)
+    api_routing.include(app, context_search.router)
     from . import task_context
 
     api_routing.include(app, task_context.router)
@@ -2296,9 +2305,9 @@ def _install_features(
     from .strategy import install as install_strategy
 
     install_strategy(app, store, auth, mutate)
-    from .brand import install as install_brand
+    from . import brand
 
-    install_brand(app, store, auth, mutate)
+    api_routing.include(app, brand.router)
     from .modules.growth import growth, growth_computed, growth_core, growth_customers
     from .modules.growth import growth_segments as SEG
 
@@ -2324,15 +2333,16 @@ def _install_features(
     from .listening import install as install_listening
 
     install_listening(app, store, auth, mutate)
-    from .archive import install_archives
+    from . import archive
 
-    install_archives(app, store)
+    api_routing.include(app, archive.router)
     from .media import install_media
 
     install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
-    from .downloads import install_downloads
+    from . import downloads
 
-    install_downloads(app, store)
+    downloads.wire(app)
+    api_routing.include(app, downloads.router)
     from . import team_icon
 
     api_routing.include(app, team_icon.router)
@@ -2353,10 +2363,11 @@ def _install_features(
     from .modules.channels.calls import meeting_task_links
 
     api_routing.include(app, meeting_task_links.router)
-    from . import connectors, google_connect
+    from . import connectors, connectors_floor, google_connect
 
     google_connect.install(app, store, mutate)
-    connectors.install(app, store, execution, mutate)
+    api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
+    api_routing.include(app, connectors.router)
     from .modules.channels.calendar import calendar_api
 
     calendar_api.wire(app)
@@ -2376,10 +2387,10 @@ def _install_features(
     install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
     from . import api_tools
 
-    api_tools.install(app, store, auth, settings)  # Tools: API tools, their keys and levels, and the tool index
+    api_routing.include(app, api_tools.router)  # Tools: API tools, their keys and levels, and the tool index
     from . import access_requests
 
-    access_requests.install(app, store, auth, mutate)  # a bot asks for a level on a tool or a repository
+    api_routing.include(app, access_requests.router)  # a bot asks for a level on a tool or a repository
     from . import website_tools
 
     website_tools.install(app, store, auth, settings)  # Tools: website tools and their accounts
@@ -2414,7 +2425,8 @@ def _install_features(
     install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
     from . import company_storage
 
-    company_storage.install(app, store, auth)
+    company_storage.wire(app)
+    api_routing.include(app, company_storage.router)
     from . import tico_storage
 
     tico_storage.install(app, store, auth)
@@ -2424,7 +2436,7 @@ def _install_features(
     from .judge import install_judge
 
     install_judge(app, store, auth)
-    ask_ingest.install(app, store, auth)
+    api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
     thread_catchup.install(app, store, auth, mutate)
@@ -2462,7 +2474,8 @@ def _install_features(
     task_caps.install(app, store, auth, mutate)
     from . import ci_runs
 
-    ci_runs.install(app, store, auth, mutate)  # CI build time: a builder's remote-run permit, a ticket's extension
+    ci_runs.wire(app)
+    api_routing.include(app, ci_runs.router)  # CI build time: a builder's remote-run permit, a ticket's extension
     from . import org_rules
 
     # Org rule checks first: their /api/v2/rules/stats and /check come before org_rules' /api/v2/rules/{rule_id}.
@@ -2478,7 +2491,7 @@ def _install_features(
     from . import thread_tasks
 
     thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
-    counsel.install(app, store, auth, mutate)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
+    api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
     org_rules.install(app, store, auth, mutate)
     from . import risk
 
@@ -2490,7 +2503,8 @@ def _install_features(
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
     why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
-    assistant_changes.install(app, store, auth, mutate, settings_admin)  # the Assistant's changes, and undoing one
+    assistant_changes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
 
     api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
@@ -2549,7 +2563,8 @@ def _install_features(
     api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
     from . import dream
 
-    dream.install(app, store, auth, mutate, task_create, cap_before_preflight)  # a bot's Dream (docs/learnings.md)
+    dream.wire(app, task_create, cap_before_preflight)
+    api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
     from .learnings import install as install_learnings
 
     install_learnings(app, store, auth, mutate)
@@ -2558,9 +2573,7 @@ def _install_features(
     install_learned(app, store, auth, mutate)
     from . import assistant_share
 
-    assistant_share.install(
-        app, store, auth, mutate
-    )  # bots a person lets view their Assistant chat (docs/assistant.md)
+    api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
     from . import assistant_oks
 
     api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
@@ -2601,9 +2614,10 @@ def _install_features(
     from .modules.channels.slack import slack_threads
 
     api_routing.include(app, slack_threads.router)
-    from .directory import install_directory
+    from . import directory
 
-    install_directory(app, settings, store, mutate)
+    directory.wire(app)
+    api_routing.include(app, directory.router)
     from .scim import install_scim
 
     install_scim(app, settings, store)
@@ -2640,7 +2654,7 @@ def _install_features(
     from .usage import install as install_usage
 
     install_usage(app, store, auth, mutate, settings)
-    from .bot_tools import install as install_bot_tools
+    from . import bot_tools
 
     def as_requester(c, who):
         """Agent Ops with no `X-Tico-On-Behalf-Of` header is still doing a person's errand in a turn their chat message
@@ -2652,7 +2666,8 @@ def _install_features(
         except Problem:
             return who
 
-    install_bot_tools(app, store, auth, mutate, settings_admin, as_requester)
+    bot_tools.wire(app, as_requester)
+    api_routing.include(app, bot_tools.router)
     from . import tool_guides
 
     tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
@@ -2669,9 +2684,10 @@ def _install_features(
     from .shared_bots import install as install_branches
 
     install_branches(app, store, auth, mutate, settings_admin, execution)
-    from .bot_copy import install as install_bot_copy
+    from . import bot_copy
 
-    install_bot_copy(app, store, auth, mutate, settings_admin, place_now)
+    bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
+    api_routing.include(app, bot_copy.router)
     # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
     # `skills/suggestions` are not skill names.
     from .skill_usage import install as install_skill_usage
@@ -2705,9 +2721,10 @@ def _install_features(
 
     support.wire(app, census)
     api_routing.include(app, support.router)
-    from .cloud_agents import install as install_cloud_agents
+    from . import cloud_agents
 
-    install_cloud_agents(app, store, auth, settings, mutate, settings_admin, onboarding)
+    cloud_agents.wire(app, settings_admin)
+    api_routing.include(app, cloud_agents.router)
     from .inbound import install as install_inbound
 
     install_inbound(app, store, settings, auth)
@@ -2730,8 +2747,8 @@ def _install_features(
     install_cloud_machines(app, settings, store, auth, execution, mutate)
     from . import compute_pool
 
-    compute_pool.install(app, store, auth, mutate)
-    company_server.install(app, store, settings, auth)
+    api_routing.include(app, compute_pool.router)
+    api_routing.include(app, company_server.router)
     from .modules.support import support_access
 
     support_access.wire(app)

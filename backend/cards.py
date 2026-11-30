@@ -35,11 +35,15 @@ and each card and page there is still read with their own rights.
 import json
 import re
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import bot_access as A
 from . import groups as G
 from . import models as M
@@ -47,6 +51,7 @@ from . import people as P
 from . import read_cache
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .deps import Injected, of as deps_of
 
 SIZES = ("small", "medium", "large")
 PLACE_MAX = 60  # pins at one place: a page of cards, not an archive
@@ -2111,194 +2116,239 @@ def choices(ctx, team="", place=""):
     }
 
 
-def install(app, store, auth, mutate, settings, task_view):
-    def context(c, request, month=None):
-        who = request.state.identity
-        auth.domain(who)
-        return Ctx(c, auth, who, settings, task_view, getattr(app.state, "pages", None), month)
+@dataclass(frozen=True)
+class Services:
+    task_view: Callable[..., Any]
 
-    @app.get(
-        "/api/v2/places/{place}",
-        **api_v2(
-            "Cards and pins",
-            "getPlace",
-            "A place's pins in order (dashboard, growth, team:<group>, bot:<id>, task:<id>, person:me for Company), each card with what it shows the caller; unreadable pages are left out. growth takes `month` (YYYY-MM) and answers `month` and `months`, the picker's choices",
-            "Place",
-        ),
-    )
-    def place_show(request: Request, place: str, month: str | None = None):
-        """A place's pins in order, each card with what it shows the caller; pages the caller may not read are left
-        out. A Dashboard, team page or Company page nobody saved shows its default cards, pins without ids (`saved`
-        false). The Growth page takes `month` (YYYY-MM): the month its cards read, and the months it may pick from."""
-        timings = {}
-        with store.read_transaction() as c:
-            out = place_view(context(c, request, month_of(month)), place, timings)
-        request.state.server_timing = place_timing(timings)
-        if place == "growth":  # opening the Growth page: its first open, and its numbers seen once set up
-            return growth_reads().first_open(store, auth, request.state.identity, out)
+
+def wire(app: Any, task_view: Callable[..., Any]) -> None:
+    """Where the old install stood: the task reader a card's context reads, on `app.state.cards_services`."""
+    app.state.cards_services = Services(task_view=task_view)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.cards_services
+
+
+router = api_routing.router()
+
+
+def _context(c, request, month=None):
+    services = deps_of(request)
+    auth, settings = services.auth, services.settings
+    task_view = _services(request).task_view
+    app = request.app
+    who = request.state.identity
+    auth.domain(who)
+    return Ctx(c, auth, who, settings, task_view, getattr(app.state, "pages", None), month)
+
+
+@router.get(
+    "/api/v2/places/{place}",
+    **api_v2(
+        "Cards and pins",
+        "getPlace",
+        "A place's pins in order (dashboard, growth, team:<group>, bot:<id>, task:<id>, person:me for Company), each card with what it shows the caller; unreadable pages are left out. growth takes `month` (YYYY-MM) and answers `month` and `months`, the picker's choices",
+        "Place",
+    ),
+)
+def place_show(request: Request, deps: Injected, place: str, month: str | None = None):
+    """A place's pins in order, each card with what it shows the caller; pages the caller may not read are left
+    out. A Dashboard, team page or Company page nobody saved shows its default cards, pins without ids (`saved`
+    false). The Growth page takes `month` (YYYY-MM): the month its cards read, and the months it may pick from."""
+    store = deps.store
+    auth = deps.auth
+    timings = {}
+    with store.read_transaction() as c:
+        out = place_view(_context(c, request, month_of(month)), place, timings)
+    request.state.server_timing = place_timing(timings)
+    if place == "growth":  # opening the Growth page: its first open, and its numbers seen once set up
+        return growth_reads().first_open(store, auth, request.state.identity, out)
+    return out
+
+
+@router.put(
+    "/api/v2/places/{place}",
+    **api_v2(
+        "Cards and pins",
+        "savePlace",
+        "Save a Dashboard, team page or Company page (its default cards become pins); a team page's audience sets its group's Read",
+        "Place",
+    ),
+)
+def place_save(request: Request, deps: Injected, place: str, body: PlaceSave):
+    """Save a Dashboard, team page or Company page (its default cards become real pins) and, for a team page, who
+    sees it."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        return place_view(ctx, save_place(ctx, place, body.audience))
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/places/{place}/order",
+    **api_v2("Cards and pins", "orderPlace", "Put every pin at a place in this order", "Place"),
+)
+def place_order(request: Request, deps: Injected, place: str, body: PlaceOrder):
+    """Put every pin at the place in this order."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        kind, ident = require_manage(ctx, place)
+        ensure(ctx, kind, ident)
+        reorder(ctx, place, body.ids)
+        return place_view(ctx, place)
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/pins",
+    **api_v2(
+        "Cards and pins",
+        "addPin",
+        "Pin page:<file id> or card:<id> at a place: a bot its own, to its sidebar or task; any person who may read a task there, without widening page access; a person who arranges the Dashboard or a team page there",
+        "Place",
+    ),
+)
+def pin_add(request: Request, deps: Injected, body: PinAdd):
+    """Pin a page or a card at a place (the pinning rule: module docstring)."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        pid = add_pin(ctx, body.place, body.item, body.size, body.position)
+        return {"id": pid, **place_view(ctx, body.place)}
+
+    return mutate(request, body, work)
+
+
+@router.patch("/api/v2/pins/{pid}", **api_v2("Cards and pins", "updatePin", "Resize or move a pin", "Place"))
+def pin_edit(request: Request, deps: Injected, pid: str, body: PinEdit):
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        edit_pin(ctx, pid, body.size, body.position)
+        return place_view(ctx, c.execute("SELECT place FROM pins WHERE id=?", (pid,)).fetchone()[0])
+
+    return mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/pins/{pid}",
+    **api_v2(
+        "Cards and pins",
+        "removePin",
+        "Unpin; on a task, whoever pinned it, its owner or requester, or the org owner; a card pinned nowhere else goes with it",
+    ),
+)
+def pin_remove(request: Request, deps: Injected, pid: str):
+    """Unpin. A card pinned nowhere else goes with its pin."""
+    mutate = deps.mutate
+
+    def work(c):
+        return remove_pin(_context(c, request), pid)
+
+    return mutate(request, M.Empty(), work)
+
+
+@router.get(
+    "/api/v2/cards",
+    **api_v2(
+        "Cards and pins",
+        "listCards",
+        "Cards the caller made or sees pinned, with their data; `ids` reads up to 50",
+        "CardList",
+    ),
+)
+def cards_list(request: Request, deps: Injected, ids: str = "", limit: int = 50, cursor: str = ""):
+    """Cards the caller made or sees pinned, newest first, each with what it shows them. `ids` reads up to 50."""
+    store = deps.store
+    with store.read_transaction() as c:
+        ctx = _context(c, request)
+        if ids:
+            wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:IDS_MAX]
+            rows = [r for r in (card_row(c, i) for i in wanted) if r and card_readable(ctx, r)]
+            return {"cards": [card_view(ctx, r) for r in rows], "next": None}
+        limit = max(1, min(limit, LIST_MAX))
+        out, last = [], None
+        sql, args = "SELECT * FROM cards", []
+        if cursor:
+            sql += " WHERE (created_at<? OR created_at=? AND id<?)"
+            at, _, cid = cursor.partition("|")
+            args += [at, at, cid]
+        for row in c.execute(sql + " ORDER BY created_at DESC, id DESC", args):
+            row = dict(row)
+            if card_readable(ctx, row):
+                if len(out) == limit:
+                    return {"cards": out, "next": f"{last['created_at']}|{last['id']}"}
+                out.append(card_view(ctx, row))
+                last = row
+        return {"cards": out, "next": None}
+
+
+@router.get(
+    "/api/v2/cards/choices",
+    **api_v2(
+        "Cards and pins",
+        "getCardChoices",
+        "Card templates and their settings, the teams, the KPIs and pages the caller may pick, the Growth page's metrics and channels; `place=growth` adds its templates",
+    ),
+)
+def cards_choices(request: Request, deps: Injected, team: str = "", place: str = ""):
+    """The card templates and their settings, the teams, and the KPIs and pages the caller may pick. `place`
+    (growth, or person:me) adds that place's own templates."""
+    store = deps.store
+    with store.read_transaction() as c:
+        return choices(_context(c, request), team, place)
+
+
+@router.post(
+    "/api/v2/cards", **api_v2("Cards and pins", "addCard", "A built-in card, pinned at `place` in the same write")
+)
+def card_add(request: Request, deps: Injected, body: CardAdd):
+    """A new card; with `place` it is pinned there in the same write (who may arrange the place)."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        if body.place:
+            kind, ident = require_manage(ctx, body.place)
+            homed_elsewhere(body.template, kind)
+            ensure(ctx, kind, ident)
+        elif not ctx.person and ctx.who.role != "bot":
+            raise Problem("forbidden", "A person or a bot makes cards", 403)
+        private = bool(body.place) and parse(ctx, body.place)[0] == "person"
+        cid = make_card(ctx, body.template, body.title, body.settings, private)
+        out = {"card": card_view(ctx, card_row(c, cid))}
+        if body.place:
+            out["pin"] = add_pin(ctx, body.place, "card:" + cid, body.size, body.position)
         return out
 
-    @app.put(
-        "/api/v2/places/{place}",
-        **api_v2(
-            "Cards and pins",
-            "savePlace",
-            "Save a Dashboard, team page or Company page (its default cards become pins); a team page's audience sets its group's Read",
-            "Place",
-        ),
-    )
-    def place_save(request: Request, place: str, body: PlaceSave):
-        """Save a Dashboard, team page or Company page (its default cards become real pins) and, for a team page, who
-        sees it."""
+    return mutate(request, body, work)
 
-        def work(c):
-            ctx = context(c, request)
-            return place_view(ctx, save_place(ctx, place, body.audience))
 
-        return mutate(request, body, work)
+@router.patch("/api/v2/cards/{cid}", **api_v2("Cards and pins", "updateCard", "Change a card's heading or settings"))
+def card_edit(request: Request, deps: Injected, cid: str, body: CardEdit):
+    mutate = deps.mutate
 
-    @app.post(
-        "/api/v2/places/{place}/order",
-        **api_v2("Cards and pins", "orderPlace", "Put every pin at a place in this order", "Place"),
-    )
-    def place_order(request: Request, place: str, body: PlaceOrder):
-        """Put every pin at the place in this order."""
+    def work(c):
+        return {"card": edit_card(_context(c, request), cid, body.title, body.settings)}
 
-        def work(c):
-            ctx = context(c, request)
-            kind, ident = require_manage(ctx, place)
-            ensure(ctx, kind, ident)
-            reorder(ctx, place, body.ids)
-            return place_view(ctx, place)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/pins",
-        **api_v2(
-            "Cards and pins",
-            "addPin",
-            "Pin page:<file id> or card:<id> at a place: a bot its own, to its sidebar or task; any person who may read a task there, without widening page access; a person who arranges the Dashboard or a team page there",
-            "Place",
-        ),
-    )
-    def pin_add(request: Request, body: PinAdd):
-        """Pin a page or a card at a place (the pinning rule: module docstring)."""
+@router.delete("/api/v2/cards/{cid}", **api_v2("Cards and pins", "removeCard", "Remove a card and every pin of it"))
+def card_remove(request: Request, deps: Injected, cid: str):
+    """Remove a card and every pin of it."""
+    mutate = deps.mutate
 
-        def work(c):
-            ctx = context(c, request)
-            pid = add_pin(ctx, body.place, body.item, body.size, body.position)
-            return {"id": pid, **place_view(ctx, body.place)}
+    def work(c):
+        return remove_card(_context(c, request), cid)
 
-        return mutate(request, body, work)
-
-    @app.patch("/api/v2/pins/{pid}", **api_v2("Cards and pins", "updatePin", "Resize or move a pin", "Place"))
-    def pin_edit(request: Request, pid: str, body: PinEdit):
-        def work(c):
-            ctx = context(c, request)
-            edit_pin(ctx, pid, body.size, body.position)
-            return place_view(ctx, c.execute("SELECT place FROM pins WHERE id=?", (pid,)).fetchone()[0])
-
-        return mutate(request, body, work)
-
-    @app.delete(
-        "/api/v2/pins/{pid}",
-        **api_v2(
-            "Cards and pins",
-            "removePin",
-            "Unpin; on a task, whoever pinned it, its owner or requester, or the org owner; a card pinned nowhere else goes with it",
-        ),
-    )
-    def pin_remove(request: Request, pid: str):
-        """Unpin. A card pinned nowhere else goes with its pin."""
-
-        def work(c):
-            return remove_pin(context(c, request), pid)
-
-        return mutate(request, M.Empty(), work)
-
-    @app.get(
-        "/api/v2/cards",
-        **api_v2(
-            "Cards and pins",
-            "listCards",
-            "Cards the caller made or sees pinned, with their data; `ids` reads up to 50",
-            "CardList",
-        ),
-    )
-    def cards_list(request: Request, ids: str = "", limit: int = 50, cursor: str = ""):
-        """Cards the caller made or sees pinned, newest first, each with what it shows them. `ids` reads up to 50."""
-        with store.read_transaction() as c:
-            ctx = context(c, request)
-            if ids:
-                wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:IDS_MAX]
-                rows = [r for r in (card_row(c, i) for i in wanted) if r and card_readable(ctx, r)]
-                return {"cards": [card_view(ctx, r) for r in rows], "next": None}
-            limit = max(1, min(limit, LIST_MAX))
-            out, last = [], None
-            sql, args = "SELECT * FROM cards", []
-            if cursor:
-                sql += " WHERE (created_at<? OR created_at=? AND id<?)"
-                at, _, cid = cursor.partition("|")
-                args += [at, at, cid]
-            for row in c.execute(sql + " ORDER BY created_at DESC, id DESC", args):
-                row = dict(row)
-                if card_readable(ctx, row):
-                    if len(out) == limit:
-                        return {"cards": out, "next": f"{last['created_at']}|{last['id']}"}
-                    out.append(card_view(ctx, row))
-                    last = row
-            return {"cards": out, "next": None}
-
-    @app.get(
-        "/api/v2/cards/choices",
-        **api_v2(
-            "Cards and pins",
-            "getCardChoices",
-            "Card templates and their settings, the teams, the KPIs and pages the caller may pick, the Growth page's metrics and channels; `place=growth` adds its templates",
-        ),
-    )
-    def cards_choices(request: Request, team: str = "", place: str = ""):
-        """The card templates and their settings, the teams, and the KPIs and pages the caller may pick. `place`
-        (growth, or person:me) adds that place's own templates."""
-        with store.read_transaction() as c:
-            return choices(context(c, request), team, place)
-
-    @app.post(
-        "/api/v2/cards", **api_v2("Cards and pins", "addCard", "A built-in card, pinned at `place` in the same write")
-    )
-    def card_add(request: Request, body: CardAdd):
-        """A new card; with `place` it is pinned there in the same write (who may arrange the place)."""
-
-        def work(c):
-            ctx = context(c, request)
-            if body.place:
-                kind, ident = require_manage(ctx, body.place)
-                homed_elsewhere(body.template, kind)
-                ensure(ctx, kind, ident)
-            elif not ctx.person and ctx.who.role != "bot":
-                raise Problem("forbidden", "A person or a bot makes cards", 403)
-            private = bool(body.place) and parse(ctx, body.place)[0] == "person"
-            cid = make_card(ctx, body.template, body.title, body.settings, private)
-            out = {"card": card_view(ctx, card_row(c, cid))}
-            if body.place:
-                out["pin"] = add_pin(ctx, body.place, "card:" + cid, body.size, body.position)
-            return out
-
-        return mutate(request, body, work)
-
-    @app.patch("/api/v2/cards/{cid}", **api_v2("Cards and pins", "updateCard", "Change a card's heading or settings"))
-    def card_edit(request: Request, cid: str, body: CardEdit):
-        def work(c):
-            return {"card": edit_card(context(c, request), cid, body.title, body.settings)}
-
-        return mutate(request, body, work)
-
-    @app.delete("/api/v2/cards/{cid}", **api_v2("Cards and pins", "removeCard", "Remove a card and every pin of it"))
-    def card_remove(request: Request, cid: str):
-        """Remove a card and every pin of it."""
-
-        def work(c):
-            return remove_card(context(c, request), cid)
-
-        return mutate(request, M.Empty(), work)
+    return mutate(request, M.Empty(), work)
