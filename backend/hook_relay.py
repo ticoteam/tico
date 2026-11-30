@@ -50,6 +50,7 @@ from . import hubdb as H
 from . import outbound_tls
 from . import channel_hooks
 from . import tico_notices
+from . import api_routing
 from .auth import validate_identity
 from .models import Contract, Empty
 from .deps import Injected
@@ -928,7 +929,7 @@ def wire(app: FastAPI) -> None:
     store = deps.store
     service = HookRelay(store, deps.settings, app, deps.auth)
     app.state.hook_relay = service
-    tico_notices.install(app, store)
+    api_routing.include(app, tico_notices.router)
 
 
 def _readers(request):

@@ -203,7 +203,8 @@ def _configure_app(
 
     mover, task_view, task_views, visible_tasks = task_list_routes.readers(auth)
 
-    visual_view = visuals.register(app, auth, settings, store)
+    visual_view = visuals.wire(app, settings)
+    api_routing.include(app, visuals.router)
 
     named_destination, send = thread_api.message_sender(
         app,
@@ -2399,14 +2400,15 @@ def _install_features(
     api_routing.include(app, access_requests.router)  # a bot asks for a level on a tool or a repository
     from . import website_tools
 
-    website_tools.install(app, store, auth, settings)  # Tools: website tools and their accounts
+    website_tools.wire(app)
+    api_routing.include(app, website_tools.router)  # Tools: website tools and their accounts
     from . import tool_settings, tool_templates
 
-    tool_settings.install(app, store)  # Tools: an API tool's Settings, its non-secret values
-    tool_templates.install(app, store)  # Tools: multi-secret templates, paste to classify, ungroup
+    api_routing.include(app, tool_settings.router)  # Tools: an API tool's Settings, its non-secret values
+    api_routing.include(app, tool_templates.router)  # Tools: multi-secret templates, paste to classify, ungroup
     from . import tool_proxy
 
-    tool_proxy.install(app, store)
+    api_routing.include(app, tool_proxy.router)
     from . import rule_links
 
     api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
@@ -2425,7 +2427,8 @@ def _install_features(
     api_routing.include(app, google_workspace.router)
     from . import web_push
 
-    web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
+    web_push.wire(app)  # after install_credentials: the VAPID key is sealed with the vault
+    api_routing.include(app, web_push.router)
     from .modules.channels.mail import mailboxes
 
     api_routing.include(app, mailboxes.router)
@@ -2436,7 +2439,8 @@ def _install_features(
     api_routing.include(app, company_storage.router)
     from . import tico_storage
 
-    tico_storage.install(app, store, auth)
+    tico_storage.wire(app)
+    api_routing.include(app, tico_storage.router)
     from . import sql
 
     sql.wire(app, store=store)
@@ -2473,7 +2477,8 @@ def _install_features(
     from . import rules as wake_rules_api
 
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
-    turn_budgets.install(app, store, auth, mutate, settings_admin)
+    turn_budgets.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, turn_budgets.router)
     from . import automations
 
     automations.install(app, store, auth, mutate)
@@ -2685,7 +2690,8 @@ def _install_features(
     api_routing.include(app, bot_tools.router)
     from . import tool_guides
 
-    tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
+    tool_guides.wire(app, as_requester)
+    api_routing.include(app, tool_guides.router)  # the Tools registry
     from .modules.channels.mail import mail_settings
 
     api_routing.include(app, mail_settings.router)
@@ -2778,9 +2784,9 @@ def _install_features(
 
     support_access.wire(app)
     api_routing.include(app, support_access.router)
-    from .watchers import install as install_watchers
+    from . import watchers
 
-    install_watchers(app, store, auth, execution, mutate)
+    api_routing.include(app, watchers.router)
     from . import maintenance_health
 
     api_routing.include(app, maintenance_health.router)

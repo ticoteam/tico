@@ -1,5 +1,0 @@
-{
-  "backend/web_push.py": {
-    "no-install-closure": 1
-  }
-}

@@ -24,16 +24,19 @@ import importlib
 import ipaddress
 import json
 import re
+import sqlite3
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from urllib.parse import urlsplit
 
 from fastapi import Query, Request
 from pydantic import ConfigDict, Field, SecretStr
 
+from . import api_routing
 from . import api_tools as api_tools_module
 from . import credentials as credentials_module
 from . import tool_access as TA
@@ -42,9 +45,14 @@ from . import totp as T
 from .models import ID, AccessAudience, Contract
 from .store import H as hubdb, Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+    from .credentials import Vault
+    from .deps import Deps
+    from .store import Store
 
 H: Any = hubdb
 api_tools: Any = api_tools_module
@@ -1414,213 +1422,264 @@ def current_code(
 # ---- routes
 
 
-def install(app: "FastAPI", store: Any, auth: Any, settings: Any) -> None:
-    """The people routes. The vault is read from app.state at each call (a test swaps its cipher after start)."""
-    _installed.update(settings=store.settings, auth=auth)
+def wire(app: "FastAPI") -> None:
+    """The settings and sign-in the module's helpers fall back to, the app's own, set where the old install stood."""
+    deps: "Deps" = app.state.deps
+    _installed.update(settings=deps.settings, auth=deps.auth)
 
-    def vault() -> Any:
-        return app.state.vault
 
-    def admins() -> list[str]:
-        return list(vault().admins)
+# The people routes. The vault is read from app.state at each call (a test swaps its cipher after start).
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
 
-    def change(request: Request, body: Any, authorize: Callable[[Any, Any], None], fn: Callable[[Any], Any]) -> Any:
-        return vault().change(
-            request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, authorize, fn
-        )
 
-    def person(c: Any, w: Any) -> None:
-        if not _person(w):
-            raise Problem("forbidden", "Ask a person to change this website tool while signed in to Tico.", 403)
+def _admin_list(request: Request) -> list[str]:
+    return list(_vault(request).admins)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType] - untyped Vault.admins
 
-    def manager(c: Any, w: Any) -> None:
-        _require_admin(c, w, admins())
 
-    def setter(c: Any, w: Any) -> None:
-        if w.role != "owner":
-            manager(c, w)
+def _change(request: Request, body: Any, authorize: Callable[[Any, Any], None], fn: Callable[[Any], Any]) -> Any:
+    return _vault(request).change(  # pyright: ignore[reportUnknownMemberType] - untyped Vault.change
+        request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, authorize, fn
+    )
 
-    def plain(request: Request, fn: Callable[[Any, Any], Any]) -> Any:
-        """A delete, like the vault's: no receipt (a repeat finds nothing and says so)."""
-        with store.transaction() as c:
-            vaults.validate_identity(c, request.state.identity)
-            return fn(c, request.state.identity)
 
-    @app.post(
-        "/api/v2/website-tools",
-        **api_v2(
-            "Tools",
-            "createWebsiteTool",
-            "Add a website tool (credential administrators): its sites (hostnames; a subdomain matches; http://host allows plain http) and whether only the browser host opens it. The name defaults to the first site",
-            "WebsiteToolCreated",
+def _person_only(c: Any, w: Any) -> None:
+    if not _person(w):
+        raise Problem("forbidden", "Ask a person to change this website tool while signed in to Tico.", 403)
+
+
+def _manager(request: Request, c: Any, w: Any) -> None:
+    _require_admin(c, w, _admin_list(request))
+
+
+def _setter(request: Request, c: Any, w: Any) -> None:
+    if w.role != "owner":
+        _manager(request, c, w)
+
+
+def _plain(request: Request, store: "Store", fn: Callable[[Any, Any], Any]) -> Any:
+    """A delete, like the vault's: no receipt (a repeat finds nothing and says so)."""
+    with store.transaction() as c:
+        vaults.validate_identity(c, request.state.identity)
+        return fn(c, request.state.identity)
+
+
+router = api_routing.router()
+
+
+@router.post(
+    "/api/v2/website-tools",
+    **api_v2(
+        "Tools",
+        "createWebsiteTool",
+        "Add a website tool (credential administrators): its sites (hostnames; a subdomain matches; http://host allows plain http) and whether only the browser host opens it. The name defaults to the first site",
+        "WebsiteToolCreated",
+    ),
+)
+def create_website_tool(request: Request, body: WebsiteToolCreate) -> Any:
+    """Add a website tool (credential administrators): its sites and whether only the browser host opens it."""
+    who = request.state.identity
+    return _change(
+        request, body, lambda c, w: _manager(request, c, w), lambda c: create_tool(c, who, body, _admin_list(request))
+    )
+
+
+@router.get(
+    "/api/v2/website-tools/groups",
+    **api_v2(
+        "Tools",
+        "listWebsiteToolGroups",
+        "Each group with its member count and its people and bots (actors), nested groups included, for Who can use it (credential administrators)",
+        "WebsiteToolGroups",
+    ),
+)
+def website_tool_groups(request: Request, deps: Injected) -> Any:
+    """Each group with its member count, for the Who can use it picker (credential administrators)."""
+    store = deps.store
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        return groups_view(c, request.state.identity, _admin_list(request))
+
+
+@router.get(
+    "/api/v2/website-tools/{tool_id}",
+    **api_v2(
+        "Tools",
+        "getWebsiteTool",
+        "One website tool: its accounts the caller uses or manages (never a password or a 2FA key), each account's browser session, the browser host, the newest Activity; to whoever may change it, who can see it. A tool the caller may not see is a 404",
+        "WebsiteTool",
+    ),
+)
+def get_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
+    store = deps.store
+    auth = deps.auth
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        return detail(c, request.state.identity, tool_id, _admin_list(request), auth)
+
+
+@router.patch(
+    "/api/v2/website-tools/{tool_id}",
+    **api_v2(
+        "Tools",
+        "updateWebsiteTool",
+        "Rename it, change its sites or Central only (credential administrators), or who can see it: audience null for Everyone, or an audience for Only listed",
+        "WebsiteToolSettings",
+    ),
+)
+def update_website_tool(request: Request, tool_id: str, body: WebsiteToolUpdate, deps: Injected) -> Any:
+    auth = deps.auth
+    who = request.state.identity
+    return _change(
+        request,
+        body,
+        lambda c, w: _setter(request, c, w),
+        lambda c: update_tool(c, who, tool_id, body, _admin_list(request), auth),
+    )
+
+
+@router.delete(
+    "/api/v2/website-tools/{tool_id}",
+    **api_v2(
+        "Tools",
+        "deleteWebsiteTool",
+        "Remove a website tool with its accounts, their grants and its Activity (credential administrators)",
+        "WebsiteDeleted",
+    ),
+)
+def delete_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
+    """The tool, its accounts and their grants, and its Activity."""
+    auth = deps.auth
+
+    def work(c: Any, who: Any) -> Any:
+        _require_admin(c, who, _admin_list(request))
+        _readable(c, who, tool_id, _admin_list(request), auth)
+        accounts = _accounts(c, tool_id)
+        answer = api_tools.delete_tool(c, who, tool_id, _admin_list(request), kind=KIND)
+        for account in accounts:
+            _close(str(account["id"]))
+        return answer
+
+    return _plain(request, deps.store, work)
+
+
+@router.post(
+    "/api/v2/website-tools/{tool_id}/accounts",
+    **api_v2(
+        "Tools",
+        "addWebsiteAccount",
+        "Add an account: shared (credential administrators) or own (holder: yourself or a bot you manage; one per holder). password and totp (a 2FA setup key or otpauth:// link) are stored sealed and never shown again. username and password may be left out for a site a person signs in to by hand. Shared accounts start shared with nobody; all_bots: true shares with every agent, including future ones. Own accounts stay private",
+        "WebsiteAccountSaved",
+    ),
+)
+def add_website_account(request: Request, tool_id: str, body: WebsiteAccountCreate, deps: Injected) -> Any:
+    auth = deps.auth
+    who = request.state.identity
+    return _change(
+        request,
+        api_tools._Receipt(body),
+        _person_only,
+        lambda c: add_account(c, who, _vault(request), tool_id, body, _admin_list(request), auth),
+    )
+
+
+@router.patch(
+    "/api/v2/website-tools/{tool_id}/accounts/{account_id}",
+    **api_v2(
+        "Tools",
+        "updateWebsiteAccount",
+        "Replace login: the username, the password, or the 2FA key (totp null removes it)",
+        "WebsiteAccountSaved",
+    ),
+)
+def update_website_account(
+    request: Request, tool_id: str, account_id: str, body: WebsiteAccountUpdate, deps: Injected
+) -> Any:
+    auth = deps.auth
+    who = request.state.identity
+    receipt = api_tools._Receipt(body, totp_set="totp" in body.model_fields_set)
+    return _change(
+        request,
+        receipt,
+        _person_only,
+        lambda c: update_account(c, who, _vault(request), tool_id, account_id, body, _admin_list(request), auth),
+    )
+
+
+@router.delete(
+    "/api/v2/website-tools/{tool_id}/accounts/{account_id}",
+    **api_v2(
+        "Tools",
+        "deleteWebsiteAccount",
+        "Remove an account and its grants (its adder or anyone who can manage the account)",
+        "WebsiteDeleted",
+    ),
+)
+def delete_website_account(request: Request, tool_id: str, account_id: str, deps: Injected) -> Any:
+    auth = deps.auth
+    return _plain(
+        request, deps.store, lambda c, who: delete_account(c, who, tool_id, account_id, _admin_list(request), auth)
+    )
+
+
+@router.put(
+    "/api/v2/website-tools/{tool_id}/accounts/{account_id}/access/{subject}",
+    **api_v2(
+        "Tools",
+        "setWebsiteAccountAccess",
+        "Give a shared account to a person, a bot, a group (group:<id>, credential administrators; every person and bot in it and in the groups under it uses it) or All bots (subject: bots, credential administrators; every bot, including later ones), or take it away (on: false). Turn off All bots before removing a bot. Answers the account's whole access list",
+        "WebsiteAccountAccessSet",
+    ),
+)
+def set_website_account_access(
+    request: Request, tool_id: str, account_id: str, subject: str, body: WebsiteAccountAccess, deps: Injected
+) -> Any:
+    auth = deps.auth
+    who = request.state.identity
+    return _change(
+        request,
+        api_tools._Receipt(body, subject=subject),
+        _person_only,
+        lambda c: set_access(
+            c, who, _vault(request), tool_id, account_id, subject, body.on, _admin_list(request), auth
         ),
     )
-    def create_website_tool(request: Request, body: WebsiteToolCreate) -> Any:
-        """Add a website tool (credential administrators): its sites and whether only the browser host opens it."""
-        who = request.state.identity
-        return change(request, body, manager, lambda c: create_tool(c, who, body, admins()))
 
-    @app.get(
-        "/api/v2/website-tools/groups",
-        **api_v2(
-            "Tools",
-            "listWebsiteToolGroups",
-            "Each group with its member count and its people and bots (actors), nested groups included, for Who can use it (credential administrators)",
-            "WebsiteToolGroups",
-        ),
-    )
-    def website_tool_groups(request: Request) -> Any:
-        """Each group with its member count, for the Who can use it picker (credential administrators)."""
-        with store.read_transaction() as c:
-            return groups_view(c, request.state.identity, admins())
 
-    @app.get(
-        "/api/v2/website-tools/{tool_id}",
-        **api_v2(
-            "Tools",
-            "getWebsiteTool",
-            "One website tool: its accounts the caller uses or manages (never a password or a 2FA key), each account's browser session, the browser host, the newest Activity; to whoever may change it, who can see it. A tool the caller may not see is a 404",
-            "WebsiteTool",
-        ),
-    )
-    def get_website_tool(request: Request, tool_id: str) -> Any:
-        with store.read_transaction() as c:
-            return detail(c, request.state.identity, tool_id, admins(), auth)
+@router.get(
+    "/api/v2/website-tools/{tool_id}/accounts/{account_id}/code",
+    **api_v2(
+        "Tools",
+        "getWebsiteAccountCode",
+        "The current 2FA code, to a signed-in person who uses the account (never a bot, a token or an assistant). Logged, without the code",
+        "WebsiteCode",
+    ),
+)
+def website_account_code(request: Request, tool_id: str, account_id: str, deps: Injected) -> Any:
+    """The current 2FA code, to a signed-in person who uses the account. Logged, without the code."""
+    store = deps.store
+    auth = deps.auth
+    with store.transaction() as c:
+        vaults.validate_identity(c, request.state.identity)
+        return current_code(c, request.state.identity, _vault(request), tool_id, account_id, _admin_list(request), auth)
 
-    @app.patch(
-        "/api/v2/website-tools/{tool_id}",
-        **api_v2(
-            "Tools",
-            "updateWebsiteTool",
-            "Rename it, change its sites or Central only (credential administrators), or who can see it: audience null for Everyone, or an audience for Only listed",
-            "WebsiteToolSettings",
-        ),
-    )
-    def update_website_tool(request: Request, tool_id: str, body: WebsiteToolUpdate) -> Any:
-        who = request.state.identity
-        return change(request, body, setter, lambda c: update_tool(c, who, tool_id, body, admins(), auth))
 
-    @app.delete(
-        "/api/v2/website-tools/{tool_id}",
-        **api_v2(
-            "Tools",
-            "deleteWebsiteTool",
-            "Remove a website tool with its accounts, their grants and its Activity (credential administrators)",
-            "WebsiteDeleted",
-        ),
-    )
-    def delete_website_tool(request: Request, tool_id: str) -> Any:
-        """The tool, its accounts and their grants, and its Activity."""
-
-        def work(c: Any, who: Any) -> Any:
-            _require_admin(c, who, admins())
-            _readable(c, who, tool_id, admins(), auth)
-            accounts = _accounts(c, tool_id)
-            answer = api_tools.delete_tool(c, who, tool_id, admins(), kind=KIND)
-            for account in accounts:
-                _close(str(account["id"]))
-            return answer
-
-        return plain(request, work)
-
-    @app.post(
-        "/api/v2/website-tools/{tool_id}/accounts",
-        **api_v2(
-            "Tools",
-            "addWebsiteAccount",
-            "Add an account: shared (credential administrators) or own (holder: yourself or a bot you manage; one per holder). password and totp (a 2FA setup key or otpauth:// link) are stored sealed and never shown again. username and password may be left out for a site a person signs in to by hand. Shared accounts start shared with nobody; all_bots: true shares with every agent, including future ones. Own accounts stay private",
-            "WebsiteAccountSaved",
-        ),
-    )
-    def add_website_account(request: Request, tool_id: str, body: WebsiteAccountCreate) -> Any:
-        who = request.state.identity
-        return change(
-            request,
-            api_tools._Receipt(body),
-            person,
-            lambda c: add_account(c, who, vault(), tool_id, body, admins(), auth),
-        )
-
-    @app.patch(
-        "/api/v2/website-tools/{tool_id}/accounts/{account_id}",
-        **api_v2(
-            "Tools",
-            "updateWebsiteAccount",
-            "Replace login: the username, the password, or the 2FA key (totp null removes it)",
-            "WebsiteAccountSaved",
-        ),
-    )
-    def update_website_account(request: Request, tool_id: str, account_id: str, body: WebsiteAccountUpdate) -> Any:
-        who = request.state.identity
-        receipt = api_tools._Receipt(body, totp_set="totp" in body.model_fields_set)
-        return change(
-            request,
-            receipt,
-            person,
-            lambda c: update_account(c, who, vault(), tool_id, account_id, body, admins(), auth),
-        )
-
-    @app.delete(
-        "/api/v2/website-tools/{tool_id}/accounts/{account_id}",
-        **api_v2(
-            "Tools",
-            "deleteWebsiteAccount",
-            "Remove an account and its grants (its adder or anyone who can manage the account)",
-            "WebsiteDeleted",
-        ),
-    )
-    def delete_website_account(request: Request, tool_id: str, account_id: str) -> Any:
-        return plain(request, lambda c, who: delete_account(c, who, tool_id, account_id, admins(), auth))
-
-    @app.put(
-        "/api/v2/website-tools/{tool_id}/accounts/{account_id}/access/{subject}",
-        **api_v2(
-            "Tools",
-            "setWebsiteAccountAccess",
-            "Give a shared account to a person, a bot, a group (group:<id>, credential administrators; every person and bot in it and in the groups under it uses it) or All bots (subject: bots, credential administrators; every bot, including later ones), or take it away (on: false). Turn off All bots before removing a bot. Answers the account's whole access list",
-            "WebsiteAccountAccessSet",
-        ),
-    )
-    def set_website_account_access(
-        request: Request, tool_id: str, account_id: str, subject: str, body: WebsiteAccountAccess
-    ) -> Any:
-        who = request.state.identity
-        return change(
-            request,
-            api_tools._Receipt(body, subject=subject),
-            person,
-            lambda c: set_access(c, who, vault(), tool_id, account_id, subject, body.on, admins(), auth),
-        )
-
-    @app.get(
-        "/api/v2/website-tools/{tool_id}/accounts/{account_id}/code",
-        **api_v2(
-            "Tools",
-            "getWebsiteAccountCode",
-            "The current 2FA code, to a signed-in person who uses the account (never a bot, a token or an assistant). Logged, without the code",
-            "WebsiteCode",
-        ),
-    )
-    def website_account_code(request: Request, tool_id: str, account_id: str) -> Any:
-        """The current 2FA code, to a signed-in person who uses the account. Logged, without the code."""
-        with store.transaction() as c:
-            vaults.validate_identity(c, request.state.identity)
-            return current_code(c, request.state.identity, vault(), tool_id, account_id, admins(), auth)
-
-    @app.get(
-        "/api/v2/website-tools/{tool_id}/activity",
-        **api_v2(
-            "Tools",
-            "listWebsiteToolActivity",
-            "Who opened, filled, copied or asked for a code, on which page (host and path), with which account and where, newest first. Follow next with cursor",
-            "WebsiteToolActivity",
-        ),
-    )
-    def website_tool_activity(
-        request: Request,
-        tool_id: str,
-        cursor: str = Query(default="", max_length=200),
-        limit: int = Query(default=50, ge=1, le=ACTIVITY_MAX),
-    ) -> Any:
-        with store.read_transaction() as c:
-            return activity(c, request.state.identity, tool_id, admins(), auth, cursor, limit)
+@router.get(
+    "/api/v2/website-tools/{tool_id}/activity",
+    **api_v2(
+        "Tools",
+        "listWebsiteToolActivity",
+        "Who opened, filled, copied or asked for a code, on which page (host and path), with which account and where, newest first. Follow next with cursor",
+        "WebsiteToolActivity",
+    ),
+)
+def website_tool_activity(
+    request: Request,
+    tool_id: str,
+    deps: Injected,
+    cursor: str = Query(default="", max_length=200),
+    limit: int = Query(default=50, ge=1, le=ACTIVITY_MAX),
+) -> Any:
+    store = deps.store
+    auth = deps.auth
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        return activity(c, request.state.identity, tool_id, _admin_list(request), auth, cursor, limit)

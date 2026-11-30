@@ -47,16 +47,25 @@ import hashlib
 import importlib
 import json
 import re
+import sqlite3
 from collections.abc import Callable
-from typing import Any
+from contextlib import AbstractContextManager
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
+from fastapi import Request
 from pydantic import ConfigDict, Field, SecretStr
 
+from . import api_routing
 from . import tool_services as tool_services_module
 from . import tool_settings
 from .models import Contract
 from .store import H as hub_helpers
 from .store import Problem
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 # Untyped neighbours, typed as Any at the door (as backend/tool_settings.py does).
 TS: Any = tool_services_module
@@ -1088,52 +1097,71 @@ def view(tool: Any) -> Any:
     }
 
 
-def install(app: Any, store: Any) -> Any:
-    """`GET /api/v2/tool-templates`, `POST /api/v2/tool-templates/classify`, and on an API tool `PUT …/template`,
-    `POST …/paste` and `POST …/ungroup` (whoever manages the tool)."""
-    from fastapi import Request
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
 
-    api_tools: Any = importlib.import_module(".api_tools", __package__)
+
+def _manager(request: Request, c: Any, w: Any) -> Any:
     TA: Any = importlib.import_module(".tool_access", __package__)
+    TA.require(c, w, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=_vault(request).auth)  # pyright: ignore[reportUnknownMemberType] - untyped Vault
+
+
+def _change(request: Any, body: Any, fn: Callable[[Any], Any]) -> Any:
+    return _vault(request).change(  # pyright: ignore[reportUnknownMemberType] - untyped Vault.change
+        request.state.identity,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        partial(_manager, request),
+        fn,
+    )
+
+
+# `GET /api/v2/tool-templates`, `POST /api/v2/tool-templates/classify`, and on an API tool `PUT …/template`,
+# `POST …/paste` and `POST …/ungroup` (whoever manages the tool).
+router = api_routing.router()
+
+
+@router.get("/api/v2/tool-templates")
+def tool_templates(request: Request, deps: Injected) -> Any:
+    store = deps.store
     validate_identity: Any = importlib.import_module(".auth", __package__).validate_identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        validate_identity(c, request.state.identity)
+    return listing()
 
-    def vault() -> Any:
-        return app.state.vault
 
-    def manager(c: Any, w: Any) -> Any:
-        TA.require(c, w, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=vault().auth)
+@router.post("/api/v2/tool-templates/classify")
+def classify_paste(request: Request, body: Paste, deps: Injected) -> Any:
+    """What a paste holds, value by value: no secret's value is answered, and nothing is stored or logged."""
+    store = deps.store
+    validate_identity: Any = importlib.import_module(".auth", __package__).validate_identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        validate_identity(c, request.state.identity)
+        _manager(request, c, request.state.identity)
+    return classified(body.text.get_secret_value(), body.template)
 
-    def change(request: Any, body: Any, fn: Callable[[Any], Any]) -> Any:
-        return vault().change(
-            request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, manager, fn
-        )
 
-    @app.get("/api/v2/tool-templates")
-    def tool_templates(request: Request) -> Any:
-        with store.read() as c:
-            validate_identity(c, request.state.identity)
-        return listing()
+@router.post("/api/v2/api-tools/{tool_id}/paste")
+def paste_to_tool(request: Request, tool_id: str, body: Paste) -> Any:
+    api_tools: Any = importlib.import_module(".api_tools", __package__)
+    return _change(
+        request, api_tools._Receipt(body), lambda c: paste(c, request.state.identity, _vault(request), tool_id, body)
+    )
 
-    @app.post("/api/v2/tool-templates/classify")
-    def classify_paste(request: Request, body: Paste) -> Any:
-        """What a paste holds, value by value: no secret's value is answered, and nothing is stored or logged."""
-        with store.read() as c:
-            validate_identity(c, request.state.identity)
-            manager(c, request.state.identity)
-        return classified(body.text.get_secret_value(), body.template)
 
-    @app.post("/api/v2/api-tools/{tool_id}/paste")
-    def paste_to_tool(request: Request, tool_id: str, body: Paste) -> Any:
-        return change(
-            request, api_tools._Receipt(body), lambda c: paste(c, request.state.identity, vault(), tool_id, body)
-        )
+@router.put("/api/v2/api-tools/{tool_id}/template")
+def set_tool_template(request: Request, tool_id: str, body: TemplateSet) -> Any:
+    return _change(
+        request, body, lambda c: set_template(c, request.state.identity, _vault(request), tool_id, body.template)
+    )
 
-    @app.put("/api/v2/api-tools/{tool_id}/template")
-    def set_tool_template(request: Request, tool_id: str, body: TemplateSet) -> Any:
-        return change(request, body, lambda c: set_template(c, request.state.identity, vault(), tool_id, body.template))
 
-    @app.post("/api/v2/api-tools/{tool_id}/ungroup")
-    def ungroup_tool(request: Request, tool_id: str) -> Any:
-        with store.transaction() as c:
-            validate_identity(c, request.state.identity)
-            return ungroup(c, request.state.identity, vault(), tool_id)
+@router.post("/api/v2/api-tools/{tool_id}/ungroup")
+def ungroup_tool(request: Request, tool_id: str, deps: Injected) -> Any:
+    store = deps.store
+    validate_identity: Any = importlib.import_module(".auth", __package__).validate_identity
+    with store.transaction() as c:
+        validate_identity(c, request.state.identity)
+        return ungroup(c, request.state.identity, _vault(request), tool_id)
