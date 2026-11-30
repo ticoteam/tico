@@ -157,11 +157,16 @@ def owe(conn: "sqlite3.Connection", file_id: str, version: int, key: str) -> Row
     found = get(conn, file_id, version, key)
     H = _h()
     now = H.now()
-    if found and found["verdict"] is None and not found["tries"] and str(found["next_try_at"] or "") > now:
-        # Put off as an orphan (run: no open task waited on it) and attached again: due now, not after the orphan's
-        # wait. A failed call's retry wait (tries > 0) stands.
-        conn.execute("UPDATE page_verdicts SET next_try_at=?, updated_at=? WHERE id=?", (now, now, found["id"]))
-        found = get(conn, file_id, version, key)
+    if found and found["verdict"] is None:
+        # Put off as an orphan (run: no open task waited on it) and attached again: due when it would have been without
+        # the orphan's wait. That is now, or the end of a failed call's retry wait, which `record` set from its
+        # `updated_at` (a deferral leaves `updated_at` as it was).
+        tries = int(found["tries"] or 0)
+        due = H.shift(found["updated_at"], seconds=RETRY_S[min(tries, len(RETRY_S)) - 1]) if tries else now
+        due = max(due, now)
+        if str(found["next_try_at"] or "") > due:
+            conn.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=?", (due, found["id"]))
+            found = get(conn, file_id, version, key)
     if found:
         return found
     conn.execute(

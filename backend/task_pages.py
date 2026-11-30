@@ -462,8 +462,24 @@ def submit(
     _, context, _ = judged_against(conn, row, found)
     heads: dict[str, str | None] = context.get("heads") or {}
     if not all(heads.values()):
-        return None  # a PR not read yet: leave the write in place until the page can be submitted
+        # a PR not read yet: leave the write in place until the page can be submitted, but a page that left is gone
+        _retire_departed(conn, row, found, document)
+        return None
     return _submit_pages(conn, row, found, document, file_id, version, by)
+
+
+def _retire_departed(conn: "sqlite3.Connection", row: Row, found: Row, document: str) -> dict[str, int]:
+    """A page unlinked, archived or deleted is no longer submitted: its row is replaced, so the Jev step stops judging
+    it for this task (page_verdicts.WAITING_SQL) and its rounds show it replaced. Returns the live document set."""
+    from . import hubdb
+
+    pages = live_documents(conn, row["id"], document)
+    conn.execute(
+        "UPDATE requirement_pages SET replaced_at=? WHERE visit_id=? AND requirement_id=? AND replaced_at IS NULL "
+        "AND file_id NOT IN (SELECT value FROM json_each(?))",
+        (hubdb.now(), row["visit"]["id"], found["id"], json.dumps(sorted(pages))),
+    )
+    return pages
 
 
 def _submit_pages(
@@ -478,17 +494,9 @@ def _submit_pages(
     saying: Row | None = None,
 ) -> Row | None:
     """Pin the live document set before evaluating the task. Link and archive edits leave other submissions alone."""
-    from . import hubdb
     from . import task_engine as E
 
-    pages = live_documents(conn, row["id"], document)
-    # A page unlinked, archived or deleted is no longer submitted: its row is replaced, so the Jev step stops judging
-    # it for this task (page_verdicts.WAITING_SQL) and its rounds show it replaced.
-    conn.execute(
-        "UPDATE requirement_pages SET replaced_at=? WHERE visit_id=? AND requirement_id=? AND replaced_at IS NULL "
-        "AND file_id NOT IN (SELECT value FROM json_each(?))",
-        (hubdb.now(), row["visit"]["id"], found["id"], json.dumps(sorted(pages))),
-    )
+    pages = _retire_departed(conn, row, found, document)
     if version is not None:
         if file_id not in pages:
             return None

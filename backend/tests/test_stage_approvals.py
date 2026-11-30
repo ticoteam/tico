@@ -845,6 +845,26 @@ def test_a_page_archived_off_its_approval_is_marked_replaced(api):
     assert not _waited_on(api, row["id"], second["file_id"])
 
 
+def test_a_page_archived_off_its_approval_while_a_pr_is_unread_is_marked_replaced(api, monkeypatch):
+    """A linked pull request whose head is not read yet holds new submissions back, not the page that left."""
+    from backend import task_pages as TP
+
+    _, row = _flow(api)
+    first = _write(api, row["id"], SPEC, "ana-test")
+    second = _attach_second_spec(api, row)
+    real = TP.judged_against
+
+    def unread_head(*args, **kwargs):
+        verdict, context, more = real(*args, **kwargs)
+        return verdict, {**context, "heads": {"ticoteam/tico#1": None}}, more
+
+    monkeypatch.setattr(TP, "judged_against", unread_head)
+    r = api.patch("/api/v2/files/" + second["file_id"], json={"archived": True}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert _open_rows(api, row["id"]) == {first["file_id"]: 1}
+    assert not _waited_on(api, row["id"], second["file_id"])
+
+
 def test_a_page_unlinked_from_its_approval_is_marked_replaced(api):
     _, row = _flow(api)
     first = _write(api, row["id"], SPEC, "ana-test")
