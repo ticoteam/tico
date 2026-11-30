@@ -155,6 +155,11 @@ def test_calendar_changes_reach_only_viewers_who_may_see_the_person_the_task_and
                 ("google", "google-fay", "google:fay@acme.example", now),  # a person's: read as their busy times
             ],
         )
+        # A shared Google calendar Eve wrote to: only she is known to reach it, however connected anyone else is.
+        c.execute(
+            "INSERT INTO changes(topic,kind,subject_id,ref,actor,created_at) VALUES('calendar','google',?,?,?,?)",
+            ("google-shared", "google:planning@group.calendar.google.com", "human:eve", now),
+        )
 
     def delivered(name):
         with store.read() as c:
@@ -162,7 +167,8 @@ def test_calendar_changes_reach_only_viewers_who_may_see_the_person_the_task_and
         return {data["id"] for _, topic, data in events if topic == "calendar"}
 
     visible = {"away-ben", "event-ben", "matter:" + open_task["id"], "google-fay"}
-    assert delivered("eve") == visible
+    assert delivered("eve") == visible | {"google-shared"}
     # Fay sees Cara and may read neither the private task nor the mailbox; the owner reads the private task too.
     assert delivered("fay") == visible | {"away-cara", "event-cara"}
+    assert "google-shared" not in delivered("ana")
     assert "matter:" + secret["id"] in delivered("ana")

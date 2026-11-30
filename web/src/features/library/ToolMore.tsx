@@ -614,8 +614,9 @@ export function MessagesView() {
 
 const SENT: Record<string, string> = { ready: 'Waiting', sending: 'Sending', delivered: 'Delivered', failed: 'Failed', canceled: 'Canceled', withheld: 'Held back' };
 
-/** Where it sends and how its sends went; its ⋯ holds Edit, Send test, Pause, New secret and Delete. Tools is its only
-    home: Add tool › Webhook adds one. */
+/** Where it sends and how its sends went; its ⋯ holds Edit, Send test, Pause, New secret and Delete. Only its maker
+    edits, tests, turns on, renews or retries it (can_edit); the owner and Admins may pause or delete anyone's. Tools is
+    its only home: Add tool › Webhook adds one. */
 export function WebhookView({ id, row }: { id: string; row: ToolIndexRow | undefined }) {
   const hook = useQuery(webhookQuery(id));
   const sends = useQuery(webhookSendsQuery(id));
@@ -633,10 +634,12 @@ export function WebhookView({ id, row }: { id: string; row: ToolIndexRow | undef
       more={
         w?.can_change && (
           <PageMore>
-            <MenuItem label="Edit" onSelect={() => setDialog('edit')} />
-            <MenuItem label="Send test" onSelect={() => void press('tools.testWebhook', { webhook: id }, 'The test did not send')} />
-            <MenuItem label={paused ? 'Send again' : 'Pause'} onSelect={() => void press('tools.pauseWebhook', { webhook: id, on: paused }, paused ? 'It did not restart' : 'It did not pause')} />
-            <MenuItem label="New secret" onSelect={() => setDialog('secret')} />
+            {w.can_edit && <MenuItem label="Edit" onSelect={() => setDialog('edit')} />}
+            {w.can_edit && <MenuItem label="Send test" onSelect={() => void press('tools.testWebhook', { webhook: id }, 'The test did not send')} />}
+            {(w.can_edit || !paused) && (
+              <MenuItem label={paused ? 'Send again' : 'Pause'} onSelect={() => void press('tools.pauseWebhook', { webhook: id, on: paused }, paused ? 'It did not restart' : 'It did not pause')} />
+            )}
+            {w.can_edit && <MenuItem label="New secret" onSelect={() => setDialog('secret')} />}
             <MenuRule />
             <MenuItem label="Delete" onSelect={() => setDialog('delete')} />
           </PageMore>
@@ -658,7 +661,7 @@ export function WebhookView({ id, row }: { id: string; row: ToolIndexRow | undef
       }
       recent={sends.data?.map((x) => (
         <UseRow key={x.id} title={x.subject || x.type} ctx={x.last_status ? `${SENT[x.state] ?? x.state} (${x.last_status})` : (SENT[x.state] ?? x.state)} at={x.delivered_at ?? x.created_at}>
-          {w?.can_change && (x.state === 'failed' || x.state === 'canceled') && (
+          {w?.can_edit && (x.state === 'failed' || x.state === 'canceled') && (
             <IconButton icon="refresh" label="Retry" size="sm" onClick={() => press('tools.retrySend', { webhook: id, send: x.id }, 'Not sent again')} />
           )}
         </UseRow>

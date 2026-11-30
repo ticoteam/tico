@@ -373,8 +373,8 @@ approved. See [Skills: Screening](skills.md#screening).
 
 An endpoint is an address Tico posts events to ([API](api.md#outgoing-webhooks)).
 
-- **People** make and manage their own endpoints; the owner and admins manage every one. Agent Ops acting for a person has that
-  person's rights.
+- **People** make and manage their own endpoints; the owner and admins may pause or delete any one, and only its maker edits,
+  turns on, tests or resends it, since it sends what its maker may read. Agent Ops acting for a person has that person's rights.
 - **A bot** cannot make one on its own. Its request asks a person for an OK of those exact details, and the endpoint is
   made, owned by the person who OK'd it from its preview, when the bot repeats the call. A bot sees every endpoint
   without its full address, and changes none.

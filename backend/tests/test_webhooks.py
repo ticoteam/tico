@@ -333,19 +333,22 @@ def test_people_manage_their_own_endpoints_and_the_owner_all(api, net):
     assert get(api, "webhooks", token="priya-test")["items"] == []
     get(api, f"webhooks/{mine['id']}", token="priya-test", expected=404)
     post(api, f"webhooks/{mine['id']}/pause", {}, token="priya-test", expected=403)
-    listed = get(api, "webhooks")["items"]  # the owner sees it, and may rename, pause or delete it
+    listed = get(api, "webhooks")["items"]  # the owner sees it, and may pause or delete it, never edit it (FV-16)
     assert [h["id"] for h in listed] == [mine["id"]] and listed[0]["can_change"] is True
-    renamed = post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed"})["webhook"]
-    assert renamed["name"] == "Renamed" and renamed["revision"] == 2
+    assert listed[0]["can_edit"] is False
+    post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed"}, expected=403)
+    renamed = post(api, f"webhooks/{mine['id']}/update", {"name": "Renamed"}, token="ben-test")["webhook"]
+    assert renamed["name"] == "Renamed" and renamed["revision"] == 2 and renamed["can_edit"] is True
     # What it hears is Ben's to change: it is built from what Ben may read.
     post(api, f"webhooks/{mine['id']}/update", {"events": ["task.done"]}, expected=403)
     updated = post(api, f"webhooks/{mine['id']}/update", {"events": ["task.done"]}, token="ben-test")["webhook"]
     assert updated["events"] == ["task.done"] and updated["revision"] == 3
-    post(api, f"webhooks/{mine['id']}/update", {"name": "x", "expected_revision": 1}, expected=409)
+    post(api, f"webhooks/{mine['id']}/update", {"name": "x", "expected_revision": 1}, token="ben-test", expected=409)
     paused = post(api, f"webhooks/{mine['id']}/pause", {"reason": "Maintenance"})["webhook"]
     assert paused["enabled"] is False and paused["paused_reason"] == "Maintenance"
     post(api, f"webhooks/{mine['id']}/send", {"type": "custom.x"}, token="ben-test", expected=409)
-    post(api, f"webhooks/{mine['id']}/resume", {})
+    post(api, f"webhooks/{mine['id']}/resume", {}, expected=403)  # turning it on sends Ben's data: Ben's call
+    post(api, f"webhooks/{mine['id']}/resume", {}, token="ben-test")
     post(api, f"webhooks/{mine['id']}/send", {"type": "custom.x"}, token="ben-test")
     post(api, f"webhooks/{mine['id']}/send", {"type": "task.done"}, token="ben-test", expected=422)  # custom names only
     post(api, f"webhooks/{mine['id']}/example", {"type": "task.done"}, token="ben-test")

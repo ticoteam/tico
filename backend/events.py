@@ -2114,9 +2114,10 @@ def read_in(
 def _calendar_shown(view, row):
     """Whether a `calendar` change may go to this viewer: not about a person they may not see (the calendar's owner,
     the person away, the matter's owner, the person whose Google calendar it is), not a private matter's dates they
-    may not read, and not a Google calendar they have no way to read. The last is Calendar's own rule for a person
-    (calendar_api._google_source): a teammate's Google calendar is read as their busy times, any other Google calendar
-    only through the viewer's own connected Google account."""
+    may not read, and not a Google calendar no one has shown they may read. A teammate's Google calendar is read as
+    their busy times (calendar_api._google_source); whether a connected account reaches any other Google calendar is
+    only known to Google, so its change goes only to the person whose write made it (FV-16), and everyone else's
+    calendar view reads it the next time it loads, under Calendar's own checks."""
     c, kind, ref = view.c, row["kind"], str(row["ref"] or "")
     person = ref[6:] if ref.startswith("human:") else None  # away, and a matter's owner (due)
     if kind == "event":
@@ -2127,7 +2128,7 @@ def _calendar_shown(view, row):
         found = c.execute("SELECT id FROM humans WHERE lower(email)=?", (address,)).fetchone() if address else None
         if found:
             person = found["id"]
-        elif not _own_google(view):
+        elif row["actor"] != view.who.actor:
             return False
     if person and person in view.unseen_people():
         return False
@@ -2137,20 +2138,6 @@ def _calendar_shown(view, row):
         if not task or not view.privacy.task_readable(c, view.who, task):
             return False
     return True
-
-
-def _own_google(view):
-    """Whether the viewer reads Google calendars as themselves: their own address is connected (calendar_api
-    _viewer_google). Asked once per read."""
-    if "own_google" not in view.mine:
-        from . import channel_hooks
-
-        address = str(view.who.email or "").strip().lower()
-        try:
-            view.mine["own_google"] = bool(address) and channel_hooks.calendar().connected(view.c, address)
-        except LookupError:  # no Calendar module: no Google calendar is read here at all
-            view.mine["own_google"] = False
-    return view.mine["own_google"]
 
 
 def _alike(view, topic, rows, key, build):

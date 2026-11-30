@@ -41,12 +41,10 @@ def test_an_admin_who_did_not_make_an_endpoint_cannot_change_its_events_filter_o
     assert shown["events"] == ["custom.*"] and shown["headers"] == [] and shown["filter"]["bots"] == []
 
 
-def test_an_admin_who_did_not_make_an_endpoint_may_resave_it_unchanged_and_rename_it(api, net):
+def test_an_admin_who_did_not_make_an_endpoint_cannot_edit_it_at_all(api, net):
     bens = make(api, events=["custom.*"], token="ben-test")
-    renamed = post(api, f"webhooks/{bens['id']}/update", {"name": "Renamed", "url": URL, "events": ["custom.*"]})[
-        "webhook"
-    ]
-    assert renamed["name"] == "Renamed" and renamed["url"] == URL
+    post(api, f"webhooks/{bens['id']}/update", {"name": "Renamed", "url": URL, "events": ["custom.*"]}, expected=403)
+    assert get(api, f"webhooks/{bens['id']}", token="ben-test")["webhook"]["name"] == bens["name"]
 
 
 def test_an_admin_who_did_not_make_an_endpoint_cannot_retry_a_send(api, net):
@@ -64,10 +62,17 @@ def test_an_admin_who_did_not_make_an_endpoint_cannot_recover_or_replay_it(api, 
     assert [s["state"] for s in sends(api, bens["id"])] == ["failed"]
 
 
-def test_an_admin_who_did_not_make_an_endpoint_may_still_pause_resume_and_delete_it(api, net):
+def test_an_admin_who_did_not_make_an_endpoint_may_only_pause_and_delete_it(api, net):
     bens = make(api, events=["custom.*"], token="ben-test")
     assert post(api, f"webhooks/{bens['id']}/pause", {})["webhook"]["enabled"] is False
-    assert post(api, f"webhooks/{bens['id']}/resume", {})["webhook"]["enabled"] is True
+    # Turning it back on, a new signing secret or an example send all act as Ben: only Ben does them.
+    post(api, f"webhooks/{bens['id']}/resume", {}, expected=403)
+    post(api, f"webhooks/{bens['id']}/enable", {}, expected=403)
+    post(api, f"webhooks/{bens['id']}/rotate", {}, expected=403)
+    assert get(api, f"webhooks/{bens['id']}", token="ben-test")["webhook"]["enabled"] is False
+    assert post(api, f"webhooks/{bens['id']}/resume", {}, token="ben-test")["webhook"]["enabled"] is True
+    post(api, f"webhooks/{bens['id']}/example", {"type": "task.done"}, expected=403)
+    assert sends(api, bens["id"]) == []
     assert post(api, f"webhooks/{bens['id']}/delete", {})["deleted"] is True
 
 
@@ -166,7 +171,24 @@ def test_retry_refuses_a_send_whose_subject_the_owner_can_no_longer_read(api, ne
         c.execute("UPDATE webhook_sends SET state='failed' WHERE webhook_id=?", (priyas["id"],))
     send_id = sends(api, priyas["id"])[0]["id"]
     post(api, f"webhooks/{priyas['id']}/sends/{send_id}/retry", {}, token="priya-test", expected=409)
-    assert sends(api, priyas["id"])[0]["state"] == "failed"
+    # Canceled for good, so no later recover offers it again.
+    shown = sends(api, priyas["id"])[0]
+    assert (shown["state"], shown["last_error"]) == ("canceled", W.GONE)
+    assert post(api, f"webhooks/{priyas['id']}/recover", {"since": "2020-01-01"}, token="priya-test")["recovered"] == 0
+
+
+def test_retry_refuses_a_delivered_send_the_owner_can_no_longer_read_and_keeps_its_record(api, net):
+    priyas = make(api, events=["custom.*"], token="priya-test")
+    with api.app.state.store.transaction() as c:
+        private = H.task_create(c, "human:ben", "Review the packet", "Details.", "bot:cpo", private=True, lint=False)
+        hook = c.execute("SELECT * FROM webhooks WHERE id=?", (priyas["id"],)).fetchone()
+        _queue(c, hook, "we_sent", private["id"], {"text": "packet"})
+        c.execute(
+            "UPDATE webhook_sends SET state='delivered', delivered_at=? WHERE webhook_id=?", (H.now(), hook["id"])
+        )
+    send_id = sends(api, priyas["id"])[0]["id"]
+    post(api, f"webhooks/{priyas['id']}/sends/{send_id}/retry", {}, token="priya-test", expected=409)
+    assert sends(api, priyas["id"])[0]["state"] == "delivered"
 
 
 def test_recover_cancels_failed_sends_whose_subject_the_owner_can_no_longer_read(api, net):

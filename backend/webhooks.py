@@ -635,13 +635,14 @@ def may_manage(who, hook=None):
 
 
 def may_redirect(who, hook):
-    """Where an endpoint sends and what it hears is built under its maker's read view (`created_by`), so only the maker
-    changes its address, events, filter or headers, or sends its log again. An admin may still rename, pause, turn on
-    or delete it: none of those sends the maker's data anywhere the maker did not choose."""
+    """Everything an endpoint sends is built under its maker's read view (`created_by`), so only the maker edits it,
+    turns it back on, rotates its secret, sends it an example or sends its log again (FV-16). An owner or admin may
+    only pause or delete someone else's endpoint: neither sends the maker's data anywhere."""
     if hook["created_by"] != who.actor:
         raise Problem(
             "forbidden",
-            "Only the person who made this endpoint may change where it sends or what it hears, or send its log again",
+            "Only the person who made this endpoint may change it, turn it on or send to it; an admin may pause or "
+            "delete it",
             403,
         )
 
@@ -738,6 +739,7 @@ def view(hook, who, tally=None):
         "revision": hook["revision"],
         "old_secret_until": grace,
         "can_change": mine,
+        "can_edit": is_person(who) and hook["created_by"] == who.actor,
         "filter": {"departments": [], "bots": [], "pipelines": [], **filter_of(hook)},
         "headers": [
             {
@@ -1036,38 +1038,12 @@ def pending_change(c, who, hook_id, body, vault=None):
     change the endpoint, as the tap would be. A secret listed without a value keeps its saved one, as the save does."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     body = body if isinstance(body, dict) else {}
     url = body.get("url") or hook["url"]
     items = body.get("headers")
-    if _redirects(hook, url, body):
-        may_redirect(who, hook)
     kept = kept_by(headers_of(hook), items if isinstance(items, list) or items is None else [])
     return hook, destination_change(c, hook, url, kept, vault), kept
-
-
-def _redirects(hook, url, body):
-    """Whether an update `body` (as the card gets it, a dict) changes where the endpoint sends or what it hears, by the
-    values it carries, as `update` decides after cleaning them: a rename that repeats the saved events is not one."""
-    if url != hook["url"]:
-        return True
-    if body.get("events") is not None and clean_events(body["events"]) != json.loads(hook["events"]):
-        return True
-    filt = body.get("filter")
-    if filt is not None and {k: v for k, v in dict(filt).items() if v} != filter_of(hook):
-        return True
-    items = body.get("headers")
-    if items is None:
-        return False
-    saved = {(h["name"], bool(h["secret"])): (None if h["secret"] else h["value"]) for h in headers_of(hook)}
-    asked = {}
-    for item in items if isinstance(items, list) else []:
-        item = item if isinstance(item, dict) else getattr(item, "__dict__", {})
-        key = (str(item.get("name") or "").strip().lower(), bool(item.get("secret")))
-        value = item.get("value")
-        if key[1] and value not in (None, ""):
-            return True  # a new secret value
-        asked[key] = None if key[1] else value
-    return asked != saved
 
 
 def update(c, who, hook_id, body, vault=None):
@@ -1078,6 +1054,7 @@ def update(c, who, hook_id, body, vault=None):
     `expected_revision`, so the decision is about the endpoint as the editor saw it."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if body.expected_revision is not None and body.expected_revision != hook["revision"]:
         raise Problem("version_conflict", "This endpoint changed; refresh before saving", 409)
     option = destinations.choice(body.credentials)
@@ -1098,8 +1075,6 @@ def update(c, who, hook_id, body, vault=None):
         if vault is None:
             raise Problem("webhook", "Headers cannot be changed here", 422)
         headers = clean_headers(c, vault, hook_id, body.headers, headers)
-    if url != hook["url"] or events != json.loads(hook["events"]) or filt != filter_of(hook) or headers != before:
-        may_redirect(who, hook)
     kept = carried(before, headers)
     moved = destination_change(c, hook, url, kept, vault)
     if moved and not option:
@@ -1147,6 +1122,7 @@ def rotate(c, vault, who, hook_id):
     """A new secret; the old one keeps signing beside it for a day, so the receiver can switch without a gap."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     old = vault.cipher.unseal(c, D.sealed_as(hook_id), hook["secret"])
     secret = new_secret()
     c.execute(
@@ -1177,6 +1153,7 @@ def pause(c, who, hook_id, reason=""):
 def resume(c, who, hook_id):
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if needs_value(headers_of(hook)):
         raise Problem(
             "needs_value",
@@ -1230,6 +1207,7 @@ def send_example(c, who, hook_id, body):
     """The catalog's example for an event, or a plain test message, sent now to one endpoint."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     name = canonical(body.type) if body.type else "custom.example"
     if not name:
         raise Problem("webhook", f"{body.type} is not an event Tico sends", 422)
@@ -1273,7 +1251,9 @@ def one_send(c, who, hook_id, send_id):
 
 def retry(c, who, hook_id, send_id):
     """Send a failed, canceled or delivered send again now (a delivered one is a resend). Its id and body stay, so a
-    receiver that kept the first still drops the repeat."""
+    receiver that kept the first still drops the repeat. A failed or canceled send its maker may no longer read is
+    canceled for good instead, and the route refuses once that is saved (`refused_retry`); a delivered one keeps its
+    record and is refused at once."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
     may_redirect(who, hook)
@@ -1285,7 +1265,14 @@ def retry(c, who, hook_id, send_id):
     if row["state"] == "withheld":
         raise Problem("webhook", "A rehearsal copy sends nothing", 409)
     if not readable_send(c, hook["created_by"], row):
-        raise Problem("webhook", "The person who owns this endpoint may no longer read this", 409)
+        if row["state"] == "delivered":
+            raise Problem("webhook", GONE, 409)
+        c.execute(
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=?, claimed_at=NULL WHERE id=?",
+            (GONE, H.now(), send_id),
+        )
+        # Only its id and state: its subject is what the maker may no longer read.
+        return {"id": send_id, "state": "canceled", "last_error": GONE}
     c.execute(
         "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
         (H.now(), send_id),
@@ -1815,4 +1802,13 @@ def webhook_send_one(request: Request, hook_id: str, send_id: str, deps: Injecte
 def webhook_retry(request: Request, hook_id: str, send_id: str, body: M.Empty, deps: Injected):
     """Send a failed, canceled or delivered send again."""
     mutate = deps.mutate
-    return mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)})
+    return refused_retry(mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)}))
+
+
+def refused_retry(out):
+    """A retry whose send `retry` canceled (its maker may no longer read it) answers 409 once the cancellation is
+    saved, so the send is never left failed and offered again."""
+    send = out.get("send") if isinstance(out, dict) else None
+    if send and send["state"] == "canceled" and send["last_error"] == GONE:
+        raise Problem("webhook", GONE, 409)
+    return out
