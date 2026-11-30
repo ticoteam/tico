@@ -79,8 +79,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 
 /* the menu */
 .phone .m-head{flex:none;height:60px;display:flex;align-items:center;gap:2px;padding:6px 6px 0 14px}
-/* stylelint-disable-next-line color-no-hex -- mask */
-.phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding-bottom:18px;-webkit-mask-image:linear-gradient(#000 calc(100% - 22px),transparent);mask-image:linear-gradient(#000 calc(100% - 22px),transparent)}
+.phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding-bottom:18px}
 .phone .m-scroll .nav-item{font-size:15px}
 .phone .m-scroll .nav-kid{height:40px;font-size:var(--t-base)}
 .phone .tree-row,.phone .tree-team{height:44px;font-size:15px}

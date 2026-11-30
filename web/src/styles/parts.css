@@ -133,9 +133,20 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
   transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .scope-pick:hover{background:var(--hover);color:var(--ink)}
 .page-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
-/* a list that runs past its sheet fades out, it is not cut */
-/* stylelint-disable-next-line color-no-hex -- mask */
-.tasks-body,.task-body,.tl-list,.nav-scroll{-webkit-mask-image:linear-gradient(#000 calc(100% - 28px),transparent);mask-image:linear-gradient(#000 calc(100% - 28px),transparent)}
+/* a list that runs past its sheet fades out while more is below, it is not cut; a list that fits, or one scrolled to its
+   end, shows its last row whole. The fade follows the list's own scroll; a browser without scroll-driven animation
+   draws no fade. */
+@property --fade-foot{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes fade-foot{from{--fade-foot:28px}to{--fade-foot:0px}}
+@supports (animation-timeline:scroll()){
+  /* a virtual list scrolls itself inside its page's body (.tl-vl, .up-vl, .lib-vl, .set-vl); the phone's menu is .m-scroll */
+  .tasks-body,.task-body,.tl-list,.nav-scroll,.ca-list,.pk-body,.board,.set-body,.tl-vl,.up-vl,.lib-vl,.set-vl,.m-scroll{
+    /* stylelint-disable-next-line color-no-hex -- mask */
+    -webkit-mask-image:linear-gradient(#000 calc(100% - var(--fade-foot)),transparent);
+    /* stylelint-disable-next-line color-no-hex -- mask */
+    mask-image:linear-gradient(#000 calc(100% - var(--fade-foot)),transparent);
+    animation:fade-foot linear both;animation-timeline:scroll(self block);animation-range:calc(100% - 28px) 100%}
+}
 
 /* rows: a title, an avatar, an age; state is a mark in the margin */
 .row{height:var(--row);display:grid;align-items:center;border-radius:var(--r-row);padding:0 8px;position:relative;transition:background var(--dur-fast) var(--ease)}
@@ -369,8 +380,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .toast button{height:var(--ctl);padding:0 10px;margin-left:10px;border:0;background:none;border-radius:var(--r-chip);color:var(--ink);font-weight:var(--w-strong)}
 .toast button:hover{background:var(--hover)}
 
-/* ---------- phone: one sheet, 44px targets, the five-slot bar, the task dock ---------- */
-.bar{display:none}
+/* ---------- phone: one sheet, 44px targets, the task dock ---------- */
 :where(html[data-layout="cards"]){
   .not-phone{display:none!important}
   .only-phone,.ib.only-phone{display:inline-grid}
@@ -382,7 +392,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .ib .ico{width:20px;height:20px}
   .btn{padding:0 14px}
   .scope-pick{padding:0 4px 0 8px;margin-left:0}
-  .page-body{padding-bottom:88px}
 
   .tasks-body{padding:0 8px 96px}
   .stage-head{height:40px;padding-left:8px}
@@ -432,10 +441,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .tv.is-bare .tv-head{padding:0 16px}
   .tv.is-bare .chat-body{border-top:1px solid var(--line);margin-top:12px}
 
-  .bar{display:grid;grid-template-columns:repeat(5,1fr);align-items:center;position:fixed;left:10px;right:10px;bottom:10px;height:62px;padding:0 4px;border-radius:24px;z-index:20;
-    background:var(--raised);box-shadow:var(--lift-3)}
-  /* rows fade out before they reach the bar, so none shows in the gap under it */
-  body:has(.bar)::after{content:"";position:fixed;left:0;right:0;bottom:0;height:104px;z-index:19;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--sheet) 58%)}
   .slot{height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:18px;color:var(--muted);font-size:var(--t-xs);line-height:1}
   .slot .ico{width:22px;height:22px}
   .slot.is-active{color:var(--ink);font-weight:var(--w-strong)}
