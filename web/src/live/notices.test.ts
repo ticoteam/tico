@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { queryClient } from '@/data';
+import { connectionChanged } from '@/data/held';
 import type { TicoDesktop } from '@/desktop';
 import { installNotices, noticesSettled, resetNotices } from './notices';
-import { dispatch } from './patch';
+import { dispatch, resetPatchState } from './patch';
 
 // System notifications (platforms.md 4.7): a new ask and a ring, only while the page is out of sight, once each.
 // No real Notification: a stand-in records what would show.
@@ -101,6 +102,22 @@ describe('asks', () => {
     FakeNote.shown[0]!.onclick!();
     await vi.waitFor(() => expect(go).toHaveBeenCalledWith('shell.goTo', { to: '/task/12' }, { via: 'click' }));
   });
+
+  it('continues persisting remembered ids after localStorage reaches the 200-item cap', async () => {
+    const existing = Array.from({ length: 200 }, (_, i) => `old-${i}`);
+    localStorage.setItem('tico.notified.p1', JSON.stringify(existing));
+    list = [ask('new-201')];
+    await needs('new-201');
+    expect(FakeNote.shown).toHaveLength(1);
+    const stored = JSON.parse(localStorage.getItem('tico.notified.p1') || '[]') as string[];
+    expect(stored).toHaveLength(200);
+    expect(stored).toContain('new-201');
+    expect(stored).not.toContain('old-0');
+
+    // Receiving the same 201st ask again must not duplicate-notify
+    await needs('new-201');
+    expect(FakeNote.shown).toHaveLength(1);
+  });
 });
 
 describe('rings', () => {
@@ -114,6 +131,18 @@ describe('rings', () => {
     expect(FakeNote.shown).toHaveLength(1);
     queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
     expect(FakeNote.shown[0]!.close).toHaveBeenCalled();
+  });
+
+  it('closes open call-ring notifications on signed-out and stopLive / resetPatchState', async () => {
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
+    connectionChanged('signed-out');
+    expect(FakeNote.shown[0]!.close).toHaveBeenCalledTimes(1);
+
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c2')] });
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(2));
+    resetPatchState();
+    expect(FakeNote.shown[1]!.close).toHaveBeenCalledTimes(1);
   });
 
   it('nothing without permission', async () => {

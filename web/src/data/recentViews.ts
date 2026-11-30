@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { readPref, removePref, usePref, writePref } from '@/prefs';
+import { onConnectionStatus } from './held';
 
 /* Recent views: the last views a person opened, newest first, for the top bar's Recent views button (shell/Recent.tsx)
    and for Search with nothing typed. Kept on this device, for this person in this company, under one versioned key:
@@ -173,6 +174,10 @@ export function forgetRecentViews(): void {
   removePref(KEY);
   gone.clear();
 }
+
+onConnectionStatus((s) => {
+  if (s === 'signed-out') forgetRecentViews();
+});
 
 const shown = (rows: RecentView[], open: string) => rows.filter((r) => r.key !== open && !gone.has(r.key)).slice(0, RECENT_VIEWS);
 

@@ -661,6 +661,59 @@ describe('A meeting beside List', () => {
     fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
     expect(within(panel).getByText('Second line')).toBeTruthy();
   });
+
+  it('switching meetings keeps notes isolated per meeting and does not advance saved state on failed editNote', async () => {
+    const m1 = meeting({ id: 'mt1', title: 'Meeting A', can_edit: true, note: 'Notes A' });
+    const m2 = meeting({ id: 'mt2', title: 'Meeting B', can_edit: true, note: 'Notes B' });
+    const emptyItems = (id: string) => ({ id, can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } });
+    queryClient.setQueryData(meetingQuery('mt1').queryKey, m1);
+    queryClient.setQueryData(meetingQuery('mt2').queryKey, m2);
+    queryClient.setQueryData(itemsQuery('mt1').queryKey, emptyItems('mt1'));
+    queryClient.setQueryData(itemsQuery('mt2').queryKey, emptyItems('mt2'));
+    queryClient.setQueryData(meetingsQuery().queryKey, { meetings: [m1, m2], count: 2, pending_count: 0 });
+    let failFirst = true;
+    answer = (url, init) => {
+      if (url.endsWith('/meetings/mt1/edit') && init?.method === 'POST') return json({ ...m1, note: 'Notes A updated' });
+      if (url.endsWith('/meetings/mt2/edit') && init?.method === 'POST') {
+        if (failFirst) {
+          failFirst = false;
+          return json({ error: { code: 'bad_request', message: 'save failed' } }, 400);
+        }
+        return json({ ...m2, note: 'Notes B updated' });
+      }
+      return undefined;
+    };
+    const router = show('/calendar?view=list&panel=meeting%3Amt1');
+    const panelA = await screen.findByRole('complementary', { name: 'Meeting A' });
+    const boxA = within(panelA).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    expect(boxA.value).toBe('Notes A');
+
+    // Edit Meeting A's notes, then switch straight to Meeting B before debounce fires
+    fireEvent.change(boxA, { target: { value: 'Notes A updated' } });
+    await router.navigate({ to: '/calendar', search: { view: 'list', panel: 'meeting:mt2' } });
+
+    const panelB = await screen.findByRole('complementary', { name: 'Meeting B' });
+    const boxB = within(panelB).getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    expect(boxB.value).toBe('Notes B');
+
+    // Meeting A's unmount saved to mt1, never to mt2
+    await waitFor(() => expect(writes().some((r) => r.url.endsWith('/meetings/mt1/edit') && (r.body as { note: string }).note === 'Notes A updated')).toBe(true));
+    expect(writes().some((r) => r.url.endsWith('/meetings/mt2/edit'))).toBe(false);
+
+    // Edit Meeting B's notes: first save fails (400), so closing the panel retries saving Meeting B's note
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(boxB, { target: { value: 'Notes B updated' } });
+      await vi.advanceTimersByTimeAsync(900);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(writes().filter((r) => r.url.endsWith('/meetings/mt2/edit'))).toHaveLength(1));
+
+    // Close the panel: because the first save failed, saved.current was NOT advanced and unmount retries!
+    await router.navigate({ to: '/calendar', search: { view: 'list' } });
+    await waitFor(() => expect(writes().filter((r) => r.url.endsWith('/meetings/mt2/edit'))).toHaveLength(2));
+  });
 });
 
 describe('What Tico may do in Calendar', () => {
