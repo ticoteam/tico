@@ -12,10 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Request
 
+from . import api_routing
 from . import outbound_slack as OS
 from .api_contract import api_v2, error
 from . import channel_hooks
 from .outbound_slack import permalink
+from .deps import Injected
 from .store import H, P, Problem
 from .views import human_only, roster
 from . import bot_settings as BS
@@ -277,207 +279,215 @@ def _slack_message(row, team_url=""):
     }
 
 
-def install_messaging(app, store, auth):
-    @app.get("/api/v2/messaging/bots")
-    def messaging_bots(request: Request):
-        who = request.state.identity
-        human_only(who)
-        # One snapshot, so the per-bot checks share its rows (read_cache keeps them only inside a transaction); closed
-        # before Gmail is asked for the review counts.
-        with store.read_transaction() as c:
-            draft = _draft(c, who, auth, store.settings)
-        with store.read() as c:
-            counts = review_counts(c, _review_addresses(draft))
-        return _finish(draft, counts)
+router = api_routing.router()
 
-    @app.get("/api/v2/messaging/bots/{bot}")
-    def messaging_bot(request: Request, bot: str, source: str = ""):
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            catalog = _catalog(c, who, auth, store.settings)
-            found = next((row for row in catalog["bots"] if row["bot"] == bot), None)
-            if not found:
-                raise Problem("not_found", "Messaging bot not found", 404)
-            sources = found["sources"]
-            if source and source not in {item["id"] for item in sources}:
-                raise Problem("forbidden", "This source is not assigned to this bot", 403)
-            chosen = [item for item in sources if not source or item["id"] == source]
-            mailboxes = [item["name"] for item in chosen if item["kind"] == "email"]
-            slack_ids = [item["id"][6:] for item in chosen if item["kind"] == "slack"]
+
+@router.get("/api/v2/messaging/bots")
+def messaging_bots(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    # One snapshot, so the per-bot checks share its rows (read_cache keeps them only inside a transaction); closed
+    # before Gmail is asked for the review counts.
+    with store.read_transaction() as c:
+        draft = _draft(c, who, auth, store.settings)
+    with store.read() as c:
+        counts = review_counts(c, _review_addresses(draft))
+    return _finish(draft, counts)
+
+
+@router.get("/api/v2/messaging/bots/{bot}")
+def messaging_bot(request: Request, deps: Injected, bot: str, source: str = ""):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        catalog = _catalog(c, who, auth, store.settings)
+        found = next((row for row in catalog["bots"] if row["bot"] == bot), None)
+        if not found:
+            raise Problem("not_found", "Messaging bot not found", 404)
+        sources = found["sources"]
+        if source and source not in {item["id"] for item in sources}:
+            raise Problem("forbidden", "This source is not assigned to this bot", 403)
+        chosen = [item for item in sources if not source or item["id"] == source]
+        mailboxes = [item["name"] for item in chosen if item["kind"] == "email"]
+        slack_ids = [item["id"][6:] for item in chosen if item["kind"] == "slack"]
+        instruction = c.execute("SELECT content,updated_at FROM bot_agent_instructions WHERE bot=?", (bot,)).fetchone()
+        if not instruction:
             instruction = c.execute(
-                "SELECT content,updated_at FROM bot_agent_instructions WHERE bot=?", (bot,)
+                "SELECT content,updated_at FROM mail_agent_instructions WHERE bot=?", (bot,)
             ).fetchone()
-            if not instruction:
-                instruction = c.execute(
-                    "SELECT content,updated_at FROM mail_agent_instructions WHERE bot=?", (bot,)
-                ).fetchone()
-            instructions = (
-                {"content": instruction["content"], "updated_at": instruction["updated_at"], "published": True}
-                if instruction and instruction["content"].strip()
-                else {"content": found["description"], "updated_at": None, "published": False}
+        instructions = (
+            {"content": instruction["content"], "updated_at": instruction["updated_at"], "published": True}
+            if instruction and instruction["content"].strip()
+            else {"content": found["description"], "updated_at": None, "published": False}
+        )
+        jobs = [
+            dict(r)
+            for r in c.execute(
+                "SELECT id, name, enabled, trigger_type, next_due_at FROM automations WHERE owner_id=? AND deleted_at IS NULL "
+                "ORDER BY name, id LIMIT 50",
+                ("bot:" + bot,),
             )
-            jobs = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT id, name, enabled, trigger_type, next_due_at FROM automations WHERE owner_id=? AND deleted_at IS NULL "
-                    "ORDER BY name, id LIMIT 50",
-                    ("bot:" + bot,),
+        ]
+        mail = []
+        if mailboxes:
+            from . import gmail_live
+
+            domains = channel_hooks.mail().company_domains(c)
+            for address in mailboxes:
+                try:
+                    page = gmail_live.list(c, address, limit=MAIL_SHOWN)["messages"]
+                except Problem:
+                    continue  # the source's check error says why
+                hits = rule_hits(c, address, [item["id"] for item in page])
+                for item in page:
+                    shown = channel_hooks.mail().live_message_public(address, item, domains)
+                    shown["rule_hits"] = hits.get(item["id"], [])
+                    mail.append(shown)
+            mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]
+        slack = []
+        posts = []
+        if slack_ids and who.role == "owner":
+            team_url = _workspace_url(c)
+            marks = ",".join("?" * len(slack_ids))
+            slack = [
+                _slack_message(row, team_url)
+                for row in c.execute(
+                    f"SELECT * FROM slack_events WHERE channel IN ({marks}) AND deleted_at IS NULL "
+                    "ORDER BY ts DESC LIMIT 40",
+                    tuple(slack_ids),
                 )
             ]
-            mail = []
-            if mailboxes:
-                from . import gmail_live
+            from .thread_api import require_message_read
 
-                domains = channel_hooks.mail().company_domains(c)
-                for address in mailboxes:
-                    try:
-                        page = gmail_live.list(c, address, limit=MAIL_SHOWN)["messages"]
-                    except Problem:
-                        continue  # the source's check error says why
-                    hits = rule_hits(c, address, [item["id"] for item in page])
-                    for item in page:
-                        shown = channel_hooks.mail().live_message_public(address, item, domains)
-                        shown["rule_hits"] = hits.get(item["id"], [])
-                        mail.append(shown)
-                mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]
-            slack = []
-            posts = []
-            if slack_ids and who.role == "owner":
-                team_url = _workspace_url(c)
-                marks = ",".join("?" * len(slack_ids))
-                slack = [
-                    _slack_message(row, team_url)
-                    for row in c.execute(
-                        f"SELECT * FROM slack_events WHERE channel IN ({marks}) AND deleted_at IS NULL "
-                        "ORDER BY ts DESC LIMIT 40",
-                        tuple(slack_ids),
-                    )
-                ]
-                from .thread_api import require_message_read
+            for row in c.execute(
+                f"SELECT * FROM ({OS.POSTS}) WHERE bot=? AND channel IN ({marks}) ORDER BY created_at DESC LIMIT 20",
+                (bot, *slack_ids),
+            ):
+                message = H.message(c, row["message_id"])
+                if not message:
+                    continue
+                try:
+                    require_message_read(c, auth, who, message)
+                except Problem:
+                    continue
+                posts.append(
+                    {
+                        "channel": row["channel"],
+                        "thread_ts": row["thread_ts"],
+                        "text": row["text"],
+                        "state": OS.status(row),
+                        "created_at": row["created_at"],
+                        "error": row["error"],
+                        "url": _slack_link(team_url, row["channel"], row["slack_ts"] or row["thread_ts"]),
+                    }
+                )
+        return {
+            "bot": found,
+            "source": source,
+            "instructions": instructions,
+            "automations": jobs,
+            "slack_posts": posts,
+            "mail": mail,
+            "slack": slack,
+        }
 
-                for row in c.execute(
-                    f"SELECT * FROM ({OS.POSTS}) WHERE bot=? AND channel IN ({marks}) "
-                    "ORDER BY created_at DESC LIMIT 20",
-                    (bot, *slack_ids),
-                ):
-                    message = H.message(c, row["message_id"])
-                    if not message:
-                        continue
-                    try:
-                        require_message_read(c, auth, who, message)
-                    except Problem:
-                        continue
-                    posts.append(
-                        {
-                            "channel": row["channel"],
-                            "thread_ts": row["thread_ts"],
-                            "text": row["text"],
-                            "state": OS.status(row),
-                            "created_at": row["created_at"],
-                            "error": row["error"],
-                            "url": _slack_link(team_url, row["channel"], row["slack_ts"] or row["thread_ts"]),
-                        }
-                    )
-            return {
-                "bot": found,
-                "source": source,
-                "instructions": instructions,
-                "automations": jobs,
-                "slack_posts": posts,
-                "mail": mail,
-                "slack": slack,
-            }
 
-    @app.get(
-        "/api/v2/messaging/bots/{bot}/slack-thread",
-        **api_v2(
-            "Bots",
-            "getBotSlackThread",
-            "The owner only: one Slack thread in a channel the agent reads, oldest first, up to 100 messages",
-            "SlackThread",
-            parameters={"channel": "The Slack channel id", "thread_ts": "The thread's first message ts"},
-            responses={
-                "403": error("forbidden: not the owner, or the agent does not read this channel"),
-                "404": error("not_found: no such agent, or no such thread"),
-            },
-        ),
-    )
-    def messaging_slack_thread(request: Request, bot: str, channel: str = "", thread_ts: str = ""):
-        who = request.state.identity
-        human_only(who)
-        if who.role != "owner":
-            raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = channel_hooks.slack().channel_map(c, store.settings)
-        if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
-            raise Problem("forbidden", "This bot does not read this channel", 403)
-        if not thread_ts:
-            raise Problem("thread", "thread_ts is required", 422)
-        with store.read() as c:
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Messaging bot not found", 404)
-            auth.require_read(c, who, bot, "Messaging bot not found")
-            rows = c.execute(
-                "SELECT * FROM slack_events WHERE channel=? AND thread_ts=? ORDER BY ts LIMIT 100", (channel, thread_ts)
-            ).fetchall()
-            if not rows:
-                raise Problem("not_found", "Slack thread not found", 404)
+@router.get(
+    "/api/v2/messaging/bots/{bot}/slack-thread",
+    **api_v2(
+        "Bots",
+        "getBotSlackThread",
+        "The owner only: one Slack thread in a channel the agent reads, oldest first, up to 100 messages",
+        "SlackThread",
+        parameters={"channel": "The Slack channel id", "thread_ts": "The thread's first message ts"},
+        responses={
+            "403": error("forbidden: not the owner, or the agent does not read this channel"),
+            "404": error("not_found: no such agent, or no such thread"),
+        },
+    ),
+)
+def messaging_slack_thread(request: Request, deps: Injected, bot: str, channel: str = "", thread_ts: str = ""):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    if who.role != "owner":
+        raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        channels = channel_hooks.slack().channel_map(c, store.settings)
+    if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
+        raise Problem("forbidden", "This bot does not read this channel", 403)
+    if not thread_ts:
+        raise Problem("thread", "thread_ts is required", 422)
+    with store.read() as c:
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Messaging bot not found", 404)
+        auth.require_read(c, who, bot, "Messaging bot not found")
+        rows = c.execute(
+            "SELECT * FROM slack_events WHERE channel=? AND thread_ts=? ORDER BY ts LIMIT 100", (channel, thread_ts)
+        ).fetchall()
+        if not rows:
+            raise Problem("not_found", "Slack thread not found", 404)
+        team_url = _workspace_url(c)
+        return {
+            "channel": channel,
+            "thread_ts": thread_ts,
+            "messages": [_slack_message(row, team_url) for row in rows],
+        }
+
+
+@router.get(
+    "/api/v2/messaging/bots/{bot}/slack-digests/{digest_id}",
+    **api_v2(
+        "Bots",
+        "getBotSlackPass",
+        "The owner only: a Slack pass the agent was given before it read channels through its threads, kept read-only",
+        "SlackPass",
+        responses={
+            "403": error("forbidden: not the owner"),
+            "404": error("not_found: no such agent, or no such pass"),
+        },
+    ),
+)
+def messaging_slack_digest(request: Request, deps: Injected, bot: str, digest_id: str):
+    """A Slack pass the gateway wrote before bots read channels through their threads (D9-5): kept, read-only."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    if who.role != "owner":
+        raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        channels = channel_hooks.slack().channel_map(c, store.settings)
+    covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
+    with store.read() as c:
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Messaging bot not found", 404)
+        auth.require_read(c, who, bot, "Messaging bot not found")
+        digest = c.execute("SELECT * FROM slack_digests WHERE id=? AND reader=?", (digest_id, bot)).fetchone()
+        if not digest:
+            raise Problem("not_found", "Slack pass not found", 404)
+        ids = _json(digest["event_ids"], [])[:500]
+        messages = []
+        if ids:
+            marks = ",".join("?" * len(ids))
             team_url = _workspace_url(c)
-            return {
-                "channel": channel,
-                "thread_ts": thread_ts,
-                "messages": [_slack_message(row, team_url) for row in rows],
-            }
-
-    @app.get(
-        "/api/v2/messaging/bots/{bot}/slack-digests/{digest_id}",
-        **api_v2(
-            "Bots",
-            "getBotSlackPass",
-            "The owner only: a Slack pass the agent was given before it read channels through its threads, kept read-only",
-            "SlackPass",
-            responses={
-                "403": error("forbidden: not the owner"),
-                "404": error("not_found: no such agent, or no such pass"),
-            },
-        ),
-    )
-    def messaging_slack_digest(request: Request, bot: str, digest_id: str):
-        """A Slack pass the gateway wrote before bots read channels through their threads (D9-5): kept, read-only."""
-        who = request.state.identity
-        human_only(who)
-        if who.role != "owner":
-            raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            channels = channel_hooks.slack().channel_map(c, store.settings)
-        covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
-        with store.read() as c:
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Messaging bot not found", 404)
-            auth.require_read(c, who, bot, "Messaging bot not found")
-            digest = c.execute("SELECT * FROM slack_digests WHERE id=? AND reader=?", (digest_id, bot)).fetchone()
-            if not digest:
-                raise Problem("not_found", "Slack pass not found", 404)
-            ids = _json(digest["event_ids"], [])[:500]
-            messages = []
-            if ids:
-                marks = ",".join("?" * len(ids))
-                team_url = _workspace_url(c)
-                messages = [
-                    _slack_message(row, team_url)
-                    for row in c.execute(
-                        f"SELECT * FROM slack_events WHERE event_id IN ({marks}) ORDER BY ts", tuple(ids)
-                    )
-                    if row["channel"] in covered
-                ]
-            return {
-                "id": digest_id,
-                "created_at": digest["created_at"],
-                "count": digest["count"],
-                "skipped": digest["skipped"],
-                "messages": messages,
-            }
+            messages = [
+                _slack_message(row, team_url)
+                for row in c.execute(f"SELECT * FROM slack_events WHERE event_id IN ({marks}) ORDER BY ts", tuple(ids))
+                if row["channel"] in covered
+            ]
+        return {
+            "id": digest_id,
+            "created_at": digest["created_at"],
+            "count": digest["count"],
+            "skipped": digest["skipped"],
+            "messages": messages,
+        }

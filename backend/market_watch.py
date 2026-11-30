@@ -33,9 +33,11 @@ from pydantic import Field
 
 from clients import doc_fetch as F
 from clients import gateway as GW
+from . import api_routing
 from . import hubdb as H
 from . import market as MK
 from . import models as M
+from .deps import Injected
 from .store import Problem
 
 log = logging.getLogger("tico.market_watch")
@@ -591,48 +593,61 @@ class WatchAdd(M.Contract):
     kind: str = Field(default="other", max_length=20)
 
 
-def install(app, store, auth, mutate):
-    @app.get("/api/v2/market/watches")
-    def watches(request: Request, entity_id: str | None = Query(default=None, max_length=200)):
-        """The watched pages, newest last, without their kept text. Market readers."""
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return {"watches": listing(c, entity_id)}
+router = api_routing.router()
 
-    @app.post("/api/v2/market/watches")
-    def watch_add(request: Request, body: WatchAdd):
-        who = request.state.identity
 
-        def work(c):
-            MK.require_writer(who)
-            if body.kind == RELEASE and not _connected(store, c):
-                raise Problem(
-                    "gateway_required",
-                    "A release is watched through the Tico AI Gateway, which is not connected: the owner connects it in Settings > Computers",
-                    409,
-                )
-            return {"watch": add(c, who.actor, body.entity_id, body.url, body.kind)}
+@router.get("/api/v2/market/watches")
+def watches(request: Request, deps: Injected, entity_id: str | None = Query(default=None, max_length=200)):
+    """The watched pages, newest last, without their kept text. Market readers."""
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return {"watches": listing(c, entity_id)}
 
-        made = mutate(request, body, work)
-        sync_soon(store)  # HQ registers the page now, not at the next daily check
-        return made
 
-    @app.post("/api/v2/market/watches/check")
-    def watch_check(request: Request, body: M.Empty):
-        """Read the watched pages now (the longest unchecked first, at most 50) on a background thread."""
-        who = request.state.identity
-        mutate(request, body, lambda c: MK.require_writer(who) or {"started": True})
-        start(store)
-        return JSONResponse({"started": True}, status_code=202)
+@router.post("/api/v2/market/watches")
+def watch_add(request: Request, deps: Injected, body: WatchAdd):
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/market/watches/{watch_id}/stop")
-    def watch_stop(request: Request, watch_id: str, body: M.Empty):
-        who = request.state.identity
+    def work(c):
+        MK.require_writer(who)
+        if body.kind == RELEASE and not _connected(store, c):
+            raise Problem(
+                "gateway_required",
+                "A release is watched through the Tico AI Gateway, which is not connected: the owner connects it in Settings > Computers",
+                409,
+            )
+        return {"watch": add(c, who.actor, body.entity_id, body.url, body.kind)}
 
-        def work(c):
-            MK.require_writer(who)
-            return {"watch": stop(c, who.actor, watch_id)}
+    made = mutate(request, body, work)
+    sync_soon(store)  # HQ registers the page now, not at the next daily check
+    return made
 
-        stopped = mutate(request, body, work)
-        sync_soon(store)  # HQ ends the watch now, not at the next daily check
-        return stopped
+
+@router.post("/api/v2/market/watches/check")
+def watch_check(request: Request, deps: Injected, body: M.Empty):
+    """Read the watched pages now (the longest unchecked first, at most 50) on a background thread."""
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    mutate(request, body, lambda c: MK.require_writer(who) or {"started": True})
+    start(store)
+    return JSONResponse({"started": True}, status_code=202)
+
+
+@router.post("/api/v2/market/watches/{watch_id}/stop")
+def watch_stop(request: Request, deps: Injected, watch_id: str, body: M.Empty):
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        MK.require_writer(who)
+        return {"watch": stop(c, who.actor, watch_id)}
+
+    stopped = mutate(request, body, work)
+    sync_soon(store)  # HQ ends the watch now, not at the next daily check
+    return stopped

@@ -2291,18 +2291,19 @@ def _install_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from .market import install as install_market
+    from . import market
 
-    install_market(app, store, auth, mutate)
-    from .market_watch import install as install_market_watch
+    api_routing.include(app, market.router)
+    from . import market_watch
 
-    install_market_watch(app, store, auth, mutate)
-    from .market_briefing import install as install_market_briefing
+    api_routing.include(app, market_watch.router)
+    from . import market_briefing
 
-    install_market_briefing(app, store, auth, mutate)
-    from .market_spend import install as install_market_spend
+    api_routing.include(app, market_briefing.router)
+    from . import market_spend
 
-    install_market_spend(app, store, auth, mutate)
+    api_routing.include(app, market_spend.router)
+    api_routing.include(app, market_spend.strategy_cards_router())
     # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
     from . import strategy
 
@@ -2556,15 +2557,16 @@ def _install_features(
     from .modules.channels.mail import mail
 
     api_routing.include(app, mail.router)
-    from .messaging import install_messaging
+    from . import messaging
 
-    install_messaging(app, store, auth)
+    api_routing.include(app, messaging.router)
     from .integrations import install_integrations
 
     install_integrations(app, store, auth, mutate)
-    from .memory_history import MAX_REPORT_BYTES, install_memory_history
+    from . import memory_history
+    from .memory_history import MAX_REPORT_BYTES
 
-    install_memory_history(app, store, auth, mutate)
+    api_routing.include(app, memory_history.router)
     from . import template_refresh
 
     api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
