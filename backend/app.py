@@ -2411,6 +2411,7 @@ def _install_features(
     api_routing.include(app, tool_templates.router)  # Tools: multi-secret templates, paste to classify, ungroup
     from . import tool_proxy
 
+    tool_proxy.wire(app)
     api_routing.include(app, tool_proxy.router)
     from . import rule_links
 

@@ -35,6 +35,7 @@ import re
 import sqlite3
 import time
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qsl, quote, urlsplit
 
@@ -49,6 +50,8 @@ from .store import H, Problem
 from .deps import Injected
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
+
     from .credentials import Vault
 
 LOG = logging.getLogger('tico.tool_proxy')
@@ -470,11 +473,25 @@ def refused(status, code, detail):
 router = api_routing.router()
 
 
+@dataclass(frozen=True)
+class Services:
+    vault: "Vault"
+
+
+def wire(app: "FastAPI") -> None:
+    """The proxy's vault: the one the app has where the old install stood, kept for every later call."""
+    app.state.tool_proxy_services = Services(vault=app.state.vault)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.tool_proxy_services
+
+
 @router.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
 async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     app = request.app
     store = deps.store
-    vault: Vault = app.state.vault
+    vault = _services(request).vault
     loop = asyncio.get_running_loop
 
     def record(tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None):

@@ -188,6 +188,18 @@ def test_a_token_works_only_for_its_tool_and_its_live_run(api):
     assert len(vendor.seen) == 2
 
 
+def test_the_proxy_checks_tokens_with_the_vault_it_was_set_up_with(api, monkeypatch):
+    """The proxy keeps the vault the app had when its routes were added: a later app.state.vault does not re-key it."""
+    setup(api)
+    tool(api)
+    give(api, key(api, "close-crm", FULL), "bot:ops")
+    api.app.state.tool_proxy_transport = httpx.MockTransport(Vendor())
+    _, attempt = run(api)
+    token = handed(api, attempt)["value"]
+    monkeypatch.setattr(api.app.state, "vault", object())
+    assert call(api, "GET", "api/v1/me/", token).status_code == 200
+
+
 def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(api):
     setup(api)
     tool(api)
