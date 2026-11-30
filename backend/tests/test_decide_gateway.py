@@ -585,7 +585,7 @@ class Dribble(socketserver.BaseRequestHandler):
         try:
             if self.server.tls:
                 conn = self.server.tls.wrap_socket(conn, server_side=True)
-            conn.settimeout(0.5)
+            conn.settimeout(5)  # longer than any attempt here: only the client's watchdog ends a connection
             conn.recv(65536)
             conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
             for _ in range(100):

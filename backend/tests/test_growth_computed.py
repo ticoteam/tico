@@ -395,11 +395,10 @@ READS = [0]
 
 def test_size_100000_customers_over_36_months_compute_in_work_that_grows_with_them_alone():  # AC-18
     """AC-18 asks for 100,000 customers over 36 months well inside 60 seconds. Here the work is counted instead of
-    timed: in every cut and grain, twice the customers (each spell twice) are read at most twice as often, so the
-    compute is linear in its customers and 100,000 cost what 50,000 do, twice over. The time itself is
+    timed: in every cut and grain, twice the customers (100,000 distinct, spread the same way) are read at most twice
+    as often, so the compute is linear in its customers and 100,000 cost what 50,000 do, twice over. The time itself is
     scripts/benchmark_growth.py's, on the same data."""
-    facts = ac18_facts(50_000, Read)
-    twice = facts + facts
+    facts, twice = ac18_facts(50_000, Read), ac18_facts(100_000, Read)
     for cut in GX.CUTS:
         for grain in GX.GRAINS:
             counts = []
