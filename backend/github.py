@@ -45,10 +45,12 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import Request, Response
+from fastapi import FastAPI, Request, Response
 
+from . import api_routing
 from . import hubdb as H
 from .batch_work import isolated
+from .deps import Injected
 from .store import Problem
 from . import bot_settings as BS
 from . import pr_identity as PR
@@ -2637,77 +2639,83 @@ def _item_metadata(c, github_app, event, payload):
     return found
 
 
-def install_github(app, settings, store):
-    @app.post(PATH)
-    async def webhook(request: Request):
-        # The secret read (sealed, maybe KMS) and the write transaction wait on the database: off the event loop.
-        return await asyncio.to_thread(handle, request.headers, await request.body())
+router = api_routing.router()
 
-    def handle(headers, body):
-        app_secret = app.state.github_app.webhook_secret()
-        if not (verify(settings.github_webhook_secret, headers, body) or verify(app_secret, headers, body)):
-            # unset: nothing to verify against, and the path does not exist for anyone
-            raise Problem("forbidden", "Bad signature", 403 if settings.github_webhook_secret else 404)
-        try:
-            payload = json.loads(body or b"{}")
-        except ValueError:
-            raise Problem("payload", "Send JSON", 400)
-        event = str(headers.get("x-github-event") or "")
-        if event == "ping":
-            return {"ok": True}
-        if event in ("installation", "installation_repositories"):
-            from .repositories import queue_sync
 
-            # Accepting new permissions arrives here: a turn asks for all its reads again at once.
-            app.state.github_app.live.pop("turn-reads", None)
-            app.state.github_app.live.pop("workflows-refused", None)
-            queue_sync(app.state.github_app, refresh=True)
-            return {"ok": True}
-        if event == "merge_group":
-            return merge_group(headers, payload)
-        # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
-        with store.transaction(notify=True) as c:
-            from .item_sources import github as GS
+@router.post(PATH)
+async def webhook(request: Request, deps: Injected):
+    # The secret read (sealed, maybe KMS) and the write transaction wait on the database: off the event loop.
+    return await asyncio.to_thread(
+        _handle, request.headers, await request.body(), request.app, deps.settings, deps.store
+    )
 
-            # A delivery GitHub sends again (a retry, a redelivery) is taken once (docs/dev/pipelines-v3.md "GitHub").
-            if GS.seen_delivery(c, headers.get("x-github-delivery"), event):
-                return {"ok": True, "repeat": True}
-            metadata = _item_metadata(c, app.state.github_app, event, payload)
-            if event == "pull_request":
-                result = pull_request(
-                    c, payload, review_role=settings.github_review_role, release_repo=settings.release_repo
-                )
-            elif event in (
-                "check_run",
-                "check_suite",
-                "status",
-                "pull_request_review",
-                "pull_request_review_comment",
-                "workflow_run",
-            ):
-                result = pr_signal(c, event, payload)
-            elif event == "push":
-                result = push(c, payload)
-                result["shipped"] = ship_deployed(c, settings)
-                result["told"] = tell_pushed(c, settings, payload)
-            elif event == "release":
-                result = release(c, payload, release_repo=settings.release_repo)
-            elif metadata:
-                result = {}
-            else:
-                return Response(status_code=204)
-        return {"ok": True, **result, **({"metadata": metadata} if metadata else {})}
 
-    def merge_group(headers, payload):
-        """GitHub's merge queue asks for the checks on a group's merge commit: `tico/merge-ok` is answered there at
-        once (item_sources/github.py `answer_merge_group`), with no transaction held during GitHub's calls."""
+def _handle(headers, body, app: FastAPI, settings, store):
+    app_secret = app.state.github_app.webhook_secret()
+    if not (verify(settings.github_webhook_secret, headers, body) or verify(app_secret, headers, body)):
+        # unset: nothing to verify against, and the path does not exist for anyone
+        raise Problem("forbidden", "Bad signature", 403 if settings.github_webhook_secret else 404)
+    try:
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        raise Problem("payload", "Send JSON", 400)
+    event = str(headers.get("x-github-event") or "")
+    if event == "ping":
+        return {"ok": True}
+    if event in ("installation", "installation_repositories"):
+        from .repositories import queue_sync
+
+        # Accepting new permissions arrives here: a turn asks for all its reads again at once.
+        app.state.github_app.live.pop("turn-reads", None)
+        app.state.github_app.live.pop("workflows-refused", None)
+        queue_sync(app.state.github_app, refresh=True)
+        return {"ok": True}
+    if event == "merge_group":
+        return _merge_group(headers, payload, app, store)
+    # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
+    with store.transaction(notify=True) as c:
         from .item_sources import github as GS
 
-        with store.transaction() as c:
-            if GS.seen_delivery(c, headers.get("x-github-delivery"), "merge_group"):
-                return {"ok": True, "repeat": True}
-        answer = GS.answer_merge_group(store, AppGitHub(app.state.github_app), payload)
-        return {"ok": True, "merge_ok": answer.get("ok"), "posted": answer.get("posted")}
+        # A delivery GitHub sends again (a retry, a redelivery) is taken once (docs/dev/pipelines-v3.md "GitHub").
+        if GS.seen_delivery(c, headers.get("x-github-delivery"), event):
+            return {"ok": True, "repeat": True}
+        metadata = _item_metadata(c, app.state.github_app, event, payload)
+        if event == "pull_request":
+            result = pull_request(
+                c, payload, review_role=settings.github_review_role, release_repo=settings.release_repo
+            )
+        elif event in (
+            "check_run",
+            "check_suite",
+            "status",
+            "pull_request_review",
+            "pull_request_review_comment",
+            "workflow_run",
+        ):
+            result = pr_signal(c, event, payload)
+        elif event == "push":
+            result = push(c, payload)
+            result["shipped"] = ship_deployed(c, settings)
+            result["told"] = tell_pushed(c, settings, payload)
+        elif event == "release":
+            result = release(c, payload, release_repo=settings.release_repo)
+        elif metadata:
+            result = {}
+        else:
+            return Response(status_code=204)
+    return {"ok": True, **result, **({"metadata": metadata} if metadata else {})}
+
+
+def _merge_group(headers, payload, app: FastAPI, store):
+    """GitHub's merge queue asks for the checks on a group's merge commit: `tico/merge-ok` is answered there at
+    once (item_sources/github.py `answer_merge_group`), with no transaction held during GitHub's calls."""
+    from .item_sources import github as GS
+
+    with store.transaction() as c:
+        if GS.seen_delivery(c, headers.get("x-github-delivery"), "merge_group"):
+            return {"ok": True, "repeat": True}
+    answer = GS.answer_merge_group(store, AppGitHub(app.state.github_app), payload)
+    return {"ok": True, "merge_ok": answer.get("ok"), "posted": answer.get("posted")}
 
 
 # ----------------------------------------------------------------------------- the engine's GitHub (item_sources.github.GitHub)

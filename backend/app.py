@@ -2589,9 +2589,9 @@ def _install_features(
     from .mcp import install_mcp
 
     install_mcp(app, settings)
-    from .github import install_github
+    from . import github
 
-    install_github(app, settings, store)
+    api_routing.include(app, github.router)
     from . import triggers
 
     triggers.install(app, settings, store, auth, mutate)
@@ -2603,9 +2603,10 @@ def _install_features(
     outbound_actions.wire(app)
     api_routing.include(app, outbound_actions.router)
     # GitHub App per company: manifest setup, installation tokens for runners (docs/github-app.md).
-    from .github_app import install_github_app
+    from . import github_app
 
-    install_github_app(app, settings, store)
+    github_app.wire(app, settings=settings, store=store)
+    api_routing.include(app, github_app.router)
     from . import worktrees
 
     worktrees.install(app, store, auth, mutate)
