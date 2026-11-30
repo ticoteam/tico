@@ -262,7 +262,7 @@ def _configure_app(
     api_routing.include(app, owner_link.router)
     setup_handoff.wire(app)
     api_routing.include(app, setup_handoff.router)
-    mcp_oauth.register(app, auth, store)
+    api_routing.include(app, mcp_oauth.router)
     api_routing.include(app, account_routes.session_router)
     org_routes.wire(app, settings_admin=settings_admin)
     api_routing.include(app, org_routes.router)
@@ -2291,18 +2291,19 @@ def _install_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from .market import install as install_market
+    from . import market
 
-    install_market(app, store, auth, mutate)
-    from .market_watch import install as install_market_watch
+    api_routing.include(app, market.router)
+    from . import market_watch
 
-    install_market_watch(app, store, auth, mutate)
-    from .market_briefing import install as install_market_briefing
+    api_routing.include(app, market_watch.router)
+    from . import market_briefing
 
-    install_market_briefing(app, store, auth, mutate)
-    from .market_spend import install as install_market_spend
+    api_routing.include(app, market_briefing.router)
+    from . import market_spend
 
-    install_market_spend(app, store, auth, mutate)
+    api_routing.include(app, market_spend.router)
+    api_routing.include(app, market_spend.strategy_cards_router())
     # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
     from . import strategy
 
@@ -2329,12 +2330,12 @@ def _install_features(
     from . import strategy_setup
 
     api_routing.include(app, strategy_setup.router)
-    from .lenses import install as install_lenses
+    from . import lenses
 
-    install_lenses(app, store, auth, mutate)
-    from .listening import install as install_listening
+    api_routing.include(app, lenses.router)
+    from . import listening
 
-    install_listening(app, store, auth, mutate)
+    api_routing.include(app, listening.router)
     from . import archive
 
     api_routing.include(app, archive.router)
@@ -2368,16 +2369,19 @@ def _install_features(
     api_routing.include(app, meeting_task_links.router)
     from . import connectors, connectors_floor, google_connect
 
-    google_connect.install(app, store, mutate)
+    google_connect.wire(app)
+    api_routing.include(app, google_connect.router)
     api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
     api_routing.include(app, connectors.router)
     from .modules.channels.calendar import calendar_api
 
     calendar_api.wire(app)
     api_routing.include(app, calendar_api.router)
-    from .imports import install_imports
+    from . import imports
 
-    install_imports(app, store, auth, execution, mutate)
+    imports.wire(app, store=store, auth=auth, execution=execution)
+    api_routing.include(app, imports.router)
+    api_routing.include(app, imports.importer_routes(app))
     from .modules.channels.calls import granola_mcp
 
     granola_mcp.wire(app)
@@ -2409,16 +2413,17 @@ def _install_features(
     api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
     from . import mcp_connect
 
-    mcp_connect.install(app, store)  # Tools: remote MCP servers, by token or OAuth sign-in
+    api_routing.include(app, mcp_connect.router)  # Tools: remote MCP servers, by token or OAuth sign-in
     from . import browser_commands
 
     browser_commands.install(app, store, auth, mutate)  # website tools' browser: bots' verbs, computers, live view
     from .finance import actions as finance_vault
 
     finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
-    from .google_workspace import install as install_google_workspace
+    from . import google_workspace
 
-    install_google_workspace(app, store)
+    google_workspace.wire(app)
+    api_routing.include(app, google_workspace.router)
     from . import web_push
 
     web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
@@ -2437,9 +2442,10 @@ def _install_features(
 
     sql.wire(app, store=store)
     api_routing.include(app, sql.router)
-    from .judge import install_judge
+    from . import judge
 
-    install_judge(app, store, auth)
+    judge.wire(app)
+    api_routing.include(app, judge.router)
     api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
@@ -2461,10 +2467,10 @@ def _install_features(
     from . import maintenance, system_routines
 
     api_routing.include(app, system_routines.router)
-    maintenance.install(app, store, auth, mutate)
+    api_routing.include(app, maintenance.router)
     from . import heartbeat as heartbeat_screen
 
-    heartbeat_screen.install(app, store, auth, mutate)
+    api_routing.include(app, heartbeat_screen.router)
     from . import rules as wake_rules_api
 
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
@@ -2556,15 +2562,16 @@ def _install_features(
     from .modules.channels.mail import mail
 
     api_routing.include(app, mail.router)
-    from .messaging import install_messaging
+    from . import messaging
 
-    install_messaging(app, store, auth)
+    api_routing.include(app, messaging.router)
     from .integrations import install_integrations
 
     install_integrations(app, store, auth, mutate)
-    from .memory_history import MAX_REPORT_BYTES, install_memory_history
+    from . import memory_history
+    from .memory_history import MAX_REPORT_BYTES
 
-    install_memory_history(app, store, auth, mutate)
+    api_routing.include(app, memory_history.router)
     from . import template_refresh
 
     api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
@@ -2572,24 +2579,25 @@ def _install_features(
 
     dream.wire(app, task_create, cap_before_preflight)
     api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
-    from .learnings import install as install_learnings
+    from . import learnings
 
-    install_learnings(app, store, auth, mutate)
-    from .learned import install as install_learned
+    api_routing.include(app, learnings.router)
+    from . import learned
 
-    install_learned(app, store, auth, mutate)
+    api_routing.include(app, learned.router)
     from . import assistant_share
 
     api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
     from . import assistant_oks
 
     api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
-    from .mcp import install_mcp
+    from . import mcp
 
-    install_mcp(app, settings)
-    from .github import install_github
+    mcp.wire(app)
+    api_routing.include(app, mcp.router)
+    from . import github
 
-    install_github(app, settings, store)
+    api_routing.include(app, github.router)
     from . import triggers
 
     triggers.install(app, settings, store, auth, mutate)
@@ -2601,9 +2609,10 @@ def _install_features(
     outbound_actions.wire(app)
     api_routing.include(app, outbound_actions.router)
     # GitHub App per company: manifest setup, installation tokens for runners (docs/github-app.md).
-    from .github_app import install_github_app
+    from . import github_app
 
-    install_github_app(app, settings, store)
+    github_app.wire(app, settings=settings, store=store)
+    api_routing.include(app, github_app.router)
     from . import worktrees
 
     worktrees.install(app, store, auth, mutate)
@@ -2630,32 +2639,30 @@ def _install_features(
 
     scim.wire(app)
     api_routing.include(app, scim.router)
-    from .getting_started import install as install_getting_started
+    from . import getting_started
 
-    install_getting_started(app, store, auth, mutate, settings)
-    from .health import install as install_health
+    api_routing.include(app, getting_started.router)
+    from . import health
 
-    install_health(app, store, auth, settings)
+    api_routing.include(app, health.router)
     flight.wire(app)
     api_routing.include(app, flight.router)
     from .assistant import install as install_assistant
 
     install_assistant(app, store, auth, mutate, onboarding)
-    from .librarian import install as install_librarian
+    from . import librarian, librarian_setup
 
-    install_librarian(app, store, auth, mutate, onboarding)
-    from .librarian_setup import install as install_librarian_setup
+    api_routing.include(app, librarian.router)
+    api_routing.include(app, librarian_setup.router)
+    from . import goal_routes
 
-    install_librarian_setup(app, store, auth, mutate)
-    from .goal_routes import install as install_goal_routes
-
-    install_goal_routes(app, store, auth, mutate, settings)
+    api_routing.include(app, goal_routes.router)
     from . import replay
 
     api_routing.include(app, replay.router)
     from . import history_log
 
-    history_log.install(app, store, auth)
+    api_routing.include(app, history_log.router)
     from . import bot_hours
 
     bot_hours.wire(app)
@@ -2717,12 +2724,15 @@ def _install_features(
     api_routing.include(app, subscription_identity.router)
     subscriptions.wire(app, computer_rows=computer_rows)
     api_routing.include(app, subscriptions.router)
-    from .model_subscriptions import install as install_model_subscriptions
+    from . import claude_login, model_subscriptions, plan_exits
 
-    install_model_subscriptions(app, store, auth, mutate, settings)
-    from .groups import install as install_groups
+    model_subscriptions.wire(app)
+    api_routing.include(app, plan_exits.router)
+    api_routing.include(app, model_subscriptions.router)
+    claude_login.install(app, store)
+    from . import groups
 
-    install_groups(app, store, auth, mutate, settings)
+    api_routing.include(app, groups.router)
     from .team_build import install as install_team_build
 
     install_team_build(app, store, auth, mutate, onboarding)
@@ -2738,12 +2748,14 @@ def _install_features(
 
     cloud_agents.wire(app, settings_admin)
     api_routing.include(app, cloud_agents.router)
-    from .inbound import install as install_inbound
+    from . import inbound
 
-    install_inbound(app, store, settings, auth)
-    from .hook_relay import install as install_hook_relay
+    inbound.wire(app)
+    api_routing.include(app, inbound.router)
+    from . import hook_relay
 
-    install_hook_relay(app, settings, store, auth)
+    hook_relay.wire(app)
+    api_routing.include(app, hook_relay.router)
     from .modules.channels.mail import postal_mail
 
     postal_mail.wire(app)
@@ -2770,12 +2782,13 @@ def _install_features(
     from .watchers import install as install_watchers
 
     install_watchers(app, store, auth, execution, mutate)
-    from .maintenance_health import install as install_health
+    from . import maintenance_health
 
-    install_health(app, store, auth, mutate, settings)
-    from .general_manager import install as install_general_manager
+    api_routing.include(app, maintenance_health.router)
+    from . import general_manager
 
-    install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
+    general_manager.wire(app, onboarding=onboarding, settings_admin=settings_admin)
+    api_routing.include(app, general_manager.router)
     # A computer's screen in the app (backend/screen.py); its websockets go before the static mounts below.
     from . import screen, screen_relay
 

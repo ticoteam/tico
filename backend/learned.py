@@ -24,10 +24,11 @@ import sqlite3
 
 from fastapi import Request
 
-from . import strategy_bot, rooms
+from . import api_routing, strategy_bot, rooms
 from . import goals as G
 from . import company as C
 from . import models as M
+from .deps import Injected
 from .store import H, Problem
 
 log = logging.getLogger("tico.learned")
@@ -292,42 +293,58 @@ def delete(c, who, eid, settings):
     return {"deleted": eid}
 
 
-def install(app, store, auth, mutate):
-    @app.get("/api/v2/assistant/learned")
-    def learned_show(request: Request):
-        """What the caller's chat bot has learned: their personal layer, and for the owner the company layer."""
-        who = request.state.identity
+router = api_routing.router()
+
+
+@router.get("/api/v2/assistant/learned")
+def learned_show(request: Request, deps: Injected):
+    """What the caller's chat bot has learned: their personal layer, and for the owner the company layer."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return view(c, who, store.settings)
+
+
+@router.post("/api/v2/assistant/learned")
+def learned_add(request: Request, body: M.LearnedAdd, deps: Injected):
+    """Save one thing the person taught their chat bot, in their personal layer or (the owner only) the company's."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        with store.read() as c:
-            return view(c, who, store.settings)
+        return {"entry": add(c, who, body.layer, body.text, store.settings)}
 
-    @app.post("/api/v2/assistant/learned")
-    def learned_add(request: Request, body: M.LearnedAdd):
-        """Save one thing the person taught their chat bot, in their personal layer or (the owner only) the company's."""
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            return {"entry": add(c, who, body.layer, body.text, store.settings)}
 
-        return mutate(request, body, work)
+@router.patch("/api/v2/assistant/learned/{eid}")
+def learned_edit(request: Request, eid: str, body: M.LearnedEdit, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.patch("/api/v2/assistant/learned/{eid}")
-    def learned_edit(request: Request, eid: str, body: M.LearnedEdit):
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        return {"entry": edit(c, who, eid, body.text, store.settings)}
 
-        def work(c):
-            auth.domain(who)
-            return {"entry": edit(c, who, eid, body.text, store.settings)}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.delete("/api/v2/assistant/learned/{eid}")
-    def learned_delete(request: Request, eid: str):
-        who = request.state.identity
+@router.delete("/api/v2/assistant/learned/{eid}")
+def learned_delete(request: Request, eid: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            return delete(c, who, eid, store.settings)
+    def work(c):
+        auth.domain(who)
+        return delete(c, who, eid, store.settings)
 
-        return mutate(request, M.Empty(), work)
+    return mutate(request, M.Empty(), work)

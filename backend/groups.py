@@ -20,7 +20,10 @@ reports to its person and is in no group. The company file puts the Finance Owne
 
 import json
 
+from fastapi import Request
+
 from . import access as Access
+from . import api_routing
 from . import hubdb as H
 from . import models as M
 from . import people as P
@@ -29,6 +32,7 @@ from .store import Problem, encode
 from .slugs import slugify
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .deps import Injected
 
 SYSTEM_BOTS = (
     "assistant",
@@ -789,74 +793,87 @@ def migrate(c, settings):
 
 
 # ----------------------------------------------------------------------------- routes
-def install(app, store, auth, mutate, settings):
-    from fastapi import Request
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/groups",
-        **api_v2(
-            "Team chart",
-            "listGroups",
-            "The groups, nested by `parent`, each with its humans and the bots the caller can see",
-            "GroupList",
-        ),
-    )
-    def group_list(request: Request):
-        """The groups (nested by `parent`) with their humans and the bots the caller may see."""
-        who = request.state.identity
+
+@router.get(
+    "/api/v2/groups",
+    **api_v2(
+        "Team chart",
+        "listGroups",
+        "The groups, nested by `parent`, each with its humans and the bots the caller can see",
+        "GroupList",
+    ),
+)
+def group_list(request: Request, deps: Injected):
+    """The groups (nested by `parent`) with their humans and the bots the caller may see."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return seen_rows(c, auth, who)
+
+
+@router.post(
+    "/api/v2/groups",
+    **api_v2(
+        "Team chart",
+        "createGroup",
+        "Add a group: a name, an optional parent group and teammates to start with (owners and admins)",
+        "Group",
+    ),
+)
+def group_create(request: Request, body: M.GroupCreate, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        with store.read() as c:
-            return seen_rows(c, auth, who)
+        return create(c, auth, settings, who, body)
 
-    @app.post(
-        "/api/v2/groups",
-        **api_v2(
-            "Team chart",
-            "createGroup",
-            "Add a group: a name, an optional parent group and teammates to start with (owners and admins)",
-            "Group",
-        ),
-    )
-    def group_create(request: Request, body: M.GroupCreate):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            return create(c, auth, settings, who, body)
 
-        return mutate(request, body, work)
+@router.patch(
+    "/api/v2/groups/{gid}",
+    **api_v2(
+        "Team chart",
+        "updateGroup",
+        "Rename a group, move it under another (`parent`, empty for the top) and add or remove teammates (owners and admins)",
+        "Group",
+    ),
+)
+def group_update(request: Request, gid: str, body: M.GroupUpdate, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    who = request.state.identity
 
-    @app.patch(
-        "/api/v2/groups/{gid}",
-        **api_v2(
-            "Team chart",
-            "updateGroup",
-            "Rename a group, move it under another (`parent`, empty for the top) and add or remove teammates (owners and admins)",
-            "Group",
-        ),
-    )
-    def group_update(request: Request, gid: str, body: M.GroupUpdate):
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        return update(c, auth, settings, who, gid, body)
 
-        def work(c):
-            auth.domain(who)
-            return update(c, auth, settings, who, gid, body)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.delete(
-        "/api/v2/groups/{gid}",
-        **api_v2(
-            "Team chart",
-            "deleteGroup",
-            "Remove a group; the groups and teammates in it move up to its parent (owners and admins)",
-        ),
-    )
-    def group_delete(request: Request, gid: str):
-        who = request.state.identity
+@router.delete(
+    "/api/v2/groups/{gid}",
+    **api_v2(
+        "Team chart",
+        "deleteGroup",
+        "Remove a group; the groups and teammates in it move up to its parent (owners and admins)",
+    ),
+)
+def group_delete(request: Request, gid: str, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            return delete(c, auth, who, gid)
+    def work(c):
+        auth.domain(who)
+        return delete(c, auth, who, gid)
 
-        return mutate(request, M.Empty(), work)
+    return mutate(request, M.Empty(), work)

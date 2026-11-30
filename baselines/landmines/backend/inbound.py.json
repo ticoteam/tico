@@ -1,5 +1,0 @@
-{
-  "backend/inbound.py": {
-    "no-install-closure": 1
-  }
-}

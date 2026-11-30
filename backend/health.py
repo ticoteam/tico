@@ -13,8 +13,11 @@ import shlex as shlex  # read by the moved checks (health_fleet, health_github) 
 import sqlite3
 from datetime import datetime, timezone
 
+from fastapi import Request
+
 from . import (
     access,
+    api_routing,
     billing_check,
     blob_s3 as blob_s3,
     gateway_connection,
@@ -51,6 +54,8 @@ from .store import H, Problem, readiness_document
 from .views import roster
 from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
+from .deps import Injected
+from . import models as M
 from . import wait_reasons
 from .wait_reasons import BILLING as BILLING, BOT_SETTINGS, COMPUTERS, RUNS
 from .health_fleet import (
@@ -2362,54 +2367,56 @@ def release_history(c, since=None):
     return [{"version": str(r.get("version") or ""), "since": _whole_second(r.get("since"))} for r in stored]
 
 
-def install(app, store, auth, settings):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
-    from . import replication
 
-    @app.post("/api/v2/health/bot-access/dismiss")
-    def dismiss_bot_access(request: Request, body: M.Empty):
-        """The owner has read the note about the retired private/routing lists."""
-        who = request.state.identity
+@router.post("/api/v2/health/bot-access/dismiss")
+def dismiss_bot_access(request: Request, body: M.Empty, deps: Injected):
+    """The owner has read the note about the retired private/routing lists."""
+    store = deps.store
+    who = request.state.identity
 
-        def work(c):
-            if who.role != "owner":
-                raise Problem("forbidden", "Only the owner reads this note", 403)
-            access.clear_bot_access_notice(c)
-            return {"dismissed": True}
+    def work(c):
+        if who.role != "owner":
+            raise Problem("forbidden", "Only the owner reads this note", 403)
+        access.clear_bot_access_notice(c)
+        return {"dismissed": True}
 
-        result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), body.model_dump(), work)
-        return result
+    result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), body.model_dump(), work)
+    return result
 
-    @app.get(
-        "/api/v2/health",
-        **api_v2(
-            "Health",
-            "getHealth",
-            "Checks, computers and failures (bots see counts, computers and failed runs)",
-            "Health",
-            parameters={
-                "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
-                "releases this server started on at or after it. A malformed one is refused with a 400"
-            },
-            responses={"400": answer_error("invalid_since: since is not an ISO time")},
-        ),
-    )
-    def read(request: Request, since: str | None = None):
-        who = request.state.identity
-        if who.role != "bot":
-            _person(who)
-        github = getattr(request.app.state, "github_app", None)
-        with store.read_transaction() as c:
-            # The release history is checked first, so a malformed `since` costs no health read.
-            ran = release_history(c, since)
-            # Health reads only these two parts of the config; building all of it cost a changelog parse per poll.
-            return view(
-                c,
-                who,
-                settings,
-                auth,
-                github,
-                {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
-            )
+
+@router.get(
+    "/api/v2/health",
+    **api_v2(
+        "Health",
+        "getHealth",
+        "Checks, computers and failures (bots see counts, computers and failed runs)",
+        "Health",
+        parameters={
+            "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
+            "releases this server started on at or after it. A malformed one is refused with a 400"
+        },
+        responses={"400": answer_error("invalid_since: since is not an ISO time")},
+    ),
+)
+def read(request: Request, deps: Injected, since: str | None = None):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    if who.role != "bot":
+        _person(who)
+    github = getattr(request.app.state, "github_app", None)
+    with store.read_transaction() as c:
+        # The release history is checked first, so a malformed `since` costs no health read.
+        ran = release_history(c, since)
+        # Health reads only these two parts of the config; building all of it cost a changelog parse per poll.
+        return view(
+            c,
+            who,
+            settings,
+            auth,
+            github,
+            {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
+        )

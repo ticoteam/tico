@@ -25,12 +25,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from fastapi import Query, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import Field
 
+from . import api_routing
 from . import hubdb as H
 from . import market as MK
 from . import models as M
+from .deps import Injected
 from .store import Problem
 
 DEFINITION_KEY = "market.definition"
@@ -1383,136 +1385,176 @@ class MarketSpendResearch(M.Contract):
     description: str = Field(min_length=1, max_length=500)
 
 
-def install(app, store, auth, mutate):
-    def reader(who):
+router = api_routing.router()
+
+
+def _reader(auth, who):
+    auth.domain(who)
+
+
+@router.get("/api/v2/market/spend")
+def spend_view(
+    request: Request,
+    deps: Injected,
+    dimension: Literal["offering", "buyer"] = "offering",
+    basis: Literal["product", "platform"] = "product",
+    year: int | None = Query(None, ge=1990, le=2100),
+):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return {**spend(c, dimension, basis, year), "sizing": sizing(c, auth, who)}
+
+
+@router.put("/api/v2/market/definition")
+def definition_put(request: Request, deps: Injected, body: MarketDefinitionPatch):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
+        MK.require_writer(who)
+        return set_definition(c, who.actor, body.model_dump(exclude_unset=True))
 
-    @app.get("/api/v2/market/spend")
-    def spend_view(
-        request: Request,
-        dimension: Literal["offering", "buyer"] = "offering",
-        basis: Literal["product", "platform"] = "product",
-        year: int | None = Query(None, ge=1990, le=2100),
-    ):
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return {**spend(c, dimension, basis, year), "sizing": sizing(c, auth, who)}
+    return mutate(request, body, work)
 
-    @app.put("/api/v2/market/definition")
-    def definition_put(request: Request, body: MarketDefinitionPatch):
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return set_definition(c, who.actor, body.model_dump(exclude_unset=True))
+@router.post("/api/v2/market/segments")
+def segment_create(request: Request, deps: Injected, body: MarketSegmentCreate):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"segment": add_segment(c, who.actor, body.name, body.parent_id, body.summary)}
 
-    @app.post("/api/v2/market/segments")
-    def segment_create(request: Request, body: MarketSegmentCreate):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"segment": add_segment(c, who.actor, body.name, body.parent_id, body.summary)}
 
-        return mutate(request, body, work)
+@router.post("/api/v2/market/sizes")
+def size_create(request: Request, deps: Injected, body: MarketSizeCreate):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/market/sizes")
-    def size_create(request: Request, body: MarketSizeCreate):
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"size": create_size(c, who.actor, body.model_dump())}
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"size": create_size(c, who.actor, body.model_dump())}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post("/api/v2/market/sizes/{size_id}/accept")
-    def size_accept(request: Request, size_id: str, body: M.Empty):
-        who = request.state.identity
+@router.post("/api/v2/market/sizes/{size_id}/accept")
+def size_accept(request: Request, deps: Injected, size_id: str, body: M.Empty):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"size": accept_size(c, who.actor, size_id)}
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"size": accept_size(c, who.actor, size_id)}
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/market/sizes/{size_id}/reject")
-    def size_reject(request: Request, size_id: str, body: M.Empty):
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"size": reject_size(c, who.actor, size_id)}
+@router.post("/api/v2/market/sizes/{size_id}/reject")
+def size_reject(request: Request, deps: Injected, size_id: str, body: M.Empty):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"size": reject_size(c, who.actor, size_id)}
 
-    @app.post("/api/v2/market/sizes/{size_id}/params")
-    def size_params(request: Request, size_id: str, body: MarketSizeParams):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            if who.role != "owner":
-                raise Problem("forbidden", "Only the owner changes the parameters of an estimate", 403)
-            return {"size": change_params(c, who.actor, size_id, body.params)}
 
-        return mutate(request, body, work)
+@router.post("/api/v2/market/sizes/{size_id}/params")
+def size_params(request: Request, deps: Injected, size_id: str, body: MarketSizeParams):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/market/figures")
-    def figure_create(request: Request, body: MarketFigureCreate):
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        if who.role != "owner":
+            raise Problem("forbidden", "Only the owner changes the parameters of an estimate", 403)
+        return {"size": change_params(c, who.actor, size_id, body.params)}
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"figure": create_figure(c, who.actor, body.model_dump())}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.get("/api/v2/market/sources")
-    def sources_list(request: Request):
-        reader(request.state.identity)
-        with store.read() as c:
-            return {"sources": sources(c)}
+@router.post("/api/v2/market/figures")
+def figure_create(request: Request, deps: Injected, body: MarketFigureCreate):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/market/sources")
-    def source_create(request: Request, body: MarketSourceCreate):
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"figure": create_figure(c, who.actor, body.model_dump())}
 
-        def work(c):
-            auth.domain(who)
-            MK.require_writer(who)
-            return {"source": add_source(c, who.actor, body.model_dump(exclude_none=True))}
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post("/api/v2/market/spend/research")
-    def spend_research(request: Request, body: MarketSpendResearch):
-        who = request.state.identity
+@router.get("/api/v2/market/sources")
+def sources_list(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        return {"sources": sources(c)}
 
-        def work(c):
-            auth.domain(who)
-            return {**research(c, auth, who, body.description), "sizing": sizing(c, auth, who)}
 
-        return mutate(request, body, work)
+@router.post("/api/v2/market/sources")
+def source_create(request: Request, deps: Injected, body: MarketSourceCreate):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.get("/api/v2/market/value-chain")
-    def value_chain_view(request: Request):
-        reader(request.state.identity)
-        with store.read() as c:
-            return value_chain(c)
+    def work(c):
+        auth.domain(who)
+        MK.require_writer(who)
+        return {"source": add_source(c, who.actor, body.model_dump(exclude_none=True))}
 
-    # The Strategy page's market cards (backend/modules/market/market_strategy.py) are Market's too: installed here, right after these
-    # routes where backend/app.py used to install them, so Core's app.py imports no further Market file.
-    from . import api_routing
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/spend/research")
+def spend_research(request: Request, deps: Injected, body: MarketSpendResearch):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        auth.domain(who)
+        return {**research(c, auth, who, body.description), "sizing": sizing(c, auth, who)}
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/market/value-chain")
+def value_chain_view(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    with store.read() as c:
+        return value_chain(c)
+
+
+def strategy_cards_router() -> APIRouter:
+    """The Strategy page's market cards (backend/modules/market/market_strategy.py) are Market's too: backend/app.py
+    includes them from here, right after these routes, so Core's app.py imports no further Market file."""
     from .modules.market import market_strategy
 
-    api_routing.include(app, market_strategy.router)
+    return market_strategy.router

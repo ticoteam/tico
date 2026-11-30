@@ -24,10 +24,12 @@ from datetime import datetime, timezone
 from fastapi import Query, Request
 from pydantic import Field
 
+from . import api_routing
 from . import hubdb as H
 from . import market as MK
 from . import models as M
 from . import strategy as S
+from .deps import Injected
 from .store import Problem
 
 WEEK = re.compile(r"^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$")
@@ -245,39 +247,51 @@ class BriefingPost(M.Contract):
     answers: BriefingAnswers | None = None
 
 
-def install(app, store, auth, mutate):
-    @app.get("/api/v2/market/briefings")
-    def briefings(request: Request, limit: int = Query(default=LIMIT_MAX, ge=1, le=LIMIT_MAX)):
-        """The weekly briefings, newest first, without their bodies. Market readers."""
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return {"briefings": listing(c, limit)}
+router = api_routing.router()
 
-    @app.get("/api/v2/market/briefings/latest")
-    def briefing_latest(request: Request):
-        """The newest briefing with its body, or `null` before the first. `touched` names the bets it touches."""
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return {"briefing": latest(c)}
 
-    @app.get("/api/v2/market/briefings/{week}")
-    def briefing_show(request: Request, week: str):
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            row = get(c, week)
-        if not row:
-            raise Problem("not_found", f"There is no briefing for {week}", 404)
-        return {"briefing": row}
+@router.get("/api/v2/market/briefings")
+def briefings(request: Request, deps: Injected, limit: int = Query(default=LIMIT_MAX, ge=1, le=LIMIT_MAX)):
+    """The weekly briefings, newest first, without their bodies. Market readers."""
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return {"briefings": listing(c, limit)}
 
-    @app.post("/api/v2/market/briefings")
-    def briefing_post(request: Request, body: BriefingPost):
-        """The Librarian's (or the owner's) briefing for a week; the same week again replaces it. Without `answers`
-        the week's answers stay."""
-        who = request.state.identity
 
-        def work(c):
-            MK.require_writer(who)
-            answers = body.answers.model_dump() if body.answers is not None else None
-            return {"briefing": post(c, who, body.week, body.title, body.body, body.items, answers=answers)}
+@router.get("/api/v2/market/briefings/latest")
+def briefing_latest(request: Request, deps: Injected):
+    """The newest briefing with its body, or `null` before the first. `touched` names the bets it touches."""
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return {"briefing": latest(c)}
 
-        return mutate(request, body, work)
+
+@router.get("/api/v2/market/briefings/{week}")
+def briefing_show(request: Request, deps: Injected, week: str):
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        row = get(c, week)
+    if not row:
+        raise Problem("not_found", f"There is no briefing for {week}", 404)
+    return {"briefing": row}
+
+
+@router.post("/api/v2/market/briefings")
+def briefing_post(request: Request, deps: Injected, body: BriefingPost):
+    """The Librarian's (or the owner's) briefing for a week; the same week again replaces it. Without `answers`
+    the week's answers stay."""
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        MK.require_writer(who)
+        answers = body.answers.model_dump() if body.answers is not None else None
+        return {"briefing": post(c, who, body.week, body.title, body.body, body.items, answers=answers)}
+
+    return mutate(request, body, work)

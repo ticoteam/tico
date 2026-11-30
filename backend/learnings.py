@@ -1,6 +1,6 @@
 """Learn scoring, pending Update deliveries and the Learnings page (docs/learnings.md)."""
 
-from typing import Any
+from typing import Any, cast
 import difflib
 import json
 import logging
@@ -10,10 +10,12 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import sqlite3
 
 from fastapi import Request
 
 from clients import judge as J
+from . import api_routing
 from . import area_hooks
 from . import models as M
 from . import task_privacy as privacy
@@ -26,6 +28,7 @@ from .updates import ZONE
 from .views import human_only
 from . import bot_settings as BS
 from . import decide_groups as DG
+from .deps import Injected
 
 LOG = logging.getLogger("tico.learnings")
 
@@ -1156,162 +1159,173 @@ def readable(c, auth, who, item, mailboxes):
     return False
 
 
-def install(app, store, auth, mutate):
-    @app.post("/api/v2/learnings/run")
-    def run_now(request: Request, body: M.Empty):
-        """An owner or admin starts Learn through Maintenance; an off step stays off."""
-        from . import maintenance
+router = api_routing.router()
 
-        who = request.state.identity
-        maintenance.may_change(auth, who)
-        run, started = maintenance.run_now(
-            store, auth, who.actor, step="learn", key=request.headers.get("idempotency-key")
-        )
-        return {"run": run, "started": started}
 
-    @app.get("/api/v2/learnings")
-    def nights(request: Request, before: str = "", limit: int = PAGE):
-        """Nights newest first, with how many changes each made that the reader may see."""
-        who = request.state.identity
-        human_only(who)
-        limit = max(1, min(limit, 60))
-        with store.read() as c:
-            team_names = names(c)
-            cursor = before.split("|", 2)
-            if len(cursor) == 3:
-                where, args = "(night,started_at,id)<(?,?,?)", tuple(cursor)
-            else:
-                where, args = "(?='' OR night<?)", (before, before)
-            rows = c.execute(
-                "SELECT * FROM learning_runs WHERE " + where + " ORDER BY night DESC,started_at DESC,id DESC LIMIT ?",
-                (*args, limit + 1),
-            ).fetchall()
-            out = []
-            for r in rows[:limit]:
-                sections = night_view(c, auth, who, r, team_names)
-                out.append(
-                    {
-                        "id": r["id"],
-                        "night": r["night"],
-                        "status": r["status"],
-                        "updates": sum(len(s["entries"]) for group in sections.values() for s in group),
-                        "recipients": c.execute(
-                            "SELECT count(*) FROM learning_deliveries WHERE run_id=?", (r["id"],)
-                        ).fetchone()[0],
-                    }
-                )
-            last = rows[limit - 1] if len(rows) > limit else None
-            return {
-                "nights": out,
-                "next_before": "|".join((last["night"], last["started_at"], last["id"])) if last else None,
-            }
+@router.post("/api/v2/learnings/run")
+def run_now(request: Request, body: M.Empty, deps: Injected):
+    """An owner or admin starts Learn through Maintenance; an off step stays off."""
+    store = deps.store
+    auth = deps.auth
+    from . import maintenance
 
-    def one(c, run_id):
-        row = c.execute("SELECT * FROM learning_runs WHERE id=?", (run_id,)).fetchone()
-        if not row:
-            raise Problem("not_found", "No such learning run", 404)
-        return row
+    who = request.state.identity
+    maintenance.may_change(auth, who)
+    run, started = maintenance.run_now(store, auth, who.actor, step="learn", key=request.headers.get("idempotency-key"))
+    return {"run": run, "started": started}
 
-    @app.get("/api/v2/learnings/{run_id}")
-    def night(request: Request, run_id: str):
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            row = one(c, run_id)
-            return {
-                "id": row["id"],
-                "night": row["night"],
-                "status": row["status"],
-                "sections": night_view(c, auth, who, row, names(c)),
-            }
 
-    @app.get("/api/v2/learnings/{run_id}/packets/{slug}")
-    def packet(request: Request, run_id: str, slug: str):
-        """What the decision model sent one recipient, highest score first; text only where the reader may read the source."""
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            row = one(c, run_id)
-            slug = (H.resolve_bot(c, slug) or {}).get("id", slug)
-            if not H.bot(c, slug):
-                raise Problem("not_found", "Bot not found", 404)
-            auth.require_read(c, who, slug)
-            delivery = c.execute(
-                "SELECT * FROM learning_deliveries WHERE run_id=? AND recipient=?", (run_id, slug)
-            ).fetchone()
-            if not delivery:
-                raise Problem("not_found", "No packet for that bot that night", 404)
-            keys = json.loads(delivery["item_keys"])
-            team_names = names(c)
-            sent = {}
-            for d in c.execute("SELECT recipient,item_keys FROM learning_deliveries WHERE run_id=?", (run_id,)):
-                for k in json.loads(d["item_keys"]):
-                    sent.setdefault(k, []).append(d["recipient"])
-            ids = delivery_attempts(c, delivery)
-            commits = (
-                c.execute(
-                    "SELECT subject,diff FROM bot_memory_updates WHERE attempt_id IN ("
-                    + ",".join("?" * len(ids))
-                    + ")",
-                    ids,
-                ).fetchall()
-                if ids
-                else []
-            )
-            boxes = []
-
-            def mailboxes():
-                if not boxes:
-                    from . import channel_hooks
-
-                    boxes.append(set(channel_hooks.mail().visible_addresses(c, who)))
-                return boxes[0]
-
-            items, hidden = [], 0
-            marks = ",".join("?" * len(keys)) or "''"
-            for item in c.execute(
-                f"SELECT * FROM learning_items WHERE run_id=? AND item_key IN ({marks})", (run_id, *keys)
-            ).fetchall():
-                if not readable(c, auth, who, item, mailboxes):
-                    hidden += 1
-                    continue
-                data = {
-                    "key": item["item_key"],
-                    "source": item["source"],
-                    "ref": json.loads(item["ref"]),
-                    "label": item["label"],
-                    "created_at": item["created_at"],
+@router.get("/api/v2/learnings")
+def nights(request: Request, deps: Injected, before: str = "", limit: int = PAGE):
+    """Nights newest first, with how many changes each made that the reader may see."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    limit = max(1, min(limit, 60))
+    with store.read() as c:
+        team_names = names(c)
+        cursor = before.split("|", 2)
+        if len(cursor) == 3:
+            where, args = "(night,started_at,id)<(?,?,?)", tuple(cursor)
+        else:
+            where, args = "(?='' OR night<?)", (before, before)
+        rows = c.execute(
+            "SELECT * FROM learning_runs WHERE " + where + " ORDER BY night DESC,started_at DESC,id DESC LIMIT ?",
+            (*args, limit + 1),
+        ).fetchall()
+        out = []
+        for r in rows[:limit]:
+            sections = night_view(c, auth, who, r, team_names)
+            out.append(
+                {
+                    "id": r["id"],
+                    "night": r["night"],
+                    "status": r["status"],
+                    "updates": sum(len(s["entries"]) for group in sections.values() for s in group),
+                    "recipients": cast(
+                        sqlite3.Row,
+                        c.execute("SELECT count(*) FROM learning_deliveries WHERE run_id=?", (r["id"],)).fetchone(),
+                    )[0],
                 }
-                url = link(data)
-                used = next((m["subject"] for m in commits if url and url in m["diff"]), None)
-                items.append(
-                    {
-                        "source": item["source"],
-                        "label": item["label"],
-                        "when": item["created_at"],
-                        "link": url,
-                        "text": item["text"],
-                        "score": json.loads(item["scores"]).get(slug, 0),
-                        "also_sent_to": [
-                            team_names.get("bot:" + s, s) for s in sent.get(item["item_key"], []) if s != slug
-                        ],
-                        "used": used,
-                    }
-                )
-            items.sort(key=lambda i: -i["score"])
-            counts = Counter(
-                r[0]
-                for r in c.execute(
-                    f"SELECT source FROM learning_items WHERE run_id=? AND item_key IN ({marks})", (run_id, *keys)
-                )
             )
-            return {
-                "night": row["night"],
-                "bot": slug,
-                "name": team_names.get("bot:" + slug, slug),
-                "read": row["read_count"],
-                "count": len(keys),
-                "sources": dict(counts),
-                "items": items,
-                "hidden": hidden,
+        last = rows[limit - 1] if len(rows) > limit else None
+        return {
+            "nights": out,
+            "next_before": "|".join((last["night"], last["started_at"], last["id"])) if last else None,
+        }
+
+
+def _one(c, run_id):
+    row = c.execute("SELECT * FROM learning_runs WHERE id=?", (run_id,)).fetchone()
+    if not row:
+        raise Problem("not_found", "No such learning run", 404)
+    return row
+
+
+@router.get("/api/v2/learnings/{run_id}")
+def night(request: Request, run_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        row = _one(c, run_id)
+        return {
+            "id": row["id"],
+            "night": row["night"],
+            "status": row["status"],
+            "sections": night_view(c, auth, who, row, names(c)),
+        }
+
+
+@router.get("/api/v2/learnings/{run_id}/packets/{slug}")
+def packet(request: Request, run_id: str, slug: str, deps: Injected):
+    """What the decision model sent one recipient, highest score first; text only where the reader may read the source."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        row = _one(c, run_id)
+        slug = (H.resolve_bot(c, slug) or {}).get("id", slug)
+        if not H.bot(c, slug):
+            raise Problem("not_found", "Bot not found", 404)
+        auth.require_read(c, who, slug)
+        delivery = c.execute(
+            "SELECT * FROM learning_deliveries WHERE run_id=? AND recipient=?", (run_id, slug)
+        ).fetchone()
+        if not delivery:
+            raise Problem("not_found", "No packet for that bot that night", 404)
+        keys = json.loads(delivery["item_keys"])
+        team_names = names(c)
+        sent = {}
+        for d in c.execute("SELECT recipient,item_keys FROM learning_deliveries WHERE run_id=?", (run_id,)):
+            for k in json.loads(d["item_keys"]):
+                sent.setdefault(k, []).append(d["recipient"])
+        ids = delivery_attempts(c, delivery)
+        commits = (
+            c.execute(
+                "SELECT subject,diff FROM bot_memory_updates WHERE attempt_id IN (" + ",".join("?" * len(ids)) + ")",
+                ids,
+            ).fetchall()
+            if ids
+            else []
+        )
+        boxes = []
+
+        def mailboxes():
+            if not boxes:
+                from . import channel_hooks
+
+                boxes.append(set(channel_hooks.mail().visible_addresses(c, who)))
+            return boxes[0]
+
+        items, hidden = [], 0
+        marks = ",".join("?" * len(keys)) or "''"
+        for item in c.execute(
+            f"SELECT * FROM learning_items WHERE run_id=? AND item_key IN ({marks})", (run_id, *keys)
+        ).fetchall():
+            if not readable(c, auth, who, item, mailboxes):
+                hidden += 1
+                continue
+            data = {
+                "key": item["item_key"],
+                "source": item["source"],
+                "ref": json.loads(item["ref"]),
+                "label": item["label"],
+                "created_at": item["created_at"],
             }
+            url = link(data)
+            used = next((m["subject"] for m in commits if url and url in m["diff"]), None)
+            items.append(
+                {
+                    "source": item["source"],
+                    "label": item["label"],
+                    "when": item["created_at"],
+                    "link": url,
+                    "text": item["text"],
+                    "score": json.loads(item["scores"]).get(slug, 0),
+                    "also_sent_to": [
+                        team_names.get("bot:" + s, s) for s in sent.get(item["item_key"], []) if s != slug
+                    ],
+                    "used": used,
+                }
+            )
+        items.sort(key=lambda i: -i["score"])
+        counts = Counter(
+            r[0]
+            for r in c.execute(
+                f"SELECT source FROM learning_items WHERE run_id=? AND item_key IN ({marks})", (run_id, *keys)
+            )
+        )
+        return {
+            "night": row["night"],
+            "bot": slug,
+            "name": team_names.get("bot:" + slug, slug),
+            "read": row["read_count"],
+            "count": len(keys),
+            "sources": dict(counts),
+            "items": items,
+            "hidden": hidden,
+        }

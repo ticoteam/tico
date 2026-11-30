@@ -132,8 +132,8 @@
             {
                 "code": "reportAttributeAccessIssue",
                 "range": {
-                    "startColumn": 44,
-                    "endColumn": 52,
+                    "startColumn": 40,
+                    "endColumn": 48,
                     "lineCount": 1
                 }
             }

@@ -16,13 +16,16 @@ import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+import sqlite3
 
 import yaml
 from fastapi import Query, Request
 
+from . import api_routing
 from . import hubdb as H
 from . import models as M
+from .deps import Injected
 from .store import Problem
 from .slugs import slugify
 
@@ -2172,397 +2175,448 @@ def ensure_curator(conn):
 
 
 # ----------------------------------------------------------------------------- HTTP
-def install(app, store, auth, mutate):
-    def _show(conn, entity_id, names=False):
-        body = show(conn, entity_id)
-        if not body:
-            raise Problem("not_found", "Unknown entity", 404)
-        if names:
-            ids = {
-                end
-                for bucket in body["edges"].values()
-                for e in bucket["out"] + bucket["in"]
-                for end in (e["src"], e["dst"])
-            }
-            body["neighbors"] = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT id, name FROM entities WHERE id IN (SELECT value FROM json_each(?))",
-                    (dumps(list(ids)),),
-                )
-            ]
-        return body
+router = api_routing.router()
 
-    @app.get("/api/v2/market/entities")
-    def entities(
-        request: Request,
-        type: str | None = None,
-        tier: str | None = None,
-        q: str | None = None,
-        status: str | None = None,
-        id: str | None = None,
-        limit: int | None = Query(None, ge=1, le=500),
-        offset: int = Query(0, ge=0),
-    ):
-        who = request.state.identity
+
+def _show(conn, entity_id, names=False):
+    body = show(conn, entity_id)
+    if not body:
+        raise Problem("not_found", "Unknown entity", 404)
+    if names:
+        ids = {
+            end
+            for bucket in body["edges"].values()
+            for e in bucket["out"] + bucket["in"]
+            for end in (e["src"], e["dst"])
+        }
+        body["neighbors"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, name FROM entities WHERE id IN (SELECT value FROM json_each(?))",
+                (dumps(list(ids)),),
+            )
+        ]
+    return body
+
+
+@router.get("/api/v2/market/entities")
+def entities(
+    request: Request,
+    deps: Injected,
+    type: str | None = None,
+    tier: str | None = None,
+    q: str | None = None,
+    status: str | None = None,
+    id: str | None = None,
+    limit: int | None = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        if id:
+            return _show(c, id)
+        if q and limit is None:
+            return find(c, q)
+        where, args = [], []
+        if type:
+            where.append("type=?")
+            args.append(type)
+        if tier:
+            where.append("tier=?")
+            args.append(tier)
+        if status:
+            where.append("status=?")
+            args.append(status)
+        if q:
+            search = "instr(lower(name),?) OR instr(lower(id),?) OR instr(lower(aliases),?)"
+            args.extend([q.strip().lower()] * 3)
+            tokens = re.findall(r"\w+", q, re.UNICODE)[:8]
+            if tokens:
+                # FTS folds Unicode names and accents; substring matches still cover partial ids.
+                search += " OR id IN (SELECT ref FROM market_fts WHERE market_fts MATCH ? AND kind='entity')"
+                args.append(" AND ".join('"' + token + '"*' for token in tokens))
+            where.append("(" + search + ")")
+        clause = " WHERE " + " AND ".join(where) if where else ""
+        sql = "SELECT * FROM entities" + clause + " ORDER BY name, id"
+        if limit is None:
+            return {"entities": [_entity_row(r) for r in H._rows(c.execute(sql, args))]}
+        total = cast(sqlite3.Row, c.execute("SELECT count(*) FROM entities" + clause, args).fetchone())[0]
+        rows = [_entity_row(r) for r in c.execute(sql + " LIMIT ? OFFSET ?", (*args, limit, offset))]
+        return {"entities": rows, "total": total, "next_offset": offset + limit if offset + limit < total else None}
+
+
+@router.get("/api/v2/market/graph")
+def graph_view(
+    request: Request,
+    deps: Injected,
+    focus: str = OWN_COMPANY_ID,
+    limit: int = Query(250, ge=1, le=300),
+    as_of: str | None = None,
+    fill: bool | None = None,
+    include: list[str] | None = Query(None),
+):
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        view = graph(c, focus, limit, as_of, focus == OWN_COMPANY_ID if fill is None else fill, include)
+        return with_turn_sources(c, view)
+
+
+@router.get("/api/v2/market/entities/{rest:path}")
+def entity_show(rest: str, request: Request, deps: Injected, names: bool = False):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return _show(c, rest, names)
+
+
+@router.get("/api/v2/market/edges")
+def edge_list(
+    request: Request,
+    deps: Injected,
+    src: str | None = None,
+    dst: str | None = None,
+    rel: str | None = None,
+    as_of: str | None = None,
+):
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return {"edges": edges_of(c, src=src, dst=dst, rel=rel, as_of=as_of)}
+
+
+@router.get("/api/v2/market/delta")
+def delta_route(request: Request, deps: Injected, since: str = "7d"):
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        return delta(c, since)
+
+
+@router.get("/api/v2/market/insights")
+def insights(request: Request, deps: Injected, status: str | None = None):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role != "owner" and who.actor != CURATOR:
+        raise Problem("forbidden", "The insight queue is for the Librarian and the owner", 403)
+    with store.read() as c:
+        if status:
+            rows = H._rows(c.execute("SELECT * FROM market_insights WHERE status=? ORDER BY reported_at", (status,)))
+        else:
+            rows = H._rows(c.execute("SELECT * FROM market_insights ORDER BY reported_at"))
+        for row in rows:
+            row["applied_events"] = loads(row.get("applied_events"), [])
+        return {"insights": rows}
+
+
+@router.post("/api/v2/market/insights")
+def insight_report(request: Request, deps: Injected, body: M.MarketReport):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        with store.read() as c:
-            if id:
-                return _show(c, id)
-            if q and limit is None:
-                return find(c, q)
-            where, args = [], []
-            if type:
-                where.append("type=?")
-                args.append(type)
-            if tier:
-                where.append("tier=?")
-                args.append(tier)
-            if status:
-                where.append("status=?")
-                args.append(status)
-            if q:
-                search = "instr(lower(name),?) OR instr(lower(id),?) OR instr(lower(aliases),?)"
-                args.extend([q.strip().lower()] * 3)
-                tokens = re.findall(r"\w+", q, re.UNICODE)[:8]
-                if tokens:
-                    # FTS folds Unicode names and accents; substring matches still cover partial ids.
-                    search += " OR id IN (SELECT ref FROM market_fts WHERE market_fts MATCH ? AND kind='entity')"
-                    args.append(" AND ".join('"' + token + '"*' for token in tokens))
-                where.append("(" + search + ")")
-            clause = " WHERE " + " AND ".join(where) if where else ""
-            sql = "SELECT * FROM entities" + clause + " ORDER BY name, id"
-            if limit is None:
-                return {"entities": [_entity_row(r) for r in H._rows(c.execute(sql, args))]}
-            total = c.execute("SELECT count(*) FROM entities" + clause, args).fetchone()[0]
-            rows = [_entity_row(r) for r in c.execute(sql + " LIMIT ? OFFSET ?", (*args, limit, offset))]
-            return {"entities": rows, "total": total, "next_offset": offset + limit if offset + limit < total else None}
+        row = report(
+            c,
+            who.actor,
+            kind=body.kind,
+            about=body.about,
+            claim=body.claim,
+            source_url=body.source_url,
+            quote=body.quote,
+            confidence=body.confidence,
+            urgent=body.urgent,
+            source_ref=body.source_ref,
+        )
+        return {"insight": row}
 
-    @app.get("/api/v2/market/graph")
-    def graph_view(
-        request: Request,
-        focus: str = OWN_COMPANY_ID,
-        limit: int = Query(250, ge=1, le=300),
-        as_of: str | None = None,
-        fill: bool | None = None,
-        include: list[str] | None = Query(None),
-    ):
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            view = graph(c, focus, limit, as_of, focus == OWN_COMPANY_ID if fill is None else fill, include)
-            return with_turn_sources(c, view)
+    return mutate(request, body, work)
 
-    @app.get("/api/v2/market/entities/{rest:path}")
-    def entity_show(rest: str, request: Request, names: bool = False):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return _show(c, rest, names)
 
-    @app.get("/api/v2/market/edges")
-    def edge_list(
-        request: Request,
-        src: str | None = None,
-        dst: str | None = None,
-        rel: str | None = None,
-        as_of: str | None = None,
-    ):
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return {"edges": edges_of(c, src=src, dst=dst, rel=rel, as_of=as_of)}
+@router.post("/api/v2/market/ask")
+def market_ask(request: Request, deps: Injected, body: M.MarketAsk):
+    store = deps.store
+    auth = deps.auth
+    # Each model call spends the enabled server provider's key: a `market.ask` event, counted per person per day
+    # under the decision caps (backend/judge.py). Rehearsal and the demo send nothing out and answer from the rows.
+    from .judge import daily_cap, used_today
 
-    @app.get("/api/v2/market/delta")
-    def delta_route(request: Request, since: str = "7d"):
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return delta(c, since)
-
-    @app.get("/api/v2/market/insights")
-    def insights(request: Request, status: str | None = None):
-        who = request.state.identity
-        auth.domain(who)
-        if who.role != "owner" and who.actor != CURATOR:
-            raise Problem("forbidden", "The insight queue is for the Librarian and the owner", 403)
-        with store.read() as c:
-            if status:
-                rows = H._rows(
-                    c.execute("SELECT * FROM market_insights WHERE status=? ORDER BY reported_at", (status,))
-                )
-            else:
-                rows = H._rows(c.execute("SELECT * FROM market_insights ORDER BY reported_at"))
-            for row in rows:
-                row["applied_events"] = loads(row.get("applied_events"), [])
-            return {"insights": rows}
-
-    @app.post("/api/v2/market/insights")
-    def insight_report(request: Request, body: M.MarketReport):
-        who = request.state.identity
-
-        def work(c):
-            auth.domain(who)
-            row = report(
-                c,
-                who.actor,
-                kind=body.kind,
-                about=body.about,
-                claim=body.claim,
-                source_url=body.source_url,
-                quote=body.quote,
-                confidence=body.confidence,
-                urgent=body.urgent,
-                source_ref=body.source_ref,
+    who = request.state.identity
+    auth.domain(who)
+    cap = daily_cap(store.settings, who.role)
+    with store.read() as c:
+        used = used_today(c, who.actor, action="market.ask")
+        if used >= cap:
+            raise Problem(
+                "budget", f"{who.actor} has made {used} market asks today; the cap is {cap} until midnight UTC", 429
             )
-            return {"insight": row}
+        try:
+            from .updates import writer_for
 
-        return mutate(request, body, work)
+            use_model = not (store.settings.rehearsal or store.settings.demo)
+            vault = getattr(request.app.state, "vault", None)
+            writer = writer_for(c, store.settings, store=store, vault=vault) if use_model else None
+            result, call = ask(c, body.question, use_model=use_model, writer=writer)
+        except Exception as exc:
+            raise Problem("market_ask", f"The market model call failed: {exc}", 503, True) from exc
+    if call is not None:
+        with store.transaction() as c:
+            H.event(c, who.actor, "market.ask", "", call)
+    return result
 
-    @app.post("/api/v2/market/ask")
-    def market_ask(request: Request, body: M.MarketAsk):
-        # Each model call spends the enabled server provider's key: a `market.ask` event, counted per person per day
-        # under the decision caps (backend/judge.py). Rehearsal and the demo send nothing out and answer from the rows.
-        from .judge import daily_cap, used_today
 
-        who = request.state.identity
-        auth.domain(who)
-        cap = daily_cap(store.settings, who.role)
-        with store.read() as c:
-            used = used_today(c, who.actor, action="market.ask")
-            if used >= cap:
-                raise Problem(
-                    "budget", f"{who.actor} has made {used} market asks today; the cap is {cap} until midnight UTC", 429
-                )
-            try:
-                from .updates import writer_for
+@router.post("/api/v2/market/evidence")
+def evidence_create(request: Request, deps: Injected, body: M.MarketEvidenceCreate):
+    mutate = deps.mutate
+    who = request.state.identity
 
-                use_model = not (store.settings.rehearsal or store.settings.demo)
-                vault = getattr(app.state, "vault", None)
-                writer = writer_for(c, store.settings, store=store, vault=vault) if use_model else None
-                result, call = ask(c, body.question, use_model=use_model, writer=writer)
-            except Exception as exc:
-                raise Problem("market_ask", f"The market model call failed: {exc}", 503, True) from exc
-        if call is not None:
-            with store.transaction() as c:
-                H.event(c, who.actor, "market.ask", "", call)
-        return result
+    def work(c):
+        require_writer(who)
+        row, _events = create_evidence(
+            c,
+            who.actor,
+            source_url=body.source_url,
+            source_kind=body.source_kind,
+            captured_at=body.captured_at,
+            quote=body.quote,
+            our_read=body.our_read,
+            insight_id=body.insight_id,
+        )
+        return {"evidence": row}
 
-    @app.post("/api/v2/market/evidence")
-    def evidence_create(request: Request, body: M.MarketEvidenceCreate):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            require_writer(who)
-            row, _events = create_evidence(
-                c,
-                who.actor,
-                source_url=body.source_url,
-                source_kind=body.source_kind,
-                captured_at=body.captured_at,
-                quote=body.quote,
-                our_read=body.our_read,
-                insight_id=body.insight_id,
+
+@router.post("/api/v2/market/entities")
+def entity_create(request: Request, deps: Injected, body: M.MarketEntityCreate):
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        row, _events = create_entity(
+            c,
+            who.actor,
+            type=body.type,
+            name=body.name,
+            aliases=body.aliases,
+            external_ids=body.external_ids,
+            tier=body.tier,
+            summary=body.summary,
+            properties=body.properties,
+            last_verified_at=body.last_verified_at,
+            evidence_ids=body.evidence_ids,
+            force=body.force,
+            insight_id=body.insight_id,
+            entity_id=body.id,
+        )
+        return {"entity": row}
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/entities/{rest:path}")
+def entity_write(rest: str, request: Request, deps: Injected, body: M.MarketEntityWrite):
+    mutate = deps.mutate
+    who = request.state.identity
+    action, entity_id = None, rest
+    for suffix in ("/merge", "/retire"):
+        if rest.endswith(suffix):
+            entity_id, action = rest[: -len(suffix)], suffix[1:]
+
+    def work(c):
+        require_writer(who)
+        if action == "merge":
+            if not body.into:
+                raise Problem("merge", "Say which entity this one merges into", 422)
+            return {"entity": merge_entities(c, who.actor, entity_id, body.into, body.insight_id)}
+        if action == "retire":
+            return {"entity": retire_entity(c, who.actor, entity_id, body.insight_id)}
+        row, _events = update_entity(
+            c,
+            who.actor,
+            entity_id,
+            name=body.name,
+            aliases=body.aliases,
+            external_ids=body.external_ids,
+            tier=body.tier,
+            summary=body.summary,
+            properties=body.properties,
+            last_verified_at=body.last_verified_at,
+            status=body.status,
+            evidence_ids=body.evidence_ids,
+            insight_id=body.insight_id,
+            clear_tier=body.clear_tier,
+        )
+        return {"entity": row}
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/edges")
+def edge_create(request: Request, deps: Injected, body: M.MarketEdgeCreate):
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        row, _events = create_edge(
+            c,
+            who.actor,
+            src=body.src,
+            rel=body.rel,
+            dst=body.dst,
+            since=body.since,
+            until=body.until,
+            confidence=body.confidence,
+            properties=body.properties,
+            evidence_ids=body.evidence_ids,
+            insight_id=body.insight_id,
+            edge_id=body.id,
+        )
+        return {"edge": row}
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/insights/{insight_id}/resolve")
+def insight_resolve(request: Request, deps: Injected, insight_id: str, body: M.MarketResolve):
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        return {"insight": resolve(c, who.actor, insight_id, body.status, body.resolution, body.applied_events)}
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/insights/{insight_id}/apply")
+def insight_apply(request: Request, deps: Injected, insight_id: str, body: M.MarketApply):
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        evidence_fields = body.evidence.model_dump()
+        entity_fields = body.entity.model_dump() if body.entity else None
+        edge_fields = body.edge.model_dump() if body.edge else None
+        if entity_fields:
+            entity_fields.pop("evidence_ids", None)
+            entity_fields.pop("force", None)
+            entity_fields.pop("insight_id", None)
+            entity_fields["entity_id"] = entity_fields.pop("id", None)
+        if edge_fields:
+            edge_fields.pop("evidence_ids", None)
+            edge_fields.pop("insight_id", None)
+            edge_fields["edge_id"] = edge_fields.pop("id", None)
+        update = None
+        if body.entity_id:
+            update = {"entity_id": body.entity_id}
+            for field in ("summary", "properties", "tier", "aliases", "last_verified_at"):
+                value = getattr(body, field)
+                if value is not None:
+                    update[field] = value
+        return apply_insight(
+            c,
+            who.actor,
+            insight_id,
+            evidence_fields,
+            entity_fields=entity_fields,
+            edge_fields=edge_fields,
+            entity_update=update,
+        )
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/import")
+def market_import(request: Request, deps: Injected, body: M.MarketImport):
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        return import_batch(c, who.actor, body.lines, source=body.name, note=body.note, dry_run=body.dry_run)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/market/curator/sweep")
+def curator_sweep(request: Request, deps: Injected, body: M.MarketSweep):
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        require_writer(who)
+        return sweep(
+            c,
+            who.actor,
+            [item.model_dump() for item in body.unverified],
+            today=body.today,
+            owner_email=store.settings.owner_email,
+        )
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/market/pages/{name}")
+def page_read(request: Request, deps: Injected, name: str):
+    """One market page as it reads now, for a curator about to add to it (`tico market page <name>`)."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        page = read_page(c, "market/" + name)
+    if not page:
+        raise Problem("not_found", f"There is no market page {name}", 404)
+    return {"name": name, "title": page.get("title") or name, "body": page.get("content") or ""}
+
+
+@router.post("/api/v2/market/pages/{name}")
+def page_write(request: Request, deps: Injected, name: str, body: M.MarketPage):
+    """The curator rewrites one of the eight narrative pages from the graph (#488). The weekly
+    delta is a projection of the market's history and only `delta/refresh` writes it."""
+    mutate = deps.mutate
+    who = request.state.identity
+    doc_id = "market/" + name
+    pages = {page[0]: page for page in PAGES if page[0] != "market/weekly-delta"}
+
+    def work(c):
+        require_writer(who)
+        if doc_id not in pages:
+            raise Problem(
+                "not_found",
+                f"{name} is not a market page the curator writes; one of "
+                + ", ".join(p.split("/", 1)[1] for p in pages),
+                404,
             )
-            return {"evidence": row}
+        _, title, category, _ = pages[doc_id]
+        return write_page(c, who.actor, doc_id, title, body.body, category, replace=True)
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/market/entities")
-    def entity_create(request: Request, body: M.MarketEntityCreate):
-        who = request.state.identity
 
-        def work(c):
-            require_writer(who)
-            row, _events = create_entity(
-                c,
-                who.actor,
-                type=body.type,
-                name=body.name,
-                aliases=body.aliases,
-                external_ids=body.external_ids,
-                tier=body.tier,
-                summary=body.summary,
-                properties=body.properties,
-                last_verified_at=body.last_verified_at,
-                evidence_ids=body.evidence_ids,
-                force=body.force,
-                insight_id=body.insight_id,
-                entity_id=body.id,
-            )
-            return {"entity": row}
+@router.post("/api/v2/market/delta/refresh")
+def delta_refresh(request: Request, deps: Injected, body: M.MarketRefresh):
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        require_writer(who)
+        return refresh_delta(c, who.actor, body.today)
 
-    @app.post("/api/v2/market/entities/{rest:path}")
-    def entity_write(rest: str, request: Request, body: M.MarketEntityWrite):
-        who = request.state.identity
-        action, entity_id = None, rest
-        for suffix in ("/merge", "/retire"):
-            if rest.endswith(suffix):
-                entity_id, action = rest[: -len(suffix)], suffix[1:]
-
-        def work(c):
-            require_writer(who)
-            if action == "merge":
-                if not body.into:
-                    raise Problem("merge", "Say which entity this one merges into", 422)
-                return {"entity": merge_entities(c, who.actor, entity_id, body.into, body.insight_id)}
-            if action == "retire":
-                return {"entity": retire_entity(c, who.actor, entity_id, body.insight_id)}
-            row, _events = update_entity(
-                c,
-                who.actor,
-                entity_id,
-                name=body.name,
-                aliases=body.aliases,
-                external_ids=body.external_ids,
-                tier=body.tier,
-                summary=body.summary,
-                properties=body.properties,
-                last_verified_at=body.last_verified_at,
-                status=body.status,
-                evidence_ids=body.evidence_ids,
-                insight_id=body.insight_id,
-                clear_tier=body.clear_tier,
-            )
-            return {"entity": row}
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/edges")
-    def edge_create(request: Request, body: M.MarketEdgeCreate):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            row, _events = create_edge(
-                c,
-                who.actor,
-                src=body.src,
-                rel=body.rel,
-                dst=body.dst,
-                since=body.since,
-                until=body.until,
-                confidence=body.confidence,
-                properties=body.properties,
-                evidence_ids=body.evidence_ids,
-                insight_id=body.insight_id,
-                edge_id=body.id,
-            )
-            return {"edge": row}
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/insights/{insight_id}/resolve")
-    def insight_resolve(request: Request, insight_id: str, body: M.MarketResolve):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            return {"insight": resolve(c, who.actor, insight_id, body.status, body.resolution, body.applied_events)}
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/insights/{insight_id}/apply")
-    def insight_apply(request: Request, insight_id: str, body: M.MarketApply):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            evidence_fields = body.evidence.model_dump()
-            entity_fields = body.entity.model_dump() if body.entity else None
-            edge_fields = body.edge.model_dump() if body.edge else None
-            if entity_fields:
-                entity_fields.pop("evidence_ids", None)
-                entity_fields.pop("force", None)
-                entity_fields.pop("insight_id", None)
-                entity_fields["entity_id"] = entity_fields.pop("id", None)
-            if edge_fields:
-                edge_fields.pop("evidence_ids", None)
-                edge_fields.pop("insight_id", None)
-                edge_fields["edge_id"] = edge_fields.pop("id", None)
-            update = None
-            if body.entity_id:
-                update = {"entity_id": body.entity_id}
-                for field in ("summary", "properties", "tier", "aliases", "last_verified_at"):
-                    value = getattr(body, field)
-                    if value is not None:
-                        update[field] = value
-            return apply_insight(
-                c,
-                who.actor,
-                insight_id,
-                evidence_fields,
-                entity_fields=entity_fields,
-                edge_fields=edge_fields,
-                entity_update=update,
-            )
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/import")
-    def market_import(request: Request, body: M.MarketImport):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            return import_batch(c, who.actor, body.lines, source=body.name, note=body.note, dry_run=body.dry_run)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/curator/sweep")
-    def curator_sweep(request: Request, body: M.MarketSweep):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            return sweep(
-                c,
-                who.actor,
-                [item.model_dump() for item in body.unverified],
-                today=body.today,
-                owner_email=store.settings.owner_email,
-            )
-
-        return mutate(request, body, work)
-
-    @app.get("/api/v2/market/pages/{name}")
-    def page_read(request: Request, name: str):
-        """One market page as it reads now, for a curator about to add to it (`tico market page <name>`)."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            page = read_page(c, "market/" + name)
-        if not page:
-            raise Problem("not_found", f"There is no market page {name}", 404)
-        return {"name": name, "title": page.get("title") or name, "body": page.get("content") or ""}
-
-    @app.post("/api/v2/market/pages/{name}")
-    def page_write(request: Request, name: str, body: M.MarketPage):
-        """The curator rewrites one of the eight narrative pages from the graph (#488). The weekly
-        delta is a projection of the market's history and only `delta/refresh` writes it."""
-        who = request.state.identity
-        doc_id = "market/" + name
-        pages = {page[0]: page for page in PAGES if page[0] != "market/weekly-delta"}
-
-        def work(c):
-            require_writer(who)
-            if doc_id not in pages:
-                raise Problem(
-                    "not_found",
-                    f"{name} is not a market page the curator writes; one of "
-                    + ", ".join(p.split("/", 1)[1] for p in pages),
-                    404,
-                )
-            _, title, category, _ = pages[doc_id]
-            return write_page(c, who.actor, doc_id, title, body.body, category, replace=True)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/market/delta/refresh")
-    def delta_refresh(request: Request, body: M.MarketRefresh):
-        who = request.state.identity
-
-        def work(c):
-            require_writer(who)
-            return refresh_delta(c, who.actor, body.today)
-
-        return mutate(request, body, work)
+    return mutate(request, body, work)

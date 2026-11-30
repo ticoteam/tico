@@ -23,6 +23,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import (
+    api_routing,
     diagnostics,
     login_holds,
     models_preset,
@@ -37,6 +38,7 @@ from .models import Contract
 from .store import H, Problem
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .deps import Injected
 
 log = logging.getLogger("tico.maintenance_health")
 
@@ -1343,47 +1345,57 @@ def findings_view(c):
     return {"findings": rows, "botops": agent_ops, "reports_without_asking": team_rules.load(c)[RULE]}
 
 
-def install(app, store, auth, mutate, settings):
-    @app.get(
-        "/api/v2/health/findings",
-        **api_v2(
-            "Health",
-            "getHealthFindings",
-            "What Check health found on this install: each open problem with its count, last seen time and Tico-bug report, plus `botops` (whether Agent Ops is there to take findings) and reports_without_asking (the team rule)",
-        ),
-    )
-    def health_findings(request: Request):
-        who = request.state.identity
-        if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
-            raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
-        with store.read() as c:
-            if who.role == "human" and not auth.bot_admin(who):
-                raise Problem("forbidden", "Owners and admins read the health findings", 403)
-            return findings_view(c)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/health/findings/{key}/report",
-        **api_v2(
-            "Health",
-            "reportHealthFinding",
-            "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
-        ),
-    )
-    def report_finding(request: Request, key: str, body: M.Empty):
-        who = request.state.identity
-        if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
-            raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
-        support = getattr(app.state, "support", None)
-        if support is None:
-            raise Problem("support_off", "Contact support is not available here.", 409)
-        support.require_on(settings)
-        return report(store, support, auth, settings, who, key)
 
-    @app.post("/api/v2/runners/idle-load")
-    def idle_load(request: Request, body: IdleLoad):
-        """The runner's hourly busy list (runner-rs idle sampler). Optional: an old server has no such route, and an old
-        runner never calls it. Off the heartbeat path, so a failed post never holds a heartbeat or a claim."""
-        who = request.state.identity
-        if who.role != "runner" or not getattr(who, "runner_id", None):
-            raise Problem("forbidden", "Only a computer running Tico reports its busy processes", 403)
-        return mutate(request, body, lambda c: {"busy": record_idle(c, who.runner_id, body)})
+@router.get(
+    "/api/v2/health/findings",
+    **api_v2(
+        "Health",
+        "getHealthFindings",
+        "What Check health found on this install: each open problem with its count, last seen time and Tico-bug report, plus `botops` (whether Agent Ops is there to take findings) and reports_without_asking (the team rule)",
+    ),
+)
+def health_findings(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
+        raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
+    with store.read() as c:
+        if who.role == "human" and not auth.bot_admin(who):
+            raise Problem("forbidden", "Owners and admins read the health findings", 403)
+        return findings_view(c)
+
+
+@router.post(
+    "/api/v2/health/findings/{key}/report",
+    **api_v2(
+        "Health",
+        "reportHealthFinding",
+        "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
+    ),
+)
+def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
+        raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
+    support = getattr(request.app.state, "support", None)
+    if support is None:
+        raise Problem("support_off", "Contact support is not available here.", 409)
+    support.require_on(settings)
+    return report(store, support, auth, settings, who, key)
+
+
+@router.post("/api/v2/runners/idle-load")
+def idle_load(request: Request, body: IdleLoad, deps: Injected):
+    """The runner's hourly busy list (runner-rs idle sampler). Optional: an old server has no such route, and an old
+    runner never calls it. Off the heartbeat path, so a failed post never holds a heartbeat or a claim."""
+    mutate = deps.mutate
+    who = request.state.identity
+    if who.role != "runner" or not getattr(who, "runner_id", None):
+        raise Problem("forbidden", "Only a computer running Tico reports its busy processes", 403)
+    return mutate(request, body, lambda c: {"busy": record_idle(c, who.runner_id, body)})

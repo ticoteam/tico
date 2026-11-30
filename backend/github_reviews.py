@@ -3,15 +3,20 @@
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
+import sqlite3
+from contextlib import AbstractContextManager
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import api_routing
 from . import hubdb as H
 from .auth import validate_identity
 from .github_app import GitHubApp, LIVE_TTL, REFRESH_MARGIN, account_kind, repo_of
+from .deps import Injected
 from .store import Problem, digest, encode
 
 
@@ -138,151 +143,175 @@ def throttled(response):
 REVIEW_PATH = "/api/v2/github/reviews"
 
 
-def install_reviews(app, store, primary, reviewer):
-    def permitted_repository(c, who, name):
-        from . import repositories as R
+@dataclass(frozen=True)
+class Services:
+    primary: GitHubApp
+    reviewer: ReviewerApp
 
-        validate_identity(c, who)
-        row = primary.row(c)
-        repository = repo_of(name, "")
-        if not row or not repository or repository.lower().split("/")[0] != row["org"].lower():
-            raise Problem("forbidden", "The review repository must be in the connected account or organization", 403)
-        grant = next(
-            (
-                g
-                for g in R.access(c, H.actor_id(who.actor), row["org"])["effective"]
-                if g["full_name"].lower() == repository.lower()
-                and (g["access"] == "write" or H.actor_id(who.actor) in store.settings.github_reviewer_bots)
-            ),
-            None,
+
+def wire(app: FastAPI, *, primary: GitHubApp, reviewer: ReviewerApp) -> None:
+    """The primary App and the reviewer App a review's write uses, kept on the app where the old install call stood."""
+    app.state.github_reviews_services = Services(primary=primary, reviewer=reviewer)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.github_reviews_services
+
+
+router = api_routing.router()
+
+
+def _permitted_repository(c, who, name, store, primary):
+    from . import repositories as R
+
+    validate_identity(c, who)
+    row = primary.row(c)
+    repository = repo_of(name, "")
+    if not row or not repository or repository.lower().split("/")[0] != row["org"].lower():
+        raise Problem("forbidden", "The review repository must be in the connected account or organization", 403)
+    grant = next(
+        (
+            g
+            for g in R.access(c, H.actor_id(who.actor), row["org"])["effective"]
+            if g["full_name"].lower() == repository.lower()
+            and (g["access"] == "write" or H.actor_id(who.actor) in store.settings.github_reviewer_bots)
+        ),
+        None,
+    )
+    if not grant:
+        raise Problem(
+            "forbidden",
+            "Submitting a review requires an existing repository grant (write for the primary App)",
+            403,
         )
-        if not grant:
-            raise Problem(
-                "forbidden",
-                "Submitting a review requires an existing repository grant (write for the primary App)",
-                403,
-            )
-        return grant["full_name"]
+    return grant["full_name"]
 
-    @app.post(REVIEW_PATH)
-    def review(request: Request, body: ReviewRequest):
-        who = request.state.identity
-        if who.role != "bot" or who.task_actor or who.agent:
-            raise Problem("forbidden", "Only a bot's own run submits its GitHub review", 403)
-        key = request.headers.get("idempotency-key", "")
-        if not key or len(key) > 200:
-            raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        if re.search(r"^VERDICT:", body.body, re.MULTILINE):
-            raise Problem("validation", "Leave VERDICT out of body; it is appended from number, head and verdict", 422)
-        hashed = digest(encode(body.model_dump()))
-        bot = H.actor_id(who.actor)
-        with store.read_transaction() as c:
-            repository = permitted_repository(c, who, body.repository)
-            previous = c.execute(
-                "SELECT * FROM idempotency WHERE binding='github_review' AND actor=? AND operation=? AND key=?",
-                (who.actor, REVIEW_PATH, key),
-            ).fetchone()
-            if previous:
-                if previous["request_hash"] != hashed:
-                    raise Problem("idempotency_conflict", "This review key was used for different content", 409)
-                if previous["response"]:
-                    return json.loads(previous["response"])
-                raise Problem(
-                    "github_review_unknown",
-                    "A review with this key may already have been submitted; check GitHub before a fresh operation",
-                    409,
-                )
-        issuer = reviewer.for_bot(bot)
-        token, _ = issuer.mint([repository], {"pull_requests": "write", "metadata": "read"}, diagnose=issuer is primary)
-        headers = {"Authorization": "Bearer " + token}
-        path = f"/repos/{repository}/pulls/{body.number}"
-        current = issuer._call("GET", path, headers=headers)
-        if current.status_code != 200:
-            raise Problem("github_review", "GitHub could not read that pull request", 409)
-        pr = current.json()
-        if pr.get("state") != "open" or (pr.get("head") or {}).get("sha") != body.head:
-            raise Problem(
-                "github_review_head",
-                "The pull request is closed or its head changed; review the current head before submitting",
-                409,
-            )
-        event = {"approve": "APPROVE", "changes": "REQUEST_CHANGES"}[body.verdict] if issuer is reviewer else "COMMENT"
-        text = (
-            body.body.rstrip() + "\n\n" if body.body.strip() else ""
-        ) + f"VERDICT: {body.verdict} PR #{body.number} head {body.head}"
-        # Commit the claim before the external write: an ambiguous response must not submit twice.
-        with store.transaction() as c:
-            permitted_repository(c, who, repository)
-            stamp = H.now()
-            inserted = c.execute(
-                "INSERT OR IGNORE INTO idempotency(actor,operation,key,request_hash,response,created_at,"
-                "updated_at,binding,subject,state) VALUES(?,?,?,?,NULL,?,?,'github_review','','pending')",
-                (who.actor, REVIEW_PATH, key, hashed, stamp, stamp),
-            ).rowcount
-            if not inserted:
-                raise Problem(
-                    "github_review_unknown",
-                    "This review operation is already claimed; read its receipt before retrying",
-                    409,
-                )
-        response = issuer._call(
-            "POST", path + "/reviews", headers=headers, json={"event": event, "commit_id": body.head, "body": text}
-        )
-        if response.status_code != 200:
-            if response.status_code in (400, 403, 404, 422):
-                # A definite refusal created no review. Ambiguous responses retain the fence.
-                with store.transaction() as c:
-                    c.execute(
-                        "DELETE FROM idempotency WHERE binding='github_review' AND actor=? AND operation=? AND key=? "
-                        "AND response IS NULL",
-                        (who.actor, REVIEW_PATH, key),
-                    )
-                    if response.status_code == 403 and not throttled(response):
-                        # A permission blocker: DevOps fixes it, not Head of Engineering (backend/blockers.py).
-                        from . import blockers
 
-                        blockers.route(
-                            c,
-                            f"github_review_403:{repository}",
-                            f"GitHub refused {bot}'s review on {repository} (403)",
-                            f"GitHub answered 403 when {bot} submitted its {body.verdict} review of "
-                            f"{repository} PR #{body.number} at head {body.head}. The review App or the "
-                            "bot's repository grant lacks permission to write reviews there.",
-                            about=blockers.ticket_of_pr(c, repository, body.number),
-                        )
-            raise Problem(
-                "github_review",
-                f"GitHub did not confirm the review (HTTP {response.status_code}); check the PR before retrying",
-                409,
-            )
-        result = response.json()
-        expected = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
-        if result.get("commit_id") != body.head or result.get("state") != expected or not result.get("id"):
+@router.post(REVIEW_PATH)
+def review(request: Request, body: ReviewRequest, deps: Injected):
+    store = deps.store
+    services = _services(request)
+    primary = services.primary
+    reviewer = services.reviewer
+    who = request.state.identity
+    if who.role != "bot" or who.task_actor or who.agent:
+        raise Problem("forbidden", "Only a bot's own run submits its GitHub review", 403)
+    key = request.headers.get("idempotency-key", "")
+    if not key or len(key) > 200:
+        raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
+    if re.search(r"^VERDICT:", body.body, re.MULTILINE):
+        raise Problem("validation", "Leave VERDICT out of body; it is appended from number, head and verdict", 422)
+    hashed = digest(encode(body.model_dump()))
+    bot = H.actor_id(who.actor)
+    with store.read_transaction() as c:
+        repository = _permitted_repository(c, who, body.repository, store, primary)
+        previous = c.execute(
+            "SELECT * FROM idempotency WHERE binding='github_review' AND actor=? AND operation=? AND key=?",
+            (who.actor, REVIEW_PATH, key),
+        ).fetchone()
+        if previous:
+            if previous["request_hash"] != hashed:
+                raise Problem("idempotency_conflict", "This review key was used for different content", 409)
+            if previous["response"]:
+                return json.loads(previous["response"])
             raise Problem(
                 "github_review_unknown",
-                "GitHub's review receipt did not confirm the requested head and event; inspect the PR",
-                502,
+                "A review with this key may already have been submitted; check GitHub before a fresh operation",
+                409,
             )
-        receipt = {
-            "repository": repository,
-            "number": body.number,
-            "head": body.head,
-            "event": event,
-            "review_id": result.get("id"),
-            "url": result.get("html_url"),
-            "verdict": body.verdict,
-        }
-        with store.transaction() as c:
-            c.execute(
-                "UPDATE idempotency SET response=?,state='completed',updated_at=? "
-                "WHERE binding='github_review' AND actor=? AND operation=? AND key=?",
-                (encode(receipt), H.now(), who.actor, REVIEW_PATH, key),
+    issuer = reviewer.for_bot(bot)
+    token, _ = issuer.mint(  # pyright: ignore[reportAssignmentType] - two items without include_cache_status
+        [repository], {"pull_requests": "write", "metadata": "read"}, diagnose=issuer is primary
+    )
+    headers = {"Authorization": "Bearer " + token}
+    path = f"/repos/{repository}/pulls/{body.number}"
+    current = issuer._call("GET", path, headers=headers)
+    if current.status_code != 200:
+        raise Problem("github_review", "GitHub could not read that pull request", 409)
+    pr = current.json()
+    if pr.get("state") != "open" or (pr.get("head") or {}).get("sha") != body.head:
+        raise Problem(
+            "github_review_head",
+            "The pull request is closed or its head changed; review the current head before submitting",
+            409,
+        )
+    event = {"approve": "APPROVE", "changes": "REQUEST_CHANGES"}[body.verdict] if issuer is reviewer else "COMMENT"
+    text = (
+        body.body.rstrip() + "\n\n" if body.body.strip() else ""
+    ) + f"VERDICT: {body.verdict} PR #{body.number} head {body.head}"
+    # Commit the claim before the external write: an ambiguous response must not submit twice.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        _permitted_repository(c, who, repository, store, primary)
+        stamp = H.now()
+        inserted = c.execute(
+            "INSERT OR IGNORE INTO idempotency(actor,operation,key,request_hash,response,created_at,"
+            "updated_at,binding,subject,state) VALUES(?,?,?,?,NULL,?,?,'github_review','','pending')",
+            (who.actor, REVIEW_PATH, key, hashed, stamp, stamp),
+        ).rowcount
+        if not inserted:
+            raise Problem(
+                "github_review_unknown",
+                "This review operation is already claimed; read its receipt before retrying",
+                409,
             )
-            H.event(
-                c,
-                who.actor,
-                "github.review",
-                repository,
-                {"number": body.number, "head": body.head, "event": event, "review_id": result.get("id")},
-            )
-        return receipt
+    response = issuer._call(
+        "POST", path + "/reviews", headers=headers, json={"event": event, "commit_id": body.head, "body": text}
+    )
+    if response.status_code != 200:
+        if response.status_code in (400, 403, 404, 422):
+            # A definite refusal created no review. Ambiguous responses retain the fence.
+            with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+                c.execute(
+                    "DELETE FROM idempotency WHERE binding='github_review' AND actor=? AND operation=? AND key=? "
+                    "AND response IS NULL",
+                    (who.actor, REVIEW_PATH, key),
+                )
+                if response.status_code == 403 and not throttled(response):
+                    # A permission blocker: DevOps fixes it, not Head of Engineering (backend/blockers.py).
+                    from . import blockers
+
+                    blockers.route(
+                        c,
+                        f"github_review_403:{repository}",
+                        f"GitHub refused {bot}'s review on {repository} (403)",
+                        f"GitHub answered 403 when {bot} submitted its {body.verdict} review of "
+                        f"{repository} PR #{body.number} at head {body.head}. The review App or the "
+                        "bot's repository grant lacks permission to write reviews there.",
+                        about=blockers.ticket_of_pr(c, repository, body.number),
+                    )
+        raise Problem(
+            "github_review",
+            f"GitHub did not confirm the review (HTTP {response.status_code}); check the PR before retrying",
+            409,
+        )
+    result = response.json()
+    expected = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
+    if result.get("commit_id") != body.head or result.get("state") != expected or not result.get("id"):
+        raise Problem(
+            "github_review_unknown",
+            "GitHub's review receipt did not confirm the requested head and event; inspect the PR",
+            502,
+        )
+    receipt = {
+        "repository": repository,
+        "number": body.number,
+        "head": body.head,
+        "event": event,
+        "review_id": result.get("id"),
+        "url": result.get("html_url"),
+        "verdict": body.verdict,
+    }
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        c.execute(
+            "UPDATE idempotency SET response=?,state='completed',updated_at=? "
+            "WHERE binding='github_review' AND actor=? AND operation=? AND key=?",
+            (encode(receipt), H.now(), who.actor, REVIEW_PATH, key),
+        )
+        H.event(
+            c,
+            who.actor,
+            "github.review",
+            repository,
+            {"number": body.number, "head": body.head, "event": event, "review_id": result.get("id")},
+        )
+    return receipt

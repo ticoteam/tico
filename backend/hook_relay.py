@@ -39,11 +39,12 @@ from datetime import timezone
 from typing import Any
 
 import httpx
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from clients import gateway as G
 from clients.gateway import user_agent
 
+from . import api_routing
 from . import gateway_connection as GC
 from . import hubdb as H
 from . import outbound_tls
@@ -51,6 +52,7 @@ from . import channel_hooks
 from . import tico_notices
 from .auth import validate_identity
 from .models import Contract, Empty
+from .deps import Injected
 from .store import Problem
 from .api_contract import KEYLESS, api_v2
 
@@ -919,106 +921,129 @@ def health(c, settings=None):
     return None
 
 
-def install(app, settings, store, auth):
-    service = HookRelay(store, settings, app, auth)
+def wire(app: FastAPI) -> None:
+    """The app's HookRelay, made where the old install stood (its lifespan loop and the routes below read it from
+    `app.state.hook_relay`), and Tico's notices."""
+    deps = app.state.deps
+    store = deps.store
+    service = HookRelay(store, deps.settings, app, deps.auth)
     app.state.hook_relay = service
     tico_notices.install(app, store)
 
-    def readers(request):
-        if request.state.identity.role not in ("human", "owner", "bot"):
-            raise Problem("forbidden", "Only people and bots read triggers", 403)
 
-    @app.get(
-        "/api/v2/relay",
-        **api_v2(
-            "Webhook relay",
-            "getWebhookRelay",
-            "The Gateway key, how many relay addresses exist, the last pull, the last problem and what waits at the Gateway",
-            "WebhookRelayState",
-        ),
-    )
-    def relay_status(request: Request):
-        """Webhooks through Tico Gateway: the key, how many addresses, the last pull and what waits at the Gateway."""
-        readers(request)
-        with store.read() as c:
-            return {"relay": service.status(c)}
+def _readers(request):
+    if request.state.identity.role not in ("human", "owner", "bot"):
+        raise Problem("forbidden", "Only people and bots read triggers", 403)
 
-    @app.get(
-        "/api/v2/hooks/wake-url",
-        **api_v2(
-            "Webhook relay",
-            "getWebhookWakeUrl",
-            "The address Tico Gateway knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
-            "WebhookWakeUrl",
-        ),
-    )
-    def wake_url_read(request: Request):
-        """The address Tico Gateway knocks on to start this server when a webhook waits for it, and who set it and when. Owner only."""
-        return service.wake_url(request)
 
-    @app.put(
-        "/api/v2/hooks/wake-url",
-        **api_v2(
-            "Webhook relay",
-            "setWebhookWakeUrl",
-            "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Gateway key)",
-            "WebhookWakeUrlSet",
-            idempotency=KEYLESS,
-        ),
-    )
-    def wake_url_set(request: Request, body: WakeUrl):
-        """Set the wake address (`url`, https) or turn it off (`url: null`). The answer carries the Standard Webhooks signing
-        `secret` once, for the receiver; this server does not keep it. Owner only; needs the Gateway key."""
-        return service.set_wake_url(request, body.url, request.headers.get("idempotency-key"))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay",
-        **api_v2(
-            "Webhook relay",
-            "createWebhookRelay",
-            "Give a trigger an address through Tico Gateway; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
-            "WebhookRelayAddress",
-        ),
-    )
-    def relay_create(request: Request, trigger_id: str, body: Empty):
-        """An address through Tico Gateway for this trigger. The answer's `address` carries the secret and is shown only now."""
-        return service.make(request, trigger_id, request.headers.get("idempotency-key"))
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/rotate",
-        **api_v2(
-            "Webhook relay",
-            "rotateWebhookRelay",
-            "Replace the Gateway address's secret; the old address stops at once and the new one is shown once",
-            "WebhookRelayAddress",
-        ),
-    )
-    def relay_rotate(request: Request, trigger_id: str, body: Empty):
-        """A new secret for the Gateway address; the old one stops working at once."""
-        return service.rotate(request, trigger_id, request.headers.get("idempotency-key"))
+@router.get(
+    "/api/v2/relay",
+    **api_v2(
+        "Webhook relay",
+        "getWebhookRelay",
+        "The Gateway key, how many relay addresses exist, the last pull, the last problem and what waits at the Gateway",
+        "WebhookRelayState",
+    ),
+)
+def relay_status(request: Request, deps: Injected):
+    """Webhooks through Tico Gateway: the key, how many addresses, the last pull and what waits at the Gateway."""
+    store = deps.store
+    service: HookRelay = request.app.state.hook_relay
+    _readers(request)
+    with store.read() as c:
+        return {"relay": service.status(c)}
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/wake",
-        **api_v2(
-            "Webhook relay",
-            "setWebhookRelayWake",
-            "Say whether a delivery to the Gateway address starts a sleeping server (people who manage the trigger, and Agent Ops)",
-            "WebhookRelayWake",
-        ),
-    )
-    def relay_wake(request: Request, trigger_id: str, body: RelayWake):
-        """Whether a delivery to the Gateway address starts a sleeping server. HQ keeps the switch."""
-        return service.wake(request, trigger_id, body.wake, request.headers.get("idempotency-key"))
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/delete",
-        **api_v2(
-            "Webhook relay",
-            "deleteWebhookRelay",
-            "Remove the Gateway address; the trigger and its own address stay",
-            "WebhookRelayDeleted",
-        ),
-    )
-    def relay_delete(request: Request, trigger_id: str, body: Empty):
-        """Remove the Gateway address. The trigger's own address is untouched."""
-        return service.remove(request, trigger_id)
+@router.get(
+    "/api/v2/hooks/wake-url",
+    **api_v2(
+        "Webhook relay",
+        "getWebhookWakeUrl",
+        "The address Tico Gateway knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
+        "WebhookWakeUrl",
+    ),
+)
+def wake_url_read(request: Request):
+    """The address Tico Gateway knocks on to start this server when a webhook waits for it, and who set it and when. Owner only."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.wake_url(request)
+
+
+@router.put(
+    "/api/v2/hooks/wake-url",
+    **api_v2(
+        "Webhook relay",
+        "setWebhookWakeUrl",
+        "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Gateway key)",
+        "WebhookWakeUrlSet",
+        idempotency=KEYLESS,
+    ),
+)
+def wake_url_set(request: Request, body: WakeUrl):
+    """Set the wake address (`url`, https) or turn it off (`url: null`). The answer carries the Standard Webhooks signing
+    `secret` once, for the receiver; this server does not keep it. Owner only; needs the Gateway key."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.set_wake_url(request, body.url, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay",
+    **api_v2(
+        "Webhook relay",
+        "createWebhookRelay",
+        "Give a trigger an address through Tico Gateway; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
+        "WebhookRelayAddress",
+    ),
+)
+def relay_create(request: Request, trigger_id: str, body: Empty):
+    """An address through Tico Gateway for this trigger. The answer's `address` carries the secret and is shown only now."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.make(request, trigger_id, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/rotate",
+    **api_v2(
+        "Webhook relay",
+        "rotateWebhookRelay",
+        "Replace the Gateway address's secret; the old address stops at once and the new one is shown once",
+        "WebhookRelayAddress",
+    ),
+)
+def relay_rotate(request: Request, trigger_id: str, body: Empty):
+    """A new secret for the Gateway address; the old one stops working at once."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.rotate(request, trigger_id, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/wake",
+    **api_v2(
+        "Webhook relay",
+        "setWebhookRelayWake",
+        "Say whether a delivery to the Gateway address starts a sleeping server (people who manage the trigger, and Agent Ops)",
+        "WebhookRelayWake",
+    ),
+)
+def relay_wake(request: Request, trigger_id: str, body: RelayWake):
+    """Whether a delivery to the Gateway address starts a sleeping server. HQ keeps the switch."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.wake(request, trigger_id, body.wake, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/delete",
+    **api_v2(
+        "Webhook relay",
+        "deleteWebhookRelay",
+        "Remove the Gateway address; the trigger and its own address stay",
+        "WebhookRelayDeleted",
+    ),
+)
+def relay_delete(request: Request, trigger_id: str, body: Empty):
+    """Remove the Gateway address. The trigger's own address is untouched."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.remove(request, trigger_id)
