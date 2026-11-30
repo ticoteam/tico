@@ -104,7 +104,7 @@ import json
 import logging
 import re
 import secrets
-import threading
+import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
 from datetime import datetime, timezone
 from typing import Any, Literal
