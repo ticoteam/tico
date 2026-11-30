@@ -729,12 +729,26 @@ def test_a_person_owner_in_slack_keeps_its_drafts(api):
     [
         ("legal_lead", "general-counsel", "legal-owner"),
         ("support_lead", "success-manager", "support-owner"),
+        ("sales_lead", "growth-manager", "inbound-sales-owner"),
     ],
 )
 def test_a_role_two_templates_hold_is_filled_from_the_first_template_first(role, old, new):
     """A role's bots come from its templates in ROLES' order: the second template's bots only after the first's."""
     assert T._candidates({new: ["new-bot"]}, role) == ["new-bot"]
     assert T._candidates({new: ["new-bot"], old: ["old-bot"]}, role) == ["old-bot", "new-bot"]
+
+
+def test_sales_and_support_templates_fall_back_to_inbound_sales_owner_when_no_growth_manager_exists(api):
+    """When no growth-manager is on the chart, sales_lead resolves to an active inbound-sales-owner in both sales and
+    support templates."""
+    set_templates(api, {**STAFF, "product-design": None, "doc-updater": "inbound-sales-owner"})
+    sales_flow = fill(api, "sales", "person:ana", "ana@acme.example")
+    F.check(sales_flow)
+    assert by_id(sales_flow["destinations"])["sales"]["then"][0]["args"]["owner"] == "bot:doc-updater"
+    support_flow = fill(api, "support", "person:ana", "ana@acme.example")
+    F.check(support_flow)
+    support_sales = by_id(support_flow["destinations"])["sales"]["then"][0]
+    assert support_sales["args"].get("bot", support_sales["args"].get("owner")) == "bot:doc-updater"
 
 
 def test_team_inbox_template_validates_and_routes_to_owning_team_bots(api):
@@ -774,3 +788,20 @@ def test_team_inbox_template_validates_and_routes_to_owning_team_bots(api):
     assert run["status"] == "ok"
     assert services.judged == []
     assert [do for do, _ in services.acted] == ["archive"]
+
+
+def test_team_inbox_template_bot_owner_fill_sets_bot_as_self_dest_and_sort_fallback(api):
+    """When a team bot owns team-inbox, the llm draft step runs as that bot, its own role destination still routes to
+    itself, and a bot that cannot run its own turn (responder) gets Sort instead of choose."""
+    set_templates(api, STAFF)
+    with api.app.state.store.read() as c:
+        flow = T.fill(c, "team-inbox", "bot:ops", "ana@acme.example", api.app.state.store.settings)
+    F.check(flow)
+    assert by_id(flow["steps"])["draft"]["as"] == "bot:ops"
+    assert by_id(flow["destinations"])["support"]["then"][0]["args"]["owner"] == "bot:ops"
+
+    set_config(api, "ops", "profile", "responder")
+    with api.app.state.store.read() as c:
+        fallback = T.fill(c, "team-inbox", "bot:ops", "ana@acme.example", api.app.state.store.settings)
+    F.check(fallback)
+    assert_sorted_draft(fallback)

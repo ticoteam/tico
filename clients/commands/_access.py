@@ -71,6 +71,7 @@ for _spec in hubtools_org.TOOLS:
 # A write the Assistant may make on its own (backend/assistant.py write_allowed): anything else it proposes.
 ASSISTANT_WRITES = {
     "tico_email_cancel",
+    "tico_email_draft",  # creating a draft delivers nothing (backend/assistant.py)
     "tico_email_draft_update",  # changing a draft delivers nothing (backend/assistant.py)
     "tico_goal_read_back",
     "tico_goal_save",
@@ -433,6 +434,7 @@ ASSISTANT_TOOLS = frozenset(
         # Its own proposals, what it learned, and the morning message.
         "tico_assistant_propose",
         "tico_assistant_learn",
+        "tico_assistant_learned",
         "tico_assistant_morning",
         # Looking things up.
         "tico_whoami",
@@ -473,6 +475,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_bot_owners",
         "tico_automation_list",
         "tico_automation_get",
+        "tico_automation_recent_runs",
         "tico_automation_create",
         "tico_automation_update",
         "tico_automation_versions",
@@ -503,6 +506,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_email_search",
         "tico_email_thread",
         "tico_email_message",
+        "tico_email_draft",
         "tico_email_archive",
         "tico_email_unarchive",
         "tico_email_label",

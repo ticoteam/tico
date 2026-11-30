@@ -17,7 +17,7 @@ At the end of an inbox triage pass, or when the person asks for a summary of the
 2. **List "Needs you" first, ordered by deadline** (soonest deadline first, then money/legal/VIP). One line per thread:
    - Sender and one-line reason pointing at the message (the ask, deadline or risk)
    - Draft status (`draft ready`, `draft with [gap]`, or `no draft`)
-   - Gmail link (`https://mail.google.com/mail/u/0/#inbox/<thread-id>`)
+   - Gmail link (`https://mail.google.com/mail/?authuser=<address>#all/<thread-id>`)
 3. **List "Drafts ready"** (for straightforward replies not in Needs you): one line each with sender, the ask in a few words, whether a `[placeholder]` gap is marked, and the Gmail link.
 4. **List "Routed"** with the owner they went to and the task link `[title](#/task/<id>)`. Do not flag routed items as needing the person.
 5. **Summarize filed / would-file in one line** (count only, plus spam count if any). Never paste message bodies, quoted history or CC/address lists.

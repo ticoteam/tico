@@ -23,7 +23,8 @@ When they ask for recurring inbox work ("every new customer email, draft a reply
 write a Message automation for `person:<their id>` on their inbox. For first-time inbox setup, follow
 `skills/set-up-my-inbox/SKILL.md`. Read `tico automation guide` and
 `tico automation templates`, then `tico automation template <id> --owner person:<their id> --inbox <address>`
-(`founder`, `sales`, `support`, `team-inbox` or `blank`). The filled flow is off and has destinations that person may use.
+(`founder`, `sales`, `support` or `blank` for a personal inbox; `team-inbox` is for a bot-owned shared inbox, filled
+with `--owner bot:<slug>`). The filled flow is off and has destinations that owner may use.
 Adapt its rules, destinations and prompt to their words, or write a blank flow in the guide's format.
 Deterministic rules (senders, domains, subjects, categories, VIP "always reaches me" overrides) live ONLY in `filter`
 steps on the mailbox's Message automation — never duplicate them into `learned` (`tico assistant learn`). Keep `learned`
