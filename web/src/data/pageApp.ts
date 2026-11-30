@@ -103,6 +103,11 @@ export function bridge(frame: HTMLIFrameElement, app: AppPage, onOpen: (href: st
         const mine = {};
         slot = mine;
         const free = () => void (slot === mine && (slot = null));
+        // Closing the frame while the server is still asked frees the slot at once (the sheet's release replaces this).
+        release = () => {
+          release = null;
+          free();
+        };
         // The server checks the actions as the viewer and holds them under a key that stays here, never in the frame.
         void api
           .post<{ result: { key: string; page: string; lines: ActLine[] } }>(base, { version: app.version, nonce, op: 'act', args }, { once: true })
