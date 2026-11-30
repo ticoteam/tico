@@ -302,20 +302,18 @@ def placement(
         computer_rows=computer_rows,
     )
     api_routing.include(app, router)
-    go_live_routes.register(
+    go_live_routes.wire(
         app,
-        auth,
-        execution,
-        history_on_github,
-        mutate,
-        onboarding,
-        place_now,
-        send,
-        settings,
-        settings_admin,
-        store,
-        telemetry,
+        auth=auth,
+        execution=execution,
+        history_on_github=history_on_github,
+        onboarding=onboarding,
+        place_now=place_now,
+        send=send,
+        settings_admin=settings_admin,
+        telemetry=telemetry,
     )
+    api_routing.include(app, go_live_routes.router)
     api_routing.include(app, after_go_live_router)
     bot_settings_routes.register(
         app,

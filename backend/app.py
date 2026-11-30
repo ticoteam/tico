@@ -2377,9 +2377,11 @@ def _install_features(
 
     calendar_api.wire(app)
     api_routing.include(app, calendar_api.router)
-    from .imports import install_imports
+    from . import imports
 
-    install_imports(app, store, auth, execution, mutate)
+    imports.wire(app, store=store, auth=auth, execution=execution)
+    api_routing.include(app, imports.router)
+    api_routing.include(app, imports.importer_routes(app))
     from .modules.channels.calls import granola_mcp
 
     granola_mcp.wire(app)
@@ -2637,9 +2639,9 @@ def _install_features(
 
     scim.wire(app)
     api_routing.include(app, scim.router)
-    from .getting_started import install as install_getting_started
+    from . import getting_started
 
-    install_getting_started(app, store, auth, mutate, settings)
+    api_routing.include(app, getting_started.router)
     from . import health
 
     api_routing.include(app, health.router)
@@ -2728,9 +2730,9 @@ def _install_features(
     api_routing.include(app, plan_exits.router)
     api_routing.include(app, model_subscriptions.router)
     claude_login.install(app, store)
-    from .groups import install as install_groups
+    from . import groups
 
-    install_groups(app, store, auth, mutate, settings)
+    api_routing.include(app, groups.router)
     from .team_build import install as install_team_build
 
     install_team_build(app, store, auth, mutate, onboarding)
@@ -2783,9 +2785,10 @@ def _install_features(
     from . import maintenance_health
 
     api_routing.include(app, maintenance_health.router)
-    from .general_manager import install as install_general_manager
+    from . import general_manager
 
-    install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
+    general_manager.wire(app, onboarding=onboarding, settings_admin=settings_admin)
+    api_routing.include(app, general_manager.router)
     # A computer's screen in the app (backend/screen.py); its websockets go before the static mounts below.
     from . import screen, screen_relay
 
