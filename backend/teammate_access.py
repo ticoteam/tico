@@ -140,30 +140,72 @@ def _narrowest(c, stored, legacy):
 
 def forget_group(c, actor, gid):
     """A deleted group's access goes with it, and no other teammate's audience names it any more, nor does any website
-    login it was granted: a group made later with the same id starts from the defaults. What it was stays in the audit log."""
+    login it was granted, private task reader list or thread membership: a group made later with the same id (a slug
+    of its name) starts from the defaults. What it was stays in the audit log."""
     from . import audit_log
     from . import pages
     from . import website_tools
 
     pages.forget_audience_member(c, actor, "teams", gid)
     website_tools.forget_group(c, actor, gid)  # its website logins, as a removal takes them
-    for row in list(stored_rows(c).values()):
-        kind, ident = row["target_type"], row["target_id"]
-        before = _complete(row["access"], kind, ident)
-        if kind == "group" and ident == gid:
-            c.execute("DELETE FROM teammate_accesses WHERE id=?", (row["id"],))
-            audit_log.write(c, actor, f"group:{gid}:access", before, None, "group-deleted")
-            continue
-        after = {
-            level: (dict(value, teams=[t for t in value["teams"] if t != gid]) if gid in value["teams"] else value)
-            for level, value in before.items()
+    row = stored_rows(c, "group").get(("group", gid))
+    if row:
+        c.execute("DELETE FROM teammate_accesses WHERE id=?", (row["id"],))
+        audit_log.write(c, actor, f"group:{gid}:access", _complete(row["access"], "group", gid), None, "group-deleted")
+    forget_audience_member(c, actor, "teams", gid, "group-deleted")
+    member, now = "group:" + gid, H.now()
+    for task_id, raw in c.execute(
+        "SELECT id, readers FROM tasks WHERE readers IS NOT NULL AND instr(readers, ?) > 0", (json.dumps(member),)
+    ).fetchall():
+        before = H.task_readers({"readers": raw})
+        if member in before:
+            after = [r for r in before if r != member]
+            c.execute(
+                "UPDATE tasks SET readers=?, updated_at=? WHERE id=?", (H._dump(after) if after else None, now, task_id)
+            )
+            H._task_event(c, task_id, actor, "reader", member, None, "group-deleted")
+    for (thread_id,) in c.execute("SELECT thread_id FROM thread_members WHERE actor=?", (member,)).fetchall():
+        c.execute("DELETE FROM thread_members WHERE thread_id=? AND actor=?", (thread_id, member))
+        audit_log.write(c, actor, "thread:" + thread_id, {"member": member}, None, "group-deleted")
+    # A team thread of the group keeps its audience with no group: read by the company owner (and a bot by its
+    # participation), as it was the moment the group went. Nobody gains it, and a later group of this id is not let in.
+    for (thread_id,) in c.execute(
+        "SELECT id FROM conversations WHERE audience='team' AND audience_group_id=?", (gid,)
+    ).fetchall():
+        c.execute("UPDATE conversations SET audience_group_id=NULL, updated_at=? WHERE id=?", (now, thread_id))
+        audit_log.write(
+            c, actor, "thread:" + thread_id, {"audience_group_id": gid}, {"audience_group_id": None}, "group-deleted"
+        )
+
+
+def forget_audience_member(c, actor, field, ident, via):
+    """Drop `ident` from the `field` list (`people` or `teams`) of every stored audience: each person's and group's
+    (`teammate_accesses`) and each bot's (`bot_config.access`), so a teammate made later with the same id inherits
+    none of them. It only narrows: a level that named no one else names nobody, never Everyone."""
+    from . import audit_log
+
+    def without(doc):
+        return {
+            level: (dict(value, **{field: [v for v in value[field] if v != ident]}) if ident in value[field] else value)
+            for level, value in doc.items()
         }
+
+    for row in list(stored_rows(c).values()):
+        kind, target = row["target_type"], row["target_id"]
+        before = _complete(row["access"], kind, target)
+        after = without(before)
         if after != before:
             c.execute(
                 "UPDATE teammate_accesses SET access=?,revision=revision+1,updated_by=?,updated_at=? WHERE id=?",
                 (json.dumps(after, sort_keys=True, separators=(",", ":")), actor, H.now(), row["id"]),
             )
-            audit_log.write(c, actor, f"{kind}:{ident}:access", before, after, "group-deleted")
+            audit_log.write(c, actor, f"{kind}:{target}:access", before, after, via)
+    for bot, raw in c.execute("SELECT bot, access FROM bot_config WHERE access IS NOT NULL").fetchall():
+        before = A.document(raw)
+        after = without(before)
+        if after != before:
+            c.execute("UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (A.stored(after), bot))
+            audit_log.write(c, actor, f"bot:{bot}:access", before, after, via)
 
 
 # ----------------------------------------------------------------------------- targets and stored shape
