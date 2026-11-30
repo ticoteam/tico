@@ -1,10 +1,14 @@
 """The domains split out of execution.py: every moved name still reads as `execution.<name>` and is the moved module's
 own object, each domain module loads without execution (so execution can import it at its top), and moved code reaches
 execution's names at call time, so a test that patches `execution.<name>` (job_refusal, CLAIMED_BUSY, time) patches
-the moved callers too."""
+the moved callers too. The second wave moved methods of `Execution`: the class keeps each as an attribute that is the
+moved module's function, so `Execution.<name>`, `self.<name>` and a patch of either still reach it."""
 
+import builtins
+import json
 import re
 import subprocess
+import symtable
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +17,8 @@ import pytest
 
 from backend import execution
 from backend import execution_claims, execution_held, execution_limits, execution_retry_facts
+from backend import execution_inputs, execution_machines, execution_picking, execution_review
+from backend.execution import Execution
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -225,6 +231,73 @@ MOVED = {
 }
 
 
+# Methods of Execution moved by the second wave (task 4997), by module; the static ones stay static on the class.
+METHODS = {
+    execution_machines: (
+        "waking",
+        "awake",
+        "issue_enrollment",
+        "enroll",
+        "heartbeat",
+        "assigned",
+        "assign",
+        "stamp",
+        "stamp_due",
+        "contact",
+    ),
+    execution_picking: (
+        "candidate",
+        "_candidate",
+        "pick",
+        "held_answer",
+        "claim_runner_status",
+        "held_starts",
+        "company_waiter",
+        "empty_claim",
+        "idle_claim",
+        "_idle_claim",
+        "maintenance_due",
+        "maintain",
+    ),
+    execution_inputs: (
+        "record_thread",
+        "fold_behind",
+        "record_source_thread",
+        "thread",
+        "input_reply",
+        "idle_inputs",
+        "inputs",
+        "release_undelivered",
+        "acknowledge_input",
+        "events",
+    ),
+    execution_review: (
+        "reviewer",
+        "review_jobs",
+        "reconcile_job",
+        "run_now_held",
+        "_finish_recovery_review",
+        "_decide",
+        "hold_unrunnable",
+        "drop_unreadable",
+        "release_limits",
+        "release_deploy_drains",
+        "auto_reconcile",
+        "_update_choice",
+        "_held_resumed",
+        "_held_choice",
+        "_cut_off_note",
+        "_covered",
+        "_say_settled",
+        "_hand_to_maintainer",
+        "_hand_to_operator",
+        "_tell_maintainer",
+    ),
+}
+STATIC = {"waking", "awake", "held_answer", "claim_runner_status", "fold_behind", "record_source_thread", "input_reply"}
+STATIC |= {"_update_choice", "_held_resumed", "_held_choice", "_cut_off_note", "_covered", "_say_settled"}
+
+
 @pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in MOVED.items() for n in names])
 def test_each_moved_name_is_the_same_object_through_execution(module, name):
     assert getattr(execution, name) is getattr(module, name)
@@ -237,14 +310,14 @@ def test_each_domain_lists_what_execution_re_exports():
         assert sorted(getattr(module, "__all__")) == sorted(names), module.__name__
 
 
-@pytest.mark.parametrize("module", sorted(m.__name__ for m in MOVED))
+@pytest.mark.parametrize("module", sorted(m.__name__ for m in [*MOVED, *METHODS]))
 def test_a_domain_module_loads_without_execution(module):
     probe = f"import sys, {module}; print('backend.execution' in sys.modules)"
     done = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "False", done.stderr
 
 
-@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+@pytest.mark.parametrize("module", sorted([*MOVED, *METHODS], key=lambda m: m.__name__), ids=lambda m: m.__name__)
 def test_every_execution_name_a_moved_module_reads_is_on_execution(module):
     # The moved code reaches execution's names at call time (`E.credentials`, `E.time`): an import execution no
     # longer uses itself must stay, or the moved code fails only when it runs.
@@ -304,3 +377,122 @@ def test_moved_pure_helpers_answer_as_before():
     assert execution.split_runner_notices("Just a reply.") == ("Just a reply.", [])
     assert execution.OUTSIDE_LABELS >= {"merge pull request", "send email", "make payment"}
     assert execution.billing_limit.__module__ == execution_limits.__name__
+
+
+@pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in METHODS.items() for n in names])
+def test_each_moved_method_is_the_moved_function_on_the_class(module, name):
+    fn = getattr(module, name)
+    assert fn.__module__ == module.__name__
+    assert getattr(Execution, name) is fn
+    bound = vars(Execution)[name]
+    if name in STATIC:
+        assert isinstance(bound, staticmethod) and bound.__func__ is fn
+    else:
+        assert bound is fn
+        assert getattr(object.__new__(Execution), name).__func__ is fn
+
+
+def test_each_method_module_lists_what_the_class_binds():
+    for module, names in METHODS.items():
+        assert sorted(getattr(module, "__all__")) == sorted(names), module.__name__
+
+
+@pytest.mark.parametrize("module", sorted(METHODS, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_a_moved_method_reads_no_name_bare_that_execution_defines(module):
+    # Every execution name moved code reads goes through `E.` (execution at call time): a bare one raises NameError
+    # only when that path runs, or (were it imported here) stops a patch of `execution.<name>` from reaching it. A
+    # moved function may read a builtin, one of its own module's imports, and `_E` only.
+    path = Path(module.__file__)
+    top = symtable.symtable(path.read_text(), str(path), "exec")
+    imported = {s.get_name() for s in top.get_symbols() if s.is_imported()}
+    allowed = set(dir(builtins)) | imported | {"_E"}
+
+    def reads(table):
+        for symbol in table.get_symbols():
+            if symbol.is_global() and symbol.is_referenced():
+                yield symbol.get_name()
+        for child in table.get_children():
+            yield from reads(child)
+
+    bare = {
+        (fn.get_name(), name)
+        for fn in top.get_children()
+        if fn.get_type() == "function"
+        for name in reads(fn)
+        if name not in allowed
+    }
+    assert sorted(bare) == []
+
+
+def test_a_patch_of_execution_reaches_the_moved_machine_checks(monkeypatch):
+    # awake reads AWAKE_SETTLE and stamp_due CONTACT_EVERY through execution at call time.
+    since, now = "2026-11-30T10:00:00.000000Z", "2026-11-30T10:05:00.000000Z"
+    assert Execution.awake(since, now, "darwin")
+    monkeypatch.setattr(execution, "AWAKE_SETTLE", 600)
+    assert not Execution.awake(since, now, "darwin")
+    assert Execution.awake(since, now, "linux")
+    runner = {"awake_since": since, "last_seen_at": "2026-11-30T10:04:55.000000Z"}
+    machine = object.__new__(Execution)
+    assert not machine.stamp_due(runner, now)
+    monkeypatch.setattr(execution, "CONTACT_EVERY", 1)
+    assert machine.stamp_due(runner, now)
+
+
+def test_a_patch_of_the_class_and_of_execution_reaches_the_moved_claim_upkeep(monkeypatch):
+    # maintain calls self.expire, which stays on Execution, with execution's CLAIM_MAINTENANCE.
+    calls = []
+    monkeypatch.setattr(Execution, "expire", lambda self, c, *, limit: calls.append((c, limit)))
+    monkeypatch.setattr(execution, "CLAIM_MAINTENANCE", 3)
+    object.__new__(Execution).maintain("conn")
+    assert calls == [("conn", 3)]
+
+
+def test_a_patch_of_execution_reaches_the_moved_input_reply(monkeypatch):
+    # input_reply builds the runner's message list with execution's runner_wire and names the bot as execution's Identity.
+    class NoRows:
+        def execute(self, sql, args):
+            assert args == ("a-1",)
+            return SimpleNamespace(fetchall=lambda: [])
+
+    monkeypatch.setattr(execution, "runner_wire", SimpleNamespace(messages=lambda c, views, who: (views, who.actor)))
+    assert Execution.input_reply(NoRows(), {"id": "a-1", "bot_id": "acme-ops"}) == {
+        "attempt_id": "a-1",
+        "messages": ([], "bot:acme-ops"),
+    }
+
+
+def test_a_patch_of_execution_reaches_the_moved_review_note(monkeypatch):
+    # The cut-off note reads the time from execution's H when the attempt has no finish time.
+    monkeypatch.setattr(execution, "H", SimpleNamespace(now=lambda: "2026-11-30T10:30:00.000000Z"))
+    facts = {"outside": ["merge pull request"], "ok_kinds": [], "consumed": False}
+    note = Execution._cut_off_note({"finished_at": None}, facts, by="Ada")
+    assert note.startswith("Your last turn was cut off at 10:30 UTC. Ada pressed Run now to run it again. ")
+    assert note.endswith("it recorded merge pull request: verify whether that already took effect first.")
+
+
+def test_a_deploy_drain_record_is_dropped_only_when_every_entry_is_stamped_before_the_cutoff():
+    # release_deploy_drains drops a deploy's drain record once every entry in it has an `at` older than
+    # DEPLOY_DRAIN_MAX, so a retry of that release drains afresh; an entry with no stamp, or a recent one, keeps it.
+    import sqlite3
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(
+        "CREATE TABLE bots(id TEXT, slug TEXT, state TEXT);"
+        "CREATE TABLE bot_control(bot TEXT, draining INTEGER);"
+        "CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT);"
+    )
+    now = execution.H.now()
+    old = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 60))
+    older = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 3600))
+    records = {
+        "deployment-drain:all-old": [{"bot": "a", "at": older}, {"bot": "b", "at": old}, "not a record"],
+        "deployment-drain:one-unstamped": [{"bot": "a", "at": old}, {"bot": "b"}],
+        "deployment-drain:one-recent": [{"bot": "a", "at": old}, {"bot": "b", "at": now}],
+        "deployment-drain:empty": [],
+    }
+    for key, value in records.items():
+        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (key, json.dumps(value)))
+    assert Execution.release_deploy_drains(object.__new__(Execution), c) == []
+    left = {row["key"] for row in c.execute("SELECT key FROM registry_metadata")}
+    assert left == {"deployment-drain:one-unstamped", "deployment-drain:one-recent", "deployment-drain:empty"}
