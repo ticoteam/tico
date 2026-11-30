@@ -21,6 +21,12 @@
 (* ApplyFixes = FALSE is main before FV-1. The fix: launched() bumps an    *)
 (* epoch, and decide() writes only when the epoch it started with is       *)
 (* current; the drain-timeout write is skipped while `running`.            *)
+(*                                                                         *)
+(* Boundary: the runner's claim loop (runner.rs) calls blocks_claims() one *)
+(* call at a time, and only blocks_claims(false) launches, so no launch    *)
+(* lands between DrainStart and DrainEnd (IdleCheck needs bpc = "idle").   *)
+(* The DrainEnd `running` guard is therefore unreachable here: this model  *)
+(* is not coverage for it, only for the decide() epoch check.             *)
 (***************************************************************************)
 EXTENDS Naturals
 

@@ -10,9 +10,15 @@ is for and how to read a failure.
 Each spec is checked three ways:
 
 - <Spec>.cfg, the model with the fixes (ApplyFixes = TRUE), must pass: everystate's status `ok`;
-- <Spec>.broken.cfg, the same model with ApplyFixes = FALSE (main before the fix), must fail an invariant: a check
-  that cannot fail proves nothing, and this one fails the way the bug did;
+- <Spec>.broken.cfg, the same model with ApplyFixes = FALSE (main before the fix), must fail each of its promises
+  (every invariant but TypeOK) checked alone: a promise that cannot fail proves nothing, and one bug's
+  counterexample must not stand in for another's. A promise main keeps too is named on a `\\* main keeps: <Name>`
+  line of the broken config, and must then pass there;
 - the layout: both configs exist, they set CHECK_DEADLOCK FALSE, and they differ only in ApplyFixes and comments.
+
+The held.ts trace test records two runs of the real queue. `queue` (hold, flush, a network failure, a success, a
+refusal, a sign-out) must conform to HeldWrites.cfg. `clear-during-flush` is the race the model found; what it must
+give is pinned by HELD_DROP_FIXED below, so a change to held.ts in either direction is seen.
 
 everystate is found on PATH, then in node_modules/.bin (the repository's or web/'s), then run as `npx --yes
 everystate@VERSION` unless --offline. Exit status: 0 all passed, 1 something failed, 2 everystate (or, for the trace,
@@ -34,6 +40,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "formal"
 VERSION = "0.4.3"
 TRACE_TEST = "src/data/held.trace.test.ts"
+# Whether web/src/data/held.ts keeps a write held while an older send is in flight across a sign-out (FV-7's queue
+# fix). False: main still drops it, and the clear-during-flush run must be refused by the fixed model (20) and break
+# NoSilentDrop under the model of main (12). The pull request that lands the fix sets it to True, and the run must then
+# conform to the fixed model (0).
+HELD_DROP_FIXED = False
 # Recorded runs kept as files, with the exit `everystate conform` must give for each config. The clear-during-flush
 # run is what main's held.ts did before the fix (a write held while a send was in flight was dropped unsent): the fixed
 # model refuses it (20), and the model of main allows it and so breaks NoSilentDrop (12).
@@ -123,12 +134,35 @@ def last_json(stdout):
     return {}
 
 
-def check_spec(everystate, name, cfg, want_ok, formal=FORMAL):
-    """Model-check `name` under `cfg`: with the fixes it must pass, without them it must break an invariant."""
-    code, out, err = run([*everystate, "-json", "-config", cfg, f"{name}.tla"], formal)
+MAIN_KEEPS = re.compile(r"^\\\*\s*main keeps:\s*(\w+)", re.M)
+
+
+def promises(cfg_text):
+    """The invariants a config checks, TypeOK left out."""
+    names = []
+    for line in config_lines(cfg_text):
+        if line.startswith("INVARIANT"):
+            names += line.split()[1:]
+    return [name for name in names if name != "TypeOK"]
+
+
+def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
+    """Model-check `name` under `cfg`: with the fixes it must pass, without them it must break an invariant. With
+    `only`, the config checks TypeOK and that one invariant (a copy, written beside nothing in formal/)."""
+    label = f"{name} ({cfg})" if only is None else f"{name} ({cfg}, {only} alone)"
+    with tempfile.TemporaryDirectory(prefix="formal-") as tmp:
+        path = cfg
+        if only is not None:
+            lines = [
+                line
+                for line in (formal / cfg).read_text(encoding="utf-8").splitlines()
+                if not line.lstrip().startswith("INVARIANT")
+            ]
+            path = str(Path(tmp) / cfg)
+            Path(path).write_text("\n".join([*lines, f"INVARIANTS TypeOK {only}", ""]), encoding="utf-8")
+        code, out, err = run([*everystate, "-json", "-config", path, f"{name}.tla"], formal)
     found = last_json(out)
     status = found.get("status", "")
-    label = f"{name} ({cfg})"
     if want_ok:
         ok = code == 0 and status == "ok"
         detail = f"ok, {found.get('distinct', '?')} distinct states, depth {found.get('depth', '?')}"
@@ -152,50 +186,79 @@ def conform(everystate, trace, name, cfg, want, formal=FORMAL):
     return Result(label, False, f"wanted exit {want}, got {code}: " + " ".join(lines[:6]))
 
 
-TRACE_LINE = re.compile(r"^HELD_TRACE (\{.*\})\s*$", re.M)
+TRACE_LINE = re.compile(r"^HELD_TRACE ([\w-]+) (\{.*\})\s*$", re.M)
+LIVE_RUNS = ("queue", "clear-during-flush")
 
 
 def trace_lines(output):
-    """The observations the trace test printed (`HELD_TRACE {json}`), in order, as JSON Lines."""
-    return "".join(f"{match}\n" for match in TRACE_LINE.findall(output))
+    """{run: the observations the trace test printed for it (`HELD_TRACE <run> {json}`), in order, as JSON Lines}."""
+    runs = {}
+    for name, line in TRACE_LINE.findall(output):
+        runs[name] = runs.get(name, "") + f"{line}\n"
+    return runs
 
 
 def held_trace(dest, root=ROOT):
-    """Run the held.ts trace test with VITE_HELD_TRACE=1 and write what it observed to `dest`: the real queue's run, one
-    observation per step."""
+    """Run the held.ts trace test with VITE_HELD_TRACE=1 and write each run it observed to `dest`/<run>.jsonl: the real
+    queue, one observation per step."""
     web = root / "web"
     vitest = web / "node_modules" / ".bin" / "vitest"
     if not vitest.is_file():
         raise Missing("web/node_modules is missing (run scripts/dev_setup.sh): the held.ts trace was not recorded")
     env = {**os.environ, "VITE_HELD_TRACE": "1"}
     code, out, err = run([str(vitest), "run", "--maxWorkers=1", "--silent=false", TRACE_TEST], web, env)
-    lines = trace_lines(out + err)
-    if code != 0 or not lines:
+    runs = trace_lines(out + err)
+    if code != 0 or sorted(runs) != sorted(LIVE_RUNS):
         tail = (out + err).strip().splitlines()[-15:]
-        raise RuntimeError("the held.ts trace test failed or printed no trace:\n" + "\n".join(tail))
-    Path(dest).write_text(lines, encoding="utf-8")
+        raise RuntimeError(
+            f"the held.ts trace test failed or printed runs {sorted(runs)}, not {list(LIVE_RUNS)}:\n" + "\n".join(tail)
+        )
+    for name, lines in runs.items():
+        (Path(dest) / f"{name}.jsonl").write_text(lines, encoding="utf-8")
+
+
+def live_results(everystate, dest, formal=FORMAL):
+    """The recorded runs against the model: `queue` conforms; `clear-during-flush` as HELD_DROP_FIXED says."""
+    results = [conform(everystate, dest / "queue.jsonl", "HeldWrites", "HeldWrites.cfg", 0, formal)]
+    race = dest / "clear-during-flush.jsonl"
+    if HELD_DROP_FIXED:
+        results.append(conform(everystate, race, "HeldWrites", "HeldWrites.cfg", 0, formal))
+        return results
+    for cfg, want in (("HeldWrites.cfg", 20), ("HeldWrites.broken.cfg", 12)):
+        result = conform(everystate, race, "HeldWrites", cfg, want, formal)
+        if result.ok:
+            result.detail += (
+                ": held.ts still drops a write held while a send is out (known; the queue fix sets HELD_DROP_FIXED)"
+            )
+        elif cfg == "HeldWrites.cfg" and result.detail.startswith("wanted exit 20, got 0"):
+            result.detail = "held.ts now keeps the write: set HELD_DROP_FIXED = True in scripts/check_formal.py"
+        results.append(result)
+    return results
 
 
 def check(everystate, trace=True, formal=FORMAL, root=ROOT):
     results = [Result("layout", False, p) for p in lint(formal)]
     for spec in sorted(formal.glob("*.tla")):
         results.append(check_spec(everystate, spec.stem, f"{spec.stem}.cfg", True, formal))
-        if (formal / f"{spec.stem}.broken.cfg").is_file():
-            results.append(check_spec(everystate, spec.stem, f"{spec.stem}.broken.cfg", False, formal))
+        broken = formal / f"{spec.stem}.broken.cfg"
+        if broken.is_file():
+            text = broken.read_text(encoding="utf-8")
+            kept = set(MAIN_KEEPS.findall(text))
+            for promise in promises(text) or [None]:
+                results.append(check_spec(everystate, spec.stem, broken.name, promise in kept, formal, only=promise))
     for path, name, cfg, want in FIXTURES:
         if (formal / path).is_file():
             results.append(conform(everystate, formal / path, name, cfg, want, formal))
     if trace:
         with tempfile.TemporaryDirectory(prefix="held-trace-") as tmp:
-            dest = Path(tmp) / "held.jsonl"
             try:
-                held_trace(dest, root)
+                held_trace(Path(tmp), root)
             except Missing as exc:
                 results.append(Result("held.ts trace", None, f"not checked: {exc}"))
             except RuntimeError as exc:
                 results.append(Result("held.ts trace", False, str(exc)))
             else:
-                results.append(conform(everystate, dest, "HeldWrites", "HeldWrites.cfg", 0, formal))
+                results.extend(live_results(everystate, Path(tmp), formal))
     return results
 
 

@@ -4,3 +4,5 @@
 {"action":"ClearHeld","state":{"outcome":{"w1":"rejected","w2":"none","w3":"none"},"sent":["w1"],"held":0}}
 {"action":"Hold","params":["w2"],"state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":1}}
 {"action":"SendOk","state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":0}}
+{"action":"StartFlush","state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":0}}
+{"action":"SendOk","state":{"outcome":{"w1":"rejected","w2":"pending","w3":"none"},"sent":["w1"],"held":0}}

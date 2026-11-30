@@ -17,12 +17,13 @@ Three tiers, cheapest first:
 
 ```sh
 npm install -g everystate@0.4.3           # once; or let the script use npx
-python3 scripts/check_formal.py           # every model, the trace fixtures, and a fresh held.ts run
+python3 scripts/check_formal.py           # every model, the trace fixtures, and fresh held.ts runs
 python3 scripts/check_formal.py --offline # only an installed everystate (what the pre-push hook runs)
 python3 scripts/check_formal.py --lint    # the config rules alone, no everystate needed
 
-cd formal && everystate HeldWrites.tla                              # one model, reads HeldWrites.cfg
-cd formal && everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main before its fix
+cd formal
+everystate HeldWrites.tla                              # one model, reads HeldWrites.cfg
+everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main before its fix
 ```
 
 `scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself or
@@ -32,8 +33,11 @@ cd formal && everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same 
 Each model has two configs, and the script checks both:
 
 - `<Spec>.cfg` sets `ApplyFixes = TRUE`, the design with its fix. It must pass (`status: ok`).
-- `<Spec>.broken.cfg` sets `ApplyFixes = FALSE`, the code before the fix. It must break an invariant (exit 12): a model
-  that cannot fail proves nothing, and the counterexample is the bug's own story.
+- `<Spec>.broken.cfg` sets `ApplyFixes = FALSE`, the code before the fix. Each of its promises (every invariant but
+  `TypeOK`) is checked alone and must break (exit 12): a promise that cannot fail proves nothing, one bug's
+  counterexample must not stand in for another's, and each counterexample is that bug's own story. A promise main keeps
+  as well is named on a `\* main keeps: <Name>` line of the broken config, and must then hold there
+  (`HeldWrites`'s SentInOrder).
 
 Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and differ in nothing else.
 
@@ -44,7 +48,7 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `HeldWrites` | `web/src/data/held.ts` | NoSilentDrop, SentInOrder |
 | `LiveStream` | `web/src/live/stream.ts` | AtMostOneRetryTimer, NoTimersAfterStop, SignedOutIsQuiet, ConnectingHasOfflineTimer |
 | `ExecutionSteerAndClaim` | `backend/execution.py` claim, expire, restore, complete | NoLiveJobClobber, RunningAttemptHasNoUncertainJobs |
-| `CodexReleaseHost` | `runner-rs/src/hosts/codex.rs` release, `keeper.rs` | NoKillOfActiveAttempt2, NoEvictForeignSession |
+| `CodexReleaseHost` | `runner-rs/src/hosts/codex.rs` release, `keeper.rs` | NoKillOfActiveAttempt2, NoEvictForeignSession, NoParkedProcessKilled |
 | `AcpHostLifecycle` | `runner-rs/src/hosts/acp_host.rs` configure, end, give_up_on | AtMostOneLiveProcess, NoOrphanProcess, NoLeakedProcessGroup, HealthyProcessNeverDropsTurnB |
 | `RunnerUpdateDrain` | `runner-rs/src/follow.rs` decide, blocks_claims | NoDoubleUpdaterLaunch, NoClaimWhileUpdating, FollowerStateConsistent |
 | `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
@@ -65,13 +69,25 @@ A model that passes says nothing about code that has drifted from it. `everystat
 reads a recorded run of the real code (JSON Lines, one observation per step, in the model's action and variable names)
 and says whether the run is a behaviour of the model.
 
-`web/src/data/held.trace.test.ts` drives the real `held.ts` through every action of `HeldWrites.tla` (hold, flush, a
-network failure, a success, a refusal, a sign-out) and, with `VITE_HELD_TRACE=1` set, prints what it saw. The script
-records a fresh run and requires exit 0: change `held.ts` so that it behaves differently and the run stops conforming,
-so the model is updated in the same pull request or the check fails.
+`web/src/data/held.trace.test.ts` drives the real `held.ts` through two schedules and, with `VITE_HELD_TRACE=1` set,
+prints what it saw; the script records both fresh on every run:
 
-`formal/traces/HeldWrites-clear-during-flush.jsonl` is the same harness's run of main's `held.ts` through the race the
-model found. It must not conform to the fixed model (exit 20) and must break NoSilentDrop under the broken one (exit 12).
+- `queue`: hold two writes, flush, a network failure, flush again, a success, a refusal, then a write held and a
+  sign-out. It must conform to the fixed model (exit 0).
+- `clear-during-flush`: the race the model found. A write is being sent, the person signs out, a new write is held,
+  the old send answers, the queue goes live again and the new write's send answers. With the queue fix the new write
+  is kept and delivered, and the run conforms (exit 0). Main's `held.ts` drops it unsent at the old send's answer: the
+  fixed model refuses that step (exit 20) and the model of main allows it and breaks NoSilentDrop (exit 12).
+  `HELD_DROP_FIXED` in `scripts/check_formal.py` says which of the two `held.ts` does today; the pull request that
+  lands the queue fix sets it to `True`, and the check names the change when the code and the pin disagree.
+
+Only these schedules are checked against the code: a change to `held.ts` that alters what happens in either one stops
+it conforming, so the model and the test change in the same pull request. A change that shows only in another order
+of steps is the model's job, not the trace's.
+
+`formal/traces/HeldWrites-clear-during-flush.jsonl` keeps the `clear-during-flush` run of main's `held.ts`, recorded by
+the same test before the fix. It must not conform to the fixed model (exit 20) and must break NoSilentDrop under the
+broken one (exit 12), after the fix lands as well: it is the bug's story in the code's own words.
 
 | Exit | `everystate conform` |
 |---|---|

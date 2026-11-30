@@ -8,11 +8,14 @@
 (* Attempt 1 ends its turn on a thread and releases its process s1.        *)
 (* Attempt 2, the thread's next turn, may take s1 from the keeper or start *)
 (* its own s2, and may park its process for the turn after. Attempt 1's    *)
-(* lease can be lost at any time before release looks at it.               *)
+(* lease can be lost at any time before release looks at it; attempt 2     *)
+(* starts only after attempt 1 is done or has lost it (one turn per lane). *)
 (*                                                                         *)
 (* Promises: a process attempt 2 is running is never stopped by attempt 1  *)
 (* (NoKillOfActiveAttempt2), and attempt 1 never takes out of the keeper   *)
-(* an entry it did not put there (NoEvictForeignSession).                  *)
+(* an entry it did not put there (NoEvictForeignSession), and a process   *)
+(* the keeper holds for the next turn is never stopped under it           *)
+(* (NoParkedProcessKilled).                                                *)
 (*                                                                         *)
 (*   Lose        the attempt's lease is lost (`lost` set)                  *)
 (*   Park1       keeper.put(thread, ...): main parks, then reads `lost`;    *)
@@ -65,11 +68,13 @@ Park1 ==
   /\ IF ApplyFixes /\ lost
      THEN (* lost before parking: nothing is kept, the host is attempt 1's own to stop *)
           /\ pc1' = "stopping"
-          /\ UNCHANGED <<parked, parkedBy>>
-     ELSE /\ parked' = "s1"
+          /\ UNCHANGED <<parked, parkedBy, foreignEvicted>>
+     ELSE (* put replaces what is kept for the thread and stops it (keeper.rs take_out) *)
+          /\ parked' = "s1"
           /\ parkedBy' = "a1"
+          /\ foreignEvicted' = (foreignEvicted \/ parkedBy = "a2")
           /\ pc1' = IF ApplyFixes THEN "done" ELSE "parked"
-  /\ UNCHANGED <<lost, a2, killed, foreignEvicted>>
+  /\ UNCHANGED <<lost, a2, killed>>
 
 (* main only: keeper.release(thread) takes out whatever is kept for the thread, then returns false. *)
 Check1 ==
@@ -89,15 +94,18 @@ Stop1 ==
   /\ killed' = killed \cup {"s1"}
   /\ UNCHANGED <<lost, parked, parkedBy, a2, foreignEvicted>>
 
+(* A lane runs one turn at a time (execute.rs): attempt 2 starts once attempt 1 is done or has lost its lease. *)
+NextTurn == lost \/ pc1 = "done"
+
 Take2 ==
-  /\ a2 = "idle" /\ parked = "s1"
+  /\ a2 = "idle" /\ parked = "s1" /\ NextTurn
   /\ a2' = "s1"
   /\ parked' = None
   /\ parkedBy' = None
   /\ UNCHANGED <<pc1, lost, killed, foreignEvicted>>
 
 Fresh2 ==
-  /\ a2 = "idle" /\ parked = None
+  /\ a2 = "idle" /\ parked = None /\ NextTurn
   /\ a2' = "s2"
   /\ UNCHANGED <<pc1, lost, parked, parkedBy, killed, foreignEvicted>>
 
@@ -114,5 +122,6 @@ Spec == Init /\ [][Next]_vars
 
 NoKillOfActiveAttempt2 == a2 \in {"s1", "s2"} => a2 \notin killed
 NoEvictForeignSession == ~foreignEvicted
+NoParkedProcessKilled == parked = None \/ parked \notin killed
 
 =============================================================================

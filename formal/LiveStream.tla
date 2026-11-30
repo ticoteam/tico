@@ -161,8 +161,8 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 AtMostOneRetryTimer == timers <= 1
-NoTimersAfterStop == ~started => timers = 0
-SignedOutIsQuiet == status = "signedout" => (timers = 0 /\ ~es)
+NoTimersAfterStop == ~started => (timers = 0 /\ ~offlineTimer)
+SignedOutIsQuiet == status = "signedout" => (timers = 0 /\ ~es /\ ~offlineTimer)
 ConnectingHasOfflineTimer == (started /\ status = "connecting") => offlineTimer
 
 =============================================================================

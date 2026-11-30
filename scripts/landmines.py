@@ -671,25 +671,82 @@ def new_hubdb_defs(root, base):
 # holes read as ?) in shipped backend code, or a .sql file under backend/.
 JOBS_UPDATE = re.compile(r"\bUPDATE\s+jobs\b", re.I)
 JOBS_WHERE = re.compile(r"\bWHERE\b(.*)", re.I | re.S)
-# A queued job belongs to no attempt yet (a requeue clears attempt_id), so a WHERE that pins state='queued' is safe.
-JOBS_QUEUED = r"\bstate\s*=\s*'queued'"
+# The key, bare or qualified (jobs.message_id, j.message_id); a trigger's NEW.message_id or OLD.message_id is a value.
+JOBS_KEY = re.compile(r"(?<![.\w])(?:(\w+)\.)?message_id\b", re.I)
+# What makes the statement safe is a conjunct the whole WHERE requires: the attempt that owns the job, or
+# state='queued' (a queued job belongs to no attempt yet: a requeue clears attempt_id). One inside an OR, a
+# parenthesised OR, or a comment guards nothing.
+JOBS_GUARD = re.compile(
+    r"(?:\w+\.)?attempt_id\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)|(?:\w+\.)?state\s*=\s*'queued'\s*(?:$|\b(?:RETURNING|ORDER|LIMIT)\b)",
+    re.I | re.S,
+)
 
 
 def jobs_sql_scope(path):
     return path.startswith("backend/") and (py_prod(path) or (path.endswith(".sql") and "/tests/" not in path))
 
 
+def _conjuncts(clause):
+    """The parts of a WHERE clause joined by AND at the top level, each with its outer parentheses taken off, or None
+    when an OR sits at the top level (then no one part is required)."""
+    parts, depth, start, quoted, i = [], 0, 0, False, 0
+    while i < len(clause):
+        ch = clause[i]
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+        elif not quoted and depth == 0:
+            word = re.match(r"\b(AND|OR)\b", clause[i:], re.I) if (i == 0 or not clause[i - 1].isalnum()) else None
+            if word and word.group(1).upper() == "OR":
+                return None
+            if word:
+                parts.append(clause[start:i])
+                start = i = i + 3
+                continue
+        i += 1
+    parts.append(clause[start:])
+    out = []
+    for part in parts:
+        part = part.strip()
+        while part.startswith("(") and part.endswith(")") and _conjuncts(part[1:-1]) is not None:
+            inner = _conjuncts(part[1:-1])
+            if len(inner) != 1:
+                break
+            part = inner[0]
+        out.append(part)
+    return out
+
+
+def _without_subqueries(clause):
+    """`clause` with each parenthesised SELECT blanked: its columns are the subquery's, not the update's."""
+    out = list(clause)
+    for match in re.finditer(r"\(\s*SELECT\b", clause, re.I):
+        depth, i = 0, match.start()
+        while i < len(clause):
+            depth += {"(": 1, ")": -1}.get(clause[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        for j in range(match.start() + 1, i):
+            if out[j] != "\n":
+                out[j] = " "
+    return "".join(out)
+
+
 def _jobs_offsets(sql):
-    """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id, and neither attempt_id nor
-    state='queued'."""
+    """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id and requires neither the
+    attempt nor state='queued' (SQL comments read as blanks)."""
+    sql = SQL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), sql)
     found = []
     for match in JOBS_UPDATE.finditer(sql):
         end = sql.find(";", match.end())
         where = JOBS_WHERE.search(sql[match.end() : end if end >= 0 else len(sql)])
-        clause = where.group(1) if where else ""
-        if re.search(r"(?<![.\w])message_id\b", clause, re.I) and not re.search(
-            r"\battempt_id\b|" + JOBS_QUEUED, clause, re.I
-        ):
+        clause = _without_subqueries(where.group(1) if where else "")
+        if not any((key.group(1) or "").upper() not in ("NEW", "OLD") for key in JOBS_KEY.finditer(clause)):
+            continue
+        parts = _conjuncts(clause) or []
+        if not any(JOBS_GUARD.match(part) for part in parts):
             found.append(match.start())
     return found
 
@@ -737,9 +794,18 @@ def relay_source(path):
     return path.startswith("relay-rs/src/") and path.endswith(".rs")
 
 
+def relay_gets(path, text):
+    """The line each single-value read starts on, read across line breaks (rustfmt wraps long calls)."""
+    joined = "\n".join(script_lines(text))
+    return sorted({joined.count("\n", 0, m.start()) + 1 for m in RELAY_SINGLE_GET.finditer(joined)})
+
+
 # A timer handle assigned again while the old timer may still be pending leaves the old one running: it fires after
-# stopLive() and opens a second stream (LiveStream.tla, AtMostOneRetryTimer). The assignment needs clearTimeout of the
-# same handle on its line or one of the LIVE_CLEAR_LINES lines above it. A const or let is a new handle, not a hit.
+# stopLive() and opens a second stream (LiveStream.tla, AtMostOneRetryTimer). The assignment, which may wrap after its
+# `=`, needs a clearTimeout of the same handle that always runs first: a statement of its own at the assignment's
+# indent within LIVE_CLEAR_LINES lines above it with no line between at a smaller indent (that would be a block the
+# clear sat in), or first on the assignment's own line. `if (x) clearTimeout(t)` may not run. A const or let is a new
+# handle, not a hit.
 LIVE_TIMER = re.compile(
     r"(?<![\w.])(?<!const )(?<!let )(?<!var )(\w*[Tt]imer)\s*=\s*(?:(?:window|globalThis)\.)?setTimeout\("
 )
@@ -750,17 +816,31 @@ def live_source(path):
     return path.startswith("web/src/live/") and path.endswith((".ts", ".tsx")) and ".test." not in path
 
 
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
 def live_timers(path, text):
     lines = script_lines(text)
-    found = []
-    for number, line in enumerate(lines, 1):
-        for match in LIVE_TIMER.finditer(line):
-            clear = re.compile(rf"\bclearTimeout\(\s*{re.escape(match.group(1))}\s*\)")
-            near = [line[: match.start()], *lines[max(0, number - 1 - LIVE_CLEAR_LINES) : number - 1]]
-            if not any(clear.search(before) for before in near):
-                found.append(number)
+    joined = "\n".join(lines)
+    found = set()
+    for match in LIVE_TIMER.finditer(joined):
+        number = joined.count("\n", 0, match.start()) + 1
+        line = lines[number - 1]
+        clear = re.compile(rf"^\s*clearTimeout\(\s*{re.escape(match.group(1))}\s*\);?\s*$")
+        if clear.match(joined[joined.rfind("\n", 0, match.start()) + 1 : match.start()]):
+            continue
+        own, cleared = _indent(line), False
+        for back in range(number - 2, max(-1, number - 2 - LIVE_CLEAR_LINES), -1):
+            above = lines[back]
+            if clear.match(above) and _indent(above) == own:
+                cleared = True
                 break
-    return found
+            if above.strip() and _indent(above) < own:
+                break
+        if not cleared:
+            found.add(number)
+    return sorted(found)
 
 
 @dataclass
@@ -994,7 +1074,7 @@ RULES = [
         "ratchet",
         jobs_sql_scope,
         [],
-        "An UPDATE of jobs keyed by message_id needs AND attempt_id=?: a job moves to a newer attempt while its message "
+        "An UPDATE of jobs keyed by message_id needs AND attempt_id=? as a condition the whole WHERE requires: a job moves to a newer attempt while its message "
         "stays, so a late write from the old attempt rewrites the job the new one runs (formal/"
         "ExecutionSteerAndClaim.tla, NoLiveJobClobber). Key it by id, or add the attempt that owns it.",
         "L47",
@@ -1004,11 +1084,12 @@ RULES = [
         "relay-single-header-get",
         "ratchet",
         relay_source,
-        [RELAY_SINGLE_GET],
+        [],
         "X-Forwarded-For and Connection may come as several header lines and .get() reads only the first: a client's "
         "own line hides the proxy's address, and a second Connection line's hop headers pass through. Read them all "
         "with headers.get_all(...).",
         "L48",
+        find=relay_gets,
     ),
     Rule(
         "live-timer-reassigned-uncleared",
@@ -1017,7 +1098,7 @@ RULES = [
         [],
         "A timer handle in web/src/live/ is assigned while the old timer may be pending: the old one still fires, after "
         "stopLive() or beside the new one (formal/LiveStream.tla, AtMostOneRetryTimer). Call clearTimeout(<handle>) "
-        "just before (within 3 lines) the assignment.",
+        "as its own statement in the same block, within 3 lines before the assignment (never under an if).",
         "L49",
         find=live_timers,
     ),

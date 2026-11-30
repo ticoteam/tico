@@ -7,14 +7,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_formal  # noqa: E402
 
 # A stand-in for everystate: it answers like everystate -json, `ok` for a .cfg and an invariant break for a
-# .broken.cfg, unless LIE names the config it should answer the other way for.
+# .broken.cfg, unless LIE names the config it should answer the other way for or KEPT names the one invariant it checks.
+# A conform exits CONFORM_EXIT, or CONFORM_<trace stem>__<config stem> for that run and config (- and . read as _).
 FAKE = """#!{python}
 import json, os, sys
 args = sys.argv[1:]
-cfg = args[args.index("-config") + 1]
-broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
+path = args[args.index("-config") + 1]
+cfg = os.path.basename(path)
 if args[0] == "conform":
-    sys.exit(int(os.environ.get("CONFORM_EXIT", "0")))
+    trace = os.path.basename(args[args.index("-trace") + 1])[: -len(".jsonl")]
+    key = ("CONFORM_" + trace + "__" + cfg[: -len(".cfg")]).replace("-", "_").replace(".", "_")
+    sys.exit(int(os.environ.get(key, os.environ.get("CONFORM_EXIT", "0"))))
+checked = [line.split()[1:] for line in open(path) if line.startswith("INVARIANTS")][0]
+broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
+if checked[1:] == [os.environ.get("KEPT")]:
+    broken = False
 if broken:
     print(json.dumps({{"status": "invariant", "name": "NoSilentDrop", "trace": [{{"action": None}}, {{"action": "Hold"}}]}}))
     sys.exit(12)
@@ -83,8 +90,29 @@ def test_each_spec_needs_both_configs_and_no_deadlock_check(tmp_path):
 def test_a_fixed_model_that_passes_and_a_broken_one_that_fails_both_pass(tmp_path, fake):
     formal = spec_dir(tmp_path)
     results = check_formal.check(fake, trace=False, formal=formal)
-    assert [(r.name, r.ok) for r in results] == [("Queue (Queue.cfg)", True), ("Queue (Queue.broken.cfg)", True)]
+    assert [(r.name, r.ok) for r in results] == [
+        ("Queue (Queue.cfg)", True),
+        ("Queue (Queue.broken.cfg, Promise alone)", True),
+    ]
     assert results[1].detail == "breaks NoSilentDrop as expected: Init -> Hold"
+
+
+def test_each_promise_of_the_broken_model_must_fail_on_its_own(tmp_path, fake, monkeypatch):
+    """One bug's counterexample must not stand in for another's: a promise main cannot break proves nothing."""
+    formal = spec_dir(tmp_path)
+    for name in ("Queue.cfg", "Queue.broken.cfg"):
+        (formal / name).write_text((formal / name).read_text().replace("TypeOK Promise", "TypeOK Promise Order"))
+    monkeypatch.setenv("KEPT", "Order")
+    results = {r.name: r.ok for r in check_formal.check(fake, trace=False, formal=formal)}
+    assert results == {
+        "Queue (Queue.cfg)": True,
+        "Queue (Queue.broken.cfg, Promise alone)": True,
+        "Queue (Queue.broken.cfg, Order alone)": False,
+    }
+    broken = formal / "Queue.broken.cfg"
+    broken.write_text("\\* main keeps: Order (it is the same on main)\n" + broken.read_text())
+    assert check_formal.lint(formal) == []
+    assert all(r.ok for r in check_formal.check(fake, trace=False, formal=formal))
 
 
 @pytest.mark.parametrize("lie", ["Queue.cfg", "Queue.broken.cfg"])
@@ -103,6 +131,36 @@ def test_a_trace_fixture_must_give_its_exit(tmp_path, fake, monkeypatch):
     assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is False
     monkeypatch.setenv("CONFORM_EXIT", "20")
     assert check_formal.check(fake, trace=False, formal=formal)[-1].ok is True
+
+
+def live_runs(tmp_path):
+    for name in check_formal.LIVE_RUNS:
+        (tmp_path / f"{name}.jsonl").write_text("{}\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("fixed", "exits", "ok"),
+    [
+        (False, {"HeldWrites": "20", "HeldWrites_broken": "12"}, [True, True, True]),  # main still drops the write
+        (False, {"HeldWrites": "0", "HeldWrites_broken": "20"}, [True, False, False]),  # fixed, but the pin says not
+        (True, {"HeldWrites": "0"}, [True, True]),
+        (True, {"HeldWrites": "20"}, [True, False]),  # the fix was undone
+    ],
+)
+def test_the_race_run_must_match_what_the_pin_says_held_ts_does(tmp_path, fake, monkeypatch, fixed, exits, ok):
+    monkeypatch.setattr(check_formal, "HELD_DROP_FIXED", fixed)
+    for stem, code in exits.items():
+        monkeypatch.setenv(f"CONFORM_clear_during_flush__{stem}", code)
+    formal = spec_dir(tmp_path, ("HeldWrites",))
+    results = check_formal.live_results(fake, live_runs(tmp_path), formal)
+    assert [r.ok for r in results] == ok
+
+
+def test_a_fixed_queue_under_the_old_pin_says_what_to_change(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("CONFORM_clear_during_flush__HeldWrites", "0")
+    results = check_formal.live_results(fake, live_runs(tmp_path), spec_dir(tmp_path, ("HeldWrites",)))
+    assert results[1].detail == "held.ts now keeps the write: set HELD_DROP_FIXED = True in scripts/check_formal.py"
 
 
 def test_a_trace_that_cannot_be_recorded_is_not_checked_never_passed(tmp_path, fake):
@@ -124,13 +182,15 @@ def test_an_installed_everystate_comes_before_npx(tmp_path, monkeypatch, fake):
     assert check_formal.find_everystate(False, root=tmp_path) == fake
 
 
-def test_the_trace_is_the_printed_observations_in_order():
+def test_each_run_is_its_printed_observations_in_order():
     output = (
         "stdout | src/data/held.trace.test.ts > records a run\n"
-        'HELD_TRACE {"state":{"held":0}}\n'
+        'HELD_TRACE queue {"state":{"held":0}}\n'
         "some other log\n"
-        'HELD_TRACE {"action":"Hold","params":["w1"],"state":{"held":1}}\n'
+        'HELD_TRACE clear-during-flush {"state":{"held":0}}\n'
+        'HELD_TRACE queue {"action":"Hold","params":["w1"],"state":{"held":1}}\n'
     )
-    assert check_formal.trace_lines(output) == (
-        '{"state":{"held":0}}\n{"action":"Hold","params":["w1"],"state":{"held":1}}\n'
-    )
+    assert check_formal.trace_lines(output) == {
+        "queue": '{"state":{"held":0}}\n{"action":"Hold","params":["w1"],"state":{"held":1}}\n',
+        "clear-during-flush": '{"state":{"held":0}}\n',
+    }

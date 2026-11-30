@@ -18,13 +18,17 @@
 (*                                                                         *)
 (*   Join / Leave / Reconnect   join_call, leave_call, LiveKit's reconnect *)
 (*   Revoke / Regrant           access lost (_keep_to_thread) / given back *)
-(*   DropRead / DropEnd         drop_pending's read, then _remove_from_room *)
+(*   DropRead                   drop_pending's read of pending departures  *)
+(*   DropCheck / DropRemove     _remove_from_room: the row re-check, then  *)
+(*                              media.remove and the media_removed_at write *)
 (*   StartCall / Replay         start_call, and its idempotent replay      *)
 (*   RecorderUp                 begin_media's start_recorder() returns      *)
 (*   EndCall                    end_call: the recorders it knows stop      *)
 (*                                                                         *)
 (* ApplyFixes = FALSE is main before FV-6: _remove_from_room does not      *)
-(* re-check left/removed before media.remove, _keep_to_thread leaves       *)
+(* re-check left/removed before media.remove (the fix re-checks under the  *)
+(* participant's call_lock, which a rejoin also takes, so no join commits  *)
+(* between the check and media.remove), _keep_to_thread leaves             *)
 (* media_removed_at set, a replayed start_call begins media again, and     *)
 (* begin_media does not re-check the call after start_recorder().         *)
 (***************************************************************************)
@@ -43,7 +47,7 @@ Rec == <<call, starting, recorders>>
 TypeOK ==
   /\ allowed \in BOOLEAN /\ left \in BOOLEAN /\ removed \in BOOLEAN
   /\ mediaRemoved \in BOOLEAN /\ inRoom \in BOOLEAN
-  /\ dropPc \in {"idle", "removing"}
+  /\ dropPc \in {"idle", "removing", "calling"}
   /\ kickedAllowed \in BOOLEAN
   /\ call \in {"none", "live", "ended"}
   /\ starting \in 0..MaxRecorders
@@ -54,9 +58,11 @@ Init ==
   /\ dropPc = "idle" /\ kickedAllowed = FALSE
   /\ call = "none" /\ starting = 0 /\ recorders = 0
 
-(* ON CONFLICT DO UPDATE SET left_at=NULL,removed_at=NULL,media_removed_at=NULL,in_call=1 *)
+(* ON CONFLICT DO UPDATE SET left_at=NULL,removed_at=NULL,media_removed_at=NULL,in_call=1. join_call asks only that
+   the thread is readable, whatever the row says; the fix's call_lock holds it off while a removal is out. *)
 Join ==
-  /\ allowed /\ left /\ call = "live"
+  /\ allowed /\ call = "live"
+  /\ ApplyFixes => dropPc # "calling"
   /\ left' = FALSE /\ removed' = FALSE /\ mediaRemoved' = FALSE /\ inRoom' = TRUE
   /\ UNCHANGED <<allowed, dropPc, kickedAllowed>> /\ UNCHANGED Rec
 
@@ -91,15 +97,19 @@ DropRead ==
   /\ dropPc' = "removing"
   /\ UNCHANGED <<allowed, left, removed, mediaRemoved, inRoom, kickedAllowed>> /\ UNCHANGED Rec
 
-(* media.remove(room, actor), then UPDATE ... SET media_removed_at=?; the fix re-checks the row first. *)
-DropEnd ==
+(* The fix takes call_lock and re-reads the row: a participant who rejoined since is left alone. *)
+DropCheck ==
   /\ dropPc = "removing"
+  /\ dropPc' = IF ApplyFixes /\ ~(left \/ removed) THEN "idle" ELSE "calling"
+  /\ UNCHANGED <<allowed, left, removed, mediaRemoved, inRoom, kickedAllowed>> /\ UNCHANGED Rec
+
+(* media.remove(room, actor), then UPDATE ... SET media_removed_at=? (the fix: only while the row is that departure). *)
+DropRemove ==
+  /\ dropPc = "calling"
   /\ dropPc' = "idle"
-  /\ IF ApplyFixes /\ ~(left \/ removed)
-     THEN UNCHANGED <<inRoom, mediaRemoved, kickedAllowed>>
-     ELSE /\ inRoom' = FALSE
-          /\ mediaRemoved' = TRUE
-          /\ kickedAllowed' = (kickedAllowed \/ (inRoom /\ ~left /\ ~removed))
+  /\ inRoom' = FALSE
+  /\ mediaRemoved' = IF ApplyFixes THEN (mediaRemoved \/ left \/ removed) ELSE TRUE
+  /\ kickedAllowed' = (kickedAllowed \/ (inRoom /\ ~left /\ ~removed))
   /\ UNCHANGED <<allowed, left, removed>> /\ UNCHANGED Rec
 
 StartCall ==
@@ -126,12 +136,12 @@ EndCall ==
   /\ UNCHANGED starting /\ UNCHANGED Room
 
 Next ==
-  \/ Join \/ Leave \/ Reconnect \/ Revoke \/ Regrant \/ DropRead \/ DropEnd
+  \/ Join \/ Leave \/ Reconnect \/ Revoke \/ Regrant \/ DropRead \/ DropCheck \/ DropRemove
   \/ StartCall \/ Replay \/ RecorderUp \/ EndCall
 
 Spec == Init /\ [][Next]_vars
 
-RevokedParticipantIsEjected == (~allowed /\ inRoom) => ((left \/ removed) /\ (~mediaRemoved \/ dropPc = "removing"))
+RevokedParticipantIsEjected == (~allowed /\ inRoom) => ((left \/ removed) /\ (~mediaRemoved \/ dropPc # "idle"))
 NoEjectOfAllowedMember == ~kickedAllowed
 NoZombieRecorder == call = "ended" => recorders = 0
 AtMostOneRecorder == recorders <= 1
