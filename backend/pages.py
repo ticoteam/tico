@@ -766,11 +766,12 @@ class Pages:
         and not on a private task. A page that fewer may read would hold the entity's one memory slot unseen."""
         from .files import restricted_page_rows
 
+        kind, _, scope_task = str(row["scope"]).partition(":")
+        tasks = {row["task_id"], scope_task if kind == "task" else None} - {None, ""}
         if (
-            str(row["scope"]).startswith("conversation:")
+            kind == "conversation"
             or restricted_page_rows(c, [row["id"]]).get(row["id"])
-            or row["task_id"]
-            and H.task_private(c, H.task(c, row["task_id"]))
+            or any(H.task_private(c, H.task(c, task)) for task in tasks)
         ):
             raise Problem(
                 "validation",

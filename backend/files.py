@@ -2629,6 +2629,18 @@ class Files:
         result = self.write(request, who, {**body.model_dump(), "actor": who.actor}, work)
         return result
 
+    @staticmethod
+    def private_source(c, fid, tasks):
+        """Whether the file is on a private task (its task now, or the one an edit moves it to) or any of its versions
+        was written by a run that worked on one: such a file stays on its task and is never made bot-wide."""
+        from . import task_privacy
+
+        found = {task for task in tasks if task}
+        for v in c.execute("SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=?", (fid,)).fetchall():
+            if v["attempt_id"]:
+                found |= task_privacy.attempt_tasks(c, v["attempt_id"])
+        return any(H.task_private(c, H.task(c, task)) for task in found)
+
     def require_manager(self, who):
         if not (who.role in ("owner", "human") and self.auth.bot_admin(who)):
             raise Problem("forbidden", "Only the owner or a bot administrator manages a bot's files", 403)
@@ -2691,13 +2703,18 @@ class Files:
             fields = {}
             if body.title is not None:
                 fields["title"] = body.title
+            # The file's scope names the task it is kept on, whatever its task column says now.
+            kind, _, scope_task = str(row["scope"]).partition(":")
+            kept_private = kind == "task" and bool(scope_task) and H.task_private(c, H.task(c, scope_task))
+            if kept_private and (body.task is not None or body.promote):
+                raise Problem("privacy", "Private task files stay on their task", 403)
             if body.task is not None:
                 if body.task:
                     self.auth.task(c, who, body.task)
                     H._writer(c, actor, task_id=body.task)
                 fields["task_id"] = body.task or None
             if body.promote:
-                if row["task_id"] and H.task_private(c, H.task(c, row["task_id"])):
+                if self.private_source(c, fid, [row["task_id"], fields.get("task_id")]):
                     raise Problem("privacy", "Private task files stay on their task", 403)
                 if row["scope"] == "bot":
                     raise Problem("conflict", "This file is already bot-wide", 409)
