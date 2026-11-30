@@ -117,6 +117,11 @@ of steps is the model's job, not the trace's.
 the same test before the fix. It must not conform to the fixed model (exit 20) and must break NoSilentDrop under the
 broken one (exit 12), after the fix lands as well: it is the bug's story in the code's own words.
 
+Each fixture that must exit 12 names the invariant its run breaks (the last field of its `FIXTURES` entry in
+`scripts/check_formal.py`), and the check reads that name from `everystate conform -json`. A run that breaks some other
+promise first fails, so one bug's trace cannot stand in for another's. The layout check refuses an exit-12 fixture with
+no name, or with a name its config does not check.
+
 | Exit | `everystate conform` |
 |---|---|
 | 0 | the run is a behaviour of the model |
