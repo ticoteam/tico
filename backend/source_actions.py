@@ -247,6 +247,9 @@ def run(store: Any, clients: dict[str, Any], now: str | None = None) -> int:
                     if moot(conn, effect):
                         _moot(conn, effect)
                         continue
+        with store.read() as conn:
+            if not _still_owed(conn, effect):
+                continue  # mooted since the batch was read (the task left the stage): no call is made
         version: int = module.version_now()
         try:
             said: Row = module.carry_out(client, effect)
@@ -257,6 +260,18 @@ def run(store: Any, clients: dict[str, Any], now: str | None = None) -> int:
         with store.transaction() as conn:
             count += _record(conn, module, effect, said, version)
     return count
+
+
+def _still_owed(conn: "sqlite3.Connection", effect: Row) -> bool:
+    """Whether the action is still owed right before its call: an earlier call of the same pass may have taken long
+    enough for the task to leave the stage, which moots an `act` (and closes its visit) after `due` read it."""
+    found = conn.execute(
+        "SELECT e.state, v.left_at FROM effects e LEFT JOIN visits v ON v.id = e.visit_id WHERE e.id=?",
+        (effect["id"],),
+    ).fetchone()
+    if not found or found[0] != "owed":
+        return False
+    return effect["kind"] != ACT or found[1] is None
 
 
 def _done(conn: "sqlite3.Connection", effect: Row) -> bool:

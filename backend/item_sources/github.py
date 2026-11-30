@@ -2035,7 +2035,8 @@ def carry_out(github: "GitHub", effect: Row) -> Row:
     Queueing reads the pinned head's checks first and refuses (not ok, `NEEDS_APPROVAL`) while they need approval;
     then it posts `tico/merge-ok` = success on exactly the pinned head, the one `enqueue` is about to queue;
     a post that fails raises, so nothing is queued and the call is tried again like any failed call (then the owner's,
-    `gave_up`). Taking it out posts failure on that head after the dequeue, so neither a bot nor GitHub queues it
+    `gave_up`). When GitHub then does not queue it (says no, or the call fails), the success is failed again at once
+    (`_take_back`). Taking it out posts failure on that head before the dequeue, so neither a bot nor GitHub queues it
     again with Tico's success. A release asked for: github_release.carry_out."""
     if effect["action"] == RELEASE:
         return GR.carry_out(github, effect)
@@ -2049,12 +2050,32 @@ def carry_out(github: "GitHub", effect: Row) -> Row:
             return {"ok": False, "reason": NEEDS_APPROVAL.format(ref=pr_ref(repo, number))}
         github.ready(repo, number)  # a Builder's draft reaches Merge: GitHub queues no draft
         github.post_check(repo, head, True, merge_ok_line(effect, True))
-        said = github.enqueue(repo, number, head)
+        try:
+            said = github.enqueue(repo, number, head)
+        except Exception:
+            _take_back(github, repo, head, effect)
+            raise
+        if not said.get("ok"):
+            _take_back(github, repo, head, effect)
     else:
-        said = github.dequeue(repo, number)
+        # The failure first: a post that fails then leaves the PR as it was, and the retry carries out both. After the
+        # dequeue, a failed post made the retry's dequeue find it `absent`, and `recorded` never owed again what an
+        # open visit still wants (FV-14).
         if head:
             github.post_check(repo, head, False, merge_ok_line(effect, False))
+        said = github.dequeue(repo, number)
     return said if said.get("ok") or said.get("reason") else {**said, "reason": "GitHub said no"}
+
+
+def _take_back(github: "GitHub", repo: str, head: str, effect: Row) -> None:
+    """The queue posted success on the head and GitHub did not queue it (it said no, or the call failed): the success
+    stands for nothing, so it is failed again at once, best effort, before a bot or a person queues the head with it."""
+    if not head:
+        return
+    try:
+        github.post_check(repo, head, False, merge_ok_line(effect, False))
+    except Exception:  # noqa: BLE001 - best effort: the retry posts success again first, or `gave_up` tells the owner
+        LOG.warning("Taking back %s on %s of %s failed", MERGE_OK, head, repo, exc_info=True)
 
 
 def gave_up(conn: "sqlite3.Connection", effect: Row, reason: str) -> None:
@@ -2115,6 +2136,10 @@ def recorded(conn: "sqlite3.Connection", effect: Row, said: Row, state: str, ver
     elif how == "dequeued":
         save_and_settle(conn, repo, number, {"queue_state": "none"}, version)
         E._event(conn, task_id, E.SYSTEM, "pr_dequeued", ref, None, None, {"ref": ref})
+        _wanted_again(conn, effect)
+    elif how == "absent" and int(effect.get("tries") or 0) > 0:
+        # A retry: an earlier try of this undo may have dequeued the PR before its call failed, so what an open visit
+        # still wants is owed again, as after a dequeue. A first try that finds it absent was taken out by GitHub.
         _wanted_again(conn, effect)
     return False
 

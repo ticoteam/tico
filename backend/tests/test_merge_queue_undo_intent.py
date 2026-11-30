@@ -303,3 +303,60 @@ def test_an_old_undo_retried_after_a_new_head_was_queued_still_runs(company):
     assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
     assert gh.merge_ok[(REPO, old_head)][-1][0] is False
     assert gh.merge_ok[(REPO, new_head)][-1][0] is True
+
+
+def test_an_owed_queue_mooted_while_an_earlier_call_is_out_is_never_carried_out(company):
+    """FV-14 bug 2a. The Heartbeat reads a batch of owed actions, then calls GitHub for each one. The task leaves Merge
+    while the first PR's enqueue is out, which moots the second PR's queue, still owed. That queue is read again
+    before its call: it is moot now, so GitHub is never asked to queue it and no `tico/merge-ok` success is posted."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1, 2)
+    out, release = held(gh, "enqueue")
+    thread = in_background(company, gh)
+    assert out.wait(10)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+    finish(thread, release)
+    second = gh.prs[(REPO, 2)]["head_sha"]
+    assert [call[2] for call in gh.calls if call[0] == "enqueue"] == [1]
+    assert gh.merge_ok_on(REPO, second) is None
+    assert gh.prs[(REPO, 2)]["queue_state"] != "queued"
+
+
+def due_now(company):
+    """Every owed action is due now: a failed call's retry wait has passed."""
+    with company.transaction() as c:
+        c.execute("UPDATE effects SET next_try_at=NULL WHERE state='owed'")
+
+
+def test_a_failed_post_after_the_dequeue_still_queues_what_the_open_visit_wants(company):
+    """FV-14 bug 4. The task goes back and comes again with a new head, and the new visit's queue runs before the old
+    visit's undo (the undo's first call failed). The undo's dequeue then takes the new head out and GitHub fails the
+    failure post (a 5xx): the call is tried again, and the retry's dequeue finds the PR already out (`absent`). The PR
+    must not be left out of the queue with the task on Merge: the undo posts first now, and a retry that finds it
+    absent still owes the open visit's queue again."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        task_id = in_merge(c, gh, 1)
+    MQ.run(company, gh)
+    with company.transaction() as c:
+        E.move(c, task_id, "Build", X.ANA, "Review again")
+        new_head = gh.push(REPO, 1)
+        gh.set_checks(REPO, new_head, "success")
+        seen(c, gh, 1)
+        if stage(c, task_id) != "Merge":
+            E.move(c, task_id, "next", X.ANA)
+        assert stage(c, task_id) == "Merge"
+    gh.fail_next("dequeue")
+    MQ.run(company, gh)  # the undo's call fails; the new visit's queue runs
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    gh.fail_next("post_check")
+    for _ in range(3):
+        due_now(company)
+        MQ.run(company, gh)
+    with company.read() as c:
+        assert stage(c, task_id) == "Merge"
+        assert undo_states(c, task_id) == ["done"]
+    assert gh.prs[(REPO, 1)]["queue_state"] == "queued"
+    assert gh.merge_ok_on(REPO, new_head) is True
