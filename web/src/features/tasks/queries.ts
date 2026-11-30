@@ -277,7 +277,7 @@ export async function loadStageMore(pipeline: string, stage: string, f: Filters)
     const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
     const page = await operation('GET /api/v2/tasks', { query });
     queryClient.setQueryData<TaskPage>(key, (cur) => {
-      if (!cur) return cur;
+      if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
       const seen = new Set(cur.tasks.map((t) => t.id));
       const fresh = page.tasks.filter((t) => !seen.has(t.id));
       const counted = cur.counted && perStage(fresh, { ...cur.counted });

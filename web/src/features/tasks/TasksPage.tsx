@@ -149,8 +149,9 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const fold = (id: string, open: boolean) => setFolds(open ? folds.filter((x) => x !== id) : [...folds, id]);
   const more = cut ? () => void loadMore(pipeline, filters) : undefined;
   const moreStage = (stage: string) => void loadStageMore(pipeline, stage, filters);
+  const stageAfter = tasks.stageAfter;
   const body: BodyProps | null = p
-    ? { p, rows, me, needs, folds, fold, more, moreStage, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
+    ? { p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
     : null;
   const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
@@ -365,6 +366,8 @@ interface BodyProps {
   more: (() => void) | undefined;
   /** Read remaining rows for one truncated stage. */
   moreStage: (stage: string) => void;
+  /** Per-stage continuation cursors returned after loading more for a stage. */
+  stageAfter?: Record<string, string | null>;
   /** The server holds more than was read. */
   cut: boolean;
   /** A stage's count: what was read when that is all, else the Floor's, else none. */
@@ -461,7 +464,7 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
 /** Where a board card lands: a stage's column. */
 const COLUMN = '.col[data-target^="stage:"]';
 
-function Columns({ p, rows, me, needs, folds, fold, more, moreStage, cut, countOf, picking, toggle, onEdit }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onEdit }: BodyProps) {
   const move = useAction('tasks.move');
   const [renaming, setRenaming] = useState<string | null>(null);
   // Dragging only moves: a card let go over another stage's column moves there.
@@ -490,7 +493,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, cut, countO
       {p.stages.map((s) => {
         const list = groups.get(s.id) ?? [];
         const total = countOf(s.id, list.length);
-        const stageTruncated = total !== undefined && list.length < total;
+        const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
         const stageCut = stageTruncated || cut;
         const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         const waits = list.filter((t) => waitsOnMe(t, needs)).length;
@@ -557,7 +560,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, cut, countO
   );
 }
 
-function Sections({ p, rows, needs, folds, fold, more, moreStage, cut, countOf, picking, toggle, onNew, onEdit, edit }: BodyProps & { edit?: boolean }) {
+function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew, onEdit, edit }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
@@ -569,7 +572,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, cut, countOf, 
         .map((s) => {
           const list = groups.get(s.id) ?? [];
           const total = countOf(s.id, list.length);
-          const stageTruncated = total !== undefined && list.length < total;
+          const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
           const stageCut = stageTruncated || cut;
           const stageMore = stageTruncated ? () => moreStage(s.id) : more;
           return (

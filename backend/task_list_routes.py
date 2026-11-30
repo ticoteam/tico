@@ -307,6 +307,8 @@ def tasks(
         if per_stage_limit is not None:
             if per_stage_limit < 1 or per_stage_limit > 200:
                 raise Problem("per_stage_limit", "per_stage_limit is between 1 and 200", 422)
+            if pipeline is None:
+                raise Problem("per_stage_limit", "per_stage_limit is a pipeline board read: pass pipeline", 422)
             if changed_after is not None or after is not None or offset or sort == "priority":
                 raise Problem(
                     "per_stage_limit",

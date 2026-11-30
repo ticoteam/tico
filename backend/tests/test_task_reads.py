@@ -373,7 +373,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "lane": "company",
         "label": "area-a",
         "limit": "10",
-        "per_stage_limit": "10",
+        "per_stage_limit": f"10&pipeline={made.get('pipeline_id') or 'engineering'}",
         "offset": "0",
         "sort": "queue",
         "number": "1",
@@ -823,6 +823,7 @@ def test_per_stage_limit_caps_each_stage_independently_so_busy_stages_never_hide
     # Refuses out-of-range limits and combinations with global paging or delta reads.
     cursor = res["cursor"]
     for bad in (
+        "per_stage_limit=10",
         f"pipeline={pipeline}&per_stage_limit=0",
         f"pipeline={pipeline}&per_stage_limit=201",
         f"pipeline={pipeline}&per_stage_limit=10&offset=1",
