@@ -483,16 +483,29 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
         .cloned()
         .collect();
     let mut env = env_of(settings);
-    if let (Some(file), true) = (token, env.contains_key("HUB_TOKEN")) {
+    // hub_mcp_server's own test (an empty token is none) before the token becomes the file's name.
+    let held = env.get("HUB_TOKEN").is_some_and(|t| !t.is_empty());
+    if let (Some(file), true) = (token, held) {
         env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
     }
     let hub = super::hub_mcp_server(&env).map(|hub| {
-        let vars: Vec<Value> = hub["env"]
+        let mut vars: Vec<Value> = hub["env"]
             .as_object()
             .into_iter()
             .flatten()
             .map(|(k, v)| json!({"name": k, "value": v}))
             .collect();
+        // The CA bundle agy is started with (acp_env), so the server reaches an https hub wherever agy does.
+        let ca = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .filter_map(|k| env.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone())))
+            .collect::<Vec<_>>();
+        let ca = if ca.is_empty() {
+            ca_bundle(&env).map(|f| ("SSL_CERT_FILE", f)).into_iter().collect()
+        } else {
+            ca
+        };
+        vars.extend(ca.into_iter().map(|(k, v)| json!({"name": k, "value": v})));
         json!({"name": crate::mcp::TICO_SERVER, "command": hub["command"], "args": hub["args"], "env": vars})
     });
     let mut out: Vec<Value> = hub.into_iter().collect();
@@ -5017,6 +5030,8 @@ for line in sys.stdin:
             ("HUB_TOKEN", "run-token-1"),
             ("HUB_BOT", "builder"),
             ("PATH", "/usr/bin:/bin"),
+            // The CA bundle agy is told of reaches the server too, so it reaches an https hub where agy does.
+            ("SSL_CERT_FILE", "/etc/acme/ca.pem"),
         ] {
             settings.env.insert(k.into(), v.into());
         }
@@ -5033,7 +5048,8 @@ for line in sys.stdin:
                    "args": [script.display().to_string()],
                    "env": [{"name": "HUB_API_URL", "value": "https://tico.acme.example"},
                            {"name": "HUB_TOKEN", "value": "tico-file:/run/tico/agy-1/lease-token"},
-                           {"name": "HUB_BOT", "value": "builder"}]})
+                           {"name": "HUB_BOT", "value": "builder"},
+                           {"name": "SSL_CERT_FILE", "value": "/etc/acme/ca.pem"}]})
         );
         assert!(
             !none.to_string().contains("run-token-1"),
@@ -5043,6 +5059,12 @@ for line in sys.stdin:
         let http = tico(json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}));
         assert_eq!(hub(&http)["name"], "tico");
         assert_eq!(http[1]["name"], "docs");
+        // An empty token is no credential: no server that could only be refused.
+        settings.env.insert("HUB_TOKEN".into(), String::new());
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
         // Outside a turn (no hub address or token) there is nothing of Tico's to pass.
         settings.env.remove("HUB_TOKEN");
         assert_eq!(
