@@ -359,3 +359,66 @@ def test_a_suspect_unmarked_through_a_personal_token_is_refused(api, monkeypatch
     body = {'text': 'build ' + SUSPECT, 'unmarked': [secret_drop.digest(SUSPECT)]}
     post(api, f"threads/{dm['id']}/messages", body, 'ana-pat', expected=422)
     post(api, f"threads/{dm['id']}/messages", body)
+
+
+def test_grant_resolves_credential_by_stored_id_not_name_or_env(api, monkeypatch):
+    from backend.store import H
+
+    dm, tid, first, bot, _, _ = _proposal_world(api, monkeypatch)
+    card = _propose(api, dm, [{'key': 'JIRA_LOGIN', 'tool': tid, 'level': 'read', 'bots': ['support']}], bot)
+    # A newer credential with the same name and env is saved before Grant is clicked.
+    second = post(
+        api,
+        'credentials',
+        {
+            'name': 'JIRA_LOGIN',
+            'kind': 'password',
+            'username': 'other-user',
+            'env': 'JIRA_LOGIN',
+            'secret': 'different-synthetic-secret-999',
+            'source': 'tools-chat',
+        },
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE credentials SET updated_at=? WHERE id=?", (H.shift(H.now(), seconds=60), second['id']))
+    done = post(api, f"tools-chat/proposals/{card['id']}/grant", {'keep': [0]})
+    assert done['state'] == 'granted'
+    assert done['rows'][0]['credential_id'] == first['id']
+    with api.app.state.store.read() as c:
+        held = [
+            r['credential_id']
+            for r in c.execute(
+                "SELECT credential_id FROM credential_grants WHERE subject='bot:support' AND revoked_at IS NULL"
+            ).fetchall()
+        ]
+        assert held == [first['id']]
+        assert c.execute("SELECT tool_id FROM credentials WHERE id=?", (first['id'],)).fetchone()[0] == tid
+        assert c.execute("SELECT tool_id FROM credentials WHERE id=?", (second['id'],)).fetchone()[0] is None
+
+    # If the proposed credential is deleted before Grant, another credential sharing its name/env is never substituted.
+    third = post(
+        api,
+        'credentials',
+        {
+            'name': 'STRIPE_KEY',
+            'kind': 'api_key',
+            'env': 'STRIPE_KEY',
+            'secret': 'synthetic-stripe-first-111',
+            'source': 'tools-chat',
+        },
+    )
+    card2 = _propose(api, dm, [{'key': 'STRIPE_KEY', 'tool': tid, 'level': 'read', 'bots': ['support']}], bot)
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM credentials WHERE id=?", (third['id'],))
+    post(
+        api,
+        'credentials',
+        {
+            'name': 'STRIPE_KEY',
+            'kind': 'api_key',
+            'env': 'STRIPE_KEY',
+            'secret': 'synthetic-stripe-impostor-222',
+            'source': 'tools-chat',
+        },
+    )
+    post(api, f"tools-chat/proposals/{card2['id']}/grant", {'keep': [0]}, expected=422)

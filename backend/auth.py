@@ -230,9 +230,15 @@ def validate_identity(c, who):
         # No roster row: the session it came in with must still be live.
         _support_sessions.check_live(c, who)
         return
-    if who.task_actor:
+    if who.task_actor or (who.role != "bot" and who.attempt_id):
+        bot_actor = who.task_actor
+        if not bot_actor:
+            found = c.execute("SELECT bot_id FROM attempts WHERE id=?", (who.attempt_id,)).fetchone()
+            if not found:
+                raise Problem("stale_lease", "Execution ownership expired; stop work and reconnect", 409)
+            bot_actor = "bot:" + found["bot_id"]
         validate_identity(
-            c, Identity(who.task_actor, 'bot', runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
+            c, Identity(bot_actor, 'bot', runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
         )
     if who.role == "service":
         # Again under a write's lock: a key revoked since the request began writes nothing.
@@ -248,6 +254,14 @@ def validate_identity(c, who):
     ):
         # Again under a write's lock: a device revoked since the request began writes nothing.
         raise Problem("identity", "Invalid credential", 401)
+    if who.via_token and who.token_id and not who.via and who.scope != skill_devices.SCOPE:
+        # Again under a write's lock: a personal or OAuth token revoked or expired since the request began writes nothing.
+        if not c.execute(
+            "SELECT 1 FROM human_tokens WHERE id=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at='' OR expires_at>?)",
+            (who.token_id, H.now()),
+        ).fetchone():
+            raise Problem("identity", "Invalid credential", 401)
     if who.role in ("owner", "human"):
         if not H.human(c, H.actor_id(who.actor)):
             raise Problem("identity", "Unknown person", 401)
