@@ -16,11 +16,18 @@ performance; the data stays on this server and reaches Tico only when a person a
 
 import json
 import time
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 
+from . import api_routing
+from . import models as M
+from .deps import Injected
 from .runs import state as run_state
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .execution import Execution
 
 MODES = ("on", "off")
 MINUTE, TEN = 60, 600
@@ -1104,110 +1111,123 @@ def erase(c, runner_id):
 
 
 # ------------------------------------------------------------------------------------------------ routes
-def install(app, store, auth, mutate, execution):
-    from . import models as M
+def _computer(c, rid):
+    return c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone()
 
-    def computer(c, rid):
-        return c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone()
 
-    @app.post("/api/v2/runners/performance")
-    def report(request: Request, body: M.PerformanceBatch):
-        """A runner's performance samples, while its computer has them on (409 when off: the runner drops them)."""
-        who = request.state.identity
+router = api_routing.router()
 
-        def work(c):
-            runner = execution.runner(c, who)
-            if not runner:
-                raise Problem("forbidden", "This computer is no longer registered", 403)
-            if runner["performance"] != "on":
-                raise Problem("performance_off", OFF, 409)
-            return {"kept": ingest(c, runner["id"], body.samples)}
 
-        return store.write(who, work)  # a poll: no idempotency record
+@router.post("/api/v2/runners/performance")
+def report(request: Request, body: M.PerformanceBatch, deps: Injected):
+    """A runner's performance samples, while its computer has them on (409 when off: the runner drops them)."""
+    store = deps.store
+    execution: Execution = request.app.state.execution
+    who = request.state.identity
 
-    @app.post("/api/v2/computers/{rid}/performance")
-    def performance_mode(request: Request, rid: str, body: M.PerformanceMode):
-        """Turn performance diagnostics off (or back on) for this computer; they are on by default. Its operator or an
-        admin. Off stops sampling; what was recorded stays until it ages out (14 days) or is deleted."""
-        who = request.state.identity
+    def work(c):
+        runner = execution.runner(c, who)
+        if not runner:
+            raise Problem("forbidden", "This computer is no longer registered", 403)
+        if runner["performance"] != "on":
+            raise Problem("performance_off", OFF, 409)
+        return {"kept": ingest(c, runner["id"], body.samples)}
 
-        def work(c):
-            runner = computer(c, rid)
-            if not runner:
-                raise Problem("not_found", "Computer not found", 404)
-            if not may_switch(auth, who, runner):
-                raise Problem("forbidden", "You cannot change this computer", 403)
-            c.execute("UPDATE runners SET performance=? WHERE id=?", (body.mode, rid))
-            if body.mode == "off":  # no more samples will end it, so Health stops saying "overloaded now"
-                c.execute(
-                    "UPDATE perf_overloads SET ended_at=last_seen_at+? WHERE runner_id=? AND ended_at IS NULL",
-                    (MINUTE, rid),
-                )
-            H.event(c, who.actor, "runner.performance", rid, {"mode": body.mode})
-            # The heartbeat reply carries the switch: a `performance` event asks the runner for one now.
+    return store.write(who, work)  # a poll: no idempotency record
+
+
+@router.post("/api/v2/computers/{rid}/performance")
+def performance_mode(request: Request, rid: str, body: M.PerformanceMode, deps: Injected):
+    """Turn performance diagnostics off (or back on) for this computer; they are on by default. Its operator or an
+    admin. Off stops sampling; what was recorded stays until it ages out (14 days) or is deleted."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        runner = _computer(c, rid)
+        if not runner:
+            raise Problem("not_found", "Computer not found", 404)
+        if not may_switch(auth, who, runner):
+            raise Problem("forbidden", "You cannot change this computer", 403)
+        c.execute("UPDATE runners SET performance=? WHERE id=?", (body.mode, rid))
+        if body.mode == "off":  # no more samples will end it, so Health stops saying "overloaded now"
             c.execute(
-                "INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('runner','performance',?,?)",
-                (rid, H.now()),
+                "UPDATE perf_overloads SET ended_at=last_seen_at+? WHERE runner_id=? AND ended_at IS NULL",
+                (MINUTE, rid),
             )
-            return {"performance": body.mode}
+        H.event(c, who.actor, "runner.performance", rid, {"mode": body.mode})
+        # The heartbeat reply carries the switch: a `performance` event asks the runner for one now.
+        c.execute(
+            "INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('runner','performance',?,?)",
+            (rid, H.now()),
+        )
+        return {"performance": body.mode}
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.delete("/api/v2/computers/{rid}/performance")
-    def performance_erase(request: Request, rid: str):
-        """Delete this computer's recorded performance history now. Its operator or an admin."""
-        who = request.state.identity
 
-        def work(c):
-            runner = computer(c, rid)
-            if not runner:
-                raise Problem("not_found", "Computer not found", 404)
-            if not may_switch(auth, who, runner):
-                raise Problem("forbidden", "You cannot change this computer", 403)
-            erase(c, rid)
-            H.event(c, who.actor, "runner.performance_erased", rid, {})
-            return {"erased": True}
+@router.delete("/api/v2/computers/{rid}/performance")
+def performance_erase(request: Request, rid: str, deps: Injected):
+    """Delete this computer's recorded performance history now. Its operator or an admin."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
 
-        return store.write(who, work)
+    def work(c):
+        runner = _computer(c, rid)
+        if not runner:
+            raise Problem("not_found", "Computer not found", 404)
+        if not may_switch(auth, who, runner):
+            raise Problem("forbidden", "You cannot change this computer", 403)
+        erase(c, rid)
+        H.event(c, who.actor, "runner.performance_erased", rid, {})
+        return {"erased": True}
 
-    def named(c, name):
-        """A registered computer by id or label (any case). Every reader of this route may read every registered
-        computer, so the computer list's narrower scope does not apply. An unknown name and a removed computer's get the
-        same answer."""
-        runner = computer(c, name)
-        if runner:
-            return runner
-        hit = c.execute(
-            "SELECT * FROM runners_with_state WHERE revoked_at IS NULL AND lower(trim(label))=lower(trim(?))", (name,)
-        ).fetchall()
-        if len(hit) != 1:
-            raise Problem(
-                "not_found",
-                f"No computer named {name!r}"
-                + ("; more than one has that label, use its id" if hit else "; tico computer list names them"),
-                404,
-            )
-        return hit[0]
+    return store.write(who, work)
 
-    @app.get("/api/v2/computers/{rid}/performance")
-    def performance_view(request: Request, rid: str, hours: int = 24):
-        """The computer's performance over the last `hours` (1 to 336): CPU, memory, load, swap and disk points, the
-        turns that ran, the bots with the most turns and the busiest processes, overloads and a summary. Every person
-        and bot of the company; `rid` is the computer's id or its label."""
-        who = request.state.identity
-        if not may_see(who):  # before the lookup, so an outsider learns nothing about which names exist
-            raise Problem("forbidden", "A person or bot of this company reads a computer's performance", 403)
-        with store.read() as c:
-            runner = named(c, rid)
-            return {
-                "computer": {"id": runner["id"], "label": runner["label"]},
-                **listing(runner),
-                "may_switch": may_switch(auth, who, runner),
-                **view(
-                    c,
-                    runner["id"],
-                    hours,
-                    label=lambda b: (H.bot(c, b) or {}).get("slug") or b,
-                    access=auth.bot_accesses(c, who),
-                ),
-            }
+
+def _named(c, name):
+    """A registered computer by id or label (any case). Every reader of this route may read every registered
+    computer, so the computer list's narrower scope does not apply. An unknown name and a removed computer's get the
+    same answer."""
+    runner = _computer(c, name)
+    if runner:
+        return runner
+    hit = c.execute(
+        "SELECT * FROM runners_with_state WHERE revoked_at IS NULL AND lower(trim(label))=lower(trim(?))", (name,)
+    ).fetchall()
+    if len(hit) != 1:
+        raise Problem(
+            "not_found",
+            f"No computer named {name!r}"
+            + ("; more than one has that label, use its id" if hit else "; tico computer list names them"),
+            404,
+        )
+    return hit[0]
+
+
+@router.get("/api/v2/computers/{rid}/performance")
+def performance_view(request: Request, rid: str, deps: Injected, hours: int = 24):
+    """The computer's performance over the last `hours` (1 to 336): CPU, memory, load, swap and disk points, the
+    turns that ran, the bots with the most turns and the busiest processes, overloads and a summary. Every person
+    and bot of the company; `rid` is the computer's id or its label."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if not may_see(who):  # before the lookup, so an outsider learns nothing about which names exist
+        raise Problem("forbidden", "A person or bot of this company reads a computer's performance", 403)
+    with store.read() as c:
+        runner = _named(c, rid)
+        return {
+            "computer": {"id": runner["id"], "label": runner["label"]},
+            **listing(runner),
+            "may_switch": may_switch(auth, who, runner),
+            **view(
+                c,
+                runner["id"],
+                hours,
+                label=lambda b: (H.bot(c, b) or {}).get("slug") or b,
+                access=auth.bot_accesses(c, who),
+            ),
+        }

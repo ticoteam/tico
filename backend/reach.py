@@ -29,10 +29,12 @@ from typing import Literal
 from fastapi import Request
 from pydantic import BaseModel, Field
 
+from . import api_routing
 from . import audit_log
 from . import groups as G
 from . import hubdb as H
 from . import people as P
+from .deps import Injected
 from .models import Contract
 from .store import Problem
 
@@ -1416,65 +1418,84 @@ class _Nothing(BaseModel):
     """The body of a route that takes none (mutate keys its idempotency on the body)."""
 
 
-def install(app, store, auth, mutate):
-    def fresh(who, line_id):
-        with store.read() as c:
-            ctx = context(c)
-            return line_view(c, auth, who, _line_row(c, line_id), ctx)
+def _fresh(store, auth, who, line_id):
+    with store.read() as c:
+        ctx = context(c)
+        return line_view(c, auth, who, _line_row(c, line_id), ctx)
 
-    @app.get("/api/v2/reach")
-    def reach_map(request: Request):
-        """The reach map: defaults, the stored settings, each party's effective values (and the party each comes
-        from), the lines, and the parties the caller may change. Naming a teammate the caller may not See leaves a
-        setting, line or party out."""
-        with store.read() as c:
-            return listing(c, auth, request.state.identity)
 
-    @app.put("/api/v2/reach/settings/{party}")
-    def reach_setting(request: Request, party: str, body: ReachSetting):
-        """Set any of mode, chats_per_day, tasks_per_day and book for one party; null clears a field."""
-        who = request.state.identity
-        auth.domain(who)
-        changes = {k: getattr(body, k) for k in FIELDS if k in body.model_fields_set}
+router = api_routing.router()
 
-        def work(c):
-            return save_setting(c, auth, who, party, changes)
 
-        return mutate(request, body, work)
+@router.get("/api/v2/reach")
+def reach_map(request: Request, deps: Injected):
+    """The reach map: defaults, the stored settings, each party's effective values (and the party each comes
+    from), the lines, and the parties the caller may change. Naming a teammate the caller may not See leaves a
+    setting, line or party out."""
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return listing(c, auth, request.state.identity)
 
-    @app.post("/api/v2/reach/lines")
-    def reach_line_add(request: Request, body: ReachLine):
-        """Add a line from a sender to a receiver (one per pair): per_day null (no count), 0 (blocks) or N, and an
-        optional rule sentence, kept as an internal org rule."""
-        who = request.state.identity
-        auth.domain(who)
 
-        def work(c):
-            return {"id": add_line(c, auth, who, body.model_dump())["id"]}
+@router.put("/api/v2/reach/settings/{party}")
+def reach_setting(request: Request, party: str, body: ReachSetting, deps: Injected):
+    """Set any of mode, chats_per_day, tasks_per_day and book for one party; null clears a field."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    changes = {k: getattr(body, k) for k in FIELDS if k in body.model_fields_set}
 
-        made = mutate(request, body, work)
-        return {"line": fresh(who, made["id"])}
+    def work(c):
+        return save_setting(c, auth, who, party, changes)
 
-    @app.post("/api/v2/reach/lines/{line_id}")
-    def reach_line_edit(request: Request, line_id: str, body: ReachLineEdit):
-        """Change a line's sender, receiver, per_day or rule (only the fields sent; a null or empty rule retires it)."""
-        who = request.state.identity
-        auth.domain(who)
-        changes = {k: getattr(body, k) for k in ("sender", "receiver", "per_day", "rule") if k in body.model_fields_set}
+    return mutate(request, body, work)
 
-        def work(c):
-            edit_line(c, auth, who, line_id, changes)
-            return {"id": line_id}
 
-        mutate(request, body, work)
-        return {"line": fresh(who, line_id)}
+@router.post("/api/v2/reach/lines")
+def reach_line_add(request: Request, body: ReachLine, deps: Injected):
+    """Add a line from a sender to a receiver (one per pair): per_day null (no count), 0 (blocks) or N, and an
+    optional rule sentence, kept as an internal org rule."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
 
-    @app.delete("/api/v2/reach/lines/{line_id}")
-    def reach_line_remove(request: Request, line_id: str):
-        """Remove a line; its rule is retired."""
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(request, _Nothing(), lambda c: remove_line(c, auth, who, line_id))
+    def work(c):
+        return {"id": add_line(c, auth, who, body.model_dump())["id"]}
+
+    made = mutate(request, body, work)
+    return {"line": _fresh(store, auth, who, made["id"])}
+
+
+@router.post("/api/v2/reach/lines/{line_id}")
+def reach_line_edit(request: Request, line_id: str, body: ReachLineEdit, deps: Injected):
+    """Change a line's sender, receiver, per_day or rule (only the fields sent; a null or empty rule retires it)."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    changes = {k: getattr(body, k) for k in ("sender", "receiver", "per_day", "rule") if k in body.model_fields_set}
+
+    def work(c):
+        edit_line(c, auth, who, line_id, changes)
+        return {"id": line_id}
+
+    mutate(request, body, work)
+    return {"line": _fresh(store, auth, who, line_id)}
+
+
+@router.delete("/api/v2/reach/lines/{line_id}")
+def reach_line_remove(request: Request, line_id: str, deps: Injected):
+    """Remove a line; its rule is retired."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(request, _Nothing(), lambda c: remove_line(c, auth, who, line_id))
 
 
 __all__ = [
@@ -1484,9 +1505,9 @@ __all__ = [
     "check_post",
     "decide",
     "effective",
-    "install",
     "listing",
     "may_book",
     "nearby",
     "precheck",
+    "router",
 ]

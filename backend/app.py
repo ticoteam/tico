@@ -225,7 +225,8 @@ def _configure_app(
         store,
     )
 
-    providers_routes.register(app, auth, mutate, settings, store, telemetry, updater_only, GATEWAY_IMAGE_SLOTS)
+    providers_routes.wire(app, updater_only=updater_only, gateway_image_slots=GATEWAY_IMAGE_SLOTS)
+    api_routing.include(app, providers_routes.router)
 
     # ------------------------------------------------------------------ people and access
     def owner_only(who, what):
@@ -2509,7 +2510,7 @@ def _install_features(
     from . import page_history
 
     api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
-    reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
+    api_routing.include(app, reach.router)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
     api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
@@ -2683,7 +2684,8 @@ def _install_features(
     api_routing.include(app, email_sending.router)
     from . import personal_alerts
 
-    personal_alerts.install(app, store, settings, auth, mutate)
+    personal_alerts.wire(app, store=store, settings=settings, auth=auth)
+    api_routing.include(app, personal_alerts.router)
     from .shared_bots import install as install_branches
 
     install_branches(app, store, auth, mutate, settings_admin, execution)
@@ -2769,9 +2771,9 @@ def _install_features(
     from .screen import install as install_screen
 
     screen_sessions = install_screen(app, store, auth, mutate, execution, settings)
-    from .performance import install as install_performance
+    from . import performance
 
-    install_performance(app, store, auth, mutate, execution)
+    api_routing.include(app, performance.router)
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
     api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
