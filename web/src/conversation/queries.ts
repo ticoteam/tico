@@ -4,8 +4,8 @@
 import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
 import type { Assistant, SlackMessage, SlackThread } from '@/api/schema';
-import { keys, queryClient, quietRoot, rangeText, transient, write } from '@/data';
-import { onTopic, type TimelineView } from '@/live';
+import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, transient, write } from '@/data';
+import { onPatchReset, onTopic, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
@@ -371,6 +371,11 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
 
 const marked = new Map<string, number>();
 
+/** Clear in-memory read marks (sign-out, stopLive, tests). */
+export function resetReadMarks(): void {
+  marked.clear();
+}
+
 /** Read up to `seq`. The highest mark wins on the server too, so only a higher one is sent. The timelines held for the
     thread take the new mark too, so a page opened again from them does not count what was read as new. */
 export function markRead(id: string, seq: number): void {
@@ -432,6 +437,15 @@ interface MessageEvent {
 const END_WAIT_MS = 2000;
 /** Runs whose output came before their start was seen: drawn from the middle they would start mid-sentence. */
 const late = new Set<string>();
+
+const resetConversationSession = () => {
+  marked.clear();
+  late.clear();
+};
+onConnectionStatus((s) => {
+  if (s === 'signed-out') resetConversationSession();
+});
+onPatchReset(resetConversationSession);
 
 function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
   const was = queryClient.getQueryData<LiveRun[]>(liveKey(cid)) ?? [];

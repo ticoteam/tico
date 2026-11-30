@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -261,5 +262,54 @@ describe('List’s ⋯', () => {
     await pick('Calendar settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/meetings/settings', body: { auto_share: true, review_default: 'review' } }));
+  });
+
+  it('does not restart Granola OAuth device code when the parent re-renders', async () => {
+    queryClient.setQueryData(granolaQuery.queryKey, granola());
+    let connects = 0;
+    answer = (m, url) => {
+      if (m === 'POST' && url.endsWith('/granola/connect')) {
+        connects += 1;
+        return { user_code: `CODE-${connects}`, interval: 60, expires_in: 600, verification_uri: 'https://app.granola.ai/device' };
+      }
+      return { state: 'pending' };
+    };
+    function Parent() {
+      const [tick, setTick] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setTick((t) => t + 1)}>
+            Tick {tick}
+          </button>
+          <MeetingMenu />
+        </>
+      );
+    }
+    const root = createRootRoute({
+      component: () => (
+        <>
+          <ActionsRoot dot={() => null} fold={() => {}} />
+          <Outlet />
+        </>
+      ),
+    });
+    const page = createRoute({ getParentRoute: () => root, path: '/calendar', component: Parent });
+    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/calendar?view=list'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    await pick('Connect Granola');
+    expect(await screen.findByText('CODE-1')).toBeTruthy();
+    expect(connects).toBe(1);
+
+    // Trigger several parent re-renders (simulating CalendarPage's 30s useNow tick)
+    fireEvent.click(screen.getByRole('button', { name: /Tick/, hidden: true }));
+    fireEvent.click(screen.getByRole('button', { name: /Tick/, hidden: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(connects).toBe(1);
+    expect(screen.getByText('CODE-1')).toBeTruthy();
   });
 });

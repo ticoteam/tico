@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
-import { queryClient } from '@/data';
+import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
+import { hold } from '@/data/held';
 import { Toasts } from '@/kit/Toast';
 import { fmtDate } from '@/lib';
 import { Route as settingsRoute } from '@/routes/settings.$section';
@@ -498,6 +499,36 @@ describe('Settings › People › the owner', () => {
         body: { email: 'new@example.test', confirm_email: 'new@example.test', confirm: true },
       }),
     );
+  });
+
+  it('Change email on a proxy session clears held writes and recent views before signing out', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    try {
+      serve((url, method) => (url === '/api/v2/access/owner/email' ? ok({}) : held(url, method)));
+      queryClient.setQueryData(['me'], { id: 'human:p1', email: 'maya@acme.test', role: 'owner', slug: null, proxy_session: true });
+      queryClient.setQueryData(accessQuery.queryKey, MINE);
+      const pending = hold(async () => 'x').catch((e: unknown) => e);
+      setRecentHere('co\0human:p1', 'page:/tasks');
+      noteView({ key: 'page:/inbox', to: '/inbox', trail: ['Inbox'] }, 'co\0human:p1');
+      expect(recentViewsNow()).toHaveLength(1);
+
+      show(<SettingsPage section="people" open="p1" />, '/settings/people?open=p1');
+      fireEvent.click(await screen.findByRole('button', { name: 'Change email' }));
+      const ask = await screen.findByRole('alertdialog', { name: 'Change your sign-in email?' });
+      fireEvent.change(within(ask).getByLabelText('New sign-in email'), { target: { value: 'new@example.test' } });
+      fireEvent.change(within(ask).getByLabelText('Type it again'), { target: { value: 'new@example.test' } });
+      fireEvent.click(within(ask).getByRole('button', { name: 'Change email' }));
+
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('/api/v2/logout'));
+      expect(await pending).toBeInstanceOf(Error);
+      expect(heldCount()).toBe(0);
+      expect(recentViewsNow()).toEqual([]);
+    } finally {
+      clearHeld();
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActor } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, useActor } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -241,6 +241,8 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
     // This browser signed in with the old address: a proxy session signs in again as the new one.
     if ((me.data as { proxy_session?: boolean } | undefined)?.proxy_session) {
       await tellDesktopSigningOut();
+      clearHeld();
+      forgetRecentViews();
       window.location.assign('/api/v2/logout');
     } else window.location.assign('/');
   };

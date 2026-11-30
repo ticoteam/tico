@@ -1,11 +1,12 @@
 import { hashKey } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type { CallRinging, NeedsYou, NeedsYouItem } from '@/api/schema';
+import { onConnectionStatus } from '@/data/held';
 import { keys } from '@/data/keys';
 import { queryClient } from '@/data/query-client';
 import type { Directory } from '@/data/directory';
 import { mayNotify, notify } from '@/desktop/notify';
-import { onTopic } from './patch';
+import { onPatchReset, onTopic } from './patch';
 
 /* System notifications for what the old app notified (ui/app/needs-you.ts, ui/app/call-ring.ts): a new ask of the
    person (an OK or a question, never an @: docs/dev/pipelines-v3.md) when they turned notifications on, and a call
@@ -28,7 +29,7 @@ function recall(who: string): string[] {
 function remember(who: string, ids: readonly string[]): void {
   const held = recall(who);
   const next = [...new Set([...held, ...ids])].slice(-MEMORY);
-  if (next.length === held.length) return;
+  if (next.length === held.length && next.every((id, i) => id === held[i])) return;
   try {
     localStorage.setItem(memoryKey(who), JSON.stringify(next));
   } catch {
@@ -61,28 +62,37 @@ const ownAsk = (it: NeedsYouItem, who: string) => it.ask?.asked_by === who || it
 
 let seeded = false;
 let queue = Promise.resolve();
+let noticeGen = 0;
 
 async function onNeeds(batch: { changed?: string[] | null }[]): Promise<void> {
+  const g = noticeGen;
   const who = myId();
   const changed = [...new Set(batch.flatMap((e) => e.changed ?? []))];
   if (!who || !changed.length) return;
   // In front of the person, or not allowed: what moved is seen, never notified later.
-  if (!mayNotify() || !(await turnedOn(who))) return remember(who, changed);
+  if (!mayNotify() || !(await turnedOn(who))) {
+    if (g === noticeGen) remember(who, changed);
+    return;
+  }
+  if (g !== noticeGen) return;
   let items: NeedsYouItem[];
   if (!seeded) {
     // This tab's first: what already waited is remembered, so only what moved now can notify.
     const all = await api.get<NeedsYou>('/api/v2/needs-you?limit=200');
+    if (g !== noticeGen) return;
     const list = 'items' in all ? all.items : [];
     remember(who, list.filter((it) => !changed.includes(it.id)).map((it) => it.id));
     items = list.filter((it) => changed.includes(it.id));
     seeded = true;
   } else {
     const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${changed.map(encodeURIComponent).join(',')}`);
+    if (g !== noticeGen) return;
     items = 'items' in got ? got.items : [];
   }
   const known = new Set(recall(who));
   remember(who, changed);
   for (const it of items) {
+    if (g !== noticeGen) return;
     if (!ASKS.has(it.kind) || known.has(it.id) || ownAsk(it, who)) continue;
     await notify({ title: 'Needs you', body: it.line, tag: `need-${it.id}`, url: askAddress(it) });
   }
@@ -129,12 +139,19 @@ export function installNotices(): void {
   });
 }
 
-/** For tests: forget this tab's state. */
+/** Forget this tab's state and close any open call-ring notifications (sign-out, stopLive, tests). */
 export function resetNotices(): void {
+  noticeGen += 1;
   seeded = false;
   queue = Promise.resolve();
+  for (const n of rung.values()) n?.close();
   rung.clear();
 }
+
+onConnectionStatus((s) => {
+  if (s === 'signed-out') resetNotices();
+});
+onPatchReset(resetNotices);
 
 /** For tests: wait for the asks being handled. */
 export const noticesSettled = () => queue;
