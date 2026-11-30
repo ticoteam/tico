@@ -49,7 +49,12 @@ def test_a_database_from_before_modules_reads_finance_on_and_is_not_written(comp
 
 
 def test_a_damaged_entry_reads_as_on_and_the_start_still_succeeds(company):
-    for value in ("not json", json.dumps([1, 2]), json.dumps({"finance": {"state": "sideways", "off_at_restart": 1}})):
+    for value in (
+        "not json",
+        json.dumps([1, 2]),
+        json.dumps({"finance": {"state": "sideways", "off_at_restart": False}}),
+        json.dumps({"finance": {"state": "off", "off_at_restart": 1}}),
+    ):
         with company.transaction() as c:
             c.execute(
                 "INSERT INTO registry_metadata VALUES('modules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
