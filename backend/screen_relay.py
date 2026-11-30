@@ -12,11 +12,17 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import Request
 
+from . import api_routing
+from .deps import Injected
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .execution import Execution
 
 PRIVATE_PATH = "/_tico/screen/v1/authorize"
 log = logging.getLogger(__name__)
@@ -31,38 +37,45 @@ def private_request(request, settings):
     )
 
 
-def install_policy(app, store, auth, execution, settings):
-    @app.post(PRIVATE_PATH, include_in_schema=False)
-    def authorize(request: Request, body: dict):
-        if not private_request(request, settings):
-            raise Problem("forbidden", "Private relay key required", 403)
-        if body.get("kind") == "exit_link":
-            from .browser_exit import authorize_link
+# The relay's private policy route, added before the screen's own routes (backend/screen.py).
+router = api_routing.router()
 
-            return authorize_link(store, auth, execution, body)
-        if body.get("kind") == "browser":
-            origin = body.get("origin")
-            if origin is not None and (not isinstance(origin, str) or not settings.allows_origin(origin)):
-                raise Problem("forbidden", "Cross-site screens are not allowed", 403)
-            return {"allowed": True}
-        rid, sid, token = body.get("runner_id"), body.get("session_id"), body.get("authorization")
-        if (
-            body.get("kind") != "runner"
-            or not all(isinstance(v, str) for v in (rid, sid, token))
-            or len(rid) > 128
-            or len(sid) > 128
-            or len(token) > 8192
-            or type(body.get("control")) is not bool
-        ):
-            raise Problem("forbidden", "Invalid relay authorization", 403)
-        who = auth.authenticate({"authorization": token}, f"/api/v2/runners/me/screen/{sid}/ws", "GET")
-        from .screen import _allows
 
-        with store.read() as c:
-            row = execution.runner(c, who) if who.role == "runner" and who.runner_id == rid else None
-            if row is None or not _allows(row["screen"], body["control"]):
-                raise Problem("forbidden", "A registered computer with this screen mode is required", 403)
+@router.post(PRIVATE_PATH, include_in_schema=False)
+def authorize(request: Request, body: dict, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    execution: Execution = request.app.state.execution
+    if not private_request(request, settings):
+        raise Problem("forbidden", "Private relay key required", 403)
+    if body.get("kind") == "exit_link":
+        from .browser_exit import authorize_link
+
+        return authorize_link(store, auth, execution, body)
+    if body.get("kind") == "browser":
+        origin = body.get("origin")
+        if origin is not None and (not isinstance(origin, str) or not settings.allows_origin(origin)):
+            raise Problem("forbidden", "Cross-site screens are not allowed", 403)
         return {"allowed": True}
+    rid, sid, token = body.get("runner_id"), body.get("session_id"), body.get("authorization")
+    if (
+        body.get("kind") != "runner"
+        or not all(isinstance(v, str) for v in (rid, sid, token))
+        or len(rid) > 128
+        or len(sid) > 128
+        or len(token) > 8192
+        or type(body.get("control")) is not bool
+    ):
+        raise Problem("forbidden", "Invalid relay authorization", 403)
+    who = auth.authenticate({"authorization": token}, f"/api/v2/runners/me/screen/{sid}/ws", "GET")
+    from .screen import _allows
+
+    with store.read() as c:
+        row = execution.runner(c, who) if who.role == "runner" and who.runner_id == rid else None
+        if row is None or not _allows(row["screen"], body["control"]):
+            raise Problem("forbidden", "A registered computer with this screen mode is required", 403)
+    return {"allowed": True}
 
 
 # Usage batches collected in one tick at most: 16 x 2,048 rows is twice the relay's whole backlog (relay-rs exit.rs).

@@ -2227,9 +2227,9 @@ def _install_features(
     install_runner_events(app, store, execution)
 
     from .views import install_views
-    from .roadmaps import install_internal
 
-    install_internal(app, store, auth, mutate, mover)
+    roadmaps.wire(app, mover=mover)
+    api_routing.include(app, roadmaps.internal_router)
     api_routing.include(app, roadmaps.router)
     from .service_keys import install_service_keys
 
@@ -2360,7 +2360,8 @@ def _install_features(
     api_routing.include(app, presence.router)
     from . import screen_actions
 
-    screen_actions.install(app, store)
+    screen_actions.wire(app)
+    api_routing.include(app, screen_actions.router)
     from .modules.channels.calls import meeting_task_links
 
     api_routing.include(app, meeting_task_links.router)
@@ -2497,7 +2498,7 @@ def _install_features(
     api_routing.include(app, org_rules.router)
     from . import risk
 
-    risk.install(app, store, auth, mutate)  # risks, matters and their links (Risk plan, slice 1)
+    api_routing.include(app, risk.router)  # risks, matters and their links (Risk plan, slice 1)
     from . import stage_rules_api
 
     stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
@@ -2622,9 +2623,10 @@ def _install_features(
 
     directory.wire(app)
     api_routing.include(app, directory.router)
-    from .scim import install_scim
+    from . import scim
 
-    install_scim(app, settings, store)
+    scim.wire(app)
+    api_routing.include(app, scim.router)
     from .getting_started import install as install_getting_started
 
     install_getting_started(app, store, auth, mutate, settings)
@@ -2768,9 +2770,12 @@ def _install_features(
 
     install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
     # A computer's screen in the app (backend/screen.py); its websockets go before the static mounts below.
-    from .screen import install as install_screen
+    from . import screen, screen_relay
 
-    screen_sessions = install_screen(app, store, auth, mutate, execution, settings)
+    screen.wire(app)
+    api_routing.include(app, screen_relay.router)  # the relay's private policy route, before the screen's own
+    api_routing.include(app, screen.router)
+    screen_sessions = screen.registry(store)
     from . import performance
 
     api_routing.include(app, performance.router)
