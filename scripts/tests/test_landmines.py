@@ -1324,6 +1324,18 @@ def test_jobs_update_rule_counts_each_statement_of_a_multi_statement_string():
             'c.execute("UPDATE jobs SET held=0 WHERE (message_id=? OR id=?)", (m, j))\n',
             'c.execute("UPDATE jobs SET held=0 WHERE id=? AND EXISTS(SELECT 1 FROM jobs o WHERE o.message_id=?)", (j, m))\n',
         ),
+        (  # a semicolon inside a literal does not end the statement; a whole parenthesised AND still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'retry; later\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE (message_id=? AND attempt_id=?)", (s, m, a))\n',
+        ),
+        (  # a clear covers the next assignment only
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  retryTimer = setTimeout(second, wait);\n",
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(second, wait);\n",
+        ),
         (  # rustfmt wraps a long call
             "relay-single-header-get",
             RELAY,

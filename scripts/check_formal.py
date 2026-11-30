@@ -167,11 +167,12 @@ def check_spec(everystate, name, cfg, want_ok, formal=FORMAL, only=None):
         ok = code == 0 and status == "ok"
         detail = f"ok, {found.get('distinct', '?')} distinct states, depth {found.get('depth', '?')}"
     else:
-        ok = code == 12 and status == "invariant"
+        # Alone, the promise itself must be what breaks: a TypeOK failure says nothing about it.
+        ok = code == 12 and status == "invariant" and (only is None or found.get("name") == only)
         steps = [step.get("action") or "Init" for step in found.get("trace", [])]
         detail = f"breaks {found.get('name', '?')} as expected: {' -> '.join(steps)}"
     if not ok:
-        want = "status ok" if want_ok else "an invariant violation (exit 12)"
+        want = "status ok" if want_ok else f"{only or 'an invariant'} broken (exit 12)"
         why = found.get("message") or found.get("name") or (err or out).strip()[-400:]
         detail = f"wanted {want}, got exit {code} status {status or '?'}: {why}"
     return Result(label, ok, detail)

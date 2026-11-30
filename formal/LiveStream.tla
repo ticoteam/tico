@@ -8,9 +8,10 @@
 (* is still connecting always has the offline timer that turns it to       *)
 (* 'offline' (ConnectingHasOfflineTimer).                                  *)
 (*                                                                         *)
-(* `timers` counts pending retry timers. clearTimeout(retryTimer) clears   *)
-(* only the newest handle, so a timer set over a pending one is orphaned:  *)
-(* each clear takes one off the count.                                     *)
+(* `timers` counts pending retry timers and `handle` says whether the     *)
+(* retryTimer handle still names one of them. clearTimeout(retryTimer)     *)
+(* cancels only that one: a timer set over a pending handle is orphaned,   *)
+(* and clearing the same handle again cancels nothing.                     *)
 (*                                                                         *)
 (*   StartLive   startLive(), first start and re-entry after sign-out      *)
 (*   Wake        wake(): online, back from sleep, page cache               *)
@@ -32,9 +33,9 @@ EXTENDS Naturals
 
 CONSTANTS MaxTimers, MaxProbes, ApplyFixes
 
-VARIABLES started, status, es, timers, probes, offlineTimer
+VARIABLES started, status, es, timers, handle, probes, offlineTimer
 
-vars == <<started, status, es, timers, probes, offlineTimer>>
+vars == <<started, status, es, timers, handle, probes, offlineTimer>>
 
 Statuses == {"connecting", "live", "offline", "signedout"}
 
@@ -43,6 +44,8 @@ TypeOK ==
   /\ status \in Statuses
   /\ es \in BOOLEAN
   /\ timers \in 0..MaxTimers
+  /\ handle \in BOOLEAN
+  /\ handle => timers > 0
   /\ probes \in 0..MaxProbes
   /\ offlineTimer \in BOOLEAN
 
@@ -51,17 +54,24 @@ Init ==
   /\ status = "connecting"
   /\ es = FALSE
   /\ timers = 0
+  /\ handle = FALSE
   /\ probes = 0
   /\ offlineTimer = FALSE
 
-Clear1(n) == IF n > 0 THEN n - 1 ELSE 0
+(* clearTimeout(retryTimer): the count after it, when `n` timers are pending and `h` says the handle names one. *)
+Cleared(n, h) == IF h THEN n - 1 ELSE n
+
+Clear == timers' = Cleared(timers, handle) /\ handle' = FALSE
 
 (* setTimeout(connect, ...) for the retry: the fix clears the old handle first. *)
-SetRetry == IF ApplyFixes THEN Clear1(timers) + 1 ELSE timers + 1
+SetRetry == IF ApplyFixes THEN Cleared(timers, handle) + 1 ELSE timers + 1
+
+ArmRetry == timers' = SetRetry /\ handle' = TRUE
 
 (* connect(): clearTimeout(retryTimer), then a new EventSource unless stopped or signed out. *)
-ConnectFrom(n, open) ==
-  /\ timers' = Clear1(n)
+ConnectFrom(n, h, open) ==
+  /\ timers' = Cleared(n, h)
+  /\ handle' = FALSE
   /\ es' = open
 
 (* down(source): the stream closed; live goes back to connecting, and connecting arms the offline timer. *)
@@ -73,31 +83,32 @@ StartLive ==
   THEN /\ started' = TRUE
        /\ status' = "connecting"
        /\ offlineTimer' = TRUE
-       /\ ConnectFrom(timers, TRUE)
+       /\ ConnectFrom(timers, handle, TRUE)
        /\ UNCHANGED probes
   ELSE /\ status = "signedout"
        /\ UNCHANGED started
        /\ status' = "connecting"
        /\ offlineTimer' = (ApplyFixes \/ offlineTimer)
-       /\ ConnectFrom(timers, TRUE)
+       /\ ConnectFrom(timers, handle, TRUE)
        /\ UNCHANGED probes
 
 Wake ==
   /\ started /\ status # "signedout"
-  /\ ConnectFrom(timers, TRUE)
+  /\ ConnectFrom(timers, handle, TRUE)
   /\ UNCHANGED <<started, status, probes, offlineTimer>>
 
-(* The oldest pending timer fires; connect() then clears the newest handle. *)
+(* A pending timer fires: the one the handle names, or an orphan (the handle then still names its own). connect()
+   then clears the handle. *)
 RetryFire ==
-  /\ timers > 0
-  /\ ConnectFrom(timers - 1, started /\ status # "signedout")
+  /\ \/ handle /\ ConnectFrom(timers - 1, FALSE, started /\ status # "signedout")
+     \/ timers > (IF handle THEN 1 ELSE 0) /\ ConnectFrom(timers - 1, handle, started /\ status # "signedout")
   /\ UNCHANGED <<started, status, probes, offlineTimer>>
 
 Ready ==
   /\ es /\ status \in {"connecting", "offline"}
   /\ status' = "live"
   /\ offlineTimer' = FALSE
-  /\ UNCHANGED <<started, es, timers, probes>>
+  /\ UNCHANGED <<started, es, timers, handle, probes>>
 
 Error ==
   /\ es /\ status # "signedout"
@@ -105,7 +116,7 @@ Error ==
   /\ es' = FALSE
   /\ status' = DownStatus
   /\ offlineTimer' = DownOffline
-  /\ timers' = SetRetry
+  /\ ArmRetry
   /\ UNCHANGED <<started, probes>>
 
 Expired ==
@@ -115,7 +126,7 @@ Expired ==
   /\ status' = DownStatus
   /\ offlineTimer' = DownOffline
   /\ probes' = probes + 1
-  /\ UNCHANGED <<started, timers>>
+  /\ UNCHANGED <<started, timers, handle>>
 
 (* `if (!started) return false; ... if (reconnect && !es) retryTimer = setTimeout(...)`; the fix also returns when
    signed out. *)
@@ -123,8 +134,8 @@ ProbeIn ==
   /\ probes > 0
   /\ probes' = probes - 1
   /\ IF started /\ ~es /\ ~(ApplyFixes /\ status = "signedout") /\ SetRetry <= MaxTimers
-     THEN timers' = SetRetry
-     ELSE UNCHANGED timers
+     THEN ArmRetry
+     ELSE UNCHANGED <<timers, handle>>
   /\ UNCHANGED <<started, status, es, offlineTimer>>
 
 (* A 401: signedOut() -> halt() clears the retry handle and the offline timer and closes the stream. *)
@@ -133,23 +144,23 @@ ProbeOut ==
   /\ probes' = probes - 1
   /\ IF started
      THEN /\ status' = "signedout"
-          /\ timers' = Clear1(timers)
+          /\ Clear
           /\ es' = FALSE
           /\ offlineTimer' = FALSE
-     ELSE UNCHANGED <<status, timers, es, offlineTimer>>
+     ELSE UNCHANGED <<status, timers, handle, es, offlineTimer>>
   /\ UNCHANGED started
 
 OfflineFire ==
   /\ offlineTimer
   /\ offlineTimer' = FALSE
   /\ status' = IF status = "connecting" THEN "offline" ELSE status
-  /\ UNCHANGED <<started, es, timers, probes>>
+  /\ UNCHANGED <<started, es, timers, handle, probes>>
 
 StopLive ==
   /\ started
   /\ started' = FALSE
   /\ status' = "connecting"
-  /\ timers' = Clear1(timers)
+  /\ Clear
   /\ es' = FALSE
   /\ offlineTimer' = FALSE
   /\ UNCHANGED probes

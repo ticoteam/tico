@@ -709,13 +709,36 @@ def _conjuncts(clause):
     out = []
     for part in parts:
         part = part.strip()
-        while part.startswith("(") and part.endswith(")") and _conjuncts(part[1:-1]) is not None:
-            inner = _conjuncts(part[1:-1])
-            if len(inner) != 1:
-                break
-            part = inner[0]
-        out.append(part)
+        inner = _conjuncts(part[1:-1]) if _wrapped(part) else None
+        # A parenthesised AND requires each of its parts; one holding an OR stays whole and guards nothing.
+        out.extend(inner if inner is not None else [part])
     return out
+
+
+def _wrapped(part):
+    """Whether one pair of parentheses encloses all of `part`."""
+    if not (part.startswith("(") and part.endswith(")")):
+        return False
+    depth, quoted = 0, False
+    for i, ch in enumerate(part):
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+            if depth == 0:
+                return i == len(part) - 1
+    return False
+
+
+def _statement_end(sql, start):
+    """The offset of the `;` that ends the statement at `start`, outside quoted text, or len(sql)."""
+    quoted = False
+    for i in range(start, len(sql)):
+        if sql[i] == "'":
+            quoted = not quoted
+        elif sql[i] == ";" and not quoted:
+            return i
+    return len(sql)
 
 
 def _without_subqueries(clause):
@@ -740,8 +763,7 @@ def _jobs_offsets(sql):
     sql = SQL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), sql)
     found = []
     for match in JOBS_UPDATE.finditer(sql):
-        end = sql.find(";", match.end())
-        where = JOBS_WHERE.search(sql[match.end() : end if end >= 0 else len(sql)])
+        where = JOBS_WHERE.search(sql[match.end() : _statement_end(sql, match.end())])
         clause = _without_subqueries(where.group(1) if where else "")
         if not any((key.group(1) or "").upper() not in ("NEW", "OLD") for key in JOBS_KEY.finditer(clause)):
             continue
@@ -828,6 +850,8 @@ def live_timers(path, text):
         number = joined.count("\n", 0, match.start()) + 1
         line = lines[number - 1]
         clear = re.compile(rf"^\s*clearTimeout\(\s*{re.escape(match.group(1))}\s*\);?\s*$")
+        # An earlier assignment of the same handle in between: the clear above it covered that one, not this.
+        reassigned = re.compile(rf"(?<![\w.]){re.escape(match.group(1))}\s*=(?!=)")
         if clear.match(joined[joined.rfind("\n", 0, match.start()) + 1 : match.start()]):
             continue
         own, cleared = _indent(line), False
@@ -835,6 +859,8 @@ def live_timers(path, text):
             above = lines[back]
             if clear.match(above) and _indent(above) == own:
                 cleared = True
+                break
+            if reassigned.search(above):
                 break
             if above.strip() and _indent(above) < own:
                 break

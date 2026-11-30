@@ -23,7 +23,8 @@ broken = cfg.endswith(".broken.cfg") != (os.environ.get("LIE") == cfg)
 if checked[1:] == [os.environ.get("KEPT")]:
     broken = False
 if broken:
-    print(json.dumps({{"status": "invariant", "name": "NoSilentDrop", "trace": [{{"action": None}}, {{"action": "Hold"}}]}}))
+    name = os.environ.get("BREAKS") or checked[-1]
+    print(json.dumps({{"status": "invariant", "name": name, "trace": [{{"action": None}}, {{"action": "Hold"}}]}}))
     sys.exit(12)
 print(json.dumps({{"status": "ok", "distinct": 5, "depth": 3}}))
 """
@@ -94,7 +95,15 @@ def test_a_fixed_model_that_passes_and_a_broken_one_that_fails_both_pass(tmp_pat
         ("Queue (Queue.cfg)", True),
         ("Queue (Queue.broken.cfg, Promise alone)", True),
     ]
-    assert results[1].detail == "breaks NoSilentDrop as expected: Init -> Hold"
+    assert results[1].detail == "breaks Promise as expected: Init -> Hold"
+
+
+def test_a_promise_checked_alone_must_be_the_invariant_that_breaks(tmp_path, fake, monkeypatch):
+    """A TypeOK failure in the one-promise config must not count as the promise failing."""
+    monkeypatch.setenv("BREAKS", "TypeOK")
+    results = check_formal.check(fake, trace=False, formal=spec_dir(tmp_path))
+    assert (results[1].name, results[1].ok) == ("Queue (Queue.broken.cfg, Promise alone)", False)
+    assert results[1].detail.startswith("wanted Promise broken (exit 12), got exit 12 status invariant: TypeOK")
 
 
 def test_each_promise_of_the_broken_model_must_fail_on_its_own(tmp_path, fake, monkeypatch):
