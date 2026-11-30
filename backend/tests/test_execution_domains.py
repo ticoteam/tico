@@ -285,6 +285,16 @@ def test_a_patch_of_execution_reaches_a_caller_in_another_domain(monkeypatch):
     assert not execution.outage_only(None, "a-1")
 
 
+def test_a_patch_of_execution_retry_facts_reaches_the_held_runs_module(monkeypatch):
+    # quiet_source_wait (held runs) reads retry_facts (retry facts) through execution at call time.
+    job = {"id": "j-1", "attempt_id": "a-2"}
+    preloads = {"started_counts": {"j-1": 2}, "attempt_times": {"a-2": {"started_at": "t0", "finished_at": "t1"}}}
+    monkeypatch.setattr(execution, "retry_facts", lambda c, job, started, finished: {"safe": True, "lease_lost": True})
+    assert execution_held.quiet_source_wait(None, job, **preloads)
+    monkeypatch.setattr(execution, "retry_facts", lambda c, job, started, finished: {"safe": False, "lease_lost": True})
+    assert not execution_held.quiet_source_wait(None, job, **preloads)
+
+
 def test_moved_pure_helpers_answer_as_before():
     reply = "Done.\n\nnot pushed: a commit made this turn contains a secret"
     assert execution.split_runner_notices(reply) == (

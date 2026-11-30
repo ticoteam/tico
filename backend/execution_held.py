@@ -251,7 +251,7 @@ def held_runs(c: Any, who: Any, auth: Any, bot: Any, limit: Any = 3) -> Any:
 
 # Why a held run stopped, in the words of one Needs you row (stopped_rows). Only a person's Stop and a plain stop are
 # not `routine`: an interruption (a restart, update or drain), a usage limit, a busy AI service or a computer that
-# stopped answering is the computer's or the provider's, so the person is told it is not a bug (Chris, Oct 26).
+# stopped answering is the computer's or the provider's, so the person is told it is not a bug.
 STOP_WHY = {
     "update": "Stopped during Tico's update",
     "interrupted": "Interrupted on its computer",
