@@ -180,6 +180,8 @@ function connect(): void {
       isLive();
       if (heldRestart) {
         heldRestart = false;
+        // A ready with no change number may come twice: one held restart, never two.
+        clearTimeout(restartTimer);
         restartTimer = setTimeout(connect, RESTART_MS);
       }
       return;
@@ -259,6 +261,8 @@ function down(source: EventSource): void {
 /** Offline once not live for OFFLINE_AFTER_MS, counted from the first failure: failing retries do not push it back. */
 function armOffline(): void {
   if (status !== 'connecting' || offlineTimer !== undefined) return;
+  // Nothing is pending after the return above; the clear keeps a later edit from leaving two.
+  clearTimeout(offlineTimer);
   offlineTimer = setTimeout(() => {
     offlineTimer = undefined;
     if (status === 'connecting') setStatus('offline');
