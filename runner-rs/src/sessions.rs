@@ -59,6 +59,7 @@ thread_local! {
     pub(crate) static WORKTREE_WAIT: std::cell::Cell<Option<(Duration, Duration)>> = const { std::cell::Cell::new(None) };
     /// Free bytes a test says the session folder's volume has.
     pub(crate) static FREE_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static ADD_TIMEOUT_S: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn slug_ok(name: &str) -> bool {
@@ -623,6 +624,99 @@ fn room_for(path: &Path) -> String {
     String::new()
 }
 
+/// The lock `git worktree add` holds on a new worktree until its checkout is written. An add stopped before then (the
+/// runner's git timeout kills its whole process group, or the computer stops) leaves it for good, and Git refuses to
+/// remove a locked worktree.
+const CREATING: &str = "initializing";
+const ADD_S: u64 = 60;
+
+fn add_timeout() -> u64 {
+    #[cfg(test)]
+    if let Some(s) = ADD_TIMEOUT_S.with(|v| v.get()) {
+        return s;
+    }
+    ADD_S
+}
+
+/// Whether a worktree's `git worktree add` finished.
+#[derive(Debug, PartialEq)]
+enum Creation {
+    /// It did, or Git wrote the whole checkout and only its lock was left (now dropped).
+    Done,
+    /// It did not, or what it left can't be cleared safely: why, said after the worktree's path. Such a worktree is
+    /// never removed or made again here: a turn an older runner gave it may have left work in it that no check can
+    /// tell from a cut-short checkout, so a person decides.
+    Unfinished(String),
+}
+
+async fn creation(path: &Path, env: &Env) -> Result<Creation, Fault> {
+    let asked = g(path, env, &["rev-parse", "--absolute-git-dir"], 15).await?;
+    if !asked.ok() {
+        return Ok(Creation::Done);
+    }
+    let admin = PathBuf::from(asked.stdout.trim());
+    // The bot user owns this folder: a special file in place of the lock file is read as no lock, never waited on.
+    let locked = crate::regular_file::text(admin.join("locked"), crate::regular_file::SMALL)
+        .unwrap_or_default();
+    if locked.trim() != CREATING {
+        return Ok(Creation::Done);
+    }
+    if !admin.join("index").exists() {
+        return Ok(Creation::Unfinished(
+            "was left by a checkout that never finished; left as it is for a person to save or remove".into(),
+        ));
+    }
+    if admin.join("index.lock").exists() {
+        return Ok(Creation::Unfinished(
+            "was left locked by a checkout that was stopped, with Git's index lock still in it; left as it is".into(),
+        ));
+    }
+    // The checkout and its index were written; Git was stopped before it dropped its lock.
+    let unlocked = g(path, env, &["worktree", "unlock", "."], 15).await?;
+    if !unlocked.ok() {
+        return Ok(Creation::Unfinished(format!(
+            "keeps the lock a stopped checkout left ({}); left as it is",
+            git_reason(&unlocked)
+        )));
+    }
+    Ok(Creation::Done)
+}
+
+/// Take away what a `worktree add` this call ran and that failed left: the folder (empty or absent before the add,
+/// under the checkout's git lock, so all of it is the add's), its registration, and the branch when the add made it
+/// (`made`: the branch and the commit it was made at, deleted only while it is still there). "" or what is left.
+async fn drop_failed_add(
+    main: &Path,
+    path: &Path,
+    made: Option<(&str, &str)>,
+    env: &Env,
+) -> String {
+    let p = path.display().to_string();
+    // Unlocked first, while Git can still find it by its folder: `worktree prune` keeps a locked registration.
+    let _ = g(main, env, &["worktree", "unlock", &p], 15).await;
+    let folder = path.to_path_buf();
+    let cleared = tokio::task::spawn_blocking(move || {
+        !folder.exists() || std::fs::remove_dir_all(&folder).is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    let _ = g(main, env, &["worktree", "prune"], 15).await;
+    if let Some((branch, at)) = made {
+        let _ = g(
+            main,
+            env,
+            &["update-ref", "-d", &format!("refs/heads/{branch}"), at],
+            15,
+        )
+        .await;
+    }
+    if cleared {
+        String::new()
+    } else {
+        format!("{p} could not be cleared after its checkout failed")
+    }
+}
+
 /// Make or reuse the task's worktree: (upstream ref, problem). A path refusal stops the turn; other problems
 /// let it run in the main checkout.
 pub async fn ensure(
@@ -701,6 +795,9 @@ pub async fn ensure(
                         path.display()
                     ),
                 ));
+            }
+            if let Creation::Unfinished(why) = creation(path, &env).await? {
+                return Ok((String::new(), format!("{} {why}", path.display())));
             }
             crate::isolation::adopt(&[path.to_path_buf()]);
             let tracked = upstream_or_none(path, &env).await?;
@@ -781,7 +878,35 @@ pub async fn ensure(
         } else {
             vec!["worktree", "add", "--quiet", "-b", &branch, &p, &tracked]
         };
-        let added = g(main, &env, &args, 60).await?;
+        // The commit a branch this add makes starts at, so only that branch, unmoved, is taken back on a failure.
+        let start = if exists {
+            String::new()
+        } else {
+            let at = g(
+                main,
+                &env,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{base}^{{commit}}"),
+                ],
+                15,
+            )
+            .await?;
+            at.stdout.trim().to_string()
+        };
+        let added = g(main, &env, &args, add_timeout()).await;
+        if !added.as_ref().is_ok_and(Out::ok) {
+            // A stopped add leaves its half-written checkout locked "initializing", which no cleanup removes and the
+            // next turn would take for a checkout. No turn has had it, so it goes now.
+            let made = (!exists && !start.is_empty()).then_some((branch.as_str(), start.as_str()));
+            let left = drop_failed_add(main, path, made, &env).await;
+            if !left.is_empty() {
+                return Ok((String::new(), left));
+            }
+        }
+        let added = added?;
         if !added.ok() {
             let last = added
                 .stderr
@@ -1019,6 +1144,9 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
         return true;
     }
     let gone: Result<bool, Fault> = async {
+        if creation(path, &env).await? != Creation::Done {
+            return Ok(false);
+        }
         if !g(path, &env, &["status", "--porcelain"], 15)
             .await?
             .stdout

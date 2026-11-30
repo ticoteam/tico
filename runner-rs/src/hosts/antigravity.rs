@@ -112,9 +112,11 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
-/// The runner's own folder in the system's temp folder, where every `agy` it starts unpacks its runtime (about 1 GB a
-/// start): one folder per start, removed once that agy has gone, and whatever a killed run left is cleared at the next
-/// runner start (`clear_scratch`), as T3 Code clears its leftover runtime folders. One per runner user, made by it.
+/// The runner's own folder in the system's temp folder, where a sign-in check's `agy` runs (one folder per check,
+/// removed when it ends). Releases before T3 Code's 30 Nov 2026 change also gave every `agy` start its TMPDIR here; agy,
+/// and every shell command it runs, now keeps the computer's own temp folder, as the bot's other turns do. Whatever a
+/// killed check or an earlier release left is cleared at the next runner start (`clear_scratch`), as T3 Code sweeps the
+/// folders its earlier releases left. One per runner user, made by it.
 pub fn scratch_root() -> PathBuf {
     scratch_root_in(&std::env::temp_dir())
 }
@@ -177,7 +179,7 @@ fn lock_now(file: &std::fs::File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-/// A new folder for one `agy` start (`what`: a turn's `run`, a sign-in's `login` or `check`) in the scratch root, 0700
+/// A new folder for one `agy` start (`what`: a sign-in's `check`) in the scratch root, 0700
 /// and, where turns are isolated, the bot user's.
 pub fn scratch(what: &str) -> Result<Scratch, String> {
     scratch_in(&std::env::temp_dir(), what)
@@ -224,8 +226,8 @@ fn still_at(file: &std::fs::File, path: &Path) -> bool {
     }
 }
 
-/// At runner start, before any turn: the runtime a killed or crashed run unpacked goes, so starts never fill the disk.
-/// A folder another live process holds stays.
+/// At runner start, before any turn: what a killed check, or an earlier release's agy (its TMPDIR, with the runtime it
+/// unpacked there), left goes, so it never fills the disk. A folder another live process holds stays.
 pub fn clear_scratch() {
     let cleared = clear_scratch_in(&std::env::temp_dir());
     if cleared > 0 {
@@ -280,12 +282,13 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output, `tmp` as its TMPDIR and, on Linux, a CA
-/// bundle its own Python may not find. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
+/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
+/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
+/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
 /// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
 /// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
 /// signed in with one of those, is not told it runs over SSH.
-pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
+pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
     let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
     if plan {
@@ -307,7 +310,6 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     ] {
         out.insert(k.into(), v.into());
     }
-    out.insert("TMPDIR".into(), tmp.display().to_string());
     if let Some(ca) = ca_bundle(env) {
         out.insert("SSL_CERT_FILE".into(), ca);
     }
@@ -467,9 +469,14 @@ fn effort_option(options: &Value, effort: &str) -> Option<String> {
         .then(|| text_of(&o["id"]))
 }
 
-/// The bot's MCP servers as ACP names them (as hosts/grok.rs passes them), of the transports agy says it takes
-/// (`mcpCapabilities`) only, as T3 Code passes them.
-fn servers(settings: &Settings, init: &Value) -> Value {
+/// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
+/// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
+/// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
+/// (ACP's names, as hosts/grok.rs passes them) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
+/// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
+/// configuration is read or written.
+fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let caps = &init["agentCapabilities"]["mcpCapabilities"];
     let taken: Vec<Value> = settings
         .mcp_servers
@@ -477,7 +484,35 @@ fn servers(settings: &Settings, init: &Value) -> Value {
         .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
         .cloned()
         .collect();
-    json!(crate::mcp::acp_config(&taken, &settings.env))
+    let mut env = env_of(settings);
+    // hub_mcp_server's own test (an empty token is none) before the token becomes the file's name.
+    let held = env.get("HUB_TOKEN").is_some_and(|t| !t.is_empty());
+    if let (Some(file), true) = (token, held) {
+        env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
+    }
+    let hub = super::hub_mcp_server(&env).map(|hub| {
+        let mut vars: Vec<Value> = hub["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect();
+        // The CA bundle agy is started with (acp_env), so the server reaches an https hub wherever agy does.
+        let ca = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .filter_map(|k| env.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone())))
+            .collect::<Vec<_>>();
+        let ca = if ca.is_empty() {
+            ca_bundle(&env).map(|f| ("SSL_CERT_FILE", f)).into_iter().collect()
+        } else {
+            ca
+        };
+        vars.extend(ca.into_iter().map(|(k, v)| json!({"name": k, "value": v})));
+        json!({"name": crate::mcp::TICO_SERVER, "command": hub["command"], "args": hub["args"], "env": vars})
+    });
+    let mut out: Vec<Value> = hub.into_iter().collect();
+    out.extend(crate::mcp::acp_config(&taken, &settings.env));
+    json!(out)
 }
 
 /// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
@@ -889,7 +924,7 @@ impl Proc {
     }
 
     /// Blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if blanking failed),
-    /// then until it has gone: whatever it was given (its home, its TMPDIR, the turn's folder) is not removed while it
+    /// then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
     /// runs.
     async fn reap(&self) {
         let mut exited = self.exited.clone();
@@ -1014,8 +1049,9 @@ fn records(home: &Path, rel: &[&str], max: usize) -> Option<Vec<(String, Value)>
 }
 
 /// The child agents conversation `root` launched that are still at work (T3 Code's readAntigravityChildrenAtWork):
-/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message in the
-/// root's inbox once it is done or waits for guidance; a killed one never reports. With `launches`, only children
+/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message (or, for
+/// one that ends its turn without send_message, a `system` idle notice naming it) in the root's inbox once it is done
+/// or waits for guidance; a killed one never reports. With `launches`, only children
 /// started by those tool calls (named in the child's own inbox); with none, every child. Zero when the records prove
 /// nothing.
 fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usize {
@@ -1030,7 +1066,16 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
         let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
         let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
             .into_iter()
-            .filter_map(|(_, m)| m["sender"].as_str().map(String::from))
+            .filter_map(|(_, m)| {
+                // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
+                // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
+                let reporter = if m["sender"] == "system" {
+                    &m["sourceMetadata"]["conversationId"]
+                } else {
+                    &m["sender"]
+                };
+                reporter.as_str().map(String::from)
+            })
             .collect();
         let members = managed(
             home,
@@ -1916,13 +1961,12 @@ impl AntigravityHost {
         Ok(())
     }
 
-    /// `agy acp` for a turn on `home` with `tmp` as its TMPDIR, reading HUB_TOKEN from `token` when given (crate::warm),
+    /// `agy acp` for a turn on `home`, reading HUB_TOKEN from `token` when given (crate::warm),
     /// in a process group of its own, so a stop reaches the tools it started too.
     fn command(
         &self,
         settings: &Settings,
         home: &str,
-        tmp: &Path,
         token: Option<&Path>,
     ) -> Result<tokio::process::Command, HostError> {
         // A plan's turn (model_subscriptions.rs TURN_HOMES): its sign-in is the file in its own home, and nothing else
@@ -1947,14 +1991,12 @@ impl AntigravityHost {
             .stderr(Stdio::piped())
             .current_dir(&settings.cwd)
             .env_clear()
-            .envs(acp_env(&env, home, settings.plan_home.is_some(), tmp));
+            .envs(acp_env(&env, home, settings.plan_home.is_some()));
         super::new_group(&mut command);
         Ok(command)
     }
 
-    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own in the scratch root (it unpacks its runtime there on every start), removed once it and its group have
-    /// gone, else at the next runner start.
+    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1970,23 +2012,13 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = match scratch("run") {
-            Ok(tmp) => tmp,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&tokens);
-                return Err(failed(format!("could not make Antigravity's TMPDIR: {e}")));
-            }
-        };
-        let started = self
-            .command(settings, home, tmp.path(), Some(&file))
-            .and_then(|mut c| {
-                c.spawn()
-                    .map_err(|e| failed(format!("could not start agy: {e}")))
-            });
+        let started = self.command(settings, home, Some(&file)).and_then(|mut c| {
+            c.spawn()
+                .map_err(|e| failed(format!("could not start agy: {e}")))
+        });
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                drop(tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -2029,7 +2061,6 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
@@ -2394,7 +2425,7 @@ impl AntigravityHost {
             )),
             Err(why) => return Err(End::Closed(why)),
         }
-        let servers = servers(settings, &init);
+        let servers = servers(settings, &init, Some(&c.agent.tokens.join("lease-token")));
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
@@ -3366,9 +3397,8 @@ mod tests {
             Arc::new(Keeper::new(f.root.join("agy-warm"), 4)),
         );
         let home = home_for(&settings).unwrap();
-        let tmp = f.root.join("tmp");
         super::super::isolationtests::prefix(
-            &host.command(&settings, &home, &tmp, None).unwrap(),
+            &host.command(&settings, &home, None).unwrap(),
             &acp_argv(&f.argv(), &home),
         );
         if !f.actual() {
@@ -3381,12 +3411,8 @@ mod tests {
         settings
             .env
             .insert("TEST_PRIVATE".into(), record.display().to_string());
-        f.run(
-            host.command(&settings, &home, &tmp, None).unwrap(),
-            &[],
-            &[],
-        )
-        .await;
+        f.run(host.command(&settings, &home, None).unwrap(), &[], &[])
+            .await;
         use std::os::unix::fs::MetadataExt;
         assert_eq!(
             record.metadata().unwrap().uid(),
@@ -3435,7 +3461,7 @@ if env("ORPHAN"):
     open(log + ".orphan", "w").write(str(tool.pid))
 INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": env("VERSION") or "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
 NO_BROWSER = "@NO_BROWSER@"
-model, level, sid, fresh, hung, steered = "gemini-4-neon", "high", None, False, None, None
+model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
 out = threading.Lock()
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
@@ -3492,6 +3518,8 @@ for line in sys.stdin:
     if method != "initialize":
         open(log + ".calls", "a").write(method + " " + json.dumps(p, sort_keys=True) + "\n")
         open(log + ".order", "a").write("call " + method + "\n")
+    if method in ("session/new", "session/resume", "session/load"):
+        servers = [s for s in p.get("mcpServers", []) if "command" in s]
     if method == "session/cancel":
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
@@ -3532,6 +3560,22 @@ for line in sys.stdin:
         open(log + ".prompts", "a").write(text + "\n")
         if hub.startswith("tico-file:"):
             open(log + ".tokens", "a").write(open(hub[len("tico-file:"):]).read() + "\n")
+        if env("MCP"):
+            # As agy does with a stdio server: start it with the environment the session gave it and nothing else,
+            # list its tools and call one.
+            for server in servers:
+                mcp = subprocess.Popen([server["command"]] + server["args"], env={v["name"]: v["value"] for v in server["env"]},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def rpc(n, name, params):
+                    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": name, "params": params}) + "\n")
+                    mcp.stdin.flush()
+                    return json.loads(mcp.stdout.readline())
+                rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agy"}})
+                listed = [t["name"] for t in rpc(2, "tools/list", {})["result"]["tools"]]
+                called = rpc(3, "tools/call", {"name": env("MCP"), "arguments": {}})["result"]["content"][0]["text"]
+                mcp.stdin.close()
+                mcp.wait()
+                open(log + ".mcp", "a").write(json.dumps({"server": server["name"], "listed": env("MCP") in listed, "called": called}) + "\n")
         if env("STEP"):
             import sqlite3
             home = sys.argv[sys.argv.index("--gemini-dir") + 1]
@@ -3724,6 +3768,7 @@ for line in sys.stdin:
         // The computer's Google Cloud credentials (Application Default Credentials), which no plan turn may use.
         env.insert("AGY_ADC_AUTH".into(), "1".into());
         env.insert("BROWSER".into(), "firefox".into());
+        env.insert("TMPDIR".into(), "/var/computer-tmp".into());
         let mut got = subs::apply(
             &rig.dir,
             &items,
@@ -3747,24 +3792,23 @@ for line in sys.stdin:
             };
             let (host, _rx) = rig.host();
             let home = home_for(&settings).unwrap();
-            host.command(&settings, &home, &rig.dir.join("tmp"), None)
-                .map(|command| {
-                    let command = command.as_std();
-                    let args: Vec<String> = command
-                        .get_args()
-                        .map(|a| a.to_string_lossy().to_string())
-                        .collect();
-                    let envs = command
-                        .get_envs()
-                        .map(|(k, v)| {
-                            (
-                                k.to_string_lossy().to_string(),
-                                v.map(|v| v.to_string_lossy().to_string()),
-                            )
-                        })
-                        .collect::<BTreeMap<String, Option<String>>>();
-                    (args, envs)
-                })
+            host.command(&settings, &home, None).map(|command| {
+                let command = command.as_std();
+                let args: Vec<String> = command
+                    .get_args()
+                    .map(|a| a.to_string_lossy().to_string())
+                    .collect();
+                let envs = command
+                    .get_envs()
+                    .map(|(k, v)| {
+                        (
+                            k.to_string_lossy().to_string(),
+                            v.map(|v| v.to_string_lossy().to_string()),
+                        )
+                    })
+                    .collect::<BTreeMap<String, Option<String>>>();
+                (args, envs)
+            })
         };
         // A plan turn's agy, and one started again on the same turn whatever its environment says, runs over SSH on
         // the plan's home, with its sign-in in a file there, and nothing else.
@@ -3783,10 +3827,8 @@ for line in sys.stdin:
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
             assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
-            assert_eq!(
-                plan["TMPDIR"].as_deref(),
-                Some(rig.dir.join("tmp").to_str().unwrap())
-            );
+            // The computer's own temp folder, as any other turn of the bot.
+            assert_eq!(plan["TMPDIR"].as_deref(), Some("/var/computer-tmp"));
             for key in ["GEMINI_API_KEY", "AGY_ADC_AUTH", "BROWSER"] {
                 assert!(plan.get(key).is_none_or(Option::is_none), "{plan:?}");
             }
@@ -3952,17 +3994,21 @@ for line in sys.stdin:
         );
     }
 
+    /// agy, and every shell command it runs, keeps the turn's own temp folder, as a Claude or Codex turn of the same
+    /// bot does (T3 Code since 30 Nov 2026): what a command leaves there outlives the process.
     #[tokio::test]
-    async fn agy_unpacks_its_runtime_in_the_runners_own_scratch_folder() {
+    async fn agy_and_its_shells_keep_the_turns_own_temp_folder() {
         let rig = Rig::new();
-        let s = rig.settings(&[]);
+        let own = rig.dir.join("computer-tmp");
+        std::fs::create_dir_all(&own).unwrap();
+        let s = rig.settings(&[("TMPDIR", own.display().to_string())]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
         host.start_turn(&thread, "hi", None).await.unwrap();
         turn_events(&mut rx).await;
-        let tmp = PathBuf::from(rig.read(".tmpdir"));
-        assert_eq!(tmp.parent(), Some(scratch_root().as_path()), "{tmp:?}");
+        assert_eq!(PathBuf::from(rig.read(".tmpdir")), own);
         host.stop().await;
+        assert!(own.is_dir(), "the turn's temp folder stays");
     }
 
     /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
@@ -4529,6 +4575,60 @@ for line in sys.stdin:
         ));
     }
 
+    #[test]
+    fn a_child_agy_reports_idle_without_send_message_is_no_longer_at_work() {
+        let home = std::env::temp_dir().join(format!("agy-idle-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
+        let write = |id: &str, folder: &str, name: &str, v: Value| {
+            let dir = home.join(format!(
+                "antigravity-acp/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
+        };
+        // Shapes as agy 1.5.19 writes them when a child ends its turn without send_message (T3 Code 1068d8a6c6): the
+        // record stays ALIVE and the root's inbox gets a `system` notice naming the child only in its metadata.
+        write(
+            root,
+            "subagents",
+            &format!("{kid}.json"),
+            json!({"conversationId": kid, "subagentDescriptor": {"typeName": "self", "role": "self"}, "state": "SUBAGENT_STATE_ALIVE"}),
+        );
+        write(
+            kid,
+            "messages",
+            "launch.json",
+            json!({"sender": root, "content": "Reply directly with PONG.", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_idle", "name": "invoke_subagent"}}}}),
+        );
+        let launches = ["call_idle".to_string()];
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        // A system message that names no child reports nothing.
+        write(
+            root,
+            "messages",
+            "other.json",
+            json!({"sender": "system", "content": "Context was compacted."}),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        write(
+            root,
+            "messages",
+            "idle.json",
+            json!({
+                "id": "idle",
+                "recipient": root,
+                "sender": "system",
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "content": format!("Subagent {kid} has gone idle. This was the subagent's most recent response: PONG"),
+                "sourceMetadata": {"conversationId": kid, "stepIndex": 1, "rootConversationId": root, "contentKind": "CONTENT_KIND_CONVERSATION"},
+            }),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
+        assert_eq!(children_at_work(&home, root, None), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[tokio::test]
     async fn a_broken_signature_agy_logs_before_going_silent_still_lets_the_conversation_go() {
         let rig = Rig::new();
@@ -4952,17 +5052,144 @@ for line in sys.stdin:
         };
         // agy 1.5.16 says none.
         assert_eq!(
-            servers(&settings, &json!({"agentCapabilities": {}})),
+            servers(&settings, &json!({"agentCapabilities": {}}), None),
             json!([])
         );
         let http = servers(
             &settings,
             &json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}),
+            None,
         );
         assert_eq!(
             http,
             json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}])
         );
+    }
+
+    #[test]
+    fn a_turns_agy_gets_ticos_own_tools_as_a_stdio_server_whatever_transports_it_advertises() {
+        let mut settings = Settings {
+            mcp_servers: vec![
+                json!({"name": "docs", "transport": "http", "url": "https://docs.acme.example/mcp"}),
+            ],
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "https://tico.acme.example"),
+            ("HUB_TOKEN", "run-token-1"),
+            ("HUB_BOT", "builder"),
+            ("PATH", "/usr/bin:/bin"),
+            // The CA bundle agy is told of reaches the server too, so it reaches an https hub where agy does.
+            ("SSL_CERT_FILE", "/etc/acme/ca.pem"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        let file = Path::new("/run/tico/agy-1/lease-token");
+        let tico = |init: Value| servers(&settings, &init, Some(file));
+        let hub = |got: &Value| got[0].clone();
+        // agy 1.5.16 advertises no transport: Tico's tools still go, as stdio, reading the token from agy's file.
+        let none = tico(json!({"agentCapabilities": {}}));
+        assert_eq!(none.as_array().unwrap().len(), 1, "{none}");
+        let script = crate::env::root().join("clients").join("hubmcp.py");
+        assert_eq!(
+            hub(&none),
+            json!({"name": "tico", "command": crate::env::python().display().to_string(),
+                   "args": [script.display().to_string()],
+                   "env": [{"name": "HUB_API_URL", "value": "https://tico.acme.example"},
+                           {"name": "HUB_TOKEN", "value": "tico-file:/run/tico/agy-1/lease-token"},
+                           {"name": "HUB_BOT", "value": "builder"},
+                           {"name": "SSL_CERT_FILE", "value": "/etc/acme/ca.pem"}]})
+        );
+        assert!(
+            !none.to_string().contains("run-token-1"),
+            "the token itself never goes in the request"
+        );
+        // One that takes http gets the bot's http server too, after Tico's own.
+        let http = tico(json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}));
+        assert_eq!(hub(&http)["name"], "tico");
+        assert_eq!(http[1]["name"], "docs");
+        // An empty token is no credential: no server that could only be refused.
+        settings.env.insert("HUB_TOKEN".into(), String::new());
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
+        // Outside a turn (no hub address or token) there is nothing of Tico's to pass.
+        settings.env.remove("HUB_TOKEN");
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
+    }
+
+    /// A hub at a loopback address that answers every request with `body`, and the Authorization header of each.
+    fn fake_hub(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let got = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut auth, mut length) = (String::new(), 0usize);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        auth = line["authorization:".len()..].trim().to_string();
+                    } else if let Some(n) = lower.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut rest = vec![0u8; length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut rest);
+                got.lock().unwrap().push(auth);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_turn_lists_and_calls_a_tico_tool_with_its_own_lease() {
+        let rig = Rig::new();
+        let (url, seen) = fake_hub(r#"{"name": "Acme Team", "members": []}"#);
+        let settings = rig.settings(&[
+            ("HUB_API_URL", url),
+            ("HUB_TOKEN", "attempt-one".into()),
+            ("MCP", "tico_team_show".into()),
+        ]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "one", None).await.unwrap();
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "message", "text": "one", "final": true})));
+        let mcp: Value = serde_json::from_str(rig.read(".mcp").trim()).unwrap();
+        assert_eq!(mcp["server"], "tico");
+        assert_eq!(mcp["listed"], true, "agy sees the tico tools");
+        assert!(
+            mcp["called"].as_str().unwrap().contains("Acme Team"),
+            "the call reached the hub: {mcp}"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|a| a == "Bearer attempt-one"),
+            "{seen:?}"
+        );
+        assert!(
+            !rig.read(".calls").contains("attempt-one"),
+            "the token is not in any request to agy"
+        );
+        host.release(false, None).await;
     }
 
     /// Whether process `pid` has gone (a stop reaps it at once; a kill is reaped by its owner soon after).

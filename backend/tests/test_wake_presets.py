@@ -287,6 +287,31 @@ def test_a_batch_bigger_than_the_room_page_goes_out_as_a_digest_that_names_it(ap
         )
 
 
+def test_a_digest_a_run_already_took_is_not_held_again(api, monkeypatch):
+    # FV-9 (formal/ExecutionSteerAndClaim.tla, NoLiveJobClobber): the digest's hold is written to its job only while
+    # that job is queued; a job a run already claimed keeps its state and is never put back on hold.
+    from backend.execution import HISTORY_PAGE
+
+    task = new_task(api, "noisy")
+    since, t0 = H.now(), H.shift(H.now(), hours=-1)
+    for n in range(HISTORY_PAGE // 2 + 5):
+        notice(api, task, f"{n} review comments on tico#412", wake_batch="review")
+        at(api, jobs(api, since=since)[-1]["id"], H.shift(t0, seconds=n))
+    say = H.say
+
+    def claimed_at_once(c, *args, **kwargs):
+        sent = say(c, *args, **kwargs)
+        if sent and "wake_digest" in (kwargs.get("refs") or {}):
+            c.execute("UPDATE jobs SET state='running',attempt_id='other-run' WHERE message_id=?", (sent["id"],))
+        return sent
+
+    monkeypatch.setattr(H, "say", claimed_at_once)
+    tick(api, H.shift(t0, minutes=5))
+    digest = jobs(api, since=since)[-1]
+    assert "updates held" in digest["body"]
+    assert (digest["state"], digest["wake_class"], digest["hold_until"]) == ("running", None, None)
+
+
 def lead(api, bot="ops"):
     """A Lead: its notices wait for its daily digest hour, one digest for the bot (backend/profiles.py)."""
     with api.app.state.store.transaction() as c:

@@ -365,6 +365,12 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
             # This poll would take an input: that is the write transaction's to do. Until then a poll whose
             # queued work all waits for other runs or lanes answers here, without the write lock.
             return None
+        # Take the job by its id, and only while it is still queued: a job another run claimed after the read above
+        # is that run's, and this one must not rewrite it (formal/ExecutionSteerAndClaim.tla, NoLiveJobClobber).
+        if not c.execute(
+            "UPDATE jobs SET state='input',attempt_id=? WHERE id=? AND state='queued'", (aid, row["job_id"])
+        ).rowcount:
+            continue
         if prior and prior["attempt_id"] != aid:
             # The earlier run did read this message, so it keeps the message's tasks for
             # privacy (attempt_tasks reads this event) once the row is no longer its own.
@@ -379,7 +385,6 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         c.execute("INSERT OR IGNORE INTO attempt_conversations VALUES(?,?)", (aid, row["conversation_id"]))
         E.thread_bot_digest.grant(c, aid, dict(row))
         E.bot_stops.clear_claim(c, row["job_id"], "Its held run went into a running turn.")
-        c.execute("UPDATE jobs SET state='input',attempt_id=? WHERE message_id=?", (aid, row["id"]))
         taken += 1
     # `attempt_id` lets the response check read these as the bot, as for the turn itself:
     # each message was just checked readable by the bot, and a private task's message is

@@ -1153,6 +1153,7 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             "pr-rust-lint",
             "pr-conformance",
             "pinned-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pinned_tool.sh') }}",
+            "everystate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/check_formal.py') }}",
             "playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}",
             "playwright-system-ubuntu24-x64-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json', "
             "'scripts/ci_install.sh', 'scripts/playwright-system-packages.json') }}",
@@ -1177,8 +1178,8 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             assert len(setup) == 1 and steps[setup[0]].get("id") == "python" and setup[0] < at[0], name
             install = [i for i, step in enumerate(steps) if "scripts/ci_install.sh" in str(step.get("run", ""))]
             assert install and at[0] < install[0], name
-    # plan, tests, static, types, web, merge, caddy-linux
-    assert sum(venv in str(job) for job in pr["jobs"].values()) == 7
+    # plan, tests, static, types, web, formal, merge, caddy-linux
+    assert sum(venv in str(job) for job in pr["jobs"].values()) == 8
     for ident, uses, args, runner, lookup in warmed:
         assert runner in ("ubuntu-24.04", "macos-latest"), ident
         assert any((uses, args) == (r[1], r[2]) and runner == r[3] for r in restored), ident
@@ -1326,7 +1327,7 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
         "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     )
-    for name in ("tests", "web", "rust-lint", "caddy-linux", "advisories"):
+    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories"):
         assert ready in jobs[name]["if"], name
     for name, output in (
         ("rust-lint", "rust_lint"),
@@ -1346,6 +1347,7 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "static",
         "types",
         "web",
+        "formal",
         "merge-checks",
         "tests",
         "checks",

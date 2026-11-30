@@ -585,8 +585,10 @@ def _release(c, bot, jobs):
     held_until = max(
         c.execute("SELECT hold_until FROM jobs WHERE id=?", (j["id"],)).fetchone()[0] or H.now() for j in jobs
     )
+    # Only while its job is still queued: a run that already took the digest owns it (formal/ExecutionSteerAndClaim.tla,
+    # NoLiveJobClobber), and holding it again would hide a turn under way.
     c.execute(
-        "UPDATE jobs SET wake_class='digest',hold_until=? WHERE message_id=?",
+        "UPDATE jobs SET wake_class='digest',hold_until=? WHERE message_id=? AND state='queued'",
         (held_until, (sent or {}).get("id")),
     )
     digest = c.execute("SELECT id FROM jobs WHERE message_id=?", ((sent or {}).get("id"),)).fetchone()

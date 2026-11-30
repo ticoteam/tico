@@ -18,14 +18,17 @@ Tico runs `agy` the way T3 Code does: `agy acp --gemini-dir <home> --app-data-di
 (JSON-RPC over its input and output). `<home>` is the bot's own `~/.gemini` on the computer's own sign-in, and a plan
 turn's own home on a plan; only `agy acp` takes its home from that flag (headless `agy -p` and `agy models` read
 `$HOME/.gemini` whatever `GEMINI_HOME` says). It runs with `GEMINI_HOME` set to that home, no `BROWSER`, unbuffered
-output, a `TMPDIR` of its own (where it unpacks its runtime, about 1 GB, on every start) in the runner's own
-`tico-agy-<uid>` folder of the system's temp folder (a sign-in's `agy` too), removed once it has exited. Each folder's
-lock beside it is held while it is in use, so the next runner start clears only what a killed run left there, never a
-folder another live runner of the same user holds, and, on Linux, a CA bundle when none is set. A new process says
+output and, on Linux, a CA bundle when none is set. It keeps the turn's own `TMPDIR`, as T3 Code's has since 30 Nov
+2026: `agy` and every shell command it runs see the same temp folder as the bot's Claude or Codex turns, and what they
+leave there outlives the process. A sign-in check's `agy` works in a folder of the runner's own `tico-agy-<uid>` folder
+in the system's temp folder, removed once it has exited; its lock beside it is held while it is in use, so the next
+runner start clears only what a killed check, or a release that still gave each `agy` its own `TMPDIR` there, left,
+never a folder another live runner of the same user holds. A new process says
 `initialize`, `authenticate` (a plan turn with the Google account's method; any other with the computer's own: a
 `GEMINI_API_KEY` signs in with the Gemini API key, a `GOOGLE_API_KEY` or Application Default Credentials (`AGY_ADC_AUTH`,
 `GOOGLE_APPLICATION_CREDENTIALS`) with Google Cloud, else the Google account), resumes the thread's conversation (`session/resume`)
-or begins one (`session/new`, given the bot's MCP servers of a transport `agy` offers, none so far), sets the model
+or begins one (`session/new`, given Tico's own tools as a stdio MCP server, as T3 Code passes its own, and the bot's
+MCP servers of a transport `agy` offers, none so far), sets the model
 and thinking level as the session's config options when the session offers them (else `agy`'s own stay), and sends `session/prompt`; tool permissions are given as asked.
 A sign-in `agy` has not got (`Authentication required`, or "No browser is available here") fails the turn as a
 sign-in, and `QUOTA_EXHAUSTED` (or a typed `refusal`) as a usage limit. `agy` streams a failed model call as chat

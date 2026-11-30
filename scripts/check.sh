@@ -176,18 +176,19 @@ else
 fi
 
 # 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
-# its fix fails, and a fresh run of web/src/data/held.ts conforms to HeldWrites.tla. Offline: it uses an everystate
-# already installed and never downloads one, and leaves out the held.ts run without web/node_modules. A few seconds.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/data/held(\.trace\.test)?\.ts$'
+# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts and web/src/features/calls/session.ts
+# conform to their models. Offline: it uses an everystate already installed and never downloads one, and leaves out
+# the web runs without web/node_modules. A few seconds.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$'
 if ! touched "$formal_inputs"; then
-  skip "formal models (everystate)" "no file under formal/ or the held.ts queue changed"
+  skip "formal models (everystate)" "no file under formal/ or a traced web module (held.ts, stream.ts, session.ts) changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
   job "formal layout (configs)" python3 scripts/check_formal.py --lint
   skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
 elif [ -x web/node_modules/.bin/vitest ]; then
   job "formal models (everystate)" python3 scripts/check_formal.py --offline
 else
-  job "formal models (everystate, no held.ts trace)" python3 scripts/check_formal.py --offline --no-trace
+  job "formal models (everystate, no web traces)" python3 scripts/check_formal.py --offline --no-trace
 fi
 
 # 2. Migration names and timestamps against origin/main's history, as CI checks a pull request. Only additions matter.

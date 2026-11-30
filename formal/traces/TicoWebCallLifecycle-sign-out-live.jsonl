@@ -1,0 +1,7 @@
+{"state":{"phase":"idle","mic":["none","none","none","none"],"server":[],"inRoom":false}}
+{"action":"Prime","state":{"phase":"joining","mic":["pending","none","none","none"],"server":[],"inRoom":false}}
+{"action":"MicGranted","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[],"inRoom":false}}
+{"action":"JoinAfterMic","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[],"inRoom":false}}
+{"action":"ServerJoined","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[1],"inRoom":false}}
+{"action":"Connected","params":[1],"state":{"phase":"live","mic":["on","none","none","none"],"server":[1],"inRoom":true}}
+{"action":"SignOut","state":{"phase":"live","mic":["on","none","none","none"],"server":[1],"inRoom":true}}

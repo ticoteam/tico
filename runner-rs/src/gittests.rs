@@ -4784,3 +4784,247 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
         head
     );
 }
+
+/// A task's worktree as a `git worktree add` stopped mid-checkout leaves it (the runner's git timeout kills the whole
+/// process group): still locked "initializing", no index but its lock, some files not written yet and the one being
+/// written cut short.
+async fn stopped_checkout(tmp: &Path, task: &str) -> (PathBuf, PathBuf, Env) {
+    let (bare, seed) = remote(tmp, "bot-ops");
+    for i in 0..4 {
+        std::fs::write(seed.join(format!("evidence-{i}.txt")), "x".repeat(4096)).unwrap();
+    }
+    sh(&seed, &["add", "-A"]);
+    sh(&seed, &["commit", "-qm", "evidence"]);
+    sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
+    let projects = tmp.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let main = projects.join("bot-ops");
+    sh(
+        &projects,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    let env = turn_env(tmp, &[]);
+    let session = sessions::path_for(&projects, "ops", task);
+    assert_eq!(
+        sessions::ensure(&main, &session, task, &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+    let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(admin.join("locked"), "initializing").unwrap();
+    std::fs::remove_file(admin.join("index")).unwrap();
+    std::fs::write(admin.join("index.lock"), "").unwrap();
+    std::fs::remove_file(session.join("evidence-3.txt")).unwrap();
+    std::fs::remove_file(session.join("evidence-2.txt")).unwrap();
+    std::fs::write(session.join("evidence-1.txt"), "x".repeat(1000)).unwrap();
+    (main, session, env)
+}
+
+#[tokio::test]
+async fn a_stopped_checkout_is_never_handed_to_a_turn_or_removed() {
+    let tmp = Tmp::new();
+    let (main, session, env) = stopped_checkout(&tmp.0, "t1").await;
+    // A turn an older runner gave the half-made checkout may have left work no check can tell from Git's own
+    // half-written files: a cut-short file, a changed mode, a deleted file, a commit on the task's branch.
+    std::fs::set_permissions(
+        session.join("evidence-0.txt"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let tip = sh(&main, &["rev-parse", "tico-session/t1"]);
+
+    let problem = sessions::ensure(&main, &session, "t1", &env)
+        .await
+        .unwrap()
+        .1;
+    assert!(problem.contains("never finished"), "{problem}");
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert_eq!(
+        std::fs::read_to_string(session.join("evidence-1.txt")).unwrap(),
+        "x".repeat(1000),
+        "the cut-short file is as it was"
+    );
+    assert!(!session.join("evidence-2.txt").exists());
+    assert_eq!(sh(&main, &["rev-parse", "tico-session/t1"]), tip);
+    assert!(sh(&main, &["worktree", "list", "--porcelain"]).contains("locked initializing"));
+}
+
+#[tokio::test]
+async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_finished() {
+    let tmp = Tmp::new();
+    let (bare, _seed) = remote(&tmp.0, "bot-ops");
+    let projects = tmp.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let main = projects.join("bot-ops");
+    sh(
+        &projects,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    let env = turn_env(&tmp.0, &[]);
+    let session = sessions::path_for(&projects, "ops", "t1");
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    // Git wrote the whole checkout and was stopped before it dropped its lock.
+    let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(admin.join("locked"), "initializing").unwrap();
+
+    assert_eq!(
+        sessions::ensure(&main, &session, "t1", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+    assert!(
+        !admin.join("locked").exists(),
+        "a turn's checkout carries no stale lock"
+    );
+    std::fs::write(admin.join("locked"), "initializing").unwrap();
+    assert!(sessions::remove(&main, &session, "t1", &env).await);
+    assert!(!session.exists());
+    // With Git's index lock still in it, nothing could be committed there: it is named, not handed on or removed.
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    std::fs::write(admin.join("locked"), "initializing").unwrap();
+    std::fs::write(admin.join("index.lock"), "").unwrap();
+    let problem = sessions::ensure(&main, &session, "t1", &env)
+        .await
+        .unwrap()
+        .1;
+    assert!(problem.contains("index lock"), "{problem}");
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert!(session.exists() && admin.join("locked").exists());
+    std::fs::remove_file(admin.join("index.lock")).unwrap();
+    assert!(sessions::remove(&main, &session, "t1", &env).await);
+    // A lock a person set for another reason is kept.
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    sh(
+        &main,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "keep for review",
+            session.to_str().unwrap(),
+        ],
+    );
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert!(session.exists());
+}
+
+#[tokio::test]
+async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind() {
+    let tmp = Tmp::new();
+    let (bare, seed) = remote(&tmp.0, "bot-ops");
+    // Each file of the commit takes far longer to write than the add is given.
+    std::fs::write(seed.join(".gitattributes"), "*.bin filter=slow\n").unwrap();
+    std::fs::write(seed.join("a.bin"), "evidence\n").unwrap();
+    std::fs::write(seed.join("b.bin"), "evidence\n").unwrap();
+    sh(&seed, &["add", "-A"]);
+    sh(&seed, &["commit", "-qm", "slow files"]);
+    sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
+    let projects = tmp.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let main = projects.join("bot-ops");
+    sh(
+        &projects,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    sh(&main, &["config", "filter.slow.smudge", "sleep 5; cat"]);
+    sh(&main, &["config", "filter.slow.clean", "cat"]);
+    let env = turn_env(&tmp.0, &[]);
+    let session = sessions::path_for(&projects, "ops", "t1");
+
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(Some(2)));
+    let problem = sessions::ensure(&main, &session, "t1", &env)
+        .await
+        .unwrap()
+        .1;
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
+    assert_eq!(problem, "TimeoutExpired");
+    assert!(!session.exists(), "the half-written checkout went");
+    assert_eq!(
+        sh(&main, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    assert_eq!(sh(&main, &["branch", "--list", "tico-session/t1"]), "");
+
+    // The task's branch from an earlier worktree, with a commit only it has, is kept when the add for it fails.
+    sh(&main, &["branch", "tico-session/t2", "origin/main"]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "../t2-old", "tico-session/t2"],
+    );
+    let old = projects.join("t2-old");
+    std::fs::write(old.join("work.txt"), "local only\n").unwrap();
+    sh(&old, &["add", "work.txt"]);
+    sh(&old, &["commit", "-qm", "local only"]);
+    let tip = sh(&old, &["rev-parse", "HEAD"]);
+    sh(&main, &["worktree", "remove", old.to_str().unwrap()]);
+    let session = sessions::path_for(&projects, "ops", "t2");
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(Some(2)));
+    let problem = sessions::ensure(&main, &session, "t2", &env)
+        .await
+        .unwrap()
+        .1;
+    sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
+    assert_eq!(problem, "TimeoutExpired");
+    assert!(!session.exists());
+    assert_eq!(sh(&main, &["rev-parse", "tico-session/t2"]), tip);
+}
+
+#[tokio::test]
+async fn a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn() {
+    if !crate::regular_file::in_child(
+        "gittests::a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn",
+    )
+    .await
+    {
+        return;
+    }
+    let tmp = Tmp::new();
+    let (bare, _seed) = remote(&tmp.0, "bot-ops");
+    let projects = tmp.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let main = projects.join("bot-ops");
+    sh(
+        &projects,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            main.to_str().unwrap(),
+        ],
+    );
+    let env = turn_env(&tmp.0, &[]);
+    let session = sessions::path_for(&projects, "ops", "t1");
+    sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    // The bot user owns the worktree's Git folder, so it can put a FIFO where the lock file goes.
+    let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
+    crate::regular_file::fifo(&admin.join("locked"));
+
+    assert_eq!(
+        sessions::ensure(&main, &session, "t1", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+}

@@ -2180,27 +2180,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
 /// them): a new copy's first start comes before it is made read-only, and must not update it. Every check of an
 /// installed copy asks the same way. Empty when it does not answer.
 fn version_of(m: &Manifest, path: &Path, timeout_s: u64) -> String {
-    let mut env = m.env.clone();
-    // agy unpacks its runtime on this start too: in a scratch folder of the runner's own, which goes when the check
-    // ends, however it ends, or at the next runner start.
-    let _scratch = if m.host == "antigravity" {
-        match crate::hosts::antigravity::scratch("check") {
-            Ok(tmp) => {
-                env.push(("TMPDIR".into(), tmp.path().display().to_string()));
-                Some(tmp)
-            }
-            Err(e) => {
-                log(&format!(
-                    "Tico runner: {} has no scratch folder for its version check ({e})",
-                    m.name
-                ));
-                return String::new();
-            }
-        }
-    } else {
-        None
-    };
-    run(path.as_os_str(), &m.version_args, &env, timeout_s)
+    run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
         .ok()
         .filter(|(c, _)| *c == 0)
         .and_then(|(_, out)| {
@@ -3244,9 +3224,9 @@ default_model = "acme-1"
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         // An agy that would update itself on this start unless told not to.
         let seen = dir.join("tmpdir");
-        // ...and unpacks its runtime in TMPDIR, as agy does on every start.
+        // ...and says which temp folder it was given.
         let script = format!(
-            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ -d \"$TMPDIR\" ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
             seen.display()
         );
         place_download(&exe, script.as_bytes()).unwrap();
@@ -3259,12 +3239,11 @@ default_model = "acme-1"
             h.detect(&agy, &exe, VERSION_TIMEOUT_S),
         ] {
             assert_eq!(found, "1.5.16");
-            let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+            // The computer's own temp folder, as T3 Code's agy keeps (no folder of the runner's own).
             assert_eq!(
-                tmp.parent(),
-                Some(crate::hosts::antigravity::scratch_root().as_path())
+                std::fs::read_to_string(&seen).unwrap().trim(),
+                std::env::var("TMPDIR").unwrap_or_default()
             );
-            assert!(!tmp.exists(), "{tmp:?} stayed");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
