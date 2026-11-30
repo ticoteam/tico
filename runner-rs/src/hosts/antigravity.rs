@@ -2052,7 +2052,8 @@ impl AntigravityHost {
             }
             None => Some(home.clone()),
         };
-        let key = named.map(|named| {
+        // A turn through its plan exit (model_exit.rs) runs on a proxy that goes with the turn: its agy is never kept.
+        let key = named.filter(|_| !settings.model_exit).map(|named| {
             fingerprint(
                 &acp_argv(&self.0.cmd, &named),
                 &env_of(settings),
@@ -5321,6 +5322,29 @@ for line in sys.stdin:
         assert!(said.contains("Pushed with"), "{said}");
         assert!(!said.contains("tok-SYNTH-41"), "{said}");
         next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_through_its_plan_exit_never_leaves_its_agy_for_the_next() {
+        // Its proxy (model_exit.rs) goes with the turn, so its agy does too; the next turn starts its own.
+        let rig = Rig::new();
+        let mut s = rig.settings(&[("HUB_TOKEN", "attempt-one".into())]);
+        s.model_exit = true;
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "one", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let pid = rig.pid();
+        host.release(true, None).await;
+        assert!(gone(pid).await, "not kept");
+        s.env.insert("HUB_TOKEN".into(), "attempt-two".into());
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        turn_events(&mut rx).await;
+        assert!(!next.warm());
+        assert_eq!(rig.runs().len(), 2, "a process per turn");
+        next.release(true, None).await;
     }
 
     #[tokio::test]

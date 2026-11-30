@@ -613,9 +613,20 @@ def register(
                 from . import model_subscriptions
 
                 vault, aid = request.app.state.vault, attempt["id"]
+                # An Antigravity turn through its plan exit is still handed its sign-in (claim_credential).
+                delivery = next(
+                    (
+                        "model_exit"
+                        for p in attempt.get("subscriptions", [])
+                        if p["runtime"] == attempt["config"]["runtime"] and p.get("delivery") == "model_exit"
+                    ),
+                    "claim",
+                )
 
                 def credentials(c):
-                    credential = model_subscriptions.claim_credential(c, vault, runner_id, aid) if primary else {}
+                    credential = (
+                        model_subscriptions.claim_credential(c, vault, runner_id, aid, delivery) if primary else {}
+                    )
                     shell_value = (
                         model_subscriptions.claim_credential(c, vault, runner_id, aid, "shell") if shell else None
                     )

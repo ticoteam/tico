@@ -28,7 +28,7 @@ with `model_subscriptions_v1` read the payer from `credential-runtime` when it m
 A turn with a different payer waits for a runner update. A Codex shell payer is scoped to that agent
 and sent in `attempt_credential.shell`. Both server and runner omit its value from durable receipts. When the
 credential disappears before use, the job returns to the queue without a failed start.
-Heartbeats can carry 40 capabilities. If an older hub refuses the count, the runner drops `burst_lease_v1` when sent, then `antigravity_acp_v1`
+Heartbeats can carry 40 capabilities. If an older hub refuses the count, the runner drops `burst_lease_v1` when sent, then `model_exit_antigravity_v1`, then `antigravity_acp_v1`
 first, then `burst_preparation_v1`, then `model_exit_codex_v1`, then `model_exit_claude_v1`, then `antigravity_plan_v1`, then `model_exit_v1`, then
 `attempt_credentials_v1` if needed. Only a runner with `antigravity_acp_v1` gets an Antigravity plan's Connect, install
 or turns: 0.6.250 to 0.6.253 report `antigravity_plan_v1` but run agy headless.
@@ -39,18 +39,26 @@ final 60 seconds of confirmed HQ lease time for publishing and settlement. The `
 starts. When the hub's drain fence wins the race with `/started`, it answers `burst_draining` and the runner
 reports a planned hand-back. The hub requires `burst_lease_v1` before it assigns a managed Burst worker a turn.
 
-When the company enables plan exit routing, a routed Claude or Codex claim carries `delivery: "model_exit"`
+When the company enables plan exit routing, a routed Claude, Codex or Antigravity claim carries `delivery: "model_exit"`
 and `exit_generation` in its payer metadata. Both computers report `model_exit_v1` and the turn
-computer also reports `model_exit_claude_v1` for Claude, or `model_exit_codex_v1` for Codex. With routing enabled, the hub sends `model_exit: true` only
+computer also reports `model_exit_claude_v1` for Claude, `model_exit_codex_v1` for Codex, or `model_exit_antigravity_v1` for Antigravity. With routing enabled, the hub sends `model_exit: true` only
 to a runner advertising `model_exit_v1` and supervising a selected plan. Claude setup tokens
 qualify on any platform. Full Claude logins qualify where they can be refreshed from a file outside the
-Mac keychain. A Codex exit also needs `model_exit_codex_v1` and Codex 0.170.0 or newer.
+Mac keychain. A Codex exit also needs `model_exit_codex_v1` and Codex 0.170.0 or newer. An Antigravity exit
+needs `model_exit_antigravity_v1`.
 The runner holds its model link open while the flag is true.
 It connects on the browser-exit WebSocket route with `X-Tico-Exit-Kind: model`.
 The turn computer requests a tunnel with `kind: "model"`, its attempt ID and the bound exit generation,
 and receives an attach ticket. The exit redeems its one-use ticket with its runner token at
 `runners/me/browser-exit/tunnels/redeem` to receive the credential. The hub returns HTTP 409 with
 `model_exit_offline` for a missing link or `model_exit_stale` for a stale binding.
+
+A routed Antigravity claim also sets `attempt_credential_required`, and its attempt credential is the plan's sign-in.
+The turn computer runs agy with `HTTPS_PROXY` set to a loopback proxy that has the turn's token as its password.
+The proxy opens one model tunnel for each connection to a Google host on port 443, sends `host:443` as the first frame
+and then moves agy's TLS bytes. Redeeming an Antigravity tunnel returns `{"provider": "antigravity"}` with no credential.
+The exit dials only Google hosts on port 443 at public addresses. It answers
+`HTTP/1.1 200 Connection established` before it relays bytes. The proxy dials other hosts directly.
 
 A runner and a server work together when each is on the current or the previous minor release, in either direction.
 The server's floor (`MIN_RUNNER_RELEASE`, 0.6.0) pauses any runner below it (a 0.6.0 release candidate included), and

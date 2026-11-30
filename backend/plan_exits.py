@@ -39,8 +39,14 @@ SETTING = "plan_exit_routing"
 MODEL_CAPABILITY = "model_exit_v1"
 CLAUDE_CAPABILITY = "model_exit_claude_v1"
 CODEX_CAPABILITY = "model_exit_codex_v1"
+# agy's own connections (HTTPS_PROXY) go through the exit as TLS end to end; its sign-in stays the turn's (runner-rs
+# model_exit.rs Provider::Antigravity).
+ANTIGRAVITY_CAPABILITY = "model_exit_antigravity_v1"
 CODEX_KIND = "codex_login"
-PLAN_KINDS = ("claude_token", "claude_login", CODEX_KIND)
+ANTIGRAVITY_KIND = "antigravity_login"
+PLAN_KINDS = ("claude_token", "claude_login", CODEX_KIND, ANTIGRAVITY_KIND)
+PLAN_KINDS_SQL = ",".join(f"'{kind}'" for kind in PLAN_KINDS)
+PROVIDERS = {"claude_token": "claude", "claude_login": "claude", CODEX_KIND: "codex", ANTIGRAVITY_KIND: "antigravity"}
 _SELECTIONS = (
     "SELECT e.person_id,e.generation,r.id,r.label,r.platform,r.capabilities,r.readiness,r.last_seen_at,"
     "r.owner_id,r.accepts_member_bots FROM plan_exits e "
@@ -49,7 +55,7 @@ _SELECTIONS = (
 
 
 def provider(sub: Any) -> str:
-    return "codex" if sub["kind"] == CODEX_KIND else "claude"
+    return PROVIDERS.get(sub["kind"], "claude")
 
 
 def carries(runner: Any, sub: Any) -> bool:
@@ -65,6 +71,8 @@ def carries(runner: Any, sub: Any) -> bool:
             and all(p.isdecimal() for p in parts)
             and tuple(int(p) for p in parts) >= (0, 170, 0)
         )
+    if sub["kind"] == ANTIGRAVITY_KIND:
+        return ANTIGRAVITY_CAPABILITY in caps
     return CLAUDE_CAPABILITY in caps
 
 
@@ -173,6 +181,8 @@ def remotely_ready(c: Connection, sub: Any, route: Route) -> bool:
         exit_runner
         and MODEL_CAPABILITY in (H._json(exit_runner["capabilities"], []) or [])
         and (sub["kind"] != CODEX_KIND or routed(c, sub) == route)
+        # The exit dials Google for agy's tunnels only from a runner that knows how.
+        and (sub["kind"] != ANTIGRAVITY_KIND or carries(exit_runner, sub))
     )
 
 
@@ -193,9 +203,9 @@ def wake_payers(c: Connection, owners: list[str]) -> None:
     c.execute(
         "WITH owners AS (SELECT 'human:'||value AS id FROM json_each(?)), "
         "picks AS (SELECT p.bot FROM agent_subscriptions p JOIN owners o ON p.person=o.id "
-        "WHERE p.kind='pool' AND p.runtime IN ('claude','codex') "
+        "WHERE p.kind='pool' AND p.runtime IN ('claude','codex','antigravity') "
         "UNION SELECT p.bot FROM agent_subscriptions p JOIN model_subscriptions s ON s.id=p.subscription_id "
-        "JOIN owners o ON o.id=s.owner_id WHERE p.kind='plan' AND p.runtime IN ('claude','codex')) "
+        "JOIN owners o ON o.id=s.owner_id WHERE p.kind='plan' AND p.runtime IN ('claude','codex','antigravity')) "
         "INSERT INTO changes(topic,kind,subject_id,bot,created_at) "
         "SELECT DISTINCT 'runner','work',a.runner_id,a.bot,? FROM picks p JOIN assignments a USING(bot)",
         (json.dumps(owners), H.now()),
@@ -215,14 +225,19 @@ def supervised(c: Connection, runner_id: str) -> bool:
         return False
     from .claude_login import platform_can_refresh
 
-    # A Codex plan counts only on an exit whose Codex can take the relay (carries: capability and Codex >= 0.170.0).
+    # A Codex plan counts only on an exit whose Codex can take the relay (carries: capability and Codex >= 0.170.0),
+    # an Antigravity plan only on one that can dial Google for agy's tunnels.
     return any(
-        (carries(row, row) if row["kind"] == CODEX_KIND else row["kind"] == "claude_token" or platform_can_refresh(row))
+        (
+            carries(row, row)
+            if row["kind"] in (CODEX_KIND, ANTIGRAVITY_KIND)
+            else row["kind"] == "claude_token" or platform_can_refresh(row)
+        )
         for row in c.execute(
             "SELECT DISTINCT r.platform, r.capabilities, r.readiness, s.kind "
             "FROM plan_exits e JOIN runners_with_state r ON r.id=e.runner_id "
             "JOIN model_subscriptions s ON s.owner_id='human:'||e.person_id "
-            "WHERE e.runner_id=? AND s.kind IN ('claude_token','claude_login','codex_login')",
+            f"WHERE e.runner_id=? AND s.kind IN ({PLAN_KINDS_SQL})",
             (runner_id,),
         )
     )
@@ -236,7 +251,7 @@ def _clear_turn_usage(c: Connection, owner: str | None = None) -> None:
 
     c.execute(
         "INSERT INTO registry_metadata(key,value) SELECT ? || id, json_object('turn_cutover_at', ?) "
-        "FROM model_subscriptions WHERE kind IN ('claude_token','claude_login','codex_login') AND owner_id GLOB 'human:*' "
+        f"FROM model_subscriptions WHERE kind IN ({PLAN_KINDS_SQL}) AND owner_id GLOB 'human:*' "
         "AND (? IS NULL OR owner_id=?) "
         "ON CONFLICT(key) DO UPDATE SET value=json_set(json_remove(CASE WHEN json_valid(value) THEN value ELSE '{}' END, "
         "'$.turn_weekly', '$.turn_five_hour', '$.turn_weekly_exit', '$.turn_five_hour_exit'), "
@@ -250,8 +265,7 @@ def _fence(c: Connection, person_id: str, *, disabling: bool = False) -> None:
 
     owner = f"human:{person_id}"
     for sub in c.execute(
-        "SELECT id,owner_id,kind,revision FROM model_subscriptions "
-        "WHERE owner_id=? AND kind IN ('claude_token','claude_login','codex_login')",
+        f"SELECT id,owner_id,kind,revision FROM model_subscriptions WHERE owner_id=? AND kind IN ({PLAN_KINDS_SQL})",
         (owner,),
     ).fetchall():
         route = None if disabling else routed(c, sub, require_ready=False)
@@ -407,13 +421,14 @@ def initialize(c: Connection) -> None:
     if enabled(c):
         from . import quarantine_stops
 
-        # A hub upgraded with routing already on can still have a direct Codex turn from the previous release.
+        # A hub upgraded with routing already on can still have a direct Codex or Antigravity turn from the previous
+        # release (Antigravity plans were routed from this one).
         for attempt in c.execute(
             "SELECT a.* FROM attempts a JOIN runners r ON r.id=a.runner_id "
             "JOIN attempt_subscriptions s ON s.attempt_id=a.id JOIN model_subscriptions p ON p.id=s.subscription_id "
             "JOIN plan_exits x ON p.owner_id='human:'||x.person_id "
             "LEFT JOIN plan_exit_bindings e ON e.kind='attempt' AND e.ref_id=a.id AND s.delivery<>'shell' "
-            "WHERE p.kind='codex_login' AND e.ref_id IS NULL "
+            f"WHERE p.kind IN ('{CODEX_KIND}','{ANTIGRAVITY_KIND}') AND e.ref_id IS NULL "
             "AND a.state IN ('leased','running') AND a.stop_requested_at IS NULL AND " + PERSONAL_RUNNER
         ).fetchall():
             quarantine_stops.restart(c, attempt, "The plan exit route changed")

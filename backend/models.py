@@ -1866,6 +1866,7 @@ class Heartbeat(Contract):
             "model_exit_v1",
             "model_exit_claude_v1",
             "model_exit_codex_v1",
+            "model_exit_antigravity_v1",  # Antigravity turns through a plan exit (backend/plan_exits.py)
             "model_subscription_activation_v1",
             "model_connect_v1",
             "claude_login_v1",  # full Claude logins: their turns, refreshes and usage reads (backend/claude_login.py)

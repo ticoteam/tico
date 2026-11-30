@@ -682,7 +682,7 @@ async fn connect_kind(
 }
 
 /// Bytes both ways between a TCP connection and a tunnel until either closes.
-async fn pump(tcp: TcpStream, ws: Socket) {
+pub(crate) async fn pump(tcp: TcpStream, ws: Socket) {
     let (mut tcp_in, mut tcp_out) = tcp.into_split();
     let (mut to_hub, mut from_hub) = ws.split();
     let up = async {

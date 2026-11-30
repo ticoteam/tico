@@ -6467,7 +6467,15 @@ class Execution:
                     **({"subscriptions": subscriptions} if subscriptions else {}),
                     **(
                         {"attempt_credential_required": True}
-                        if payment is not None and payment.delivery == "claim"
+                        if payment is not None
+                        and (
+                            payment.delivery == "claim"
+                            or (
+                                payment.delivery == "model_exit"
+                                and payment.subscription is not None
+                                and payment.subscription["kind"] == plan_exits.ANTIGRAVITY_KIND
+                            )
+                        )
                         else {}
                     ),
                     # A run on a Tico model reaches the Gateway through its runner, which alone is handed the key

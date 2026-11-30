@@ -279,6 +279,20 @@ impl Vault {
             bypass_loopback_proxy(env);
             return Ok(()); // Codex uses its per-attempt subscription home (hosts/codex.rs).
         }
+        if exit.provider == crate::model_exit::Provider::Antigravity {
+            // agy signs in with its plan home's file and sends every connection to the turn's proxy, which takes
+            // Google's through the exit (model_exit/agy.rs). Nothing but loopback bypasses it: an inherited
+            // NO_PROXY could name Google's hosts.
+            let proxy = exit.proxy_url();
+            env.retain(|key, _| !matches!(key.to_ascii_lowercase().as_str(), "all_proxy"));
+            for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+                env.insert(key.into(), proxy.clone());
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                env.insert(key.into(), "127.0.0.1,localhost,::1".into());
+            }
+            return Ok(());
+        }
         let home = crate::model_subscriptions::ClaudeConfig::new(state, env)?;
         env.retain(|key, _| !competing_claude_env(key));
         env.insert("CLAUDE_CONFIG_DIR".into(), home.path.display().to_string());
@@ -683,9 +697,17 @@ async fn environment_from(
         let provider = match (entry["runtime"].as_str(), entry["kind"].as_str()) {
             (Some("claude"), Some("claude_token" | "claude_login")) => Provider::Claude,
             (Some("codex"), Some("codex_login")) => Provider::Codex,
+            (Some("antigravity"), Some("antigravity_login")) => Provider::Antigravity,
             _ => return Err(PAYER_UNAVAILABLE.into()),
         };
-        if attempt["config"]["runtime"] != entry["runtime"] || !vault.subscriptions.is_empty() {
+        // An Antigravity turn is handed its plan's sign-in (the attempt credential) as well: only its connections
+        // go through the exit. Claude and Codex are handed none.
+        let handed = if provider == Provider::Antigravity {
+            1
+        } else {
+            0
+        };
+        if attempt["config"]["runtime"] != entry["runtime"] || vault.subscriptions.len() != handed {
             return Err(PAYER_UNAVAILABLE.into());
         }
         let uid = vault
@@ -697,26 +719,31 @@ async fn environment_from(
         let exit = crate::model_exit::start(hub.clone(), id.into(), generation, provider, uid)
             .await
             .map_err(|e| format!("Cannot start the plan exit listener: {e}"))?;
-        let mut projected = entry.clone();
-        if provider == Provider::Codex {
-            projected["source"] = json!("attempt");
-            projected["file"] = json!("auth.json");
-            projected["value"] = json!(json!({
-                "auth_mode": "chatgptAuthTokens",
-                "tokens": {"access_token": exit.token, "account_id": "tico-exit"},
-            })
-            .to_string());
+        if provider == Provider::Antigravity {
+            // The token is the proxy's password in HTTPS_PROXY: never shown.
+            vault.values.push(exit.token.clone());
         } else {
-            projected["value"] = json!(exit.token);
-            projected["env"] = json!("CLAUDE_CODE_OAUTH_TOKEN");
+            let mut projected = entry.clone();
+            if provider == Provider::Codex {
+                projected["source"] = json!("attempt");
+                projected["file"] = json!("auth.json");
+                projected["value"] = json!(json!({
+                    "auth_mode": "chatgptAuthTokens",
+                    "tokens": {"access_token": exit.token, "account_id": "tico-exit"},
+                })
+                .to_string());
+            } else {
+                projected["value"] = json!(exit.token);
+                projected["env"] = json!("CLAUDE_CODE_OAUTH_TOKEN");
+            }
+            vault.subscriptions = crate::model_subscriptions::apply(
+                ctx.state_dir,
+                &Value::Array(vec![projected]),
+                &mut env,
+                &mut vault.values,
+                &mut vault_keys,
+            );
         }
-        vault.subscriptions = crate::model_subscriptions::apply(
-            ctx.state_dir,
-            &Value::Array(vec![projected]),
-            &mut env,
-            &mut vault.values,
-            &mut vault_keys,
-        );
         vault.model_exit = Some(exit);
     }
     if let Some(shell) = attempt["attempt_credential"].get("shell") {
@@ -989,6 +1016,79 @@ pub(crate) mod tests {
         drop(vault);
         assert!(!config.exists());
         assert!(own.join("projects/transcript.jsonl").is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn routed_antigravity_keeps_its_sign_in_and_sends_every_connection_to_the_turns_proxy() {
+        let root = std::env::temp_dir().join(format!("tico-agy-exit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = EnvContext {
+            url: "http://127.0.0.1:1",
+            projects_dir: &root,
+            state_dir: &root,
+        };
+        let runner = Client::new(ctx.url, "synthetic-runner-token", 1, 0).unwrap();
+        let sign_in =
+            r#"{"token":{"access_token":"ya29.synthetic","refresh_token":"1//synthetic"}}"#;
+        let mut attempt = serde_json::json!({
+            "id": "agy-attempt", "config": {"runtime": "antigravity"},
+            "subscriptions": [{
+                "id": "plan", "kind": "antigravity_login", "runtime": "antigravity", "billing": "subscription",
+                "source": "agent", "revision": 1, "delivery": "model_exit", "exit_generation": 3,
+            }],
+        });
+        // Without its sign-in the turn has nothing to run on.
+        attempt["attempt_credential_required"] = serde_json::json!(true);
+        let mut vault = Vault::default();
+        assert!(environment_from(
+            &ctx,
+            &attempt,
+            &mut vault,
+            Some(serde_json::json!({})),
+            Some(&runner)
+        )
+        .await
+        .is_err());
+        attempt["attempt_credential"] = serde_json::json!({
+            "id": "plan", "kind": "antigravity_login", "runtime": "antigravity", "revision": 1,
+            "billing": "subscription", "file": "antigravity-cli/antigravity-oauth-token", "value": sign_in,
+        });
+        let mut vault = Vault::default();
+        let mut env = environment_from(
+            &ctx,
+            &attempt,
+            &mut vault,
+            Some(serde_json::json!({})),
+            Some(&runner),
+        )
+        .await
+        .unwrap();
+        env.insert("NO_PROXY".into(), "*".into());
+        env.insert("ALL_PROXY".into(), "socks5://elsewhere:1080".into());
+        env.insert("HTTPS_PROXY".into(), "http://corporate:3128".into());
+        vault.model_exit_environment(&root, &mut env).unwrap();
+        assert_eq!(vault.subscriptions.len(), 1);
+        assert_eq!(vault.subscriptions[0].kind, "antigravity_login");
+        assert_eq!(vault.subscriptions[0].written, sign_in);
+        let exit = vault.model_exit.as_ref().unwrap();
+        assert!(exit.provider == crate::model_exit::Provider::Antigravity);
+        let proxy = format!(
+            "http://tico:{}@{}",
+            exit.token,
+            exit.url.strip_prefix("http://").unwrap()
+        );
+        assert!(proxy.contains("@127.0.0.1:"));
+        for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            assert_eq!(env[key], proxy, "{key}");
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            assert_eq!(env[key], "127.0.0.1,localhost,::1", "{key}");
+        }
+        assert!(!env.contains_key("ALL_PROXY"));
+        assert!(vault.values.contains(&exit.token));
+        vault.model_exit.take().unwrap().stop().await;
+        drop(vault);
         std::fs::remove_dir_all(root).unwrap();
     }
 

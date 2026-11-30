@@ -708,7 +708,7 @@ impl Exits {
             .iter()
             .any(|v| v.is_empty() || v.len() > 128)
             || b.generation == 0
-            || !matches!(b.provider.as_str(), "claude" | "codex")
+            || !matches!(b.provider.as_str(), "claude" | "codex" | "antigravity")
         {
             return Err(error(StatusCode::BAD_REQUEST, "invalid model exit grant"));
         }
@@ -1473,6 +1473,41 @@ mod tests {
         assert!(exits.take("t1", &ticket, Side::Client).is_some());
         assert!(exits.take("t1", &ticket, Side::Client).is_none());
         assert!(exits.take("t1", &exit_ticket, Side::Exit).is_some());
+    }
+
+    #[test]
+    fn antigravity_tunnels_are_model_tunnels_and_other_providers_are_no_grant() {
+        let mut exits = exits();
+        let (open, mut opens) = mpsc::unbounded_channel();
+        let (cancel, _) = watch::channel(None);
+        exits.model_links.insert(
+            "laptop".into(),
+            Link {
+                serial: 1,
+                open,
+                cancel,
+            },
+        );
+        let binding = |provider: &str| ModelBinding {
+            runner_id: "server".into(),
+            exit: "laptop".into(),
+            attempt_id: "attempt".into(),
+            owner: "owner".into(),
+            plan: "plan".into(),
+            revision: 2,
+            generation: 1,
+            provider: provider.into(),
+        };
+        assert_eq!(
+            code(exits.admit_model("other", binding("gemini"))),
+            "invalid model exit grant"
+        );
+        assert!(exits.admit_model("agy", binding("antigravity")).is_ok());
+        let opened: Value = serde_json::from_str(&opens.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            (opened["kind"].as_str(), opened["id"].as_str()),
+            (Some("model"), Some("agy"))
+        );
     }
 
     #[test]

@@ -270,6 +270,7 @@ def _model_binding(c, runner_id, attempt_id, generation):
         not exit_row
         or not _model_capable(exit_row)
         or (sub["kind"] == plan_exits.CODEX_KIND and plan_exits.routed(c, sub) != route)
+        or (sub["kind"] == plan_exits.ANTIGRAVITY_KIND and not plan_exits.carries(exit_row, sub))
     ):
         raise _model_stale()
     return {
@@ -553,7 +554,7 @@ def install(app, store, auth, mutate, execution, sessions, vault):
             if binding != grant or binding["exit"] != runner["id"] or sessions.exit_epoch() != epoch:
                 raise _model_stale()
             credential = model_subscriptions.model_exit_credential(c, vault, sub)
-            if not credential or not store.plan_exit_current(c):
+            if credential is None or not store.plan_exit_current(c):
                 raise _model_stale()
         return JSONResponse({"provider": binding["provider"], **credential}, headers={"Cache-Control": "no-store"})
 

@@ -34,14 +34,17 @@ retired, Tico picks the next eligible personal computer.
 Use `tico subscription exit <person>` to read the setting and `tico subscription set-exit <person> <computer-id>`
 to change it.
 
-Company admins can enable Claude and ChatGPT plan routing with exit-only upkeep using
+Company admins can enable Claude, ChatGPT and Antigravity plan routing with exit-only upkeep using
 `tico settings plan-exit-routing on`. The company setting starts off and enabling it requires a healthy screen relay.
-A Claude Code or Codex turn on another personal computer then uses the selected exit's model link. If the link is down,
+A Claude Code, Codex or Antigravity turn on another personal computer then uses the selected exit's model link. If the link is down,
 the turn shows **Waiting for** followed by the exit computer's name. It can be claimed again when the link returns.
 Both computers need current runners. Codex routing requires Codex 0.170.0 or later on both computers. Turns on the exit itself,
 cloud and hosted computers, and turns on API keys send model requests directly.
 A routed Codex turn uses a temporary login that only works with its runner's loopback relay.
 To use the plan from a shell on another personal computer, start a separate Tico turn.
+A routed Antigravity turn keeps the plan's Google sign-in on its own computer. agy's connections to Google go through
+the exit, so Google sees the exit's address. Its connections to other hosts leave from the turn's computer.
+Antigravity sign-ins run on the exit.
 Full Claude logins also run direct when the selected exit is a Mac. Claude keeps the login in
 the Mac's keychain, where the exit runner can't refresh a separate copy from a file. Claude setup tokens can
 route through any selected exit.

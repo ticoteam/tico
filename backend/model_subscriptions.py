@@ -2959,6 +2959,8 @@ def model_exit_credential(c, vault, sub):
 
     if not (value := open_payer(c, vault.cipher, sub)):
         return None
+    if sub["kind"] == plan_exits.ANTIGRAVITY_KIND:
+        return {}  # the exit only dials Google for agy, whose sign-in the turn holds (claim_credential)
     if sub["kind"] == "claude_token":
         return {"access_token": value}
     try:
@@ -3032,6 +3034,20 @@ def claim_credential(c, vault, runner_id, attempt_id, delivery="claim"):
     """Open the lease's payer for the authenticated runner after saving the secret-free receipt."""
     from .agent_subscriptions import CAPABILITY
 
+    if delivery == "model_exit":
+        # agy keeps its sign-in on the turn's computer: only its connections go through the exit (plan_exits).
+        given = _leased_payer(c, runner_id, attempt_id, delivery)
+        caps = (H._json(given["capabilities"], []) or []) if given else []
+        bound = model_exit_payer(c, runner_id, attempt_id)
+        if (
+            not given
+            or not bound
+            or bound[0]["kind"] != plan_exits.ANTIGRAVITY_KIND
+            or CAPABILITY not in caps
+            or not carries(bound[0]["kind"], caps)
+        ):
+            return None
+        return _lease_value(c, vault, given, bound[0])
     if delivery not in ("claim", "shell"):
         return None
     given = _leased_payer(c, runner_id, attempt_id, delivery)
