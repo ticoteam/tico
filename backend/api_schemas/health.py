@@ -75,7 +75,26 @@ SCHEMAS.update(
                 "turn_summary": "s",
                 "disk": {
                     "anyOf": [
-                        obj({}, session_worktrees=items(ref("HealthSessionWorktrees"))),
+                        # Each part only when the computer sent it (health._disk_row); a bot reader loses the worktrees.
+                        obj(
+                            {
+                                "total_bytes": "i",
+                                "free_bytes": "i",
+                                "cleanup": obj(
+                                    {
+                                        "at": "s",
+                                        "free_before_bytes": "i",
+                                        "free_after_bytes": "i",
+                                        "low_bytes": "i",
+                                        "freed_bytes": "i",
+                                        "classes": items(obj({"kind": "s", "count": "i", "bytes": "i"})),
+                                        "still_low": "b",
+                                    }
+                                ),
+                            },
+                            required=[],
+                            session_worktrees=items(ref("HealthSessionWorktrees")),
+                        ),
                         {"type": "null"},
                     ],
                     "description": "Its disk (total_bytes, free_bytes, cleanup) and each bot's session worktrees on it, "

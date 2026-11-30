@@ -18,7 +18,7 @@ from . import read_cache
 from .auth import validate_identity
 from .store import Problem
 from . import bot_settings as BS
-from .api_contract import KEYLESS, api_v2
+from .api_contract import KEYLESS, api_v2, error
 
 SETTINGS = 'repos_new_bot_default'
 # What New agents get gives a new bot: their own repo, or All repos in use with read or with write.
@@ -1634,7 +1634,17 @@ def install(app, store, service):
 
     @app.put(
         '/api/v2/repositories/{owner}/{repo}',
-        **api_v2("Repositories", "updateRepository", "Tick or edit a repository", "RepositoryRow", idempotency=KEYLESS),
+        **api_v2(
+            "Repositories",
+            "updateRepository",
+            "Tick or edit a repository",
+            "RepositoryRow",
+            idempotency=KEYLESS,
+            responses={
+                "403": error("forbidden: only the owner or an admin changes repository access"),
+                "404": error("not_found: no such repository; refresh the list"),
+            },
+        ),
     )
     def update(request: Request, owner: str, repo: str, body: RepoUpdate):
         who = human(request, True)

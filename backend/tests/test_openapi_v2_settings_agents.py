@@ -9,8 +9,9 @@ import pytest
 
 from backend.tests.helpers.api import get, headers, post, restrict, runner
 from backend.tests.helpers.credentials import setup
-from backend.tests.helpers.model_subscriptions import add, machine, pick
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.api import claim
+from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine, on, pick
+from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
 
 
 @pytest.fixture
@@ -138,3 +139,47 @@ def test_an_agents_task_model_answers_its_declared_shape(api, call):
         json={"task_model": None, "expected_revision": saved["revision"]},
     )
     assert cleared["task_model"] is None and cleared["readiness"] is None
+
+
+def test_a_stale_an_unchanged_and_a_missing_bot_access_save_are_refusals_the_contract_publishes(api):
+    """A save on an old revision answers 409 version_conflict, the same access again 409 unchanged, and a bot that is
+    not there 404: each declared, with the shared error body."""
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+
+    def save(bot, body):
+        return api.put(f"/api/v2/bots/{bot}/access", json=body, headers=headers())
+
+    first = get(api, "bots/ops/access")
+    levels = {level: first[level] for level in ("see", "read", "write")}
+    levels["read"] = {**levels["read"], "everyone": not levels["read"]["everyone"]}
+    assert save("ops", {**levels, "revision": first["revision"]}).status_code == 200
+    access = get(api, "bots/ops/access")
+    same = {**levels, "revision": access["revision"]}
+    refused(document, "setBotAccess", save("ops", same), 409, "unchanged")
+    refused(
+        document, "setBotAccess", save("ops", {**same, "revision": access["revision"] - 1}), 409, "version_conflict"
+    )
+    refused(document, "setBotAccess", save("nobody", same), 404, "not_found")
+
+
+def test_a_reconnect_and_a_removal_that_would_stop_runs_are_refusals_the_contract_publishes(api):
+    """With a run going on the plan and agents paid by it, a reconnect and a removal each answer 409 confirm_restart
+    with what would stop (and, for a removal, the agents that lose their Paid by), as declared."""
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    sid = add(api)["id"]
+    m = machine(api)
+    pick(api, "ops", "claude", sid)
+    post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    turn = claim(api, m)
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-one"}, m["token"])
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    reconnect = api.post(f"/api/v2/model-subscriptions/{sid}", json={"secret": OTHER}, headers=headers())
+    error = refused(document, "changeModelSubscription", reconnect, 409, "confirm_restart")
+    assert error["running"] == 1 and error["computers"] == 1
+    removal = api.delete(f"/api/v2/model-subscriptions/{sid}", headers=headers())
+    error = refused(document, "removeModelSubscription", removal, 409, "confirm_restart")
+    assert error["running"] == 1 and "ops" in [a["bot"] for a in error["agents"]]
+    other = api.delete(f"/api/v2/model-subscriptions/{sid}?confirm=true", headers=headers("cara-test"))
+    refused(document, "removeModelSubscription", other, 403, "forbidden")

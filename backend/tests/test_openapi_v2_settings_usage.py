@@ -8,6 +8,7 @@ import re
 
 import pytest
 
+from backend.auth import Identity
 from backend.models import StructuredReadiness
 from backend.store import H
 from backend.tests.helpers.api import headers
@@ -256,6 +257,43 @@ def test_health_its_checks_a_stuck_agent_and_each_computers_session_worktrees_an
     assert shown["stuck"] and shown["stuck"][0]["bot"] == "helper"
     (computer,) = shown["computers"]
     assert computer["disk"]["session_worktrees"][0]["count"] == 4
+
+
+def test_health_a_disk_without_session_worktrees_and_a_bots_redacted_view_answer_their_declared_shape(environment):
+    """A computer whose report has a disk but no session worktrees, read by an administrator, and the same computer
+    with worktrees read by a bot, which never gets them: both disks are valid answers, so neither may need the
+    worktree list."""
+    api = environment()
+    runner = enrolled(api)
+    add_bot(api, "helper")
+    gb = 1024**3
+    plain = {"schema_version": 1, "runtimes": {}, "bots": {}, "disk": {"total_bytes": 157 * gb, "free_bytes": 3 * gb}}
+
+    def report(**extra):
+        return StructuredReadiness.model_validate({**plain, **extra}).model_dump()
+
+    heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runner_states SET readiness=? WHERE runner_id=?", (json.dumps(report()), runner))
+    check = checker(api, lambda who=None: signed_in(who) if who else signed_in())
+    (computer,) = check("getHealth", "get", "/api/v2/health", reads=["$.computers[].disk"])["computers"]
+    assert computer["disk"]["total_bytes"] == 157 * gb and "session_worktrees" not in computer["disk"]
+
+    sessions = {"at": "2026-11-27T06:00:00+00:00", "bots": {"helper": {"count": 4, "bytes": gb}}}
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET readiness=? WHERE runner_id=?",
+            (json.dumps(report(session_worktrees=sessions)), runner),
+        )
+        c.execute(
+            "INSERT INTO agents(bot,harness,token_hash,created_at,created_by) VALUES('helper','hermes','x',?,'human:ana')",
+            (H.now(),),
+        )
+    api.app.state.store.settings.test_identities["helper-bot"] = Identity("bot:helper", "bot", agent="hermes")
+    seen = check("getHealth", "get", "/api/v2/health", who="helper-bot", reads=["$.computers[].disk"])
+    assert seen["audience"] == "bot"
+    (computer,) = seen["computers"]
+    assert computer["disk"]["free_bytes"] == 3 * gb and "session_worktrees" not in computer["disk"]
 
 
 def test_the_usage_read_declares_every_filter_it_reads(api):

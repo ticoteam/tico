@@ -36,7 +36,10 @@ def register(app, auth, mutate, settings, store, visual_view):
             responses={
                 "403": error("forbidden: only the owner removes someone"),
                 "404": error("not_found: no such person"),
-                "409": error("has_history: the person has history, so they stay as left"),
+                "409": error(
+                    "has_history: the person has history, so they stay as left. not_removable: they are not marked left yet "
+                    "or come from directory sync; detail says which"
+                ),
             },
         ),
     )

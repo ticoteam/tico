@@ -278,3 +278,23 @@ SCHEMAS['AgentSubscriptionList'] = obj(
     },
     required=['subscriptions'],
 )
+
+# The 409 `confirm_restart` of a reconnect or a removal (model_subscriptions._confirm and remove): the shared error with
+# what would stop, so the page can say it before the person confirms. `agents` comes with a removal only: the agents
+# the caller may read whose Paid by it clears.
+SCHEMAS['ConfirmRestartProblem'] = obj(
+    {
+        'error': obj(
+            {
+                'code': {'enum': ['confirm_restart']},
+                'detail': 's',
+                'retryable': 'b',
+                'running': 'i',
+                'sessions': 'i',
+                'computers': 'i',
+                'agents': items(obj({'bot': 's', 'runtime': _RUNTIME})),
+            },
+            required=['code', 'detail', 'running', 'sessions', 'computers'],
+        )
+    }
+)

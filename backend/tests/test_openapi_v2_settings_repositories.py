@@ -7,7 +7,7 @@ import re
 import pytest
 
 from backend.tests.helpers.github_app import api, auth, connect, gh  # noqa: F401 - fixtures
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
 from backend.tests.helpers.repositories import catalog
 
 
@@ -55,3 +55,17 @@ def test_a_product_repository_preview_and_create_answer_their_declared_shape(api
     body = {k: preview[k] for k in ("org", "name", "visibility", "auto_init")} | {"confirmed": True}
     created = call("createProductRepository", "post", "/api/v2/github/product-repos", json=body)
     assert created["repository"] == "Acme/tico-recorder" and created["auto_init"] is False
+
+
+def test_a_tick_on_a_repository_gone_since_the_list_and_one_by_a_teammate_are_refusals_the_contract_publishes(
+    api,  # noqa: F811 - the fixture above
+    gh,  # noqa: F811
+):
+    """A repository removed after the page listed it answers 404, and a teammate who is not an admin 403: both are
+    declared, with the shared error body."""
+    catalog(api, gh)
+    document = api.get("/api/v2/openapi.json", headers=auth()).json()
+    gone = api.put("/api/v2/repositories/Acme/removed", json={"enabled": True}, headers=auth())
+    refused(document, "updateRepository", gone, 404, "not_found")
+    teammate = api.put("/api/v2/repositories/Acme/product", json={"enabled": True}, headers=auth("person-test"))
+    refused(document, "updateRepository", teammate, 403, "forbidden")

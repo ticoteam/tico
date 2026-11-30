@@ -381,6 +381,14 @@ def register(
             "setBotAccess",
             "Set who may see, read and write to a bot; send the revision you read (409 version_conflict otherwise)",
             "BotAccessView",
+            responses={
+                "403": error("forbidden: only the owner, an admin or someone who manages the bot changes its access"),
+                "404": error("not_found: no such bot, or one the caller may not see"),
+                "409": error(
+                    "version_conflict: the bot's settings changed since they were read; refresh and send the new "
+                    "revision. unchanged: that is already who has access"
+                ),
+            },
         ),
     )
     def bot_access_write(request: Request, bot: str, body: M.BotAccess):

@@ -16,7 +16,7 @@ from backend import directory_sources, screening, sleep_idle
 from backend.store import H, encode
 from backend.tests.helpers.api import headers, post, runner
 from backend.tests.helpers.onboarding import OWNER_EMAIL, environment, signed_in  # noqa: F401 - fixture
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
 from backend.tests.helpers.people_access import call as people_call
 
 
@@ -131,6 +131,17 @@ def test_screening_answers_each_door_and_the_recent_holds(api, call):
     assert {r["task"] for r in view["recent"]} == {tid, None} and None in {r["score"] for r in view["recent"]}
     saved = call("setScreening", "put", "/api/v2/screening", json={"mail": "hold", "model": False}, reads=reads)
     assert saved["modes"]["mail"] == "warn" and saved["layers"]["model"] is False
+
+
+def test_screening_read_and_saved_by_a_teammate_who_is_not_an_admin_is_a_refusal_the_contract_publishes(api):
+    """Screening is for an owner or an admin: anyone else gets 403 on both the read and the save, as declared."""
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    seen = api.get("/api/v2/screening", headers=headers("cara-test"))
+    refused(document, "getScreening", seen, 403, "forbidden")
+    saved = api.put(
+        "/api/v2/screening", json={"mail": "warn"}, headers=headers("cara-test") | {"Idempotency-Key": "s1"}
+    )
+    refused(document, "setScreening", saved, 403, "forbidden")
 
 
 def test_assistant_oks_cloud_support_and_a_computer_rename_answer_their_declared_shape(api, call):
@@ -266,3 +277,13 @@ def test_removing_a_left_person_answers_its_declared_shape(environment):
     left = call("updatePerson", "post", f"/api/v2/humans/{pid}", json={"left": True})
     assert left["id"] == pid
     assert call("removePerson", "delete", f"/api/v2/humans/{pid}") == {"person": pid, "removed": True}
+
+
+def test_removing_a_person_not_marked_left_is_a_refusal_the_contract_publishes(environment):
+    """Someone still active cannot be removed: 409 not_removable, declared beside has_history."""
+    api = environment()
+    pid = people_call(api, "POST", "/humans", {"name": "E2E Tester", "email": "e2e-tester@acme.example"})["person"]
+    document = api.get("/api/v2/openapi.json", headers=signed_in()).json()
+    kept = api.delete(f"/api/v2/humans/{pid}", headers=signed_in())
+    error = refused(document, "removePerson", kept, 409, "not_removable")
+    assert error["detail"] == "Mark them as left first"
