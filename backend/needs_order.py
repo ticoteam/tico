@@ -134,7 +134,7 @@ def blocking(c: Any, auth: Any, who: Any, items: list[Row]) -> dict[str, int]:
     dependents = {d for held in found.values() for d, _n, _s in held}
     if not dependents:
         return {}
-    readable = cast(set[str], _readable_task_ids(c, auth.task_sql(c, who), dependents))
+    readable = _readable_task_ids(c, auth.task_sql(c, who), dependents)
     out: dict[str, int] = {}
     for x in items:
         held = {d for t in _tasks_of(x) for d, _n, _s in found.get(t, []) if d in readable}

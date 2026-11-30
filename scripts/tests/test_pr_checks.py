@@ -2848,6 +2848,25 @@ def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(
         assert after["narrow"]["left_transitive"] == before["narrow"]["left_transitive"], event
 
 
+@pytest.mark.parametrize(
+    "changed", ["backend/views_machines.py", "backend/views_conversations.py", "backend/views_needs.py"]
+)
+def test_an_edit_to_a_views_split_module_runs_every_test_an_edit_to_views_runs(changed, repo_map):
+    # M-8a moved views.py's computers, chat runs and Needs you into these modules. views.py is a hub the map stops at,
+    # so an edit here selected about half the pull request plan and a quarter of the queue plan an edit to that code
+    # ran before the split (review round 2 compared them): Health and the chat snapshot's privacy test among the lost.
+    for event in checks.NARROW:
+        before = set(light_plan(["backend/views.py"], event, repo_map, added=[])["python"])
+        after = set(light_plan([changed], event, repo_map, added=[])["python"])
+        assert before - after == set(), event
+    pull_request = set(light_plan([changed], "pull_request", repo_map, added=[])["python"])
+    assert (
+        "backend/tests/test_task_privacy_reads.py" in pull_request
+    )  # the snapshot leaves a private task's message out
+    if changed == "backend/views_machines.py":
+        assert "backend/tests/test_health.py" in pull_request  # Health lists what operation_issues builds
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_cli_command_change_runs_the_cli_spec_test_even_in_a_light_plan(event, repo_map):
     # Nov 13: #3598 added `tico growth source push src_1 --file signups.csv` in clients/commands/strategy.py; its light

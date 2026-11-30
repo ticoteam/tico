@@ -33,6 +33,8 @@ CHECK_ALSO = {
     "backend/thread_post.py": _THREAD_SQL,
     "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
     "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
+    # operation_issues builds the issues Health lists; test_health.py reads them through the endpoint, two hops away.
+    "backend/views_machines.py": ("backend/tests/test_health.py",),
 }
 
 
@@ -1610,15 +1612,19 @@ QUEUE_HUB_INPUTS = {
     "backend/store.py": ("backend/threads.py",),
     "backend/hubdb.py": ("backend/waiting_on.py",),
 }
-# Modules split out of one that re-exports every name they define, so callers still import them through it
-# (backend/models.py's request models, M-9a). A light plan takes an edit to one as an edit to that module: models.py is
-# no hub, and through it alone an edit to TaskCreate's new home reached 22 tests on a pull request instead of 49, and
-# 64 in the queue instead of 488.
+# Modules split out of one that re-exports every name they define, so callers still import them through it. A light plan
+# takes an edit to one as an edit to that module. backend/models.py's request models (M-9a): models.py is no hub, and
+# through it alone an edit to TaskCreate's new home reached 22 tests on a pull request instead of 49, and 64 in the queue
+# instead of 488. backend/views.py's computers, chat runs and Needs you (M-8a): views.py is a hub the map does not
+# follow, and an edit to one module reached about half its pull request plan and a quarter of its queue plan.
 SPLIT_FROM = {
     "backend/models_base.py": "backend/models.py",
     "backend/models_tasks.py": "backend/models.py",
     "backend/models_goals.py": "backend/models.py",
     "backend/models_team.py": "backend/models.py",
+    "backend/views_machines.py": "backend/views.py",
+    "backend/views_conversations.py": "backend/views.py",
+    "backend/views_needs.py": "backend/views.py",
 }
 TIMINGS_FILE = "scripts/test-timings.json"
 
