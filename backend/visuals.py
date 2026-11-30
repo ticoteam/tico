@@ -969,10 +969,9 @@ def readable(c, auth, files, actor, task_actor, fid, number):
     """(reader, file row, stored version, page row or None) when the token's reader may read version `number` of the
     file now, else None. The checks the file's own download makes (files.version_refusal: a page's audience, its blob
     on every page that holds it, a postal scan's grant, the file's visibility), on the owner and access list as stored
-    now (auth.sync_access: this route has no sign-in to adopt them), and never an archived file or page."""
+    now (_snapshot adopts them first), and never an archived file or page."""
     from .files import stored_version, version_refusal
 
-    auth.sync_access(c)
     who = token_reader(c, auth, actor)
     if task_actor:
         from dataclasses import replace
@@ -993,10 +992,13 @@ def readable(c, auth, files, actor, task_actor, fid, number):
 
 
 @contextmanager
-def _snapshot(store):
+def _snapshot(store, auth):
     """A read in one snapshot (as events.read): the reader's access checks and the rows served or filled under them
-    agree, with no write committing between them."""
+    agree, with no write committing between them. The owner and access list as stored now are adopted first, outside
+    the snapshot (auth.sync_access: this route has no sign-in to adopt them), so an old snapshot never puts back the
+    shared policy a newer request already read."""
     with store.read() as c:
+        auth.sync_access(c)
         c.execute("BEGIN")
         try:
             yield c
@@ -1021,7 +1023,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
     if not found:
         return gone
     actor, fid, number, part, task_actor = found
-    with _snapshot(store) as c:
+    with _snapshot(store, auth) as c:
         checked = readable(c, auth, files, actor, task_actor, fid, number)
         if not checked:
             return gone
@@ -1068,7 +1070,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
         if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
             # Filled in for this reader alone, with what they may see now: checked again in this read, so access
             # taken away since the read above is honoured before any live tag is filled.
-            with _snapshot(store) as c:
+            with _snapshot(store, auth) as c:
                 checked = readable(c, auth, files, actor, task_actor, fid, number)
                 if not checked:
                     return gone
