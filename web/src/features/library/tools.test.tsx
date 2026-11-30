@@ -27,6 +27,7 @@ import {
   mailboxMailQuery,
   mailboxQuery,
   mailboxSendsQuery,
+  myGoogleQuery,
   editApiTool,
   numberRequestsQuery,
   postalAddressesQuery,
@@ -1056,6 +1057,72 @@ describe('Google', () => {
       ['POST', '/api/v2/google/workspace/check', {}],
       ['DELETE', '/api/v2/google/workspace'],
     ]);
+  });
+
+  it('shows inline connect buttons when disconnected and runs the same setup and sign-in flows', async () => {
+    const CODE = 'tico google setup --code fake-1111-code';
+    const sent = serve((url) =>
+      url.endsWith('/setup-code')
+        ? { command: CODE, expires_at: '2026-11-19T12:30:00Z' }
+        : url.endsWith('/mail/google/connect')
+          ? { auth_url: 'https://accounts.example.test/auth' }
+          : url.endsWith('/mail/google')
+            ? { configured: true, mailbox: 'alex@example.test', status: 'none', message: null }
+            : google(),
+    );
+    queryClient.setQueryData(googleQuery.queryKey, google());
+    queryClient.setQueryData(myGoogleQuery.queryKey, { configured: true, mailbox: 'alex@example.test', status: 'none', message: null });
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+
+    const wsBtn = await screen.findByRole('button', { name: 'Connect Workspace' });
+    const meBtn = screen.getByRole('button', { name: 'Connect Google' });
+    expect(wsBtn.className).toContain('btn-fill');
+    expect(meBtn.className).not.toContain('btn-fill');
+
+    // Inline Workspace button opens the same Setup command dialog without opening the ⋯ menu.
+    fireEvent.click(wsBtn);
+    fireEvent.change(await screen.findByLabelText('Domain'), { target: { value: 'example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Make' }));
+    expect(await screen.findByText(CODE)).toBeTruthy();
+    expect(list(sent)).toContainEqual(['POST', '/api/v2/google/workspace/setup-code', { domain: 'example.test' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+    // Inline personal Google button runs the same tools.connectMyGoogle action.
+    fireEvent.click(meBtn);
+    await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
+  });
+
+  it('shows Connect Google as primary for non-admins and hides inline buttons once connected', async () => {
+    serve((url) =>
+      url.endsWith('/mail/google')
+        ? { configured: true, mailbox: 'alex@example.test', status: 'none', message: null }
+        : google({ can_admin: false }),
+    );
+    queryClient.setQueryData(googleQuery.queryKey, google({ can_admin: false }));
+    queryClient.setQueryData(myGoogleQuery.queryKey, { configured: true, mailbox: 'alex@example.test', status: 'none', message: null });
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+
+    const meBtn = await screen.findByRole('button', { name: 'Connect Google' });
+    expect(meBtn.className).toContain('btn-fill');
+    expect(screen.queryByRole('button', { name: 'Connect Workspace' })).toBeNull();
+
+    cleanup();
+    const connected = google({
+      workspace: { status: 'connected', domain: 'example.test', client_id: '1', delegation_url: '', checked_at: null, last_error: null },
+    });
+    serve((url) =>
+      url.endsWith('/mail/google')
+        ? { configured: true, mailbox: 'alex@example.test', status: 'connected', message: null }
+        : connected,
+    );
+    queryClient.setQueryData(googleQuery.queryKey, connected);
+    queryClient.setQueryData(myGoogleQuery.queryKey, { configured: true, mailbox: 'alex@example.test', status: 'connected', message: null });
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+
+    expect(await screen.findByText('example.test, connected')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect Workspace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Google settings' })).toBeTruthy();
   });
 });
 
