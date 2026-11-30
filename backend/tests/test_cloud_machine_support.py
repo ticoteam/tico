@@ -113,6 +113,15 @@ def test_reads_current_hq_state_and_machine_helpers_for_people(api, hq):
     assert conforms(response.json(), schema, document) is None
 
 
+def test_the_routes_keep_the_manager_they_were_set_up_with(api, hq, monkeypatch):
+    """The cloud-machine routes use the manager made where their routes were added, as the old install's closure did:
+    a later app.state.cloud_machines is not the one they read."""
+    monkeypatch.setattr(api.app.state, "cloud_machines", object())
+    response = api.get(PATH, headers=headers())
+    assert response.status_code == 200, response.text
+    assert response.json() == {"available": True, "on": True, "machines": hq.machines}
+
+
 def test_owner_turns_it_off_and_back_on_at_hq_and_records_who(api, hq):
     for on in (False, True):
         response = api.put(PATH, json={"on": on}, headers=headers())

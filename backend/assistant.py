@@ -2090,6 +2090,7 @@ class Services:
     """What the Assistant's routes use that is not in `deps`, kept on the app where the old install call stood."""
 
     onboarding: "Onboarding"
+    settings: "Settings"  # the store's settings when the routes were set up, as the old install read them once
 
 
 # The Assistant's routes, added by `api_routing.include(app, router)` after `wire(app, onboarding)`.
@@ -2101,10 +2102,9 @@ def _services(request: Request) -> Services:
     return services
 
 
-def _settings(deps: Deps) -> "Settings":
-    """The app's settings, read from its store as the old install did (`store.settings`)."""
-    settings: Settings = deps.store.settings
-    return settings
+def _settings(request: Request) -> "Settings":
+    """The app's settings as the old install read them, once, where its call stood (`store.settings`)."""
+    return _services(request).settings
 
 
 def _person(request: Request, settings: "Settings"):
@@ -2163,7 +2163,7 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
 )
 def assistant(request: Request, deps: Injected):
     """The caller's own chat: their Assistant room, the owner's included."""
-    store, settings = deps.store, _settings(deps)
+    store, settings = deps.store, _settings(request)
     who = _own(request, settings)
     # Every chat load: read first, and take the write lock only when a confirm is overdue or the room needs
     # opening.
@@ -2249,7 +2249,7 @@ def _uploads(app: "FastAPI") -> SimpleNamespace:
 
 
 def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None):
-    settings = _settings(deps)
+    settings = _settings(request)
     page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
 
     def work(c):
@@ -2281,7 +2281,7 @@ def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc
     ),
 )
 async def assistant_message(request: Request, body: M.AssistantMessage, deps: Injected):
-    store, settings = deps.store, _settings(deps)
+    store, settings = deps.store, _settings(request)
     who = _own(request, settings)
 
     def read():
@@ -2307,7 +2307,7 @@ async def assistant_message(request: Request, body: M.AssistantMessage, deps: In
 async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected):
     from .pages import Pages
 
-    store, auth, settings = deps.store, deps.auth, _settings(deps)
+    store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
     text = body.text.strip()
     if not text:
@@ -2353,7 +2353,7 @@ async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected
 def make_page_status(request: Request, tid: str, deps: Injected):
     """Only the requester's latest Make page request, including after a reconnect or another chat turn."""
     store, auth = deps.store, deps.auth
-    who = _own(request, _settings(deps))
+    who = _own(request, _settings(request))
     with store.read_transaction() as c:
         task = auth.task(c, who, auth.resolve_task(c, who, tid))
         room = find_room(c, who.actor)
@@ -2390,7 +2390,7 @@ def make_page_status(request: Request, tid: str, deps: Injected):
 # any bot chat's, in their room's conversation.
 @router.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
 async def assistant_upload(request: Request, deps: Injected):
-    store, auth, settings = deps.store, deps.auth, _settings(deps)
+    store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
 
     def admit(body):
@@ -2419,7 +2419,7 @@ async def assistant_upload(request: Request, deps: Injected):
     ),
 )
 def turn_on(request: Request, body: M.Empty, deps: Injected):
-    settings = _settings(deps)
+    settings = _settings(request)
     onboarding = _services(request).onboarding
     who = _person(request, settings)
     if who.via and not who.confirmed:  # the owner's own click, or their tap on a Confirm card
@@ -2439,7 +2439,7 @@ def turn_on(request: Request, body: M.Empty, deps: Injected):
     ),
 )
 def propose(request: Request, body: M.AssistantAction, deps: Injected):
-    settings, auth = _settings(deps), deps.auth
+    settings, auth = _settings(request), deps.auth
     caller = request.state.identity
     # The Assistant's own background run (its daily sweep: a routine of the Assistant bot, so `via` is never
     # "assistant") may put a card in one person's own Assistant chat, with `for`: as that person's card, proposed by
@@ -2530,7 +2530,7 @@ def morning(request: Request, body: M.AssistantMorning, deps: Injected):
     Assistant chat, as the Assistant. No card and nothing to confirm. Only the Assistant bot's background run may
     send it, for an active person, and once a company day per person: a second one that day is refused
     `409 already_sent_today`, whatever the caller sends."""
-    settings, auth = _settings(deps), deps.auth
+    settings, auth = _settings(request), deps.auth
     caller = request.state.identity
     assistant_run = H.is_bot(caller.actor) and H.actor_id(caller.actor) == settings.assistant_bot
     if not assistant_run or not H.is_human(body.for_person):
@@ -2624,7 +2624,7 @@ def _load(c, who, aid):
     **api_v2("Assistant", "getAssistantAction", "One proposal and how it ended", "AssistantActionResult"),
 )
 def action_show(request: Request, aid: str, deps: Injected):
-    who = _person(request, _settings(deps))
+    who = _person(request, _settings(request))
     with deps.store.read() as c:
         return {"action": action_view(_load(c, who, aid), c)}
 
@@ -2658,7 +2658,7 @@ def _settle(store: "Store", settings: "Settings", aid, who, status, result, note
     **api_v2("Assistant", "cancelAssistantAction", "Drop a proposal; it never runs", "AssistantActionResult"),
 )
 def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
-    who = _own(request, _settings(deps))
+    who = _own(request, _settings(request))
 
     def work(c):
         row = _load(c, who, aid)
@@ -2683,7 +2683,7 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
 def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps: Injected):
     """Any signed-in teammate (a person or a bot) takes back a card that is still waiting: it never runs, and the
     card owner's chat says who withdrew it, with the reason if given. Confirming stays the owner's own click."""
-    settings = _settings(deps)
+    settings = _settings(request)
     who = request.state.identity
     if not teammate(who):
         raise Problem("forbidden", "Only people and bots of the company can withdraw a proposal", 403)
@@ -2785,7 +2785,7 @@ def proposals(request: Request, deps: Injected, proposer: str = "", owner: str =
     ),
 )
 async def action_confirm(request: Request, aid: str, deps: Injected, body: M.AssistantConfirm | None = None):
-    store, settings = deps.store, _settings(deps)
+    store, settings = deps.store, _settings(request)
     who = _own(request, settings)
     if who.via_token:
         raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
@@ -2895,9 +2895,9 @@ def wire(app: "FastAPI", onboarding: "Onboarding") -> None:
     the Assistant, and `app.state.assistant_propose` (a Confirm card for a setting the person asked for)."""
     from . import org_rule_check
 
-    app.state.assistant_services = Services(onboarding=onboarding)
     deps: Deps = app.state.deps
-    auth, settings = deps.auth, _settings(deps)
+    auth, settings = deps.auth, deps.store.settings
+    app.state.assistant_services = Services(onboarding=onboarding, settings=settings)
 
     @org_rule_check.replayer("assistant_message")
     def assistant_replay(c, who, hold, replay, ingest, gate=None):

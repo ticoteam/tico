@@ -106,6 +106,7 @@ import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -2183,11 +2184,24 @@ def wire(app, settings: "Settings", store: "Store", execution: "Execution") -> N
     onboarding = getattr(app.state, "onboarding", None)
     service.on_offered = onboarding.on_cloud_offered if onboarding is not None else None
     app.state.cloud_machines = service
+    app.state.cloud_machines_services = Services(service=service, execution=execution)
+
+
+@dataclass(frozen=True)
+class Services:
+    """The manager and the execution the routes were set up with, kept as the old install's closure kept them."""
+
+    service: Manager
+    execution: "Execution"
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.cloud_machines_services
+    return services
 
 
 def _service(request: Request) -> Manager:
-    service: Manager = request.app.state.cloud_machines
-    return service
+    return _services(request).service
 
 
 def _support_state(
@@ -2386,7 +2400,7 @@ def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
     pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
     with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
     auth, mutate = deps.auth, deps.mutate
-    execution: Execution = request.app.state.execution
+    execution = _services(request).execution
     who = request.state.identity
     auth.domain(who)
     return mutate(
