@@ -13,8 +13,8 @@ import './search.css';
 import { caught, closeSearch, released, useSearchState } from './state';
 
 /* The palette from pages/8-settings/more.html?screen=search: it drops from the menu's head and covers the menu and the
-   page, which dim; Tico stays lit, since the last row hands the words to it. Base UI's dialog directly, not kit's:
-   that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
+   page, which dim; Tico stays lit, since the Ask Tico button under the list hands the words to it. Base UI's dialog
+   directly, not kit's: that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
 export function SearchDialog() {
   const { open, q, n } = useSearchState();
   // over a task open over the page, in its layer: the task's dialog hides all outside it from a screen reader
@@ -71,7 +71,7 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     draft.q = q;
   }, [n, q]);
   const [results, setResults] = useState<{ query: string; groups: Group[] }>({ query: opened, groups: [] });
-  const [selected, setSelected] = useState<string | null>();
+  const [selected, setSelected] = useState<string>();
   const [at] = useState(dropAt);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -114,26 +114,33 @@ function Palette({ n, opened }: { n: number; opened: string }) {
 
   const groups = results.query === q ? results.groups : [];
   const ask = q.trim() && registry.has('tico.ask') ? q.trim() : '';
+  // Enter and the arrows move over these alone: Ask Tico is a button of its own, so words typed into the field never
+  // reach Tico unless that button is pressed
   const hits = groups.flatMap((g) => g.hits);
-  const count = hits.length + (ask ? 1 : 0);
-  const on = selected === null && ask ? hits.length : Math.max(0, hits.findIndex((hit) => hit.key === selected));
+  const count = hits.length;
+  const on = Math.max(0, hits.findIndex((hit) => hit.key === selected));
   const starts = groups.map((_, g) => groups.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
 
   const changeQuery = (value: string) => {
     setQ(value);
     setSelected(undefined);
   };
-  const select = (i: number) => setSelected(hits[i]?.key ?? null);
+  const select = (i: number) => setSelected(hits[i]?.key);
   const choose = (i: number) => {
-    closeSearch();
     const hit = hits[i];
-    if (hit) {
-      // a Recent views row is that list's own, not Search's
-      if (!isViewHit(hit)) remember(hit);
-      void run(hit.run.id, hit.run.input, { via: 'search' });
-    } else if (ask) void run('tico.ask', { text: ask }, { via: 'search' });
+    if (!hit) return;
+    closeSearch();
+    // a Recent views row is that list's own, not Search's
+    if (!isViewHit(hit)) remember(hit);
+    void run(hit.run.id, hit.run.input, { via: 'search' });
+  };
+  const askTico = () => {
+    closeSearch();
+    void run('tico.ask', { text: ask }, { via: 'search' });
   };
   const keys = (e: KeyboardEvent) => {
+    // an input method's Enter commits the word being composed; Safari sends it after compositionend, as key code 229
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (!count) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -182,28 +189,32 @@ function Palette({ n, opened }: { n: number; opened: string }) {
         />
         {q && <IconButton icon="close" label={copy.clear} size="sm" onClick={() => changeQuery('')} />}
       </label>
-      <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
-        {groups.map((g, gi) => (
-          <div key={g.name} role="group" aria-label={g.name} className="pal-set">
-            <div className="pal-group t-label">
-              <span>{g.name}</span>
-              {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
+      <div className="pal-body">
+        <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
+          {groups.map((g, gi) => (
+            <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+              <div className="pal-group t-label">
+                <span>{g.name}</span>
+                {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
+              </div>
+              {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
             </div>
-            {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
-          </div>
-        ))}
-        {q.trim() && !hits.length && (
-          <p className="sr-none">
-            {copy.nothing} <b>{q.trim()}</b>
-          </p>
-        )}
+          ))}
+          {q.trim() && !hits.length && (
+            <p className="sr-none">
+              {copy.nothing} <b>{q.trim()}</b>
+            </p>
+          )}
+        </div>
         {ask && (
-          <div className={on === hits.length ? 'sr pal-ask is-on' : 'sr pal-ask'} {...option(hits.length)}>
-            <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
-            <span>
-              {copy.ask} <b>{ask}</b>
-            </span>
-            <em />
+          <div className="pal-foot">
+            <button type="button" className="sr pal-ask" onClick={askTico}>
+              <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
+              <span>
+                {copy.ask} <b>{ask}</b>
+              </span>
+              <em />
+            </button>
           </div>
         )}
       </div>

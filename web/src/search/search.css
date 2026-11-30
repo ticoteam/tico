@@ -10,17 +10,21 @@
 .pal-field>.ico{width:18px;height:18px;color:var(--muted);order:-2}
 .pal-field input{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--ink);padding:0}
 .pal-field input::placeholder{color:var(--muted)}
-.pal-list{min-height:0;overflow:auto;scrollbar-width:none;padding:var(--s-1) var(--s-1h) var(--s-1h)}
+/* the list and the Ask Tico foot scroll together: on a short viewport the foot never squeezes the results */
+.pal-body{min-height:0;overflow:auto;scrollbar-width:none}
+.pal-list{padding:var(--s-1) var(--s-1h) var(--s-1h)}
 /* opened with nothing to show yet (no words, nothing used before): the field alone, no empty list under a line */
 .pal-list:empty{display:none}
-.pal:has(>.pal-list:empty)>.pal-field{border-bottom:0}
+.pal:has(>.pal-body>.pal-list:empty)>.pal-field{border-bottom:0}
 .pal-set{display:contents}
 /* a group's name is bigger and heavier than its rows (Chris, Nov 18); its count stays small */
 .pal-group{height:38px;display:flex;align-items:flex-end;gap:var(--s-2);padding:0 var(--s-2) calc(var(--s-2) - 1px);color:var(--ink)}
 .pal-group .count{font-weight:var(--w-text)}
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-.pal-ask{position:relative;margin-top:calc(var(--s-3) - 1px);color:var(--ink)}
+/* Ask Tico sits under the list, out of the results Enter and the arrows move over: a button, pressed or clicked */
+.pal-foot{padding:0 var(--s-1h) var(--s-1h)}
+.pal-ask{position:relative;width:100%;margin-top:calc(var(--s-3) - 1px);border:0;background:none;font-family:inherit;font-size:inherit;text-align:left;cursor:pointer;color:var(--ink)}
 .pal-ask::before{content:"";position:absolute;left:-6px;right:-6px;top:-6px;border-top:1px solid var(--line-strong)}
 .pal-ask b{font-weight:var(--w-strong)}
 .pal .sr-none{padding:calc(var(--s-6) + var(--s-1)) var(--s-2) calc(var(--s-5) + var(--s-0))}
