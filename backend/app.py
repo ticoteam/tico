@@ -2647,9 +2647,9 @@ def _install_features(
     from .librarian_setup import install as install_librarian_setup
 
     install_librarian_setup(app, store, auth, mutate)
-    from .goal_routes import install as install_goal_routes
+    from . import goal_routes
 
-    install_goal_routes(app, store, auth, mutate, settings)
+    api_routing.include(app, goal_routes.router)
     from . import replay
 
     api_routing.include(app, replay.router)
