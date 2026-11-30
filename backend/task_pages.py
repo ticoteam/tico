@@ -404,6 +404,7 @@ def _replace_submitted(
     for page in submitted:
         other = str(page["file_id"])
         if other != file_id and L.unlink(conn, other, "task:" + str(row["id"]), document, by):
+            # Its requirement_pages row is marked replaced by the _submit_pages that follows (no longer live).
             replaced.append(f"page:{other}@{page['version']}")
     return replaced
 
@@ -477,9 +478,17 @@ def _submit_pages(
     saying: Row | None = None,
 ) -> Row | None:
     """Pin the live document set before evaluating the task. Link and archive edits leave other submissions alone."""
+    from . import hubdb
     from . import task_engine as E
 
     pages = live_documents(conn, row["id"], document)
+    # A page unlinked, archived or deleted is no longer submitted: its row is replaced, so the Jev step stops judging
+    # it for this task (page_verdicts.WAITING_SQL) and its rounds show it replaced.
+    conn.execute(
+        "UPDATE requirement_pages SET replaced_at=? WHERE visit_id=? AND requirement_id=? AND replaced_at IS NULL "
+        "AND file_id NOT IN (SELECT value FROM json_each(?))",
+        (hubdb.now(), row["visit"]["id"], found["id"], json.dumps(sorted(pages))),
+    )
     if version is not None:
         if file_id not in pages:
             return None

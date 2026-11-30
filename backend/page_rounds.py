@@ -166,17 +166,17 @@ def rounds(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> lis
         (task_id, requirement_id),
     )
     snapshots = {a["id"]: P.answer_pages(conn, task_id, a) for a in answers}
-    # The same version attached again (a new commit to judge it against) is one round: from its first attach, with
-    # its newest verdict.
+    # The same version attached again right after itself (a new commit to judge it against) is one round: from its
+    # first attach, with its newest verdict. A version attached again after another version of the page is a new round.
     runs: list[tuple[str, Row]] = []
-    positions: dict[tuple[str, int], int] = {}
+    newest: dict[str, int] = {}  # file id -> index of its newest run
     for page in pages:
-        key = (str(page["file_id"]), int(page["version"]))
-        if key in positions:
-            index = positions[key]
+        fid, version = str(page["file_id"]), int(page["version"])
+        index = newest.get(fid)
+        if index is not None and int(runs[index][1]["version"]) == version:
             runs[index] = (runs[index][0], page)
         else:
-            positions[key] = len(runs)
+            newest[fid] = len(runs)
             runs.append((str(page["created_at"]), page))
     out: list[Row] = []
     for index, (start, page) in enumerate(runs):
