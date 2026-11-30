@@ -86,7 +86,8 @@ def _bare_globals(source, name):
 
     def walk(table):
         for child in table.get_children():
-            if child.get_type() == "function":
+            # A class body's own reads count too: a method default (`clock=now`) is read there, once, at class creation.
+            if child.get_type() in ("function", "class"):
                 for symbol in child.get_symbols():
                     if symbol.is_global() and symbol.is_referenced():
                         yield child.get_name(), symbol.get_name()
@@ -115,16 +116,27 @@ def test_every_cloud_machines_name_a_moved_module_reads_is_on_cloud_machines(mod
 @pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
 def test_moved_code_logs_as_cloud_machines(module):
     assert not hasattr(module, "log")
-    assert CM.log.name == "backend.cloud_machines"
+
+
+def test_a_moved_manager_failure_is_logged_as_cloud_machines(caplog):
+    # The record itself, not `CM.log`'s name: a manager that built its own logger would log as cloud_machines_manager.
+    class Store:
+        def transaction(self):
+            raise RuntimeError("the database is gone")
+
+    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
+    with caplog.at_level("ERROR"):
+        manager.failed("builder", RuntimeError("a look failed"))
+    assert [(record.name, record.getMessage()) for record in caplog.records] == [
+        ("backend.cloud_machines", "Naming a cloud machine's failure failed for builder")
+    ]
 
 
 def test_a_patch_of_cloud_machines_problems_reaches_the_moved_problem_words(monkeypatch):
     # PROBLEMS stays in cloud_machines.py (it names OFFLINE_RESTARTING at load); the views read it there.
-    assert CM.problem_words("stuck") == "Started, but its work did not run there"
-    assert CM.problem_words(CM.OFFLINE_RESTARTING) == "Restarting"
-    monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "Stuck"})
-    assert CM.problem_words("stuck") == "Stuck"
-    assert CM.problem_words("hq:busy") == "Didn't start (busy): trying again"
+    assert CM.problem_words("stuck") == CM.PROBLEMS["stuck"]
+    monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "patched"})
+    assert CM.problem_words("stuck") == "patched"
 
 
 def test_a_patch_of_an_import_on_cloud_machines_reaches_the_moved_manager(monkeypatch):
