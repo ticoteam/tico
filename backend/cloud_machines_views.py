@@ -53,6 +53,14 @@ def _CM() -> Any:
     return cloud_machines
 
 
+def _got(row: dict[str, Any] | None) -> dict[str, Any]:
+    """`row` where the code reads it, typed: a missing row raises TypeError there, as subscripting None did before the
+    split. It keeps the type checker on every read of a row `CM.row` may not find (`_CM()` is untyped)."""
+    if row is None:
+        raise TypeError("'NoneType' object is not subscriptable")
+    return row
+
+
 # ----------------------------------------------------------------------------- what people see
 ASLEEP = "asleep; starts when work can run"
 # How a stopped machine's wait starts when a wake for this work ran nothing (`waiting`): the chat offers Wake now.
@@ -373,15 +381,15 @@ def change(
             CM.H.now(),
         ),
     )
-    before = CM.row(c, bot)
+    before: dict[str, Any] | None = CM.row(c, bot)
     fields = {"changed_by": who.actor}
     # The same choice again is no change: a refusal it has (a start HQ said no to) and its wake guard stay, so a repost
     # that only reads the view does not hide why the machine is not running.
-    if mode is not None and mode != before["mode"]:
+    if mode is not None and mode != _got(before)["mode"]:
         fields.update(mode=mode, wake_key=None)
-    if placement is not None and placement != before["placement"]:
+    if placement is not None and placement != _got(before)["placement"]:
         fields.update(placement=placement, wake_key=None)
-    if "wake_key" in fields and not before["deleting"] and before["problem"] != "no_enroll":
+    if "wake_key" in fields and not _got(before)["deleting"] and _got(before)["problem"] != "no_enroll":
         fields["problem"] = ""
     fields.update(CM.size_fields(c, before, size, grow_storage))
     if always_on is not None:
@@ -389,7 +397,7 @@ def change(
     if pause_minutes is not None:
         fields["pause_minutes"] = pause_minutes
     CM.save(c, bot, **fields)
-    after = CM.row(c, bot)
+    after = _got(CM.row(c, bot))
     if after["mode"] == "cloud" and after["placement"] == "shared":
         CM.ensure_shared(c)
     if after["mode"] == "cloud":
@@ -404,7 +412,7 @@ def change(
         {
             key: after[key]
             for key in ("mode", "placement", "size", "always_on", "pause_minutes", "grow_storage")
-            if after[key] != before[key]
+            if after[key] != _got(before)[key]
         },
     )
     return CM.view(c, bot, execution.store.settings)
@@ -473,7 +481,7 @@ def change_shared(
     if pause_minutes is not None:
         CM.checked_pause(pause_minutes)
     CM.ensure_shared(c)
-    before = CM.row(c, CM.SHARED)
+    before: dict[str, Any] | None = CM.row(c, CM.SHARED)
     fields = {"changed_by": who.actor}
     fields.update(CM.size_fields(c, before, size, grow_storage))
     if always_on is not None:
@@ -481,7 +489,7 @@ def change_shared(
     if pause_minutes is not None:
         fields["pause_minutes"] = pause_minutes
     CM.save(c, CM.SHARED, **fields)
-    after = CM.row(c, CM.SHARED)
+    after = _got(CM.row(c, CM.SHARED))
     CM.H.event(
         c,
         who.actor,
@@ -490,7 +498,7 @@ def change_shared(
         {
             key: after[key]
             for key in ("size", "always_on", "pause_minutes", "grow_storage")
-            if after[key] != before[key]
+            if after[key] != _got(before)[key]
         },
     )
     return CM.shared_view(c)
@@ -558,7 +566,7 @@ def deleted(
     CM = _CM()
     key = current["bot"]
     burst = CM.burst_key(key)
-    fails = CM.row(c, key)["enroll_fails"]
+    fails = _got(CM.row(c, key))["enroll_fails"]
     fresh_runner = CM.replacement_runner(c, key, current["machine_id"]) if current["machine_id"] else None
     if not replacing and not burst:
         c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.REPLACES_KEY + key,))

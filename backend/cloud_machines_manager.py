@@ -22,6 +22,14 @@ def _CM() -> Any:
     return cloud_machines
 
 
+def _got(row: dict[str, Any] | None) -> dict[str, Any]:
+    """`row` where the code reads it, typed: a missing row raises TypeError there, as subscripting None did before the
+    split. It keeps the type checker on every read of a row `CM.row` may not find (`_CM()` is untyped)."""
+    if row is None:
+        raise TypeError("'NoneType' object is not subscriptable")
+    return row
+
+
 # ----------------------------------------------------------------------------- the manager
 class Manager:
     """Runs `decide` for every machine (each bot's own, and the shared one) and carries it out against HQ. `client` is
@@ -731,14 +739,14 @@ class Manager:
             start_asked_at=None,
             create_asked_at=None,
         )
-        adopted = CM.row(c, key)
-        if machine["state"] == "failed" or not fresh_runner and (dead or at >= adopted["enroll_by"]):
+        adopted: dict[str, Any] | None = CM.row(c, key)
+        if machine["state"] == "failed" or not fresh_runner and (dead or at >= _got(adopted)["enroll_by"]):
             if managed:
                 self.finish_burst_launch(c, current, at, failed=True)
             CM.count_enrollment_failure(c, key, machine["id"], machine["last_error"])
             if not managed and machine["state"] == "failed":
                 self.plan_failed(c, adopted, machine, at)
-        elif adopted["enroll_fails"] >= CM.ENROLL_TRIES:
+        elif _got(adopted)["enroll_fails"] >= CM.ENROLL_TRIES:
             CM.save(c, key, problem="no_enroll", problem_at=CM.H.now())
 
     @staticmethod
@@ -884,8 +892,8 @@ class Manager:
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
                 unbound = CM.unplaced(c, key)
                 if not unbound:  # the row is read only when unplaced says no, as before the split
-                    live: dict[str, Any] = CM.row(c, key) or {}
-                    unbound = bool(live.get("move_drain"))
+                    live: dict[str, Any] | None = CM.row(c, key)
+                    unbound = bool((live or {}).get("move_drain"))
             if unbound:  # a write only when there is one to make
                 with self.store.transaction() as c:
                     CM.bind(c, self.execution, key)
@@ -913,7 +921,7 @@ class Manager:
             # Repair a recovered id saved without its deadline by an older server. Expired or missing codes take
             # the normal never-enrolled deletion path, even when its old wake already says stuck.
             with self.store.transaction() as c:
-                live = CM.row(c, key)
+                live = _got(CM.row(c, key))
                 if live["machine_id"] == current["machine_id"] and not live["runner_id"] and not live["enroll_by"]:
                     CM.save(c, key, enroll_by=CM.enrollment_deadline(c, key, at))
                 current = CM.row(c, key)
@@ -921,7 +929,7 @@ class Manager:
             if at - (CM.epoch(current["problem_at"]) or 0) >= CM.OFFLINE_RESTART_DELAY:
                 current = self.restart_failed(key, current, at)
         current = self.grow(key, current, at)
-        if CM.resizing(current) != bool(current["drain_started_at"]):
+        if CM.resizing(current) != bool(_got(current)["drain_started_at"]):
             with self.store.transaction() as c:  # when the drain began, for Health (DRAIN_WARN)
                 CM.save(c, key, drain_started_at=at if CM.resizing(current) else None)
                 current = CM.row(c, key)
@@ -930,18 +938,18 @@ class Manager:
         action, problem = CM.decide(current, found, at, CM.pause_after(current))
         known: dict[str, Any] = current or {}
         woke_for = known.get("wake_key")
-        if problem is not None and problem != current["problem"] and not action:
+        if problem is not None and problem != _got(current)["problem"] and not action:
             with self.store.transaction() as c:
                 CM.save(c, key, problem=problem, problem_at=CM.H.now())
         elif (
             problem is None
             and not action
-            and current["problem"] == "stuck"
+            and _got(current)["problem"] == "stuck"
             and not any(CM.covers(woke_for, want) for want in found["wants"])
         ):
             with self.store.transaction() as c:
                 CM.save(c, key, problem="", problem_at=None)
-        elif problem is None and not action and current["problem"].startswith("error:"):
+        elif problem is None and not action and _got(current)["problem"].startswith("error:"):
             with self.store.transaction() as c:  # a look that ran clean again
                 CM.save(c, key, problem="", problem_at=None)
         if action:
@@ -993,7 +1001,7 @@ class Manager:
                 CM.save(c, key, problem="", problem_at=None, grow_note="")
                 return CM.row(c, key)
         with self.store.transaction() as c:
-            live = CM.row(c, key)
+            live = _got(CM.row(c, key))
             if (
                 live["size"] != current["size"]
                 or live["machine_size"] != current["machine_size"]
@@ -1251,7 +1259,7 @@ class Manager:
             with self.store.transaction() as c:
                 return self.never_enrolled(current, c)
         key = current["bot"]
-        live = CM.count_enrollment_failure(c, key, current["machine_id"])
+        live = _got(CM.count_enrollment_failure(c, key, current["machine_id"]))
         if live["machine_id"] != current["machine_id"]:
             return
         fails = live["enroll_fails"]
@@ -1265,7 +1273,7 @@ class Manager:
         key = current["bot"]
         burst = CM.burst_key(key)
         managed = current["burst_managed"]
-        fields = {}
+        fields: dict[str, Any] = {}
         if refused.status == 402:
             fields = {"problem": "out_of_credit", "problem_at": CM.H.now(), "next_try_at": at + CM.FROZEN_RETRY}
         elif refused.status == 409 and refused.code == "sandbox_stopping":

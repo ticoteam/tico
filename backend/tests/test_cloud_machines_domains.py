@@ -58,8 +58,8 @@ MOVED = {
         "health",
     ),
 }
-# What the moved modules may read as bare globals: their accessor and typing. Everything else goes through `CM.`.
-BARE = {"_CM", "Any", "cast"}
+# What the moved modules may read as bare globals: their accessor, its row narrowing and typing. Everything else goes through `CM.`.
+BARE = {"_CM", "_got", "Any", "cast"}
 
 
 @pytest.mark.parametrize(("module", "name"), [(m, n) for m, names in MOVED.items() for n in names])
@@ -205,3 +205,16 @@ def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
         "summary": "2 cloud machine deletions waiting over 24 hours: shared (_shared): m-1; ada: m-2. "
         "Old disks may still cost money.",
     }
+
+
+@pytest.mark.parametrize("module", sorted(MOVED, key=lambda m: m.__name__), ids=lambda m: m.__name__)
+def test_a_row_read_where_it_may_be_missing_fails_as_before_the_split(module):
+    # `_got` types a row `CM.row` may not find; a missing one raises the TypeError subscripting None raised in main.
+    missing = None
+    with pytest.raises(TypeError) as before:
+        missing["enroll_fails"]
+    with pytest.raises(TypeError) as now:
+        module._got(None)["enroll_fails"]
+    assert str(now.value) == str(before.value)
+    found = {"enroll_fails": 0}
+    assert module._got(found) is found
