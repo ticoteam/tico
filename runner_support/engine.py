@@ -23,9 +23,12 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 import zlib
 from pathlib import Path
+
+from clients import runner_binary
+from clients.runner_binary import asset, candidates, dist, source_id
+from clients.runner_binary import download as _get
 
 from .version import RUNNER_VERSION
 
@@ -33,7 +36,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_TIMEOUT_S = 1800
 RELEASES = "https://github.com/ticoteam/tico/releases"
 SUMS = "tico-runner-SHA256SUMS"
-FETCH_TIMEOUT_S = 30
 MAX_BINARY_BYTES = 64 << 20
 RETRY_EXIT = 75  # EX_TEMPFAIL: the supervisor starts the shim again
 
@@ -43,50 +45,9 @@ def log(line):
     print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, file=sys.stderr, flush=True)
 
 
-def _ask(binary, flag):
-    """The last word `binary flag` prints, or "" when it fails (a binary from before --build-id fails)."""
-    try:
-        out = subprocess.run([str(binary), flag], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    words = out.stdout.split() if out.returncode == 0 else []
-    return words[-1] if words else ""
-
-
-def version_of(binary):
-    return _ask(binary, "--version")
-
-
-def source_id(root):
-    """The source fingerprint runner-rs/build.rs stamps into the binary, or "" when this tree has no runner-rs:
-    the first 16 hex digits of the SHA-256 of `path \0 length \0 bytes` for every file of runner-rs/build.rs,
-    Cargo.toml, Cargo.lock, runner-rs/src/** and runner-rs/harnesses/*.toml, sorted by path from `root`."""
-    root = Path(root)
-    if not (root / "runner-rs" / "src").is_dir():
-        return ""
-    paths = [root / "runner-rs" / name for name in ("build.rs", "Cargo.toml", "Cargo.lock")]
-    paths += [p for p in (root / "runner-rs" / "src").rglob("*")]
-    paths += list((root / "runner-rs" / "harnesses").glob("*.toml"))
-    digest = hashlib.sha256()
-    for name, path in sorted((p.relative_to(root).as_posix(), p) for p in paths if p.is_file()):
-        data = path.read_bytes()
-        digest.update(f"{name}\0{len(data)}\0".encode())
-        digest.update(data)
-    return digest.hexdigest()[:16]
-
-
 def current(binary, root):
-    """Why `binary` cannot run this checkout, or "" when it can. The fingerprint applies to $TICO_RUNNER_BIN too:
-    the image builds it from the tree it ships, so there it always matches."""
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        return f"{binary} is missing"
-    found = version_of(binary)
-    if found != RUNNER_VERSION:
-        return f"{binary} is version {found or 'unknown'}, this checkout is {RUNNER_VERSION}"
-    wanted = source_id(root)
-    if wanted and _ask(binary, "--build-id") != wanted:
-        return f"{binary} was built from other runner-rs sources"
-    return ""
+    """Why `binary` cannot run this checkout, or "" when it can (clients/runner_binary.py says how it is told)."""
+    return runner_binary.current(binary, root, RUNNER_VERSION)
 
 
 def build(root, env):
@@ -119,40 +80,9 @@ def build(root, env):
         return f"the build does not fit this checkout ({problem})" if problem else ""
 
 
-def asset(system=sys.platform, machine=None):
-    """This computer's release asset name ("tico-runner-macos-arm64.gz"), or "" when no release builds one."""
-    name = {"darwin": "macos", "linux": "linux"}.get(system)
-    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
-        (machine or platform.machine()).lower()
-    )
-    return f"tico-runner-{name}-{arch}.gz" if name and arch else ""
-
-
-def dist(root):
-    """Where a downloaded binary for this tree lives: one folder per source fingerprint, so a rollback finds its own."""
-    return Path(root) / "runner-rs" / "target" / "dist" / (source_id(root) or "none") / "tico-runner"
-
-
-def candidates(env, root):
-    given = str(env.get("TICO_RUNNER_BIN") or "").strip()
-    return [
-        *([Path(given)] if given else []),
-        Path(root) / "runner-rs" / "target" / "release" / "tico-runner",
-        dist(root),
-    ]
-
-
 def ready(env, root):
     """The first current binary, or None."""
     return next((binary for binary in candidates(env, root) if not current(binary, root)), None)
-
-
-def _get(url, limit):
-    with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_S) as reply:
-        data = reply.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{url} is larger than {limit} bytes")
-    return data
 
 
 def _release_base(release, env):

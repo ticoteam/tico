@@ -81,7 +81,7 @@ the pull request names that SHA. The 80% diff-coverage gate shows that lines ran
   route returns; a catch-all calls `route.abort()`, never answers `{}`.
 - Never `monkeypatch.setattr` or `mock.patch` a function of ours, or a stdlib function for the whole process
   (`time.sleep`, `subprocess.run`, `os.open`). Patch the module's own seam, or pass the function in (`run=` in
-  `runner_support/op.py`). To force a failure our code cannot get from outside, say why on the line.
+  `clients/op_refs.py`). To force a failure our code cannot get from outside, say why on the line.
 - Assert what the caller, the database, the page or a recording fake shows. `Mock.call_args` checks only the mock.
 
 ### Waiting and time

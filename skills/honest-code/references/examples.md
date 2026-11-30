@@ -216,7 +216,7 @@ Good: a seam for anything else the process shares. `_run`, `_which` and `_platfo
 file between its check and its open (`test_registry_file_swap_to_an_outside_symlink_is_refused`); `_free_bytes` in
 `backend/operations.py` wraps `shutil.disk_usage`.
 
-Good: pass the function in. `resolve_op_refs(env, run=None)` (`runner_support/op.py:24`) takes the runner, so the
+Good: pass the function in. `resolve_op_refs(env, run=None)` (`clients/op_refs.py:26`) takes the runner, so the
 test hands it a fake `op` with no patch at all.
 
 Allowed with a reason on the line: forcing a failure in our own code that cannot be produced from outside.

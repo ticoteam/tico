@@ -25,8 +25,8 @@ if __package__ in (None, ""):  # run as a script: python clients/preflight.py
 from clients import registry as REG
 from clients import harness_manifests
 from clients.manifest import manifest_path, repo_dir, routines_of, tools_of
+from clients.op_refs import OP_REF, resolve_op_refs
 from clients.routines import MAX_CONTENT, validate_schedules
-from runner_support.op import OP_REF, resolve_op_refs
 
 TEMPLATE = REG.HUB_DIR / "templates/employee-repo"
 SECRETS = REG.ROOT / "secrets"

@@ -1,6 +1,5 @@
 {
   "backend/modules/channels/calls/granola_mcp.py": {
-    "no-install-closure": 1,
-    "no-runner-support-import": 4
+    "no-install-closure": 1
   }
 }
