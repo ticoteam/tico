@@ -27,7 +27,7 @@ refused (`check`).
 """
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .task_calls import PRIVATE_TASK, capital, may_name, named, named_line
 
@@ -210,7 +210,7 @@ def deleted_before(conn: "sqlite3.Connection", task_id: str) -> Row | None:
     data: Row = {}
     if found[1]:
         loaded: Any = json.loads(str(found[1]))
-        data = loaded if isinstance(loaded, dict) else {}
+        data = cast("Row", loaded) if isinstance(loaded, dict) else {}
     earlier: Row = {"id": str(found[0]), "number": data.get("number"), "status": "closed"}
     return {**earlier, "line": str(data.get("line") or capital(DELETED.format(ref=PRIVATE_TASK)))}
 
