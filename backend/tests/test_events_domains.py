@@ -132,14 +132,13 @@ def test_ensure_installs_every_domain_s_triggers_in_their_order():
     # events.TRIGGERS is events_triggers' list, extended in place by events with the other domains' lists, as before
     # the split: one list object, so a patch of events.TRIGGERS still reaches ensure.
     assert events.TRIGGERS is events_triggers.TRIGGERS
-    count = len(events.TRIGGERS)
-    assert events.TRIGGERS[: len(events_triggers.OWN_TRIGGERS)] == list(events_triggers.OWN_TRIGGERS)
-    tail = [
+    # The whole list, in order: nothing before, between or after the four domains' own sequences.
+    assert events.TRIGGERS == [
+        *events_triggers.OWN_TRIGGERS,
         *events_runner_triggers.RUNNER_TRIGGERS,
         *events_thread_triggers.THREAD_TRIGGERS,
         *events_triggers.SETUP_TRIGGERS,
     ]
-    assert events.TRIGGERS[count - len(tail) :] == tail
     names = [name for name, *_ in events.TRIGGERS]
     assert len(names) == len(set(names))
     # Every trigger NEEDS names is one ensure knows, whichever domain defines it.
