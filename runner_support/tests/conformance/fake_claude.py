@@ -90,9 +90,11 @@ def main():
     lines, later = queue.Queue(), collections.deque()
 
     def read():
-        for line in sys.stdin:
-            lines.put(line)
-        lines.put(None)  # the runner closed its end
+        try:
+            for line in sys.stdin:
+                lines.put(line)
+        finally:
+            lines.put(None)  # the runner closed its end, or reading it failed: either way the turn ends
 
     threading.Thread(target=read, daemon=True).start()
     for line in iter(lambda: later.popleft() if later else lines.get(), None):

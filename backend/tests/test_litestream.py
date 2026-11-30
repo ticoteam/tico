@@ -136,12 +136,16 @@ class replicating:
             self.process = subprocess.Popen(
                 [str(self.binary), "replicate", "-config", str(self.config)], stdout=output, stderr=output
             )
-        wait_for(
-            lambda: self.process.poll() is not None or 'msg="replicating to"' in log.read_text(),
-            "Litestream started replicating",
-            seconds=20,
-            every=0.05,
-        )
+        try:
+            wait_for(
+                lambda: self.process.poll() is not None or 'msg="replicating to"' in log.read_text(),
+                "Litestream started replicating",
+                seconds=20,
+                every=0.05,
+            )
+        except AssertionError as failed:  # the with-block never runs, so its exit would never stop the process
+            self.__exit__()
+            raise AssertionError(f"{failed}\n{log.read_text()}") from None
         assert self.process.poll() is None, log.read_text()
         return self
 

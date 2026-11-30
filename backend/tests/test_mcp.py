@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import threading
@@ -716,7 +717,14 @@ def test_a_generated_operation_id_survives_a_lost_answer_and_an_error(door, monk
     async def committed_then_lost(scope, receive, send):
         sent.append(dict(scope["headers"]).get(b"idempotency-key", b"").decode())
         if scope["path"].endswith("/slow"):
-            await asyncio.Event().wait()  # committed, but the answer never arrives: the caller's deadline cancels this
+            # Committed, but the answer never arrives: the caller's deadline cancels this. Without that deadline it
+            # answers 200 after its own bound, so the caller's pytest.raises fails instead of hanging.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(30):
+                    await asyncio.Event().wait()
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "http.response.body", "body": b"late"})
+            return
         await send({"type": "http.response.start", "status": 500, "headers": [(b"content-type", b"application/json")]})
         await send({"type": "http.response.body", "body": b'{"error": {"code": "boom", "detail": "Failed"}}'})
 
@@ -727,7 +735,7 @@ def test_a_generated_operation_id_survives_a_lost_answer_and_an_error(door, monk
 
     with pytest.raises(ApiProblem) as lost:
         bot.post("things/slow", {"name": "one"})
-    assert sent[-1] and lost.value.operation_id == sent[-1]
+    assert lost.value.status == 504 and sent[-1] and lost.value.operation_id == sent[-1]
 
     with pytest.raises(ApiProblem) as failed:
         bot.post("things/fail", {"name": "two"})
@@ -735,4 +743,4 @@ def test_a_generated_operation_id_survives_a_lost_answer_and_an_error(door, monk
 
     with pytest.raises(ApiProblem) as given:  # the caller's own id is kept
         bot.post("things/slow", {"name": "three"}, key="op-mine")
-    assert sent[-1] == "op-mine" and given.value.operation_id == "op-mine"
+    assert given.value.status == 504 and sent[-1] == "op-mine" and given.value.operation_id == "op-mine"
