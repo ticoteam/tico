@@ -3365,6 +3365,10 @@ def install_github_app(app, settings, store):
             "previewProductRepository",
             "Preview an empty private product repository",
             "ProductRepositoryPreview",
+            responses={
+                "403": error("forbidden: only the Owner or a bot's own run may create product repositories"),
+                "409": error("github_not_connected: connect the GitHub App first"),
+            },
         ),
     )
     def product_repo_preview(request: Request, name: str):
@@ -3394,6 +3398,10 @@ def install_github_app(app, settings, store):
             "createProductRepository",
             "Create the confirmed product repository",
             "ProductRepositoryResult",
+            responses={
+                "403": error("forbidden: only the Owner or a bot's own run may create product repositories"),
+                "409": error("github_not_connected: connect the GitHub App first"),
+            },
         ),
     )
     def create_product_repo(request: Request, body: ProductRepoCreate):

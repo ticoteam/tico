@@ -21,7 +21,7 @@ from pydantic import Field
 from . import audit_log
 from .models import ID, Contract
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .api_answers.tasks import TaskCapWrite, TaskCaps
 
 MAX = 100_000
@@ -421,6 +421,9 @@ def install(app, store, auth, mutate):
             "setTaskCap",
             "Cap the tasks one teammate sends another a day (0 blocks, null removes). The receiver must be a manager above the sender. A bot's own change comes back as a pending approval a person decides",
             TaskCapWrite,
+            responses={
+                "404": error("not_found: an unknown teammate"),
+            },
         ),
     )
     def caps_put(request: Request, body: TaskCap):
@@ -441,6 +444,9 @@ def install(app, store, auth, mutate):
             "removeTaskCap",
             "Remove the cap between two teammates (?sender=&receiver=); a bot's removal is an approval too",
             TaskCapWrite,
+            responses={
+                "404": error("not_found: an unknown teammate"),
+            },
         ),
     )
     def caps_delete(request: Request, sender: str, receiver: str):

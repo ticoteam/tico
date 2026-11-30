@@ -266,7 +266,15 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
     # person everywhere else and may list and revoke its person's tokens, but it cannot mint one.
     @app.get(
         "/api/v2/me/tokens",
-        **api_v2("Session", "listMyTokens", "The caller's personal API tokens (never the secret)", "PersonalTokenList"),
+        **api_v2(
+            "Session",
+            "listMyTokens",
+            "The caller's personal API tokens (never the secret)",
+            "PersonalTokenList",
+            responses={
+                "403": error("forbidden: only a person has API tokens"),
+            },
+        ),
     )
     def my_tokens(request: Request):
         with store.read() as c:
@@ -297,6 +305,7 @@ def register(app, auth, mutate, onboarding, owner_only, recruiter, settings, sto
             responses={
                 "404": error("not_found: no such token, or not the caller's to revoke"),
                 "409": error("revoked: the token is already revoked"),
+                "403": error("forbidden: only a person revokes API tokens"),
             },
         ),
     )

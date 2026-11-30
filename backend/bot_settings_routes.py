@@ -382,6 +382,7 @@ def register(
                     "shared_copy: change the bot it follows"
                 ),
                 "422": error("model: not a supported model; harness: choose a task model to pick a harness for it"),
+                "404": error("not_found: no such bot"),
             },
         ),
     )

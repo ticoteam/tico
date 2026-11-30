@@ -138,7 +138,10 @@ def register(
             "renameComputer",
             "Rename a computer: 1 to 100 characters, trimmed; owners and admins",
             "ComputerRenamed",
-            responses={"404": error("not_found: no such computer, or it was removed")},
+            responses={
+                "404": error("not_found: no such computer, or it was removed"),
+                "403": error("forbidden: only owners and admins rename a computer"),
+            },
         ),
     )
     def runner_label(request: Request, rid: str, body: M.RunnerLabel):
@@ -358,6 +361,10 @@ def register(
             "getBotAccess",
             "Who may see, read and write to a bot (its managers only; docs/permissions.md)",
             "BotAccessView",
+            responses={
+                "403": error("forbidden: only the bot's managers read its access"),
+                "404": error("not_found: no such bot"),
+            },
         ),
     )
     def bot_access_read(request: Request, bot: str, on_behalf_of: str = ""):

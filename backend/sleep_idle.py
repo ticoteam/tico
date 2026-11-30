@@ -40,7 +40,7 @@ from . import hubdb as H
 from .hook_relay import Failed, Link, Stop, link_of
 from .models import Contract
 from .store import Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 
 TRANSPORT = None  # tests' fake HQ, never the live one
 EVERY = 300  # seconds between looks for quiet
@@ -651,6 +651,10 @@ def install(app, settings, store, auth):
             "setSleepWhenIdle",
             "Turn Sleep when idle on (hours 1-24) or off (0) and choose whether bot computers stop with the server; an owner or an admin (and Agent Ops for one); on needs a server Tico hosts",
             "SleepWhenIdle",
+            responses={
+                "403": error("forbidden: only an owner or an admin changes Sleep when idle"),
+                "409": error("gateway: turning it on needs a server Tico hosts"),
+            },
         ),
     )
     def sleep_set(request: Request, body: SleepSet):

@@ -1571,7 +1571,16 @@ def install(app, store, service):
             }
 
     @app.get(
-        '/api/v2/repositories', **api_v2("Repositories", "listRepositories", "Team repositories", "RepositoryList")
+        '/api/v2/repositories',
+        **api_v2(
+            "Repositories",
+            "listRepositories",
+            "Team repositories",
+            "RepositoryList",
+            responses={
+                "403": error("forbidden: only people read repositories"),
+            },
+        ),
     )
     def repo_list(request: Request):
         human(request)
@@ -1579,7 +1588,15 @@ def install(app, store, service):
 
     @app.post(
         '/api/v2/repositories/refresh',
-        **api_v2("Repositories", "refreshRepositories", "Refresh from GitHub", "RepositoryList"),
+        **api_v2(
+            "Repositories",
+            "refreshRepositories",
+            "Refresh from GitHub",
+            "RepositoryList",
+            responses={
+                "403": error("forbidden: only the owner and admins refresh repositories"),
+            },
+        ),
     )
     def refresh(request: Request):
         human(request, True)
@@ -1622,6 +1639,9 @@ def install(app, store, service):
             "New bot repository default",
             "RepositoryDefaults",
             idempotency=KEYLESS,
+            responses={
+                "403": error("forbidden: only the owner and admins set the default"),
+            },
         ),
     )
     def settings(request: Request, body: RepoSettings):

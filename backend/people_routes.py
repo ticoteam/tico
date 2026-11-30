@@ -368,7 +368,16 @@ def register_profile(app, auth, delegated_identity, mutate, settings, store, vis
 
     @app.post(
         "/api/v2/humans/{pid}",
-        **api_v2("Team chart", "updatePerson", "Edit a person's profile or reports_to", "PersonProfile"),
+        **api_v2(
+            "Team chart",
+            "updatePerson",
+            "Edit a person's profile or reports_to",
+            "PersonProfile",
+            responses={
+                "403": error("forbidden: you cannot edit this person, or move them there"),
+                "404": error("not_found: no such person, or reports-to person"),
+            },
+        ),
     )
     def person_update(request: Request, pid: str, body: M.PersonUpdate):
         caller = request.state.identity

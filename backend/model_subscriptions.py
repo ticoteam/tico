@@ -3533,6 +3533,9 @@ def install(app, store, auth, mutate, settings):
             "listModelSubscriptions",
             "Saved subscriptions and the kinds that can be added",
             "ModelSubscriptionList",
+            responses={
+                "403": error("forbidden: only a person reads the company's subscriptions"),
+            },
         ),
     )
     def list_subscriptions(request: Request):
@@ -3587,6 +3590,11 @@ def install(app, store, auth, mutate, settings):
             "addModelSubscription",
             "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
             "ModelSubscription",
+            responses={
+                "403": error(
+                    'forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none'
+                ),
+            },
         ),
     )
     def add(request: Request, body: SubscriptionWrite):
