@@ -159,11 +159,13 @@ def test_an_org_change_tells_nobody_until_finance_subscribes_and_then_its_stores
     from backend.modules.areas import registration as areas
 
     one, other = two
-    with one.transaction() as c:
-        org_hooks.changed(c)  # nobody subscribed: nothing to tell, and no error
     revalidated = []
     monkeypatch.setattr(areas, "_finance_actions", SimpleNamespace(revalidate_org=lambda c: revalidated.append(c)))
     monkeypatch.setattr(area_hooks, "_finance", areas.FINANCE)
+    monkeypatch.setattr(org_hooks, "_subscribers", [])  # after the stores' initialize, which registers the modules
+    with one.transaction() as c:
+        org_hooks.changed(c)  # nobody subscribed: nothing to tell, and no error
+    assert revalidated == []
     areas.register()
     areas.register()  # once a process: a second registration subscribes nothing twice
     off = Books("off")
@@ -174,3 +176,68 @@ def test_an_org_change_tells_nobody_until_finance_subscribes_and_then_its_stores
     with other.transaction() as c:
         org_hooks.changed(c)
     assert len(revalidated) == 1 and off.heard == [("org",)]
+
+
+def test_a_finance_ok_with_no_step_stays_waiting_until_a_click_runs_the_restored_step(two, monkeypatch):
+    one, _ = two
+    ran = []
+    monkeypatch.delitem(task_asks.ON_OK, "finance", raising=False)
+    rid, shown = _asked(one, "finance:act-1")
+    with one.transaction() as c, pytest.raises(H.Refused, match="not running here"):
+        task_asks.give_ok(c, ANA, rid, shown, own_click=True, ctx=task_asks.Context())
+    with one.read() as c:
+        assert task_asks.standing(c, rid) == task_asks.WAITING
+    monkeypatch.setitem(task_asks.ON_OK, "finance", lambda conn, grant, ctx: ran.append(grant["subject"]))
+    with one.transaction() as c:
+        task_asks.give_ok(c, ANA, rid, shown, own_click=True, ctx=task_asks.Context())
+        assert task_asks.standing(c, rid) == task_asks.OK
+    assert ran == ["finance:act-1"]
+
+
+def test_a_store_reopened_on_its_file_starts_with_none_of_the_old_stores_hooks(two, monkeypatch):
+    from backend.store import Store
+
+    one, _ = two
+    process = Books("process")
+    monkeypatch.setattr(area_hooks, "_finance", process)
+    old = Books("off")
+    area_hooks.register_finance(old, store=one)
+    task_asks.register_on_ok("finance", None, store=one)
+    one.close()  # closed, though still referenced here
+    with closing(H.connect(one.settings.db_path)) as c:
+        assert area_hooks.finance_of(c) is process  # its hooks went with the close
+    reopened = Store(one.settings)
+    try:
+        with reopened.transaction() as c:
+            area_hooks.finance().run_hold(c, "coder", "job-1")
+            assert task_asks.on_ok(c, "finance") is task_asks.ON_OK.get("finance")
+    finally:
+        reopened.close()
+    assert old.heard == [] and process.heard == [("hold", "coder", "job-1")]
+
+
+def test_a_new_store_on_a_live_stores_file_starts_with_none_and_two_open_stores_never_share_a_files_hooks(
+    two, monkeypatch
+):
+    from backend.store import Store
+
+    one, _ = two
+    monkeypatch.setattr(area_hooks, "_finance", Books("process"))
+    area_hooks.register_finance(Books("off"), store=one)
+    task_asks.register_on_ok("finance", None, store=one)
+    second = Store(one.settings)  # the first is still open and referenced
+    try:
+        with second.transaction() as c:
+            assert area_hooks.finance_of(c) is area_hooks._finance
+            assert not isinstance(task_asks.on_ok(c, "finance"), store_hooks.Off)
+        task_asks.register_on_ok("finance", None, store=second)
+        with pytest.raises(ValueError, match="Another open Store"):
+            task_asks.register_on_ok("finance", None, store=one)  # never mixed into the second store's hooks
+        area_hooks.register_finance(Books("off"), store=second)
+        with pytest.raises(ValueError, match="Another open Store"):
+            area_hooks.register_finance(Books("on"), store=one)
+        with second.transaction() as c:
+            assert isinstance(task_asks.on_ok(c, "finance"), store_hooks.Off)
+            assert area_hooks.finance_of(c).name == "off"
+    finally:
+        second.close()

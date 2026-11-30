@@ -866,6 +866,10 @@ class Store:
         from .row_clock import Cache as RowCache
 
         self.row_cache = RowCache()
+        if path is not None:
+            from . import store_hooks
+
+            store_hooks.opened(self)  # a new Store on this file starts with no store hooks (backend/store_hooks.py)
 
     def connect(self, factory=None, check_same_thread=True):
         path = self.settings.db_path
@@ -1114,6 +1118,10 @@ class Store:
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
+        if getattr(self.settings, "db_path", None) is not None:
+            from . import store_hooks
+
+            store_hooks.closed(self)  # the hooks this store bound go with it (backend/store_hooks.py)
 
     @contextmanager
     def read(self):

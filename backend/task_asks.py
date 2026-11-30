@@ -211,6 +211,10 @@ def on_ok(conn: "sqlite3.Connection", kind: str) -> Callable[..., object] | Off 
 # Growth proposal is added only by its step, and OK'd only by whom its rule allows. With either not registered, the OK
 # is refused, never recorded with nothing done or given by whoever it was asked of.
 NEEDS_STEP = ("growth",)
+# Kinds whose OK is its module's step and nothing else, under the usual rule for who may give it: a Finance action is
+# done by Finance's step in the OK's transaction (backend/modules/areas/registration.py). With no step registered in
+# the OK's store, the OK is refused and stays waiting, never recorded with its action skipped.
+STEP_REQUIRED = ("finance",)
 
 
 # Subject kinds whose module asks and uses its OKs itself: a bot's generic ask (POST /api/v2/tasks/{id}/oks) and use
@@ -997,7 +1001,7 @@ def give_ok(
     if not own_click or not is_human(person):
         _refuse(conn, person, "identity", "Only the person's own click in Tico gives this OK")
     found = on_ok(conn, kind_of(row["subject"]))
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in NEEDS_STEP:
+    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in (*NEEDS_STEP, *STEP_REQUIRED):
         _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
     step = found
     if step and ctx is None:

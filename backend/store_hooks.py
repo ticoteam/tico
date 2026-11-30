@@ -9,8 +9,11 @@ store's never reach it. A store that bound nothing reads the process's hooks.
 
 A store is its database file. The hook a call reaches is found from the connection the call was handed (`PRAGMA
 database_list`), so every connection to the file, the Store's own or hubdb's, reaches the same hooks. While no store has
-bound anything a lookup reads nothing from the database: the process's hooks answer, as they always did. A store's
-hooks go with the store; a new Store on the same file starts with none."""
+bound anything a lookup reads nothing from the database: the process's hooks answer, as they always did.
+
+One store owns a file's hooks at a time. A new Store on a file starts with none (`opened`, from Store.__init__), a
+closed Store's hooks go at once (`closed`, from Store.close), and a store binding a file another open Store still holds
+hooks for is refused, never mixed with that store's."""
 
 import os
 import threading
@@ -46,24 +49,53 @@ def store_database(store: Any) -> str:
     return os.path.realpath(str(store.settings.db_path))
 
 
+_registries: "weakref.WeakSet[StoreHooks[Any]]" = weakref.WeakSet()
+
+
+def opened(store: Any) -> None:
+    """A new Store on its file: it starts with no hooks, whatever another Store on the same file bound."""
+    for hooks in list(_registries):
+        hooks.drop(store_database(store), keep=store)
+
+
+def closed(store: Any) -> None:
+    """A Store closed: the hooks it bound go now, not when the object is collected."""
+    for hooks in list(_registries):
+        hooks.drop(store_database(store), only=store)
+
+
 class StoreHooks(Generic[V]):
     """Hooks by name that stores bound for themselves: each store's own, apart from every other store's."""
 
     def __init__(self) -> None:
         self._stores: dict[str, tuple[weakref.ref[Any], dict[str, V | Off]]] = {}
         self._lock = threading.Lock()
+        _registries.add(self)
 
     def bind(self, store: Any, name: str, hook: V | Off) -> None:
-        """`store`'s own hook for `name`, or OFF: what its connections reach in place of the process's."""
+        """`store`'s own hook for `name`, or OFF: what its connections reach in place of the process's. Refused while
+        another open Store holds hooks for the same file."""
         key = store_database(store)
         with self._lock:
             held = self._stores.get(key)
+            if held is not None and held[0]() is not None and held[0]() is not store:
+                raise ValueError(f"Another open Store has its own hooks for {key}")
             if held is None or held[0]() is not store:
                 own: dict[str, V | Off] = {}
                 held = (weakref.ref(store), own)
                 self._stores[key] = held
                 weakref.finalize(store, self._gone, key, held[0])
             held[1][name] = hook
+
+    def drop(self, key: str, *, keep: Any = None, only: Any = None) -> None:
+        """Forget the hooks bound for file `key`: those of any store but `keep`, or only `only`'s."""
+        with self._lock:
+            held = self._stores.get(key)
+            if held is None:
+                return
+            owner = held[0]()
+            if (only is not None and owner is only) or (only is None and owner is not keep):
+                del self._stores[key]
 
     def _gone(self, key: str, ref: "weakref.ref[Any]") -> None:
         with self._lock:
