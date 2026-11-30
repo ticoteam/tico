@@ -26,6 +26,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, cast
 
+from fastapi import Request
+
+from ... import api_routing
+from ...deps import Injected
 from ...finance.context import load as finance_load
 from ...finance.core import rights as finance_rights
 from ...finance.core.errors import FinanceError
@@ -324,29 +328,36 @@ def refresh(store: Any, at: str) -> None:
                 sync(c, SYSTEM, dict(row), at=when)
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
-
-    from ... import brand as _brand_mod
-    from ... import hubdb as H
-
-    brand: Any = _brand_mod
+def wire(app: Any) -> None:
+    """Finance's ad import refreshes every Finance ad spend source after a good run: hooked once, where the routes are
+    added."""
+    del app  # the hook is Finance's, one per process
     from ...finance import ad_import
 
     if refresh not in ad_import.AFTER_RUN:
         ad_import.AFTER_RUN.append(refresh)
 
-    @app.get("/api/v2/growth/finance-campaigns")
-    def growth_finance_campaigns(request: Request, months: int = MONTHS_MAX) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Connecting Finance ad spend, the mapping step: Finance's connected ad accounts and each campaign with spend in
-        the newest `months` months (1 to 12), with its newest month's spend. For the Growth owner or an admin who sees
-        every connected ad account in Finance; Growth's own reads show channel-month totals only."""
-        who = request.state.identity
-        auth.domain(who)
-        if not brand.admin(auth, who):
-            raise Problem("forbidden", "Only the owner or an admin connects a source", 403)
-        if not 1 <= months <= MONTHS_MAX:
-            raise Problem("validation", f"months is between 1 and {MONTHS_MAX}", 422)
-        start, end = window(str(H.now()), months)
-        with store.read() as c:
-            return campaigns(c, who.actor, start, end)
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/growth/finance-campaigns")
+def growth_finance_campaigns(request: Request, deps: Injected, months: int = MONTHS_MAX) -> dict[str, Any]:
+    """Connecting Finance ad spend, the mapping step: Finance's connected ad accounts and each campaign with spend in
+    the newest `months` months (1 to 12), with its newest month's spend. For the Growth owner or an admin who sees
+    every connected ad account in Finance; Growth's own reads show channel-month totals only."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    from ... import brand as _brand_mod
+    from ... import hubdb as H
+
+    brand: Any = _brand_mod
+    who = request.state.identity
+    auth.domain(who)
+    if not brand.admin(auth, who):
+        raise Problem("forbidden", "Only the owner or an admin connects a source", 403)
+    if not 1 <= months <= MONTHS_MAX:
+        raise Problem("validation", f"months is between 1 and {MONTHS_MAX}", 422)
+    start, end = window(str(H.now()), months)
+    with store.read() as c:
+        return campaigns(c, who.actor, start, end)

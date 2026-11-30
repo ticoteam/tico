@@ -49,9 +49,11 @@ from . import growth as _growth_untyped
 from . import growth_computed as GX
 from . import growth_customers as GC
 from . import growth_setup as _setup_untyped
+from ... import api_routing
 from ... import hubdb as _hubdb_untyped
 from ... import models as M
 from ... import page_owners
+from ...deps import Injected
 from ...store import Problem
 
 G: Any = _growth_untyped
@@ -1233,61 +1235,74 @@ def read(
     return out
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Callable[..., Any]) -> None:
-    def pusher(c: sqlite3.Connection, who: Any, what: str) -> set[str] | None:
-        """None: the owner, an admin or the Growth Manager, who push anything; else the live channels the caller owns."""
-        auth.domain(who)
-        H._writer(c, who.actor)
-        if may_edit(auth, who, c):
-            return None
-        owned = {
-            str(slug)
-            for (slug,) in c.execute(
-                "SELECT slug FROM growth_channels WHERE owner_ref=? AND retired_at IS NULL", (who.actor,)
-            )
-        }
-        if not owned:
-            raise Problem("forbidden", f"Only the owner, an admin, the Growth Manager or a channel's owner {what}", 403)
-        return owned
+def _pusher(c: sqlite3.Connection, auth: Any, who: Any, what: str) -> set[str] | None:
+    """None: the owner, an admin or the Growth Manager, who push anything; else the live channels the caller owns."""
+    auth.domain(who)
+    H._writer(c, who.actor)
+    if may_edit(auth, who, c):
+        return None
+    owned = {
+        str(slug)
+        for (slug,) in c.execute(
+            "SELECT slug FROM growth_channels WHERE owner_ref=? AND retired_at IS NULL", (who.actor,)
+        )
+    }
+    if not owned:
+        raise Problem("forbidden", f"Only the owner, an admin, the Growth Manager or a channel's owner {what}", 403)
+    return owned
 
-    @app.get("/api/v2/growth/read")
-    def growth_read(request: Request, scope: str = "all", period: str | None = None, detail: str = "") -> Row:  # pyright: ignore[reportUnusedFunction]
-        """The Growth read: a scope's month (all, mine: the channels the caller owns, segment:<slug>, channel:<slug>;
-        default the last full month) summed from cohort rows and costs: headline, channels with owner and budget, and
-        health, and Growth's KPIs (`metrics`); `detail` adds campaigns, retention, series."""
-        from ... import goal_routes
 
-        routes: Any = goal_routes
+router = api_routing.router()
 
-        who = request.state.identity
-        auth.domain(who)
-        with store.read_transaction() as c:
-            out = read(c, scope, period, detail, who.actor, cast("set[str]", routes._hidden_owners(c, auth, who)))
-        opened(
-            store, who, seen=True
-        )  # the first open and, once set up, numbers seen (backend/modules/growth/growth_setup.py)
-        return out
 
-    @app.post("/api/v2/growth/rows")
-    def growth_rows_push(request: Request, body: M.GrowthCorePush) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner, admin, the Growth Manager, or a channel's owner for its own channels: a source's cohort rows, as CSV
-        text or rows. They replace the source's
-        rows for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
-        who = request.state.identity
+@router.get("/api/v2/growth/read")
+def growth_read(
+    request: Request, deps: Injected, scope: str = "all", period: str | None = None, detail: str = ""
+) -> Row:
+    """The Growth read: a scope's month (all, mine: the channels the caller owns, segment:<slug>, channel:<slug>;
+    default the last full month) summed from cohort rows and costs: headline, channels with owner and budget, and
+    health, and Growth's KPIs (`metrics`); `detail` adds campaigns, retention, series."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    from ... import goal_routes
 
-        def work(c: sqlite3.Connection) -> Row:
-            return push_rows(c, who.actor, body, pusher(c, who, "pushes cohort rows"))
+    routes: Any = goal_routes
 
-        return mutate(request, body, work)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read_transaction() as c:
+        out = read(c, scope, period, detail, who.actor, cast("set[str]", routes._hidden_owners(c, auth, who)))
+    opened(
+        store, who, seen=True
+    )  # the first open and, once set up, numbers seen (backend/modules/growth/growth_setup.py)
+    return out
 
-    @app.post("/api/v2/growth/costs")
-    def growth_costs_push(request: Request, body: M.GrowthCorePush) -> Any:  # pyright: ignore[reportUnusedFunction]
-        """Owner, admin, the Growth Manager, or a channel's owner for its own channels: a source's costs, as CSV text or
-        rows. They replace the source's costs
-        for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
-        who = request.state.identity
 
-        def work(c: sqlite3.Connection) -> Row:
-            return push_costs(c, who.actor, body, pusher(c, who, "pushes costs"))
+@router.post("/api/v2/growth/rows")
+def growth_rows_push(request: Request, body: M.GrowthCorePush, deps: Injected) -> Any:
+    """Owner, admin, the Growth Manager, or a channel's owner for its own channels: a source's cohort rows, as CSV
+    text or rows. They replace the source's
+    rows for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
+    auth: Any = deps.auth
+    mutate: Any = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c: sqlite3.Connection) -> Row:
+        return push_rows(c, who.actor, body, _pusher(c, auth, who, "pushes cohort rows"))
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/growth/costs")
+def growth_costs_push(request: Request, body: M.GrowthCorePush, deps: Injected) -> Any:
+    """Owner, admin, the Growth Manager, or a channel's owner for its own channels: a source's costs, as CSV text or
+    rows. They replace the source's costs
+    for the months they cover; nothing is pushed when any rule refuses, naming the column and row."""
+    auth: Any = deps.auth
+    mutate: Any = deps.mutate
+    who = request.state.identity
+
+    def work(c: sqlite3.Connection) -> Row:
+        return push_costs(c, who.actor, body, _pusher(c, auth, who, "pushes costs"))
+
+    return mutate(request, body, work)
