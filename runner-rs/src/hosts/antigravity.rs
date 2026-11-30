@@ -1049,8 +1049,9 @@ fn records(home: &Path, rel: &[&str], max: usize) -> Option<Vec<(String, Value)>
 }
 
 /// The child agents conversation `root` launched that are still at work (T3 Code's readAntigravityChildrenAtWork):
-/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message in the
-/// root's inbox once it is done or waits for guidance; a killed one never reports. With `launches`, only children
+/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message (or, for
+/// one that ends its turn without send_message, a `system` idle notice naming it) in the root's inbox once it is done
+/// or waits for guidance; a killed one never reports. With `launches`, only children
 /// started by those tool calls (named in the child's own inbox); with none, every child. Zero when the records prove
 /// nothing.
 fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usize {
@@ -1065,7 +1066,16 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
         let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
         let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
             .into_iter()
-            .filter_map(|(_, m)| m["sender"].as_str().map(String::from))
+            .filter_map(|(_, m)| {
+                // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
+                // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
+                let reporter = if m["sender"] == "system" {
+                    &m["sourceMetadata"]["conversationId"]
+                } else {
+                    &m["sender"]
+                };
+                reporter.as_str().map(String::from)
+            })
             .collect();
         let members = managed(
             home,
@@ -4563,6 +4573,60 @@ for line in sys.stdin:
         assert!(!child(
             json!({"title": "Run invoke_subagent", "kind": "execute"})
         ));
+    }
+
+    #[test]
+    fn a_child_agy_reports_idle_without_send_message_is_no_longer_at_work() {
+        let home = std::env::temp_dir().join(format!("agy-idle-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
+        let write = |id: &str, folder: &str, name: &str, v: Value| {
+            let dir = home.join(format!(
+                "antigravity-acp/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
+        };
+        // Shapes as agy 1.5.19 writes them when a child ends its turn without send_message (T3 Code 1068d8a6c6): the
+        // record stays ALIVE and the root's inbox gets a `system` notice naming the child only in its metadata.
+        write(
+            root,
+            "subagents",
+            &format!("{kid}.json"),
+            json!({"conversationId": kid, "subagentDescriptor": {"typeName": "self", "role": "self"}, "state": "SUBAGENT_STATE_ALIVE"}),
+        );
+        write(
+            kid,
+            "messages",
+            "launch.json",
+            json!({"sender": root, "content": "Reply directly with PONG.", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_idle", "name": "invoke_subagent"}}}}),
+        );
+        let launches = ["call_idle".to_string()];
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        // A system message that names no child reports nothing.
+        write(
+            root,
+            "messages",
+            "other.json",
+            json!({"sender": "system", "content": "Context was compacted."}),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        write(
+            root,
+            "messages",
+            "idle.json",
+            json!({
+                "id": "idle",
+                "recipient": root,
+                "sender": "system",
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "content": format!("Subagent {kid} has gone idle. This was the subagent's most recent response: PONG"),
+                "sourceMetadata": {"conversationId": kid, "stepIndex": 1, "rootConversationId": root, "contentKind": "CONTENT_KIND_CONVERSATION"},
+            }),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
+        assert_eq!(children_at_work(&home, root, None), 0);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[tokio::test]
