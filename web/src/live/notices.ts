@@ -117,7 +117,8 @@ function onRinging(data: CallRinging | undefined): void {
     // Asked again after the desktop lookup: a sign-out or a ring that stopped meanwhile shows nothing.
     const wanted = () => g === noticeGen && rung.has(c.id);
     void notify({ title: nameOf(c.connector) || 'Call', body: c.title, tag: `call-${c.id}`, url: `/call/${encodeURIComponent(c.id)}` }, wanted).then(
-      (n) => (rung.has(c.id) ? rung.set(c.id, n) : n?.close()),
+      // A lookup from before a reset closes only its own notice, never takes over the newer ring's entry.
+      (n) => (wanted() ? rung.set(c.id, n) : n?.close()),
     );
   }
   // A ring that stopped (answered, declined, ended) takes its notice away.

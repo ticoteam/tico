@@ -164,6 +164,25 @@ describe('rings', () => {
     expect(FakeNote.shown).toHaveLength(0);
   });
 
+  it('a ring lookup from before sign-out does not take over the newer ring notice, so it closes when the ring stops', async () => {
+    const answers: ((v: unknown[]) => void)[] = [];
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => answers.push(r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    connectionChanged('signed-out');
+    // Still ringing after the reset: a new notice starts under the new generation.
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [{ ...call('c1') }] });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!([]);
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
+    answers[0]!([]);
+    await new Promise((r) => setTimeout(r, 0));
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
+    expect(FakeNote.shown[0]!.close).toHaveBeenCalled();
+  });
+
   it('closes open call-ring notifications on signed-out and stopLive / resetPatchState', async () => {
     queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
     await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
