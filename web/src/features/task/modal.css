@@ -9,6 +9,8 @@
 /* the task's page fills its column: an email's scroll (a size container) and a file's frame are as tall as it */
 .tmd-task>.pane{flex:1;min-height:0;height:auto;border-radius:0;box-shadow:none}
 .tmd .tmd-fold,.tmd>.tmd-tab,.tmd>.tmd-more,.tmd>.tmd-panes,.tmd>.tmd-dim{display:none}
+/* the task's head carries its title, so the layer's bar does not say it again; the dialog keeps it as its name */
+.vw:has(>.vw-body>.tmd)>.vw-bar>.vw-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* the task's own way back is the layer's Close */
 .tmd .pk-back,html[data-layout="cards"] .tmd .pk .pk-back{display:none}
 /* a file opened from Details, one layer up */

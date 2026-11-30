@@ -26,8 +26,9 @@
 
 :where(html[data-layout="cards"]){
   .vw-viewport{padding:0}
-  /* the whole screen: its own ground, so nothing of the sheets under it shows through the bar */
-  .vw{gap:0;padding-top:calc(env(safe-area-inset-top));background:var(--surface-tico);color:var(--ink)}
+  /* the whole screen: its own ground, so nothing of the sheets under it shows through the bar. It clears the notch
+     itself, so a page head inside it (--page-top, pagekinds.css) does not clear it again. */
+  .vw{--page-top:0px;gap:0;padding-top:calc(env(safe-area-inset-top));background:var(--surface-tico);color:var(--ink)}
   .vw-bar,.vw-bar .ib{color:var(--ink)}
   .vw-meta{color:var(--muted);opacity:1}
   .vw-grab{background:var(--ink);opacity:.25}
