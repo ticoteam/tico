@@ -1157,6 +1157,8 @@ class HubServices:
         """A create_task step's arguments after screening: held for a person, or with the warning line first."""
         from . import screening
 
+        # It files its own task, warning and all: never a comment on an open one for the same break (`reuse`).
+        args = {k: v for k, v in args.items() if k != "reuse"}
         body = str(args.get("body") or args.get("title") or "")
         if found["action"] == "hold":
             with self.hub.store.read() as c:

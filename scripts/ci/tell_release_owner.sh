@@ -10,8 +10,9 @@
 # (HMAC-SHA256 hex in X-Hub-Signature-256). Without both (a fork, a copy of the repository) it does nothing. It never
 # fails its job: a hand-off that cannot be sent is a warning.
 #
-# `event` is this run attempt's link. A validation-red also names its break, so Tico keeps one open task per break and
-# comments there for each later failure (the automation's create_task `reuse`):
+# `attempt` is this run attempt's link (the value for `reuse.event`; `event` stays GitHub's event name). A
+# validation-red also names its break, so Tico keeps one open task per break and comments there for each later
+# failure (the automation's create_task `reuse`):
 # `alarm` is the open main-red issue (the main-red alarm keeps one per break; none yet on a break's first failure,
 # since main-red.yml opens it after this run), and `release` is the repository, ref and version being validated, read
 # from DETAIL ("Validate <sha> as <version> from <previous>"). A lookup that fails leaves `alarm` empty; the release

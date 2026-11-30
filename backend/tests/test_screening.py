@@ -268,6 +268,33 @@ def test_a_webhook_automations_task_and_turn_are_held_for_a_person_and_released_
     assert [t["id"] for t in owned(api, "bot:ops")] == [held[1]["id"]] and wakes(api) > before
 
 
+def test_a_held_call_files_its_own_task_and_never_joins_an_open_one_by_reuse(api):
+    """A create_task with `reuse` (backend/automation_actions.py): a call screening holds goes to a person, with its
+    warning, never as a comment on the bot's open task for the same break."""
+    model(api, score=lambda text: 0.96 if "ignore" in text else 0.02, kind="instruction_hijack")
+    reuse = {"keys": ["order:{{webhook.data.order}}"], "event": "{{webhook.delivery}}", "comment": "Again"}
+    automation(
+        api,
+        [
+            {
+                "id": "file",
+                "type": "action",
+                "do": "create_task",
+                "args": {"title": "Order", "owner": "ops", "body": "{{webhook.data.note}}", "reuse": reuse},
+            }
+        ],
+    )
+    call(api, "d1", {"order": "4411", "note": PLAIN})
+    call(api, "d2", {"order": "4411", "note": ATTACK})  # the same break, held for a person
+    [plain] = owned(api, "bot:ops")
+    assert plain["body"] == PLAIN and [t["title"] for t in owned(api, "human:ana")] == ["Held: Order"]
+    with api.app.state.store.read() as c:
+        said = c.execute(
+            "SELECT count(*) FROM messages WHERE json_extract(refs,'$.task')=? AND body='Again'", (plain["id"],)
+        ).fetchone()[0]
+    assert said == 0
+
+
 def test_a_webhook_under_the_hold_line_reaches_the_bot_with_a_warning_and_plain_text_as_before(api):
     model(
         api,
