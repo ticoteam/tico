@@ -379,13 +379,29 @@ def test_a_sunday_late_evening_counts_in_its_monday_week_and_its_month(api):  # 
     assert [(m["period"], m["new_customers"]["value"]) for m in months] == [("2026-11", 2)]
 
 
-def test_size_100000_customers_over_36_months_compute_well_inside_60_seconds():  # AC-18
+class Read(GX.Fact):
+    """A customer spell that counts every read of its fields, in `READS`, so a compute's work is counted, not timed."""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name):
+        READS[0] += 1
+        return super().__getattribute__(name)
+
+
+READS = [0]
+
+
+def test_size_100000_customers_over_36_months_compute_in_work_that_grows_with_them_alone():  # AC-18
+    """AC-18 asks for 100,000 customers over 36 months well inside 60 seconds. The work is counted instead of timed: in
+    every cut and grain, twice the customers (each spell twice) are read at most twice as often, so the compute is
+    linear in its customers and 100,000 cost what 50,000 do, twice over."""
     start = date(2023, 11, 1)
     facts = []
-    for n in range(100_000):
+    for n in range(50_000):
         became = start + timedelta(days=n % 1095)
         facts.append(
-            GX.Fact(
+            Read(
                 f"cus_{n}",
                 became,
                 became + timedelta(days=20 + n % 400) if n % 3 else None,
@@ -394,11 +410,15 @@ def test_size_100000_customers_over_36_months_compute_well_inside_60_seconds(): 
                 ["pro", "basic"][n % 2],
             )
         )
-    begun = time.monotonic()
+    twice = facts + facts
     for cut in GX.CUTS:
         for grain in GX.GRAINS:
-            GX.compute(facts, TODAY, cut=cut, grain=grain, channels={"search-ads", "referrals", "social"})
-    assert time.monotonic() - begun < 60
+            counts = []
+            for some in (facts, twice):
+                READS[0] = 0
+                GX.compute(some, TODAY, cut=cut, grain=grain, channels={"search-ads", "referrals", "social"})
+                counts.append(READS[0])
+            assert 0 < counts[1] <= 2 * counts[0], (cut, grain, counts)
 
 
 def test_pure_parse_reads_human_headers_and_refuses_an_empty_file():

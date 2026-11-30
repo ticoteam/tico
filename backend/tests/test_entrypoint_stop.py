@@ -57,12 +57,28 @@ echo "litestream up" >> "$STUB_LOG"
 while :; do sleep 0.05; done
 """
 
+# sleep: the entry point's one timed wait on a stop is `sleep "$TICO_STOP_GRACE"` before the server is killed. That
+# sleep is logged and, when the test names STUB_RELEASE, held until that file exists, so a test sees what the stop does
+# during the grace and ends the grace itself. Any other sleep (the stubs') is the real one.
+SLEEP = """#!/bin/sh
+if [ "$#" = 1 ] && [ "$1" = "$TICO_STOP_GRACE" ]; then
+  echo "grace $1" >> "$STUB_LOG"
+  if [ -n "$STUB_RELEASE" ]; then until [ -e "$STUB_RELEASE" ]; do %(sleep)s 0.01; done; exit 0; fi
+fi
+exec %(sleep)s "$@"
+"""
+
 
 def start(tmp_path, **extra):
     bin_dir, data, backups = tmp_path / "bin", tmp_path / "data", tmp_path / "backups"
     for d in (bin_dir, data, backups):
         d.mkdir(exist_ok=True)
-    for name, text in (("python", PYTHON % shlex.quote(sys.executable)), ("litestream", LITESTREAM)):
+    stubs = (
+        ("python", PYTHON % shlex.quote(sys.executable)),
+        ("litestream", LITESTREAM),
+        ("sleep", SLEEP % {"sleep": shlex.quote(shutil.which("sleep"))}),
+    )
+    for name, text in stubs:
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
     log = tmp_path / "stub.log"
@@ -108,6 +124,17 @@ def lines(log: Path) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
+def held_stop(p, log, release, grace):
+    """Stop the entry point and hold its grace: the server has its TERM, the kill waits on `grace` seconds, and nothing
+    else has stopped yet (the entry point and Litestream are running). Then end the grace and wait for the exit."""
+    p.send_signal(signal.SIGTERM)
+    until(lambda: f"grace {grace}" in lines(log))
+    until(lambda: "server TERM" in lines(log))
+    assert p.poll() is None and "litestream TERM" not in lines(log), lines(log)
+    release.touch()
+    p.wait(20)
+
+
 def until(check, timeout=60.0):
     deadline = time.monotonic() + timeout
     while not check():
@@ -116,19 +143,18 @@ def until(check, timeout=60.0):
 
 
 def test_a_stop_kills_a_slow_server_after_the_grace_then_lets_litestream_sync(tmp_path):
-    p, log = start(tmp_path, TICO_STOP_GRACE="0.5")
+    release = tmp_path / "release"
+    p, log = start(tmp_path, TICO_STOP_GRACE="0.5", STUB_RELEASE=str(release))
     try:
         until(lambda: {"server up", "litestream up"} <= set(lines(log)))
-        began = time.monotonic()
-        p.send_signal(signal.SIGTERM)
-        p.wait(20)
-        took = time.monotonic() - began
+        held_stop(p, log, release, "0.5")
     finally:
         out = finish(p, tmp_path)
     assert p.returncode == 0, out
     seen = lines(log)
     assert seen.index("server TERM") < seen.index("litestream TERM") < seen.index("litestream synced"), seen
-    assert 0.5 <= took < 3, took  # the grace, Litestream's sync, and not Docker's 10 s
+    # The one wait the stop adds is the grace (then the kill), not Docker's 10 s; Litestream's sync is bounded below.
+    assert [line for line in seen if line.startswith("grace")] == ["grace 0.5"], seen
     config = (tmp_path / "litestream.yml").read_text().splitlines()
     assert "shutdown-sync-timeout: 5s" in config
     # Litestream replicates the server's database only: the flight recorder's own file (hub.flight.db) is disposable.
@@ -164,34 +190,30 @@ def test_a_generation_switch_that_broke_off_keeps_litestream_from_starting_on_it
 def test_a_reset_job_waiting_for_the_backup_location_leaves_the_server_up_and_ends_on_a_stop(tmp_path):
     # An unfinished generation switch waits in the reset job while the backup location cannot be read. The server keeps
     # running meanwhile, and a stop ends the wait (the job is a shell subshell, which a TERM ends at once).
-    p, log = start(tmp_path, STUB_RESET_WAIT="1", TICO_STOP_GRACE="0.2")
+    release = tmp_path / "release"
+    p, log = start(tmp_path, STUB_RESET_WAIT="1", TICO_STOP_GRACE="0.2", STUB_RELEASE=str(release))
     try:
         until(lambda: {"server up", "reset waiting"} <= set(lines(log)))
         assert p.poll() is None, (tmp_path / "out.txt").read_text()
-        began = time.monotonic()
-        p.send_signal(signal.SIGTERM)
-        p.wait(20)
-        took = time.monotonic() - began
+        held_stop(p, log, release, "0.2")  # the reset job's wait (600 s) is never released: the stop ends it
     finally:
         out = finish(p, tmp_path)
     assert p.returncode == 0, out
     assert "litestream up" not in lines(log) and "server TERM" in lines(log)
-    assert took < 3, took
+    assert [line for line in lines(log) if line.startswith("grace")] == ["grace 0.2"], lines(log)
 
 
 def test_backups_off_stops_the_server_the_same_way(tmp_path):
-    p, log = start(tmp_path, TICO_BACKUP="off", TICO_STOP_GRACE="0.3")
+    release = tmp_path / "release"
+    p, log = start(tmp_path, TICO_BACKUP="off", TICO_STOP_GRACE="0.3", STUB_RELEASE=str(release))
     try:
         until(lambda: "server up" in lines(log))
-        began = time.monotonic()
-        p.send_signal(signal.SIGTERM)
-        p.wait(20)
-        took = time.monotonic() - began
+        held_stop(p, log, release, "0.3")
     finally:
         out = finish(p, tmp_path)
     assert p.returncode == 0, out
     assert "litestream up" not in lines(log) and "server TERM" in lines(log)
-    assert took < 2, took
+    assert [line for line in lines(log) if line.startswith("grace")] == ["grace 0.3"], lines(log)
 
 
 def test_a_bad_grace_is_refused(tmp_path):

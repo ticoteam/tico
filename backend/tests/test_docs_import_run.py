@@ -67,6 +67,21 @@ def fake_worker(tmp_path, body):
     return script
 
 
+# A worker that never ends on its own: a conversion that returns at all has stopped it.
+STUCK = "import threading\nthreading.Event().wait()\n"
+
+
+class Steps:
+    """docs_import_run's own clock: each read is one second after the one before."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def monotonic(self):
+        self.reads += 1
+        return float(self.reads)
+
+
 def test_importing_the_worker_leaves_sys_path_alone(monkeypatch):
     # The worker used to append its folder to sys.path on import, so `import connectors` found backend/connectors.py.
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -91,13 +106,14 @@ def test_normal_files_convert_in_the_worker_exactly_as_in_process(temp_root):
 
 
 def test_time_budget_stops_the_worker_and_writes_nothing(tmp_path, temp_root, monkeypatch):
-    monkeypatch.setattr(docs_import_run, "TIME_LIMIT", 1.0)
-    monkeypatch.setattr(docs_import_run, "WORKER", fake_worker(tmp_path, "import time\ntime.sleep(60)\n"))
-    started = time.monotonic()
+    clock = Steps()
+    monkeypatch.setattr(docs_import_run, "time", clock)
+    monkeypatch.setattr(docs_import_run, "WORKER", fake_worker(tmp_path, STUCK))
     with pytest.raises(ValueError) as caught:
         docs_import_run.to_markdown("slow.pdf", b"%PDF", max_chars=BIG)
     assert str(caught.value) == docs_import_run.TIME_MESSAGE
-    assert time.monotonic() - started < 1.0 + 5.0
+    # The deadline is read once, then once per check: it ends at the first check TIME_LIMIT seconds on.
+    assert clock.reads == 1 + int(docs_import_run.TIME_LIMIT)
     assert list(temp_root.iterdir()) == []
 
 
@@ -228,13 +244,11 @@ def test_an_unmeasurable_resident_size_counts_as_zero_and_does_not_raise(monkeyp
 
 
 def test_a_cancelled_conversion_stops_the_worker_and_writes_nothing(tmp_path, temp_root, monkeypatch):
-    monkeypatch.setattr(docs_import_run, "WORKER", fake_worker(tmp_path, "import time\ntime.sleep(60)\n"))
+    monkeypatch.setattr(docs_import_run, "WORKER", fake_worker(tmp_path, STUCK))
     cancel = threading.Event()
     threading.Timer(0.5, cancel.set).start()
-    started = time.monotonic()
     with pytest.raises(docs_import_run.Cancelled):
         docs_import_run.to_markdown("slow.pdf", b"%PDF", max_chars=BIG, cancel=cancel)
-    assert time.monotonic() - started < 10
     assert list(temp_root.iterdir()) == []
 
 

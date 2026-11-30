@@ -207,8 +207,9 @@ def test_schedule_survives_restart_without_duplicate_work(api):
 
 @pytest.mark.slow
 def test_idle_claims_do_not_take_the_write_lock_and_never_starve_leases(api):
-    import threading, time
+    import threading
     from backend.tests.helpers.api import assign, headers, ready, runner
+    from backend.tests.helpers.task_privacy_reads import traced
 
     runners = []
     for bot in ("ops", "finance", "cpo"):
@@ -218,13 +219,14 @@ def test_idle_claims_do_not_take_the_write_lock_and_never_starve_leases(api):
         runners.append(r)
         post(api, "jobs/claim", {"next_run": True}, token=r["token"])  # first contact stamps last_seen
     store = api.app.state.store
-    # Another writer holds the lock; an idle claim answers anyway. A claim that wrote would wait out the 30 s busy
-    # timeout, so the bound sits far from it and from a loaded machine's ordinary slowness.
+    # Another writer holds the lock; an idle claim answers anyway, and none of its statements asks for the lock (one
+    # that did would wait out the 30 s busy timeout behind the holder, and is named here).
     with store.read() as holder:
         holder.execute("BEGIN IMMEDIATE")
-        started = time.monotonic()
-        assert post(api, "jobs/claim", {"next_run": True}, token=runners[0]["token"]) == {"attempt": None}
-        assert time.monotonic() - started < 10
+        answer, ran = traced(api, lambda: post(api, "jobs/claim", {"next_run": True}, token=runners[0]["token"]))
+        assert answer == {"attempt": None}
+        writes = ("BEGIN IMMEDIATE", "INSERT", "UPDATE", "DELETE", "REPLACE")
+        assert ran and not [s for s in ran if s.lstrip().upper().startswith(writes)], ran
         assert post(api, "jobs/claim", {"busy_bots": ["unknown-bot"]}, token=runners[0]["token"]) == {"attempt": None}
         holder.execute("ROLLBACK")
     post(api, "chat/ops", {"text": "Anything today?"})

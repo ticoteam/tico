@@ -8,6 +8,7 @@ from backend.modules.growth import growth_brief as B
 from backend import hubdb as H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
+from backend.tests.helpers.task_privacy_reads import traced_get
 
 
 def patch(api, path, body, token="ana-test", expected=200):
@@ -126,8 +127,15 @@ def test_ac1_ac2_the_owner_reads_kpi_months_changes_tests_and_sources_in_one_cal
     assert "RED" in text and "8,100" in text
 
 
-def test_ac2_the_read_stays_under_a_second_at_24_months_20_channels_200_tasks(api):
+def test_ac2_the_read_does_no_more_work_at_24_months_20_channels_200_tasks(api):
+    """AC-2 asks for the read under a second at this size. It is measured as work, which a loaded computer does not
+    change: the read runs as many statements at 24 months, 20 channels and 200 tasks as at one of each."""
     seo(api)
+    put(api, "growth/cohorts", {"channel": "seo", "month": "2025-01", "spend": 100, "new_customers": 9})
+    with api.app.state.store.transaction() as c:
+        H.task_create(c, "human:ana", "Idea", "", "human:ana", labels=["channel:seo"], deduplicate=False, lint=False)
+    get(api, "growth/channels/seo")  # each count after a read like it, so a warm cache counts the same in both
+    _, small = traced_get(api, "growth/channels/seo", "ana-test")
     for i in range(19):
         post(api, "growth/channels", {"slug": f"ch-{i}", "name": f"Channel {i}"})
     for n in range(24):
@@ -138,9 +146,9 @@ def test_ac2_the_read_stays_under_a_second_at_24_months_20_channels_200_tasks(ap
             H.task_create(
                 c, "human:ana", f"Idea {i}", "", "human:ana", labels=["channel:seo"], deduplicate=False, lint=False
             )
-    started = time.perf_counter()
-    out = get(api, "growth/channels/seo")
-    assert time.perf_counter() - started < 1.0
+    get(api, "growth/channels/seo")
+    out, large = traced_get(api, "growth/channels/seo", "ana-test")
+    assert 0 < large == small, (small, large)
     assert len(out["months"]) == 6
 
 

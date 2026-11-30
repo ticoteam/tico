@@ -4,6 +4,7 @@ every step. All against a fake Gateway, a fake TypeSafe and a fake Anthropic: no
 
 import io
 import json
+import queue
 import socketserver
 import ssl
 import threading
@@ -574,7 +575,8 @@ def self_signed(tmp_path):
 
 class Dribble(socketserver.BaseRequestHandler):
     """A peer that never finishes its headers: a status line, then a header byte every 0.1 s, over TLS when the
-    server has a `tls` context. Each wait is far under any socket timeout."""
+    server has a `tls` context. Each wait is far under any socket timeout. How each connection ended goes on the
+    server's `ends` queue: "cut" when the client shut it, "finished" when the peer ran out of bytes (10 s)."""
 
     def handle(self):
         conn = self.request
@@ -587,8 +589,9 @@ class Dribble(socketserver.BaseRequestHandler):
             for _ in range(100):
                 time.sleep(0.1)
                 conn.sendall(b"a")
+            self.server.ends.put("finished")
         except (OSError, ssl.SSLError):
-            pass  # the client shut the connection: what the test wants
+            self.server.ends.put("cut")  # the client shut the connection: what the test wants
 
 
 @pytest.mark.slow
@@ -597,7 +600,7 @@ def test_a_peer_that_dribbles_its_headers_is_cut_at_the_deadline_and_the_next_pr
     monkeypatch, tmp_path, scheme
 ):
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Dribble)
-    server.daemon_threads, server.tls = True, None
+    server.daemon_threads, server.tls, server.ends = True, None, queue.Queue()
     if scheme == "https":
         cert, key = self_signed(tmp_path)
         server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -611,19 +614,31 @@ def test_a_peer_that_dribbles_its_headers_is_cut_at_the_deadline_and_the_next_pr
     def answers(state, questions, label=None):
         return {"answers": answer_all(questions), "model": "next-provider"}
 
+    # Each connection's shut is set for what is left of its deadline when it connects: recorded, then run as written.
+    shut_after = []
+
+    class Recorded(J._Watch):
+        def __init__(self, sock, seconds):
+            shut_after.append(seconds)
+            super().__init__(sock, seconds)
+
+    monkeypatch.setattr(J, "_Watch", Recorded)
     try:
         monkeypatch.setattr(B, "CHAIN_SECONDS", 2.5)
-        start = time.monotonic()
         result = B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), answers])({"team": "Acme"}, QUESTIONS)
         assert result["model"] == "next-provider" and result["fallback"] == "unavailable"
-        assert time.monotonic() - start < 1.2 + 1, "the attempt is cut at its own deadline"
-        # Every provider dribbling: the whole chain still ends by its deadline.
-        start = time.monotonic()
+        assert server.ends.get(timeout=15) == "cut", "the dribbling peer was cut, not waited out"
+        assert len(shut_after) == 1 and shut_after[0] <= 1.2, "the attempt is cut at its own deadline, not the chain's"
+        # Every provider dribbling: the whole chain still ends by its deadline. The second attempt has only what the
+        # first left (it may be asked nothing when under MIN_ATTEMPT is left), and every connection is cut.
+        shut_after.clear()
         with pytest.raises(J.JudgeError) as caught:
             B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), J.gateway("gw-synthetic", url)])(
                 {"team": "Acme"}, QUESTIONS
             )
-        assert caught.value.code == "unavailable" and time.monotonic() - start < B.CHAIN_SECONDS + 1
+        assert caught.value.code == "unavailable"
+        assert [server.ends.get(timeout=15) for _ in shut_after] == ["cut"] * len(shut_after)
+        assert 1 <= len(shut_after) <= 2 and sum(shut_after) <= B.CHAIN_SECONDS, shut_after
     finally:
         server.shutdown()
         server.server_close()

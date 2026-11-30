@@ -1085,11 +1085,12 @@ def test_a_routed_window_still_skips_a_busy_bot_and_one_in_cooldown(live):
 def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     import threading
 
-    gate, asked = threading.Event(), threading.Event()
+    gate, asked, released = threading.Event(), threading.Event(), []
 
     def slow(state, questions, label):
         asked.set()
-        gate.wait(30)
+        # True when the test released it, after the chunk was acknowledged; False when a chunk waited it out (30 s).
+        released.append(gate.wait(30))
         return {
             "model": "synthetic-decider",
             "ms": 1,
@@ -1100,7 +1101,6 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    started = time.monotonic()
     response = live.post(
         f"/api/v2/live-meetings/{mid}/chunks",
         headers=headers(),
@@ -1111,7 +1111,7 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
         },
     )
     assert response.status_code == 200 and response.json()["accepted"] == [1]
-    assert asked.wait(10) and time.monotonic() - started < 10
+    assert asked.wait(10)
     assert get(live, f"live-meetings/{mid}")["router"]["windows"][0]["status"] == "deciding"
     # A second chunk while the first window is still deciding neither waits nor starts a second decision of it.
     again = live.post(
@@ -1122,6 +1122,7 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     assert again.status_code == 200
     gate.set()
     assert settle(live)
+    assert released == [True], "a chunk was answered only after its window's decision"
     windows = get(live, f"live-meetings/{mid}")["router"]["windows"]
     assert [window["outcome"] for window in windows if window["trace"].get("chunk_range")] == ["route"]
     # A lost routing thread (a restart) is picked up by the scheduler's sweep.
