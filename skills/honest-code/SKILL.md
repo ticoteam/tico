@@ -47,8 +47,8 @@ Rules marked "proposed" in `references/rules.md` are not built yet: read your ow
 - **Count below the baseline.** You removed a hit. Lower the baseline in the same commit.
 - **The rule is wrong for this line.** Fix the rule's pattern and its test case in the same pull request. Do not
   rewrite the line so the pattern misses it.
-- **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` with a reason a
-  reviewer can check against the code.
+- **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` a reviewer can check.
+- **A model.** `python3 scripts/check_formal.py` failed (`docs/formal-verification.md`): fix the code or the model.
 
 ## Judgment calls
 

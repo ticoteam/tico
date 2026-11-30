@@ -55,7 +55,8 @@ do not wait.
    work is done). If the spec has no acceptance criteria, that is a product gap, not yours to fill: ask the Feature
    Owner with `tico task ask <id> --to <feature owner> "<the question, with the criteria you would propose>" --version N`.
 2. **Decide whether to plan at all.** One or two files and an obvious approach: write three lines as a task comment
-   (what changes, which files, how it is proven) and start building. Anything bigger gets the steps below.
+   (what changes, which files, how it is proven) and start building; for a stateful protocol (step 4), add its
+   invariants and the model check. Anything bigger gets the steps below.
 3. **Trace what the change touches.** Follow the real path through the code, not the folder names: the entry point
    (screen, API route, job or command), every function it passes through, every store it reads or writes, and every
    consumer of whatever you will change. Consumers include other callers, background jobs, exports, API clients,
@@ -72,6 +73,12 @@ do not wait.
    If the design needs the same workaround in three places, the shape is wrong: redesign instead of patching. If the
    existing code makes the change hard, plan one PR that reshapes the code with no behaviour change, then the PR
    that changes behaviour. Never mix the two.
+   **Stateful protocols.** When the change touches a subsystem the repository models (Tico's are in `formal/`, listed
+   in `docs/formal-verification.md`) or adds one (a lock, a queue, retries, a reconnecting stream, a lease or claim
+   handed between owners, a lifecycle of several steps), write its invariants in the plan: one-line promises that hold
+   on every path, such as "at most one claim per job". Say whether an existing model or its `everystate conform` trace
+   changes in the same PR, or whether a new tiny model is needed. Where the repository has `scripts/check_formal.py`,
+   put `python3 scripts/check_formal.py` in that PR's proof.
 5. **Close every open question.** List them and sort each into fact or decision.
    - A fact is anything a lookup or a run can settle: what a library does, whether a query is fast enough, what an
      outside API returns. Settle it yourself. Read the source, or write a prototype and record the command and its
@@ -142,6 +149,7 @@ change to the approved spec (the Feature Owner, or the person who gave the spec 
 - Did every fact get settled by a lookup or a run, with the evidence in the plan?
 - Is each remaining question a real decision, with a recommended answer?
 - Is any PR over the size limit, or doing two things?
+- Does each stateful protocol have its invariants written, and the model or trace that must change named?
 
 ## Example
 
