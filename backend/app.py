@@ -2231,12 +2231,14 @@ def _install_features(
     wire_tags(app, task_views=task_views)
     api_routing.include(app, tags_router)
     # One stream of live events for people's pages (backend/events.py).
-    from .events import install as install_events, install_runner as install_runner_events
+    from . import events
 
-    install_events(app, store, auth, task_views, task_view)
+    events.wire(app, store, task_views, task_view)
+    api_routing.include(app, events.router)
     app.state.task_view = task_view  # for the events' read in tests (backend/tests/test_payload_budgets.py)
     # And one for each computer, in place of its polls (runner-rs/src/events.rs).
-    install_runner_events(app, store, execution)
+    events.wire_runner(app, store, execution)
+    api_routing.include(app, events.runner_router)
 
     roadmaps.wire(app, mover=mover)
     api_routing.include(app, roadmaps.internal_router)
@@ -2490,9 +2492,12 @@ def _install_features(
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
     turn_budgets.wire(app, settings_admin=settings_admin)
     api_routing.include(app, turn_budgets.router)
-    from . import automations
+    from . import automation_overview, automations
 
-    automations.install(app, store, auth, mutate)
+    automations.wire(app, store)
+    api_routing.include(app, automations.router)
+    api_routing.include(app, automation_overview.router)  # /runs and /stats, before /{aid} reads them as ids
+    api_routing.include(app, automations.late_router)
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
@@ -2748,7 +2753,7 @@ def _install_features(
     model_subscriptions.wire(app)
     api_routing.include(app, plan_exits.router)
     api_routing.include(app, model_subscriptions.router)
-    claude_login.install(app, store)
+    api_routing.include(app, claude_login.router)
     from . import groups
 
     api_routing.include(app, groups.router)

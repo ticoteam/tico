@@ -55,17 +55,22 @@ import sqlite3
 import threading
 import time
 from bisect import bisect_right
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
+from . import api_routing
 from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
 from .store import H, Problem, encode
 from .api_contract import api_v2, ref as schema_ref
+from .deps import Injected
 
 # The change log's triggers, by domain (each module's docstring): re-exported as the same objects.
 from .events_triggers import (
@@ -133,6 +138,11 @@ from .events_thread_triggers import (
     _bot_status_roots as _bot_status_roots,
     THREAD_TRIGGERS as THREAD_TRIGGERS,
 )
+
+if TYPE_CHECKING:
+    from .execution import Execution
+    from .screen_actions import Screens
+    from .store import Store
 
 # One list, as before the split: events_triggers' TRIGGERS, filled in place with its own triggers and then the other
 # domains' in the order ensure has always installed them (a test patches events.TRIGGERS). Built from the fixed
@@ -2398,245 +2408,285 @@ EVENTS_ANSWER = {
 }
 
 
-def install(app, store, auth, task_views, task_view):
+@dataclass(frozen=True)
+class Services:
+    """What the people's stream takes beyond `deps`, one per app, made where the old install stood: the store's bell,
+    shared message reads, read rounds, Needs-you baselines and screens, and create_app's task readers."""
+
+    doorbell: Doorbell
+    shared: Hydrated
+    served: Rounds
+    starting: Baselines
+    on_screen: "Screens"
+    task_views: Callable[..., Any]
+    task_view: Callable[..., Any]
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.events_services
+    return services
+
+
+def wire(app: FastAPI, store: "Store", task_views: Callable[..., Any], task_view: Callable[..., Any]) -> None:
+    """The people's stream's services on `app.state.events_services`, where the old install stood."""
     from . import screen_actions
 
-    doorbell = bell(store)
-    shared = hydrated(store)
-    served = rounds(store)
-    starting = baselines(store)
-    on_screen = screen_actions.screens(store)
-
-    @app.get("/api/v2/runs/{run_id}/steps/{seq}")
-    def run_output_step(request: Request, run_id: str, seq: int):
-        """A run step a compact `runs` event named, whole (`run_step`)."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("human", "owner"):
-            raise Problem("forbidden", "Run steps are read by people's pages", 403)
-        with store.read() as c:
-            step = run_step(c, auth, who, run_id, seq)
-        if step is None:
-            raise Problem("not_found", "No such run step", 404)
-        return {"output": step}
-
-    @app.get(
-        "/api/v2/events",
-        **api_v2(
-            "Live events",
-            "streamEvents",
-            "Server-sent events: tasks, messages, runs, bots and Needs you as they change. topics=<comma list> (default all), after=<change number> resumes, conversation=<ids> narrows messages and runs, bot=<bot ids or slugs> narrows runs and bots, meeting=<ids> filters meeting_items, place=<places> filters presence (20 each); task=<ids> and party=<actors> narrow tasks to those and to the ones those actors own or asked for, needs=changes sends Needs you as changed ids",
-            answer=EVENTS_ANSWER,
-        ),
+    app.state.events_services = Services(
+        doorbell=bell(store),
+        shared=hydrated(store),
+        served=rounds(store),
+        starting=baselines(store),
+        on_screen=screen_actions.screens(store),
+        task_views=task_views,
+        task_view=task_view,
     )
-    async def events(
-        request: Request,
-        topics: str | None = None,
-        after: int | None = None,
-        conversation: str | None = None,
-        bot: str | None = None,
-        needs: str | None = None,
-        task: str | None = None,
-        party: str | None = None,
-        thread: str | None = None,
-        meeting: str | None = None,
-        place: str | None = None,
-        output: str | None = None,
-    ):
-        """Server-sent events for people's pages: see the module docstring."""
-        who = request.state.identity
-        auth.domain(who)
-        # An external agent's standing token (outside a turn) follows messages and threads, filtered by C1.
-        agent = who.role == "bot" and bool(who.agent) and not who.attempt_id
-        if who.role not in ("human", "owner") and not agent:
-            raise Problem("forbidden", "Live events are for people's pages and agents", 403)
-        wanted = _list(topics, "topics") or (AGENT_TOPICS if agent else TOPICS)
-        if agent and any(topic not in AGENT_TOPICS for topic in wanted):
-            raise Problem("forbidden", "An agent may follow " + " and ".join(AGENT_TOPICS), 403)
-        unknown = [topic for topic in wanted if topic not in TOPICS]
-        if unknown:
-            raise Problem(
-                "validation", "Unknown topic: " + ", ".join(unknown) + " (one of " + ", ".join(TOPICS) + ")", 422
-            )
-        conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
-        tasks, parties = _list(task, "task"), _list(party, "party")
-        threads_scope = _list(thread, "thread")
-        meetings, places = _list(meeting, "meeting"), _list(place, "place")
-        # The browser resends the last id it was given when it reconnects on its own.
-        resume = request.headers.get("last-event-id", "")
-        if resume.isdigit():
-            after = int(resume)
 
-        if needs not in (None, "", "list", "changes"):
-            raise Problem("validation", "needs is list or changes", 422)
-        held = {} if needs == "changes" and "needs" in wanted else None
-        # `output=compact`: each run step as its compact signal, the reply's text whole (_step_output), what the web app
-        # asks for.
-        if output not in (None, "", "full", "compact"):
-            raise Problem("validation", "output is full or compact", 422)
 
-        sign_in = SignIn(auth, request.headers, who)
-        standing = Standing(auth, who)
-        watch = Watch(store, auth, who, meetings, tasks)
+# A run step, then the people's stream.
+router = api_routing.router()
 
-        def check():
+
+@router.get("/api/v2/runs/{run_id}/steps/{seq}")
+def run_output_step(request: Request, run_id: str, seq: int, deps: Injected):
+    """A run step a compact `runs` event named, whole (`run_step`)."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("human", "owner"):
+        raise Problem("forbidden", "Run steps are read by people's pages", 403)
+    with store.read() as c:
+        step = run_step(c, auth, who, run_id, seq)
+    if step is None:
+        raise Problem("not_found", "No such run step", 404)
+    return {"output": step}
+
+
+@router.get(
+    "/api/v2/events",
+    **api_v2(
+        "Live events",
+        "streamEvents",
+        "Server-sent events: tasks, messages, runs, bots and Needs you as they change. topics=<comma list> (default all), after=<change number> resumes, conversation=<ids> narrows messages and runs, bot=<bot ids or slugs> narrows runs and bots, meeting=<ids> filters meeting_items, place=<places> filters presence (20 each); task=<ids> and party=<actors> narrow tasks to those and to the ones those actors own or asked for, needs=changes sends Needs you as changed ids",
+        answer=EVENTS_ANSWER,
+    ),
+)
+async def events(
+    request: Request,
+    deps: Injected,
+    topics: str | None = None,
+    after: int | None = None,
+    conversation: str | None = None,
+    bot: str | None = None,
+    needs: str | None = None,
+    task: str | None = None,
+    party: str | None = None,
+    thread: str | None = None,
+    meeting: str | None = None,
+    place: str | None = None,
+    output: str | None = None,
+):
+    """Server-sent events for people's pages: see the module docstring."""
+    store, auth = deps.store, deps.auth
+    services = _services(request)
+    doorbell, shared, served, starting, on_screen = (
+        services.doorbell,
+        services.shared,
+        services.served,
+        services.starting,
+        services.on_screen,
+    )
+    task_views, task_view = services.task_views, services.task_view
+    who = request.state.identity
+    auth.domain(who)
+    # An external agent's standing token (outside a turn) follows messages and threads, filtered by C1.
+    agent = who.role == "bot" and bool(who.agent) and not who.attempt_id
+    if who.role not in ("human", "owner") and not agent:
+        raise Problem("forbidden", "Live events are for people's pages and agents", 403)
+    wanted = _list(topics, "topics") or (AGENT_TOPICS if agent else TOPICS)
+    if agent and any(topic not in AGENT_TOPICS for topic in wanted):
+        raise Problem("forbidden", "An agent may follow " + " and ".join(AGENT_TOPICS), 403)
+    unknown = [topic for topic in wanted if topic not in TOPICS]
+    if unknown:
+        raise Problem("validation", "Unknown topic: " + ", ".join(unknown) + " (one of " + ", ".join(TOPICS) + ")", 422)
+    conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
+    tasks, parties = _list(task, "task"), _list(party, "party")
+    threads_scope = _list(thread, "thread")
+    meetings, places = _list(meeting, "meeting"), _list(place, "place")
+    # The browser resends the last id it was given when it reconnects on its own.
+    resume = request.headers.get("last-event-id", "")
+    if resume.isdigit():
+        after = int(resume)
+
+    if needs not in (None, "", "list", "changes"):
+        raise Problem("validation", "needs is list or changes", 422)
+    held = {} if needs == "changes" and "needs" in wanted else None
+    # `output=compact`: each run step as its compact signal, the reply's text whole (_step_output), what the web app
+    # asks for.
+    if output not in (None, "", "full", "compact"):
+        raise Problem("validation", "output is full or compact", 422)
+
+    sign_in = SignIn(auth, request.headers, who)
+    standing = Standing(auth, who)
+    watch = Watch(store, auth, who, meetings, tasks)
+
+    def check():
+        watch()
+        try:
+            sign_in()
+        except Problem:
+            watch.checked_at = None
             watch()
-            try:
-                sign_in()
-            except Problem:
-                watch.checked_at = None
-                watch()
-                raise
+            raise
 
-        def poll(c, snapshot, cursor):
-            return read_in(
-                c,
-                snapshot,
-                auth,
-                who,
-                cursor,
-                topics=wanted,
-                conversations=conversations,
-                bots=bots,
-                tasks=tasks,
-                parties=parties,
-                limit=ROUND_ROWS,
-                task_views=task_views,
-                task_view=task_view,
-                needs_held=held,
-                visuals=None if agent else lambda c, who, rows: V.for_reader(app, auth.settings, c, who, rows),
-                threads_scope=threads_scope,
-                shared=shared,
-                meetings=meetings,
-                places=places,
-                watch=watch,
-                compact_runs=output == "compact",
-                screens=on_screen,
-                recheck=standing,
+    def poll(c, snapshot, cursor):
+        return read_in(
+            c,
+            snapshot,
+            auth,
+            who,
+            cursor,
+            topics=wanted,
+            conversations=conversations,
+            bots=bots,
+            tasks=tasks,
+            parties=parties,
+            limit=ROUND_ROWS,
+            task_views=task_views,
+            task_view=task_view,
+            needs_held=held,
+            visuals=None if agent else lambda c, who, rows: V.for_reader(request.app, auth.settings, c, who, rows),
+            threads_scope=threads_scope,
+            shared=shared,
+            meetings=meetings,
+            places=places,
+            watch=watch,
+            compact_runs=output == "compact",
+            screens=on_screen,
+            recheck=standing,
+        )
+
+    def newest():
+        with store.read() as c:
+            return latest(c)
+
+    # Where a stream without a Needs-you baseline starts, read before its response as always. One with a baseline
+    # starts where its baseline's snapshot stands, which begins after it asked (Baselines).
+    opened_at = await asyncio.to_thread(newest) if held is None else 0
+
+    async def generate():
+        # The stream opens at once: its Needs-you baseline, the one costly part of starting, comes before `ready`,
+        # built once for all of this person's streams that open together (Baselines).
+        yield "retry: 1000\n\n"
+        if held is not None:
+            now_seq, baseline = await starting.start(request.app, auth, who, task_view)
+            held.update(baseline)
+        else:
+            now_seq = opened_at
+        doorbell.observe(now_seq)
+        cursor = after if after is not None and after >= 0 else now_seq
+        leave = doorbell.reader(store)
+        # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
+        unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
+        every, beat = keepalive_seconds(store), Beat(check)
+        try:
+            yield _frame(
+                None,
+                "ready",
+                {
+                    "seq": now_seq,
+                    "after": cursor,
+                    "topics": list(wanted),
+                    **({"needs_version": held["version"]} if held else {}),
+                    **({"build": build} if (build := web_routes.build_name(store.settings)) else {}),
+                },
             )
-
-        def newest():
-            with store.read() as c:
-                return latest(c)
-
-        # Where a stream without a Needs-you baseline starts, read before its response as always. One with a baseline
-        # starts where its baseline's snapshot stands, which begins after it asked (Baselines).
-        opened_at = await asyncio.to_thread(newest) if held is None else 0
-
-        async def generate():
-            # The stream opens at once: its Needs-you baseline, the one costly part of starting, comes before `ready`,
-            # built once for all of this person's streams that open together (Baselines).
-            yield "retry: 1000\n\n"
-            if held is not None:
-                now_seq, baseline = await starting.start(request.app, auth, who, task_view)
-                held.update(baseline)
-            else:
-                now_seq = opened_at
-            doorbell.observe(now_seq)
-            cursor = after if after is not None and after >= 0 else now_seq
-            leave = doorbell.reader(store)
-            # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
-            unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
-            every, beat = keepalive_seconds(store), Beat(check)
-            try:
-                yield _frame(
-                    None,
-                    "ready",
-                    {
-                        "seq": now_seq,
-                        "after": cursor,
-                        "topics": list(wanted),
-                        **({"needs_version": held["version"]} if held else {}),
-                        **({"build": build} if (build := web_routes.build_name(store.settings)) else {}),
-                    },
-                )
-                deadline = time.monotonic() + LIFETIME_SECONDS
-                quiet_since = time.monotonic()
-                due = True  # the first read catches up from `after`
-                read_at = gone_at = 0.0
-                while True:
-                    # Asking costs the event loop a task group each time: once a second, not on every wake.
-                    if time.monotonic() - gone_at >= GONE_SECONDS:
-                        if await request.is_disconnected():
-                            return
-                        gone_at = time.monotonic()
-                    generation = doorbell.generation
-                    if due or doorbell.latest > cursor:
-                        read_at = time.monotonic()
-                        try:
-                            sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
-                        except Problem:
-                            for topic, data in watch.drain():
-                                yield _frame(None, topic, data)
-                            yield "event: expired\ndata: {}\n\n"
-                            return
+            deadline = time.monotonic() + LIFETIME_SECONDS
+            quiet_since = time.monotonic()
+            due = True  # the first read catches up from `after`
+            read_at = gone_at = 0.0
+            while True:
+                # Asking costs the event loop a task group each time: once a second, not on every wake.
+                if time.monotonic() - gone_at >= GONE_SECONDS:
+                    if await request.is_disconnected():
+                        return
+                    gone_at = time.monotonic()
+                generation = doorbell.generation
+                if due or doorbell.latest > cursor:
+                    read_at = time.monotonic()
+                    try:
+                        sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
+                    except Problem:
                         for topic, data in watch.drain():
                             yield _frame(None, topic, data)
-                        due = more
-                        if reset:
-                            cursor = next_cursor
-                            yield _frame(cursor, "reset", {"seq": cursor})
-                            quiet_since = time.monotonic()
-                        elif next_cursor != cursor:
-                            # One read is one write to the socket, however many events it holds.
-                            frames = "".join(_frame(seq, topic, data) for seq, topic, data in sent)
-                            # The cursor moves past changes this viewer may not see, so it resumes there.
-                            if not sent or sent[-1][0] != next_cursor:
-                                frames += _frame(next_cursor, "cursor", {"seq": next_cursor})
-                            began = time.monotonic()
-                            yield frames
-                            if time.monotonic() - began > STALL_SECONDS:
-                                # What came meanwhile is not replayed.
-                                cursor = await asyncio.to_thread(newest)
-                                yield _frame(cursor, "reset", {"seq": cursor})
-                                due = False
-                                doorbell.observe(cursor)
-                                quiet_since = time.monotonic()
-                                continue
-                            cursor = next_cursor
-                            doorbell.observe(cursor)
-                            quiet_since = time.monotonic()
-                        if more:
-                            continue
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return
-                    if beat.refused():
                         yield "event: expired\ndata: {}\n\n"
                         return
-                    # Traffic can postpone a keepalive; access checks still have their own 60-second deadline.
-                    watch_wait = max(0.0, 60 - (time.monotonic() - (watch.checked_at or time.monotonic())))
-                    wait = min(remaining, watch_wait, max(0.0, every - (time.monotonic() - quiet_since)))
-                    if await doorbell.wait(generation, wait):
-                        # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target.
-                        await asyncio.sleep(
-                            gathered(GATHER_CHAT_SECONDS if conversations or threads_scope else GATHER_SECONDS, read_at)
-                        )
-                    # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
-                    if (
-                        time.monotonic() - quiet_since >= every
-                        or watch_wait <= 0
-                        or (watch.checked_at is not None and time.monotonic() - watch.checked_at >= 60)
-                    ):
-                        beat.start()
-                        yield ": keepalive\n\n"
-                        if beat.pending:
-                            await asyncio.wait({beat.pending})
-                        refused = beat.refused()
-                        for topic, data in watch.drain():
-                            yield _frame(None, topic, data)
-                        if refused:
-                            yield "event: expired\ndata: {}\n\n"
-                            return
+                    for topic, data in watch.drain():
+                        yield _frame(None, topic, data)
+                    due = more
+                    if reset:
+                        cursor = next_cursor
+                        yield _frame(cursor, "reset", {"seq": cursor})
                         quiet_since = time.monotonic()
-            finally:
-                leave()
-                if unfollow:
-                    unfollow()
+                    elif next_cursor != cursor:
+                        # One read is one write to the socket, however many events it holds.
+                        frames = "".join(_frame(seq, topic, data) for seq, topic, data in sent)
+                        # The cursor moves past changes this viewer may not see, so it resumes there.
+                        if not sent or sent[-1][0] != next_cursor:
+                            frames += _frame(next_cursor, "cursor", {"seq": next_cursor})
+                        began = time.monotonic()
+                        yield frames
+                        if time.monotonic() - began > STALL_SECONDS:
+                            # What came meanwhile is not replayed.
+                            cursor = await asyncio.to_thread(newest)
+                            yield _frame(cursor, "reset", {"seq": cursor})
+                            due = False
+                            doorbell.observe(cursor)
+                            quiet_since = time.monotonic()
+                            continue
+                        cursor = next_cursor
+                        doorbell.observe(cursor)
+                        quiet_since = time.monotonic()
+                    if more:
+                        continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                if beat.refused():
+                    yield "event: expired\ndata: {}\n\n"
+                    return
+                # Traffic can postpone a keepalive; access checks still have their own 60-second deadline.
+                watch_wait = max(0.0, 60 - (time.monotonic() - (watch.checked_at or time.monotonic())))
+                wait = min(remaining, watch_wait, max(0.0, every - (time.monotonic() - quiet_since)))
+                if await doorbell.wait(generation, wait):
+                    # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target.
+                    await asyncio.sleep(
+                        gathered(GATHER_CHAT_SECONDS if conversations or threads_scope else GATHER_SECONDS, read_at)
+                    )
+                # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
+                if (
+                    time.monotonic() - quiet_since >= every
+                    or watch_wait <= 0
+                    or (watch.checked_at is not None and time.monotonic() - watch.checked_at >= 60)
+                ):
+                    beat.start()
+                    yield ": keepalive\n\n"
+                    if beat.pending:
+                        await asyncio.wait({beat.pending})
+                    refused = beat.refused()
+                    for topic, data in watch.drain():
+                        yield _frame(None, topic, data)
+                    if refused:
+                        yield "event: expired\ndata: {}\n\n"
+                        return
+                    quiet_since = time.monotonic()
+        finally:
+            leave()
+            if unfollow:
+                unfollow()
 
-        return StreamingResponse(
-            generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-        )
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )
 
 
 # ---------------------------------------------------------------- a computer's stream
@@ -2694,109 +2744,125 @@ def runner_read(c, runner_id, actor, after, limit=BATCH):
             c.rollback()
 
 
-def install_runner(app, store, execution):
-    doorbell = runner_bell(store)
+@dataclass(frozen=True)
+class RunnerServices:
+    """What a computer's stream takes beyond `deps`, one per app: the store's runner bell and the app's execution."""
 
-    @app.get(RUNNER_EVENTS)
-    async def runner_events(request: Request, after: int | None = None, kind: str = ""):
-        """Server-sent events for a computer: what changed for it, as hints to re-read one of its
-        endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
-        server's release; `reset` means re-read everything. Ends with `expired` once the computer is
-        revoked, and on its own after RUNNER_LIFETIME_SECONDS; the runner reconnects with `after`."""
-        who = request.state.identity
-        if who.role != "runner":
-            raise Problem("forbidden", "A registered computer is required", 403)
-        resume = request.headers.get("last-event-id", "")
-        if resume.isdigit():
-            after = int(resume)
+    doorbell: Doorbell
+    execution: "Execution"
 
-        def touch():
-            # Contact, and the same check of the computer's row as every read: last_seen moves while the
-            # stream is open, and a revoked computer's stream ends within two keepalives. The check is a read; the
-            # write lock is taken only when last_seen is due (CONTACT_EVERY), not at every keepalive.
-            with store.read() as c:
-                due = execution.contact(c, who, check=True)
-            if due:
-                with store.transaction() as c:
-                    execution.contact(c, who)
 
-        from . import runner_versions
+def wire_runner(app: FastAPI, store: "Store", execution: "Execution") -> None:
+    """A computer's stream's services on `app.state.events_runner_services`, where the old install stood."""
+    app.state.events_runner_services = RunnerServices(doorbell=runner_bell(store), execution=execution)
 
-        def start():
-            # Only the read before the response: a due contact stamp waits for the write lock beside the stream (Beat),
-            # as every keepalive's does, not ahead of it.
-            with store.read() as c:
-                due = execution.contact(c, who, check=True)
-                # The release this runner should follow, as runners/desired names it (TRANSITIONAL_RUNNER_RELEASE).
-                release = runner_versions.desired_for(c, who.runner_id, kind).get("version", "")
-                return latest(c), runner_latest(c), due, release
 
-        def poll(cursor):
-            with store.read() as c:
-                return runner_read(c, who.runner_id, who.actor, cursor)
+runner_router = api_routing.router()
 
-        now_seq, runner_seq, contact_due, release = await asyncio.to_thread(start)
-        doorbell.observe(runner_seq)
-        cursor = after if after is not None and after >= 0 else now_seq
 
-        every, beat = keepalive_seconds(store), Beat(touch)
-        if contact_due:
-            beat.start()  # before the response, so a client that leaves at once still leaves its contact
+@runner_router.get(RUNNER_EVENTS)
+async def runner_events(request: Request, deps: Injected, after: int | None = None, kind: str = ""):
+    """Server-sent events for a computer: what changed for it, as hints to re-read one of its
+    endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
+    server's release; `reset` means re-read everything. Ends with `expired` once the computer is
+    revoked, and on its own after RUNNER_LIFETIME_SECONDS; the runner reconnects with `after`."""
+    store = deps.store
+    services: RunnerServices = request.app.state.events_runner_services
+    doorbell, execution = services.doorbell, services.execution
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem("forbidden", "A registered computer is required", 403)
+    resume = request.headers.get("last-event-id", "")
+    if resume.isdigit():
+        after = int(resume)
 
-        async def generate():
-            nonlocal cursor
-            leave = doorbell.reader(store)
-            try:
-                yield "retry: 1000\n\n"
-                yield _frame(
-                    None,
-                    "ready",
-                    {"seq": now_seq, "after": cursor, "release": release},
-                    RUNNER_EVENTS,
-                )
-                deadline = time.monotonic() + RUNNER_LIFETIME_SECONDS
-                # Contact is due every keepalive whatever is sent, so last_seen never lapses.
-                quiet_since = time.monotonic()
-                due = after is not None  # a resume catches up first
-                read_at = 0.0
-                while True:
-                    if await request.is_disconnected():
-                        return
-                    generation = doorbell.generation
-                    if due or doorbell.latest > cursor:
-                        read_at = time.monotonic()
-                        try:
-                            sent, next_cursor, reset, more = await asyncio.to_thread(poll, cursor)
-                        except Problem:
-                            yield "event: expired\ndata: {}\n\n"
-                            return
-                        due = more
-                        if reset:
-                            cursor = next_cursor
-                            yield _frame(cursor, "reset", {"seq": cursor}, RUNNER_EVENTS)
-                        else:
-                            for seq, data in sent:
-                                yield _frame(seq, "runner", data, RUNNER_EVENTS)
-                            cursor = max(cursor, next_cursor)
-                        if more:
-                            continue
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return
-                    if beat.refused():
+    def touch():
+        # Contact, and the same check of the computer's row as every read: last_seen moves while the
+        # stream is open, and a revoked computer's stream ends within two keepalives. The check is a read; the
+        # write lock is taken only when last_seen is due (CONTACT_EVERY), not at every keepalive.
+        with store.read() as c:
+            due = execution.contact(c, who, check=True)
+        if due:
+            with store.transaction() as c:
+                execution.contact(c, who)
+
+    from . import runner_versions
+
+    def start():
+        # Only the read before the response: a due contact stamp waits for the write lock beside the stream (Beat),
+        # as every keepalive's does, not ahead of it.
+        with store.read() as c:
+            due = execution.contact(c, who, check=True)
+            # The release this runner should follow, as runners/desired names it (TRANSITIONAL_RUNNER_RELEASE).
+            release = runner_versions.desired_for(c, who.runner_id, kind).get("version", "")
+            return latest(c), runner_latest(c), due, release
+
+    def poll(cursor):
+        with store.read() as c:
+            return runner_read(c, who.runner_id, who.actor, cursor)
+
+    now_seq, runner_seq, contact_due, release = await asyncio.to_thread(start)
+    doorbell.observe(runner_seq)
+    cursor = after if after is not None and after >= 0 else now_seq
+
+    every, beat = keepalive_seconds(store), Beat(touch)
+    if contact_due:
+        beat.start()  # before the response, so a client that leaves at once still leaves its contact
+
+    async def generate():
+        nonlocal cursor
+        leave = doorbell.reader(store)
+        try:
+            yield "retry: 1000\n\n"
+            yield _frame(
+                None,
+                "ready",
+                {"seq": now_seq, "after": cursor, "release": release},
+                RUNNER_EVENTS,
+            )
+            deadline = time.monotonic() + RUNNER_LIFETIME_SECONDS
+            # Contact is due every keepalive whatever is sent, so last_seen never lapses.
+            quiet_since = time.monotonic()
+            due = after is not None  # a resume catches up first
+            read_at = 0.0
+            while True:
+                if await request.is_disconnected():
+                    return
+                generation = doorbell.generation
+                if due or doorbell.latest > cursor:
+                    read_at = time.monotonic()
+                    try:
+                        sent, next_cursor, reset, more = await asyncio.to_thread(poll, cursor)
+                    except Problem:
                         yield "event: expired\ndata: {}\n\n"
                         return
-                    wait = min(remaining, max(0.0, every - (time.monotonic() - quiet_since)))
-                    if await doorbell.wait(generation, wait):
-                        await asyncio.sleep(gathered(RUNNER_GATHER_SECONDS, read_at))
-                    # Due whether or not the bell rang: other computers' changes ring it and send this one nothing.
-                    if time.monotonic() - quiet_since >= every:
-                        beat.start()
-                        yield ": keepalive\n\n"
-                        quiet_since = time.monotonic()
-            finally:
-                leave()
+                    due = more
+                    if reset:
+                        cursor = next_cursor
+                        yield _frame(cursor, "reset", {"seq": cursor}, RUNNER_EVENTS)
+                    else:
+                        for seq, data in sent:
+                            yield _frame(seq, "runner", data, RUNNER_EVENTS)
+                        cursor = max(cursor, next_cursor)
+                    if more:
+                        continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                if beat.refused():
+                    yield "event: expired\ndata: {}\n\n"
+                    return
+                wait = min(remaining, max(0.0, every - (time.monotonic() - quiet_since)))
+                if await doorbell.wait(generation, wait):
+                    await asyncio.sleep(gathered(RUNNER_GATHER_SECONDS, read_at))
+                # Due whether or not the bell rang: other computers' changes ring it and send this one nothing.
+                if time.monotonic() - quiet_since >= every:
+                    beat.start()
+                    yield ": keepalive\n\n"
+                    quiet_since = time.monotonic()
+        finally:
+            leave()
 
-        return StreamingResponse(
-            generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-        )
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )

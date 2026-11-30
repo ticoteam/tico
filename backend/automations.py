@@ -49,10 +49,12 @@ import json
 import logging
 import threading
 import weakref
-from typing import NamedTuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from fastapi import FastAPI, Request
 from pydantic import Field
 
 from . import automation_actions as A
@@ -68,6 +70,8 @@ from .models import Contract
 from . import audit_log, cloud_access, holds as holds, listening, outbox
 from .store import H, Problem
 from . import sources as SRC
+from . import api_routing
+from .deps import Deps, Injected
 from .api_contract import api_v2
 from .automation_access import (
     _key as _key,
@@ -198,6 +202,10 @@ from .automation_mail import (
     _workspace_mail as _workspace_mail,
     drain_workspace_mail as drain_workspace_mail,
 )
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .store import Store
 
 log = logging.getLogger(__name__)
 
@@ -2304,12 +2312,25 @@ def _input_readable(c, owner, given):
         raise Problem("forbidden", f"{owner} may not read {box}", 403)
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
-    from . import api_routing, automation_overview as AO
+@dataclass(frozen=True)
+class Services:
+    """What the automation routes take beyond `deps`, one per app: its Hub, made where the old install stood."""
 
+    hub: Hub
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.automations_services
+    return services
+
+
+def wire(app: FastAPI, store: "Store") -> None:
+    """The app's Hub on its store, and the middleware that drains what a request queued, where the old install stood.
+    The routes are `router`, then automation_overview's `router` (/runs and /stats, before /{aid} reads them as ids),
+    then `late_router`."""
     hub = Hub(app, store)
-    store.automations = hub
+    store.automations = hub  # pyright: ignore[reportAttributeAccessIssue] - read by drains.Drains, as before
+    app.state.automations_services = Services(hub=hub)
 
     @app.middleware("http")
     async def automation_doorbell(request, call_next):
@@ -2322,712 +2343,756 @@ def install(app, store, auth, mutate):
                 await asyncio.to_thread(hub.drain)
         return response
 
-    def _push_addresses(c, aid):
-        """A listening's new push sources get their addresses here, in the answer to the save that made them and
-        nowhere after: only each token's hash is kept."""
-        made = listening.issue_addresses(c, store.settings, aid)
-        return {"push_addresses": {m["source"]: m["address"] for m in made}} if made else {}
 
-    def found(c, who, aid, what="see this automation", rule=None):
-        auth.domain(who)
-        row = _row(c, aid)
-        if not row:
+router = api_routing.router()
+
+
+def _push_addresses(store: "Store", c, aid) -> dict[str, dict[str, str]]:
+    """A listening's new push sources get their addresses here, in the answer to the save that made them and
+    nowhere after: only each token's hash is kept."""
+    made = listening.issue_addresses(c, store.settings, aid)
+    return {"push_addresses": {m["source"]: m["address"] for m in made}} if made else {}
+
+
+def _found(auth: "Auth", c, who, aid, what="see this automation", rule=None):
+    auth.domain(who)
+    row = _row(c, aid)
+    if not row:
+        raise Problem("not_found", "No such automation", 404)
+    if aid.startswith(INTAKE_AUTOMATION):
+        if _intake_inbox(c, who, aid) is None:
             raise Problem("not_found", "No such automation", 404)
+        if rule is may_see:
+            return row
+    if not (rule or may_change)(c, who, flow_of(row)):
+        raise Problem("forbidden", f"Only its owner, the people above its owner or its group's lead may {what}", 403)
+    return row
+
+
+@router.get(
+    "/api/v2/automations",
+    **api_v2(
+        "Automations",
+        "listAutomations",
+        "The automations you may see, newest first, each with can_edit; paged by cursor",
+        "AutomationList",
+    ),
+)
+def automations_list(
+    request: Request, deps: Injected, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0
+):
+    """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
+    and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
+    list)."""
+    store, auth = deps.store, deps.auth
+    from . import automation_overview as AO
+
+    who = request.state.identity
+    with store.read() as c:
+        auth.domain(who)
+        rows = c.execute(
+            "SELECT * FROM automations WHERE deleted_at IS NULL"
+            + (" AND owner_id=?" if owner else "")
+            + (" AND trigger_type=?" if trigger else "")
+            + " ORDER BY created_at DESC",
+            (*((F.owner_ref(owner),) if owner else ()), *((trigger,) if trigger else ())),
+        ).fetchall()
+        pending = {
+            r[0]: r[1]
+            for r in c.execute(
+                "SELECT automation_id, COUNT(*) FROM automation_versions WHERE status='pending' GROUP BY automation_id"
+            )
+        }
+        chart = Chart(c) if who.role in ("human", "bot") else None  # one chart for every row's rule
+        jobs = AO.system_jobs(c, store.settings)
+        hidden = AO.hidden_jobs(c, store.settings)  # a system job that cannot run here is not listed
+        start = max(cursor, 0)
+        # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
+        # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
+        flows = ((r, flow_of(r)) for r in rows)
+        visible = (
+            (r, flow) for r, flow in flows if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"])
+        )
+        built = (
+            {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}
+            for r, flow in itertools.islice(visible, min(start, len(rows)), None)
+        )
+        shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+    return {"automations": shown, "next": more}
+
+
+@router.get(
+    "/api/v2/automations/question-sets",
+    **api_v2(
+        "Automations",
+        "listQuestionSets",
+        "The saved question sets a Decide step may name (`set`), each with its questions",
+        "QuestionSets",
+    ),
+)
+def automations_question_sets(request: Request, deps: Injected):
+    """The saved question sets a Decide step may name, each with its questions."""
+    auth = deps.auth
+    from clients import judge as J
+
+    auth.domain(request.state.identity)
+    sets = []
+    for listed in J.list_sets():
+        if listed.get("error"):
+            continue
+        data = J.load_set(listed["id"])
+        sets.append(
+            {"id": f"{data['id']}@{data['version']}", "summary": data["summary"], "questions": data["questions"]}
+        )
+    return {"sets": sets}
+
+
+@router.get(
+    "/api/v2/automations/guide",
+    **api_v2(
+        "Automations",
+        "getAutomationGuide",
+        "How Agent Ops builds and edits automations, with the flow format generated from the hub's code",
+        "AutomationGuide",
+    ),
+)
+def automations_guide(request: Request, deps: Injected):
+    """How Agent Ops builds and edits automations, with the flow format generated from the code."""
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    return {"text": F.guide_text()}
+
+
+# The templates come before /{aid}, which would read "templates" as an id.
+@router.get(
+    "/api/v2/automations/templates",
+    **api_v2(
+        "Automations",
+        "listAutomationTemplates",
+        "The inbox templates a new inbox starts from: each with its id, name and destination names",
+        "AutomationTemplates",
+    ),
+)
+def automations_templates(request: Request, deps: Injected):
+    """The inbox templates a new inbox starts from: each with its id, name and destination names."""
+    auth = deps.auth
+    from . import automation_templates as T
+
+    auth.domain(request.state.identity)
+    return {"templates": T.listing()}
+
+
+@router.get(
+    "/api/v2/automations/templates/{tid}",
+    **api_v2(
+        "Automations",
+        "getAutomationTemplate",
+        "One template filled in for `owner` and `inbox`, as the flow the hub would save: enabled off, nothing saved",
+        "AutomationTemplate",
+    ),
+)
+def automations_template(request: Request, deps: Injected, tid: str, owner: str, inbox: str):
+    """A template filled in for `owner` on `inbox`, as the flow the hub would save: its roles resolved on the org
+    chart, the destinations the owner may not use taken out, `enabled` off. Nothing is saved; POST
+    /api/v2/automations saves it. The caller must be allowed to change the owner's automations, and the owner must
+    hear the inbox."""
+    store, auth = deps.store, deps.auth
+    from . import automation_templates as T
+
+    who = request.state.identity
+    with store.read() as c:
+        auth.domain(who)
+        raw = T.fill(c, tid, owner, inbox, store.settings)
+        _require(c, who, raw, "make an automation for " + raw["owner"])
+        return _checked(c, raw, store.settings)
+
+
+@router.post(
+    "/api/v2/automations",
+    **api_v2(
+        "Automations",
+        "createAutomation",
+        "Save a new automation as version 1; a flow that fails its checks is refused with where and why. An agent may save one for an owner whose automations it may change (its own, or those of agents it manages); without that right the call is refused (403). Two requests save a proposal instead (off, version 1 pending, for a person to turn on): Agent Ops for a bot that may not change that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless `enabled` is sent. An Assistant Message routine must omit `enabled` or send false; unless it is a proposal, it saves off with action, message_id and needs_confirm, and only its person's card click enables it (a chooser without a mode defaults to Draft there). Any other caller sends choose.mode (draft or reply) with a chooser",
+        "Automation",
+    ),
+)
+def automations_create(request: Request, deps: Injected, body: AutomationIn):
+    """Save a new automation as version 1. The caller must be allowed to change an automation of that owner, or it is
+    refused (403); the exception is Agent Ops acting for a bot that may not, which saves a proposal (off, version 1
+    pending). A flow that sets a task model the caller may not set is proposed too, when the caller may change the
+    owner's automations. What Agent Ops builds is saved off unless `enabled` is sent."""
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    who = request.state.identity
+    created_via = _created_via(who)
+
+    def work(c):
+        auth.domain(who)
+        fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        from . import assistant_routines
+
+        chat_draft = who.via == "assistant" and not who.confirmed and assistant_routines.message(fields)
+        if chat_draft:
+            fields = {**assistant_routines.defaults(fields), "enabled": False}
+        if _by_agent_ops(who) and "enabled" not in body.model_fields_set:
+            fields["enabled"] = False  # what Agent Ops builds waits for a Turn on, unless the request said on
+        flow = _checked(c, fields, store.settings)
+        if created_via:
+            flow["created_via"] = created_via  # server-only: AutomationIn has no such field, and an edit keeps it
+        if flow["builtin"]:
+            raise Problem("forbidden", "Built-in automations come with Tico; the hub makes them", 403)
+        # A step that sets its task's model is saved as a draft for a person who may set that model, as a bot's is.
+        blocked = _stamp_blocked(c, auth, who, flow)
+        if (who.role == "bot" and _by_agent_ops(who) and not may_change(c, who, flow)) or (
+            blocked and may_change(c, who, flow)
+        ):
+            return _bot_draft(c, who, flow)
+        _require(c, who, flow, "make an automation for " + flow["owner"])
+        assistant_routines.check_confirmed(c, request, None, flow)
+        row = _save(c, who.actor, "auto_" + H.new_id(), flow, None, via=_via(who))
+        result = {**view(c, row, who, detail=True), **_push_addresses(store, c, row["id"])}
+        if chat_draft:
+            result.update(assistant_routines.propose_saved(c, store.settings, who, row, request.app.routes))
+            result["needs_confirm"] = True
+        return result
+
+    return mutate(request, body, work)
+
+
+# After automation_overview's router (/runs and /stats): /{aid} would read them as ids.
+late_router = api_routing.router()
+
+
+@late_router.get(
+    "/api/v2/automations/{aid}",
+    **api_v2(
+        "Automations",
+        "getAutomation",
+        "One automation with set questions filled in, today's counts and, for a schedule or a due date, next_run (for a due date, next_due too)",
+        "Automation",
+    ),
+)
+def automations_get(request: Request, deps: Injected, aid: str):
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        return view(c, _found(auth, c, who, aid, rule=may_see), who, detail=True)
+
+
+def _resume_task_triggers(c, aid, flow):
+    """Turning a "What wakes" automation on resumes its task triggers that ran too often (50 an hour)."""
+    from . import redesign_migration
+
+    try:
+        ids = [r["id"] for r in redesign_migration.wake_rules_of(aid, flow)]
+    except ValueError:
+        return
+    if ids and H._has_table(c, "rule_task_state"):
+        c.execute(
+            f"UPDATE rule_task_state SET paused_at=NULL, pause_reason=NULL WHERE rule_id IN "
+            f"({','.join('?' * len(ids))})",
+            ids,
+        )
+
+
+@late_router.patch(
+    "/api/v2/automations/{aid}",
+    **api_v2(
+        "Automations",
+        "updateAutomation",
+        "Change it: a new trigger, steps or batch is a new version. A bot without edit rights gets `pending`, a proposal a person restores",
+        "Automation",
+    ),
+)
+def automations_update(request: Request, deps: Injected, aid: str, body: AutomationPatch):
+    """Change an automation. A change to its trigger, steps or batch times is a new version. A bot that may not
+    change it proposes instead: a pending version a person restores. Agent Ops acting for a person changes it as that
+    person could. Pausing a built-in one is the top of the org's alone."""
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        row = _found(auth, c, who, aid, "change this automation", rule=lambda c, who, flow: True)
         if aid.startswith(INTAKE_AUTOMATION):
-            if _intake_inbox(c, who, aid) is None:
-                raise Problem("not_found", "No such automation", 404)
-            if rule is may_see:
-                return row
-        if not (rule or may_change)(c, who, flow_of(row)):
-            raise Problem(
-                "forbidden", f"Only its owner, the people above its owner or its group's lead may {what}", 403
-            )
-        return row
+            raise Problem("readonly", "This built-in shows work Tico runs itself", 409)
+        before = flow_of(row)
+        changes = body.model_dump(exclude_unset=True)
+        summary = changes.pop("summary", None)
+        # A null spend cap, routine settings, sweep or end date takes them away.
+        cleared = [k for k in ("spend_cap", "release", "ends_at", "sweep") if k in changes and changes[k] is None]
+        for key in cleared:
+            changes.pop(key)
+        before_cap = {k: v for k, v in before.items() if k not in cleared}
+        # What it reads is checked when that changes; pausing or renaming one whose owner lost access still works.
+        merged = {**before_cap, **changes}
+        flow = _checked(
+            c,
+            merged,
+            store.settings,
+            access=any(
+                merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations", "sweep")
+            ),
+            saved=before,
+            aid=aid,
+        )
+        from . import assistant_routines
 
-    @app.get(
-        "/api/v2/automations",
-        **api_v2(
-            "Automations",
-            "listAutomations",
-            "The automations you may see, newest first, each with can_edit; paged by cursor",
-            "AutomationList",
-        ),
-    )
-    def automations_list(request: Request, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0):
-        """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
-        and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
-        list)."""
-        from . import automation_overview as AO
-
-        who = request.state.identity
-        with store.read() as c:
-            auth.domain(who)
-            rows = c.execute(
-                "SELECT * FROM automations WHERE deleted_at IS NULL"
-                + (" AND owner_id=?" if owner else "")
-                + (" AND trigger_type=?" if trigger else "")
-                + " ORDER BY created_at DESC",
-                (*((F.owner_ref(owner),) if owner else ()), *((trigger,) if trigger else ())),
-            ).fetchall()
-            pending = {
-                r[0]: r[1]
-                for r in c.execute(
-                    "SELECT automation_id, COUNT(*) FROM automation_versions "
-                    "WHERE status='pending' GROUP BY automation_id"
-                )
-            }
-            chart = Chart(c) if who.role in ("human", "bot") else None  # one chart for every row's rule
-            jobs = AO.system_jobs(c, store.settings)
-            hidden = AO.hidden_jobs(c, store.settings)  # a system job that cannot run here is not listed
-            start = max(cursor, 0)
-            # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
-            # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
-            flows = ((r, flow_of(r)) for r in rows)
-            visible = (
-                (r, flow) for r, flow in flows if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"])
-            )
-            built = (
-                {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}
-                for r, flow in itertools.islice(visible, min(start, len(rows)), None)
-            )
-            shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
-        return {"automations": shown, "next": more}
-
-    @app.get(
-        "/api/v2/automations/question-sets",
-        **api_v2(
-            "Automations",
-            "listQuestionSets",
-            "The saved question sets a Decide step may name (`set`), each with its questions",
-            "QuestionSets",
-        ),
-    )
-    def automations_question_sets(request: Request):
-        """The saved question sets a Decide step may name, each with its questions."""
-        from clients import judge as J
-
-        auth.domain(request.state.identity)
-        sets = []
-        for listed in J.list_sets():
-            if listed.get("error"):
-                continue
-            data = J.load_set(listed["id"])
-            sets.append(
-                {"id": f"{data['id']}@{data['version']}", "summary": data["summary"], "questions": data["questions"]}
-            )
-        return {"sets": sets}
-
-    @app.get(
-        "/api/v2/automations/guide",
-        **api_v2(
-            "Automations",
-            "getAutomationGuide",
-            "How Agent Ops builds and edits automations, with the flow format generated from the hub's code",
-            "AutomationGuide",
-        ),
-    )
-    def automations_guide(request: Request):
-        """How Agent Ops builds and edits automations, with the flow format generated from the code."""
-        auth.domain(request.state.identity)
-        return {"text": F.guide_text()}
-
-    # The templates come before /{aid}, which would read "templates" as an id.
-    @app.get(
-        "/api/v2/automations/templates",
-        **api_v2(
-            "Automations",
-            "listAutomationTemplates",
-            "The inbox templates a new inbox starts from: each with its id, name and destination names",
-            "AutomationTemplates",
-        ),
-    )
-    def automations_templates(request: Request):
-        """The inbox templates a new inbox starts from: each with its id, name and destination names."""
-        from . import automation_templates as T
-
-        auth.domain(request.state.identity)
-        return {"templates": T.listing()}
-
-    @app.get(
-        "/api/v2/automations/templates/{tid}",
-        **api_v2(
-            "Automations",
-            "getAutomationTemplate",
-            "One template filled in for `owner` and `inbox`, as the flow the hub would save: enabled off, nothing saved",
-            "AutomationTemplate",
-        ),
-    )
-    def automations_template(request: Request, tid: str, owner: str, inbox: str):
-        """A template filled in for `owner` on `inbox`, as the flow the hub would save: its roles resolved on the org
-        chart, the destinations the owner may not use taken out, `enabled` off. Nothing is saved; POST
-        /api/v2/automations saves it. The caller must be allowed to change the owner's automations, and the owner must
-        hear the inbox."""
-        from . import automation_templates as T
-
-        who = request.state.identity
-        with store.read() as c:
-            auth.domain(who)
-            raw = T.fill(c, tid, owner, inbox, store.settings)
-            _require(c, who, raw, "make an automation for " + raw["owner"])
-            return _checked(c, raw, store.settings)
-
-    @app.post(
-        "/api/v2/automations",
-        **api_v2(
-            "Automations",
-            "createAutomation",
-            "Save a new automation as version 1; a flow that fails its checks is refused with where and why. An agent may save one for an owner whose automations it may change (its own, or those of agents it manages); without that right the call is refused (403). Two requests save a proposal instead (off, version 1 pending, for a person to turn on): Agent Ops for a bot that may not change that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless `enabled` is sent. An Assistant Message routine must omit `enabled` or send false; unless it is a proposal, it saves off with action, message_id and needs_confirm, and only its person's card click enables it (a chooser without a mode defaults to Draft there). Any other caller sends choose.mode (draft or reply) with a chooser",
-            "Automation",
-        ),
-    )
-    def automations_create(request: Request, body: AutomationIn):
-        """Save a new automation as version 1. The caller must be allowed to change an automation of that owner, or it is
-        refused (403); the exception is Agent Ops acting for a bot that may not, which saves a proposal (off, version 1
-        pending). A flow that sets a task model the caller may not set is proposed too, when the caller may change the
-        owner's automations. What Agent Ops builds is saved off unless `enabled` is sent."""
-        who = request.state.identity
-        created_via = _created_via(who)
-
-        def work(c):
-            auth.domain(who)
-            fields = {k: v for k, v in body.model_dump().items() if v is not None}
-            from . import assistant_routines
-
-            chat_draft = who.via == "assistant" and not who.confirmed and assistant_routines.message(fields)
-            if chat_draft:
-                fields = {**assistant_routines.defaults(fields), "enabled": False}
-            if _by_agent_ops(who) and "enabled" not in body.model_fields_set:
-                fields["enabled"] = False  # what Agent Ops builds waits for a Turn on, unless the request said on
-            flow = _checked(c, fields, store.settings)
-            if created_via:
-                flow["created_via"] = created_via  # server-only: AutomationIn has no such field, and an edit keeps it
-            if flow["builtin"]:
-                raise Problem("forbidden", "Built-in automations come with Tico; the hub makes them", 403)
-            # A step that sets its task's model is saved as a draft for a person who may set that model, as a bot's is.
-            blocked = _stamp_blocked(c, auth, who, flow)
-            if (who.role == "bot" and _by_agent_ops(who) and not may_change(c, who, flow)) or (
-                blocked and may_change(c, who, flow)
-            ):
-                return _bot_draft(c, who, flow)
-            _require(c, who, flow, "make an automation for " + flow["owner"])
-            assistant_routines.check_confirmed(c, request, None, flow)
-            row = _save(c, who.actor, "auto_" + H.new_id(), flow, None, via=_via(who))
-            result = {**view(c, row, who, detail=True), **_push_addresses(c, row["id"])}
-            if chat_draft:
-                result.update(assistant_routines.propose_saved(c, store.settings, who, row, app.routes))
-                result["needs_confirm"] = True
-            return result
-
-        return mutate(request, body, work)
-
-    api_routing.include(app, AO.router)  # /runs and /stats, before /{aid} reads them as ids
-
-    @app.get(
-        "/api/v2/automations/{aid}",
-        **api_v2(
-            "Automations",
-            "getAutomation",
-            "One automation with set questions filled in, today's counts and, for a schedule or a due date, next_run (for a due date, next_due too)",
-            "Automation",
-        ),
-    )
-    def automations_get(request: Request, aid: str):
-        who = request.state.identity
-        with store.read() as c:
-            return view(c, found(c, who, aid, rule=may_see), who, detail=True)
-
-    def _resume_task_triggers(c, aid, flow):
-        """Turning a "What wakes" automation on resumes its task triggers that ran too often (50 an hour)."""
-        from . import redesign_migration
-
-        try:
-            ids = [r["id"] for r in redesign_migration.wake_rules_of(aid, flow)]
-        except ValueError:
-            return
-        if ids and H._has_table(c, "rule_task_state"):
-            c.execute(
-                f"UPDATE rule_task_state SET paused_at=NULL, pause_reason=NULL WHERE rule_id IN "
-                f"({','.join('?' * len(ids))})",
-                ids,
-            )
-
-    @app.patch(
-        "/api/v2/automations/{aid}",
-        **api_v2(
-            "Automations",
-            "updateAutomation",
-            "Change it: a new trigger, steps or batch is a new version. A bot without edit rights gets `pending`, a proposal a person restores",
-            "Automation",
-        ),
-    )
-    def automations_update(request: Request, aid: str, body: AutomationPatch):
-        """Change an automation. A change to its trigger, steps or batch times is a new version. A bot that may not
-        change it proposes instead: a pending version a person restores. Agent Ops acting for a person changes it as that
-        person could. Pausing a built-in one is the top of the org's alone."""
-        who = request.state.identity
-
-        def work(c):
-            row = found(c, who, aid, "change this automation", rule=lambda c, who, flow: True)
-            if aid.startswith(INTAKE_AUTOMATION):
-                raise Problem("readonly", "This built-in shows work Tico runs itself", 409)
-            before = flow_of(row)
-            changes = body.model_dump(exclude_unset=True)
-            summary = changes.pop("summary", None)
-            # A null spend cap, routine settings, sweep or end date takes them away.
-            cleared = [k for k in ("spend_cap", "release", "ends_at", "sweep") if k in changes and changes[k] is None]
-            for key in cleared:
-                changes.pop(key)
-            before_cap = {k: v for k, v in before.items() if k not in cleared}
-            # What it reads is checked when that changes; pausing or renaming one whose owner lost access still works.
-            merged = {**before_cap, **changes}
-            flow = _checked(
-                c,
-                merged,
-                store.settings,
-                access=any(
-                    merged.get(k) != before.get(k) for k in ("trigger", "steps", "owner", "destinations", "sweep")
-                ),
-                saved=before,
-                aid=aid,
-            )
-            from . import assistant_routines
-
-            assistant_routines.check_confirmed(c, request, row, flow)
-            if before.get("readonly"):
-                # Tico's own rules, shown read-only: the top of the org may pause or resume it, and nothing else.
-                if who.role != "owner" or set(changes) - {"enabled"}:
-                    raise Problem(
-                        "forbidden",
-                        "This built-in shows rules Tico runs itself; only the top of the org "
-                        "pauses it, and nobody edits it",
-                        403,
-                    )
-                if changes.get("enabled", before["enabled"]) != before["enabled"]:
-                    row = _save(c, who.actor, aid, {**before, "enabled": changes["enabled"]}, before, via=_via(who))
-                warning = (
-                    (
-                        "This is a built-in automation: the rules it shows are Tico's own and keep working while "
-                        "it is paused."
-                    )
-                    if changes.get("enabled") is False
-                    else None
-                )
-                return {**view(c, row, who, detail=True), **({"warning": warning} if warning else {})}
-            # What a save makes live is checked against the steps already approved: a draft's are not, until someone who
-            # may set their models turns it on, so turning it on by anyone else is refused.
-            approved = _approved(c, row)
-            turns_on = changes.get("enabled") is True and not before.get("enabled")
-            versioned = bool(set(changes) & set(VERSIONED))
-            blocked = (
-                _stamp_blocked(c, auth, who, flow, before if approved else None) if versioned or turns_on else None
-            )
-            if blocked and turns_on and not versioned:
-                raise Problem(
-                    "forbidden", f"Only whoever may change {blocked}'s model may turn on a routine that sets it", 403
-                )
-            # A bot never sets the model a step's task runs on, and a person who may change the automation but not that
-            # model proposes it: either way the change is a pending version a person with the rights restores.
-            proposed = who.role == "bot" and not may_change(c, who, before)
-            if proposed or (blocked and may_change(c, who, before)):
-                if not changes or set(changes) - set(VERSIONED):
-                    raise Problem(
-                        "forbidden",
-                        "A bot may only propose a change to an automation's trigger, steps or batch times"
-                        if proposed
-                        else "A change to the model a step's task runs on is "
-                        "proposed as a version: send only its trigger, steps or batch times",
-                        403,
-                    )
-                n = _propose(c, who.actor, aid, flow, before, summary)
-                if may_see(c, who, before):
-                    return {**view(c, row, who, detail=True), "pending": n}
-                return {"id": aid, "pending": n, "can_edit": False}
-            _require(c, who, before, "change this automation")
-            _require(c, who, flow, "give this automation to " + flow["owner"])
-            if changes.get("enabled") is True and F.ended(flow, H.now()):
-                raise Problem("ended", ENDED, 422)
-            warning = None
-            if before.get("builtin") and changes.get("enabled") is False:
-                if who.role != "owner":
-                    raise Problem("forbidden", "Only the top of the org pauses a built-in automation", 403)
-                warning = "This is a built-in automation: the work it does stops until it is turned back on."
-            if flow != before:
-                # Turning a draft on is its approval, as restoring its version is: that version is active from now on.
-                approve = turns_on and not approved and _versioned(flow) == _versioned(before)
-                row = _save(
-                    c,
-                    who.actor,
-                    aid,
-                    flow,
-                    before,
-                    summary=summary,
-                    via=_via(who),
-                    current=row["version"] if approve else None,
-                )
-            if changes.get("enabled") is True and flow.get("wakes"):
-                _resume_task_triggers(c, aid, flow)
-            return {
-                **view(c, row, who, detail=True),
-                **({"warning": warning} if warning else {}),
-                **_push_addresses(c, aid),
-            }
-
-        return mutate(request, body, work)
-
-    def delete(request, aid, body):
-        who = request.state.identity
-
-        def work(c):
-            auth.domain(who)
-            row = deletable(c, who, aid)
-            remove(c, who.actor, row, _via(who))
-            return {"id": aid, "deleted": True}
-
-        return mutate(request, body, work)
-
-    @app.delete(
-        "/api/v2/automations/{aid}",
-        **api_v2(
-            "Automations",
-            "deleteAutomation",
-            "Delete it; its runs stay. A built-in one is refused",
-            "AutomationDeleted",
-        ),
-    )
-    def automations_delete(request: Request, aid: str, body: Empty | None = None):
-        return delete(request, aid, body or Empty())
-
-    @app.post(
-        "/api/v2/automations/{aid}/delete",
-        **api_v2(
-            "Automations", "deleteAutomationPost", "The same delete, for clients that only POST", "AutomationDeleted"
-        ),
-    )
-    def automations_delete_post(request: Request, aid: str, body: Empty | None = None):
-        """The same delete for clients that only POST (the tico CLI and MCP)."""
-        return delete(request, aid, body or Empty())
-
-    @app.post(
-        "/api/v2/automations/{aid}/run",
-        **api_v2(
-            "Automations",
-            "runAutomation",
-            "Run it now with `input` standing in for the trigger's output; answers the run",
-            "AutomationRunNow",
-        ),
-    )
-    def automations_run(request: Request, aid: str, body: RunNow | None = None):
-        """Run it now, whatever its trigger and batch times say; `input` stands in for the trigger's output (the page's
-        "Test with sample"). Answers with the run once it has gone as far as it can now."""
-        who, body = request.state.identity, body or RunNow()
-
-        def work(c):
-            row = found(
-                c,
-                who,
-                aid,
-                "run this automation",
-                rule=lambda c, who, flow: (may_see if flow.get("readonly") else may_change)(c, who, flow),
-            )
-            flow = flow_of(row)
-            if flow.get("readonly"):
-                raise Problem("readonly", "This built-in shows work Tico runs itself; it has nothing to run", 409)
-            if _batching(c, aid, flow):
-                # Two runs would hand the same new items to two turns: a together find runs one at a time.
-                raise Problem("already_running", "Already running", 409)
-            if _hold_row(c, aid):
-                raise Problem("on_hold", "The automation is on hold: release or drop its held runs first", 409)
-            if not _approved(c, row) and (blocked := _stamp_blocked(c, auth, who, flow)):
+        assistant_routines.check_confirmed(c, request, row, flow)
+        if before.get("readonly"):
+            # Tico's own rules, shown read-only: the top of the org may pause or resume it, and nothing else.
+            if who.role != "owner" or set(changes) - {"enabled"}:
                 raise Problem(
                     "forbidden",
-                    f"Only whoever may change {blocked}'s model may run a routine that sets it before it is turned on",
+                    "This built-in shows rules Tico runs itself; only the top of the org "
+                    "pauses it, and nobody edits it",
                     403,
                 )
-            given = _sample_in_trigger_inbox(flow["trigger"], body.input)
-            _input_readable(c, flow["owner"], given)
-            if given and not F.all_hold(flow["trigger"].get("filters") or [], given):
-                # A sample the trigger's filters drop is dropped as the trigger would drop it: counted, no run row.
-                _count(c, aid, "dropped")
-                return {"run": None, "dropped": True}
-            start = dict(given)
-            if not start and flow["trigger"].get("type") == "due":
-                # A due routine run by hand with no sample starts as its scheduler would for its next due day.
-                day = _next_due_day(row, flow["trigger"], datetime.now(timezone.utc)) or D.first_due(flow["trigger"])
-                start = due_input(flow["trigger"], day)
-            rid = queue(c, row, {**start, "manual": {"by": who.actor}}, "manual", manual=True, chain=(aid,))
-            if not rid:
-                raise Problem("on_hold", "The automation is on hold: release or drop its held runs first", 409)
-            return {"run": rid}
-
-        done = mutate(request, body, work)
-        if done.get("dropped"):
-            return done
-        rid = done["run"]
-        from . import drains
-
-        hub.drain_now(wait=drains.MANUAL_WAIT)  # answers once the run has gone as far as it can now
-        with store.read() as c:
-            return {"run": run_view(c.execute("SELECT * FROM automation_runs WHERE id=?", (rid,)).fetchone())}
-
-    @app.post(
-        "/api/v2/automations/{aid}/held",
-        **api_v2(
-            "Automations",
-            "endAutomationHold",
-            "End the run guard's hold: `release` queues its held runs, oldest first; `drop` skips them. "
-            "For conversation intake, only the inbox owner may do this. `moved` is how many",
-            "AutomationHeld",
-        ),
-    )
-    def automations_held(request: Request, aid: str, body: HeldAction):
-        """End the run guard's hold: `release` queues its held runs, oldest first; `drop` skips them. Whoever may
-        change the automation may do either. For intake, its inbox owner decides."""
-        who = request.state.identity
-
-        def work(c):
-            if aid.startswith(INTAKE_AUTOMATION):
-                row = found(c, who, aid, rule=may_see)
-                if not _may_end_intake_hold(c, who, aid):
-                    raise Problem("forbidden", "Only the inbox owner may release or drop held intake runs", 403)
-            else:
-                row = found(c, who, aid, "release or drop its held runs")
-            n = _unhold(c, aid, who.actor, body.action, _via(who))
-            if n is None:
-                raise Problem("not_on_hold", "The automation is not on hold", 409)
-            return {**view(c, row, who, detail=True), "moved": n}  # released runs drain after the commit (_ring)
-
-        return mutate(request, body, work)
-
-    @app.get(
-        "/api/v2/automations/{aid}/runs",
-        **api_v2(
-            "Automations",
-            "listAutomationRuns",
-            "Its runs, newest first (limit, before → next), step detail for 30 days, and daily run and drop counts",
-            "AutomationRuns",
-        ),
-    )
-    def automations_runs(request: Request, aid: str, limit: int = 25, before: str = ""):
-        """Its runs, newest first, each with its steps' status, outputs and cost (kept 30 days); `next` is the `before`
-        for the page after. `daily` holds the counts, which include what the trigger's filters dropped. A system job's
-        built-in shows the job's own runs (no steps; `count` the quiet runs folded into one)."""
-        limit = max(1, min(limit, 100))
-        with store.read() as c:
-            row = found(c, request.state.identity, aid, rule=may_see)
-            job = AO.system_key(flow_of(row))
-            if job:
-                rows, more = AO.system_runs_of(c, job, limit, before)
-                runs = [AO.system_run_view(r, aid) for r in rows]
-                return {"runs": runs, "next": runs[-1]["id"] if more and runs else None, "daily": []}
-            at = (
-                c.execute(
-                    "SELECT started_at, id FROM automation_runs WHERE id=? AND automation_id=?", (before, aid)
-                ).fetchone()
-                if before
+            if changes.get("enabled", before["enabled"]) != before["enabled"]:
+                row = _save(c, who.actor, aid, {**before, "enabled": changes["enabled"]}, before, via=_via(who))
+            warning = (
+                (
+                    "This is a built-in automation: the rules it shows are Tico's own and keep working while "
+                    "it is paused."
+                )
+                if changes.get("enabled") is False
                 else None
             )
-            if before and not at:
-                raise Problem("not_found", "No such run", 404)
-            rows = c.execute(
-                "SELECT * FROM automation_runs WHERE automation_id=?"
-                + (" AND (started_at<? OR (started_at=? AND id<?))" if at else "")
-                + " ORDER BY started_at DESC, id DESC LIMIT ?",
-                (aid, *((at["started_at"], at["started_at"], at["id"]) if at else ()), limit + 1),
-            ).fetchall()
-            days = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT day, runs, dropped FROM automation_daily WHERE automation_id=? ORDER BY day DESC LIMIT 30",
-                    (aid,),
-                )
-            ]
-        runs, cut = page([run_view(r) for r in rows], limit, 0, RUN_BYTES)
-        return {"runs": runs, "next": runs[-1]["id"] if cut is not None and runs else None, "daily": days}
-
-    @app.get(
-        "/api/v2/automations/{aid}/versions",
-        **api_v2(
-            "Automations",
-            "listAutomationVersions",
-            "Its versions, newest first; status=pending for proposals",
-            "AutomationVersions",
-        ),
-    )
-    def automations_versions(request: Request, aid: str, status: str = "", limit: int = 50, cursor: int = 0):
-        """Its versions, newest first; `status=pending` for the proposals waiting on a person."""
-        with store.read() as c:
-            found(c, request.state.identity, aid, rule=may_see)
-            rows = [
-                {
-                    "n": r["n"],
-                    "actor": r["actor"],
-                    "created_at": r["created_at"],
-                    "status": r["status"],
-                    **({"summary": r["summary"]} if r["summary"] else {}),
-                    "flow": json.loads(r["flow"]),
-                }
-                for r in c.execute(
-                    "SELECT * FROM automation_versions WHERE automation_id=?"
-                    + (" AND status=?" if status else "")
-                    + " ORDER BY n DESC",
-                    (aid, *((status,) if status else ())),
-                )
-            ]
-        shown, more = page(rows[max(cursor, 0) :], max(1, min(limit, 200)), max(cursor, 0), LIST_BYTES)
-        return {"versions": shown, "next": more}
-
-    @app.post(
-        "/api/v2/automations/{aid}/versions/{n}/restore",
-        **api_v2(
-            "Automations",
-            "restoreAutomationVersion",
-            "Make a version current: a pending one keeps its number, an older one is saved as a new version; a draft's first pending version turns it on",
-            "Automation",
-        ),
-    )
-    def automations_restore(request: Request, aid: str, n: int, body: Empty | None = None):
-        """A pending version becomes the current one and keeps its number; an older one is saved as a new version.
-        Either way its trigger, steps and batch times replace the current ones."""
-        who, body = request.state.identity, body or Empty()
-
-        def work(c):
-            row = found(c, who, aid, "change this automation")
-            old = c.execute("SELECT * FROM automation_versions WHERE automation_id=? AND n=?", (aid, n)).fetchone()
-            if not old:
-                raise Problem("not_found", f"No version {n}", 404)
-            before = flow_of(row)
-            pending = old["status"] == "pending"
-            # A draft (off, with no version live yet) is turned on by its first pending version: Turn on.
-            draft = (
-                pending
-                and not before["enabled"]
-                and not c.execute(
-                    "SELECT 1 FROM automation_versions WHERE automation_id=? AND status='active'", (aid,)
-                ).fetchone()
+            return {**view(c, row, who, detail=True), **({"warning": warning} if warning else {})}
+        # What a save makes live is checked against the steps already approved: a draft's are not, until someone who
+        # may set their models turns it on, so turning it on by anyone else is refused.
+        approved = _approved(c, row)
+        turns_on = changes.get("enabled") is True and not before.get("enabled")
+        versioned = bool(set(changes) & set(VERSIONED))
+        blocked = _stamp_blocked(c, auth, who, flow, before if approved else None) if versioned or turns_on else None
+        if blocked and turns_on and not versioned:
+            raise Problem(
+                "forbidden", f"Only whoever may change {blocked}'s model may turn on a routine that sets it", 403
             )
-            flow = _checked(
-                c,
-                {
-                    **{k: v for k, v in before.items() if k not in VERSIONED},
-                    **json.loads(old["flow"]),
-                    **({"enabled": True} if draft else {}),
-                },
-                store.settings,
-                saved=before,
-                aid=aid,
-            )
-            _require(c, who, flow, "restore this version")
-            if F.ended(flow, H.now()):  # extend or clear the end date first
-                raise Problem("ended", ENDED, 422)
-            # A draft's row already holds the steps its pending version turns on, so nothing of it counts as kept.
-            blocked = _stamp_blocked(c, auth, who, flow, before if _approved(c, row) else None)
-            if blocked:
+        # A bot never sets the model a step's task runs on, and a person who may change the automation but not that
+        # model proposes it: either way the change is a pending version a person with the rights restores.
+        proposed = who.role == "bot" and not may_change(c, who, before)
+        if proposed or (blocked and may_change(c, who, before)):
+            if not changes or set(changes) - set(VERSIONED):
                 raise Problem(
                     "forbidden",
-                    f"Only whoever may change {blocked}'s model may restore a version that "
-                    "sets the model its tasks run on",
+                    "A bot may only propose a change to an automation's trigger, steps or batch times"
+                    if proposed
+                    else "A change to the model a step's task runs on is "
+                    "proposed as a version: send only its trigger, steps or batch times",
                     403,
                 )
-            saved = _save(
-                c, who.actor, aid, flow, before, current=n if pending else None, new_version=not pending, via=_via(who)
+            n = _propose(c, who.actor, aid, flow, before, summary)
+            if may_see(c, who, before):
+                return {**view(c, row, who, detail=True), "pending": n}
+            return {"id": aid, "pending": n, "can_edit": False}
+        _require(c, who, before, "change this automation")
+        _require(c, who, flow, "give this automation to " + flow["owner"])
+        if changes.get("enabled") is True and F.ended(flow, H.now()):
+            raise Problem("ended", ENDED, 422)
+        warning = None
+        if before.get("builtin") and changes.get("enabled") is False:
+            if who.role != "owner":
+                raise Problem("forbidden", "Only the top of the org pauses a built-in automation", 403)
+            warning = "This is a built-in automation: the work it does stops until it is turned back on."
+        if flow != before:
+            # Turning a draft on is its approval, as restoring its version is: that version is active from now on.
+            approve = turns_on and not approved and _versioned(flow) == _versioned(before)
+            row = _save(
+                c,
+                who.actor,
+                aid,
+                flow,
+                before,
+                summary=summary,
+                via=_via(who),
+                current=row["version"] if approve else None,
             )
-            return view(c, saved, who, detail=True)
+        if changes.get("enabled") is True and flow.get("wakes"):
+            _resume_task_triggers(c, aid, flow)
+        return {
+            **view(c, row, who, detail=True),
+            **({"warning": warning} if warning else {}),
+            **_push_addresses(store, c, aid),
+        }
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.delete(
-        "/api/v2/automations/{aid}/versions/{n}",
-        **api_v2(
-            "Automations", "discardAutomationVersion", "Discard a pending version (409 for any other)", "Automation"
-        ),
-    )
-    def automations_discard(request: Request, aid: str, n: int, body: Empty | None = None):
-        """Discard a pending version (a proposal); any other version stays (409)."""
-        who, body = request.state.identity, body or Empty()
 
-        def work(c):
-            row = found(c, who, aid, "discard a proposal")
-            old = c.execute("SELECT status FROM automation_versions WHERE automation_id=? AND n=?", (aid, n)).fetchone()
-            if not old:
-                raise Problem("not_found", f"No version {n}", 404)
-            if old["status"] != "pending":
-                raise Problem("not_pending", "Only a pending version can be discarded", 409)
-            c.execute("DELETE FROM automation_versions WHERE automation_id=? AND n=?", (aid, n))
-            return view(c, row, who, detail=True)
+def _delete(request: Request, deps: Deps, aid, body):
+    auth, mutate = deps.auth, deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
-
-    # An inbox's send switch: on by default; off, send_reply saves a draft and logs send_off.
-    def inbox_rights(c, who, inbox):
+    def work(c):
         auth.domain(who)
-        if who.role == "owner":
-            return
-        person = H.human(c, H.actor_id(who.actor)) if who.role == "human" else None
-        if not (person and "@" in inbox and str(person.get("email") or "").lower() == inbox):
-            raise Problem("forbidden", "Only the inbox's person or the top of the org sets its send switch", 403)
+        row = deletable(c, who, aid)
+        remove(c, who.actor, row, _via(who))
+        return {"id": aid, "deleted": True}
 
-    @app.get(
-        "/api/v2/inboxes/{inbox}",
-        **api_v2(
-            "Automations",
-            "getInboxSend",
-            "An inbox's send switch (on by default): email address, slack:dm or slack:#<channel>",
-            "InboxSwitch",
-        ),
-    )
-    def inbox_view(request: Request, inbox: str):
-        inbox = inbox.strip().lower()
-        with store.read() as c:
-            inbox_rights(c, request.state.identity, inbox)
-            return {"inbox": inbox, "send": A.send_on(c, inbox)}
+    return mutate(request, body, work)
 
-    @app.patch(
-        "/api/v2/inboxes/{inbox}",
-        **api_v2(
-            "Automations",
-            "setInboxSend",
-            "Turn the send switch on or off (the inbox's person, or the owner); off, send_reply saves a draft",
-            "InboxSwitch",
-        ),
-    )
-    def inbox_update(request: Request, inbox: str, body: InboxSend):
-        who, inbox = request.state.identity, inbox.strip().lower()
 
-        def work(c):
-            inbox_rights(c, who, inbox)
-            before = {"inbox": inbox, "send": A.send_on(c, inbox)}
-            c.execute(
-                "INSERT INTO automation_inboxes(inbox,send,updated_at,updated_by) VALUES(?,?,?,?) "
-                "ON CONFLICT(inbox) DO UPDATE SET send=excluded.send,updated_at=excluded.updated_at,"
-                "updated_by=excluded.updated_by",
-                (inbox, int(body.send), H.now(), who.actor),
+@late_router.delete(
+    "/api/v2/automations/{aid}",
+    **api_v2(
+        "Automations",
+        "deleteAutomation",
+        "Delete it; its runs stay. A built-in one is refused",
+        "AutomationDeleted",
+    ),
+)
+def automations_delete(request: Request, deps: Injected, aid: str, body: Empty | None = None):
+    return _delete(request, deps, aid, body or Empty())
+
+
+@late_router.post(
+    "/api/v2/automations/{aid}/delete",
+    **api_v2("Automations", "deleteAutomationPost", "The same delete, for clients that only POST", "AutomationDeleted"),
+)
+def automations_delete_post(request: Request, deps: Injected, aid: str, body: Empty | None = None):
+    """The same delete for clients that only POST (the tico CLI and MCP)."""
+    return _delete(request, deps, aid, body or Empty())
+
+
+@late_router.post(
+    "/api/v2/automations/{aid}/run",
+    **api_v2(
+        "Automations",
+        "runAutomation",
+        "Run it now with `input` standing in for the trigger's output; answers the run",
+        "AutomationRunNow",
+    ),
+)
+def automations_run(request: Request, deps: Injected, aid: str, body: RunNow | None = None):
+    """Run it now, whatever its trigger and batch times say; `input` stands in for the trigger's output (the page's
+    "Test with sample"). Answers with the run once it has gone as far as it can now."""
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    hub = _services(request).hub
+    who, body = request.state.identity, body or RunNow()
+
+    def work(c):
+        row = _found(
+            auth,
+            c,
+            who,
+            aid,
+            "run this automation",
+            rule=lambda c, who, flow: (may_see if flow.get("readonly") else may_change)(c, who, flow),
+        )
+        flow = flow_of(row)
+        if flow.get("readonly"):
+            raise Problem("readonly", "This built-in shows work Tico runs itself; it has nothing to run", 409)
+        if _batching(c, aid, flow):
+            # Two runs would hand the same new items to two turns: a together find runs one at a time.
+            raise Problem("already_running", "Already running", 409)
+        if _hold_row(c, aid):
+            raise Problem("on_hold", "The automation is on hold: release or drop its held runs first", 409)
+        if not _approved(c, row) and (blocked := _stamp_blocked(c, auth, who, flow)):
+            raise Problem(
+                "forbidden",
+                f"Only whoever may change {blocked}'s model may run a routine that sets it before it is turned on",
+                403,
             )
-            after = {"inbox": inbox, "send": body.send}
-            if after != before:
-                audit_log.write(c, who.actor, "inbox:" + inbox, before, after, _via(who))
-            return after
+        given = _sample_in_trigger_inbox(flow["trigger"], body.input)
+        _input_readable(c, flow["owner"], given)
+        if given and not F.all_hold(flow["trigger"].get("filters") or [], given):
+            # A sample the trigger's filters drop is dropped as the trigger would drop it: counted, no run row.
+            _count(c, aid, "dropped")
+            return {"run": None, "dropped": True}
+        start = dict(given)
+        if not start and flow["trigger"].get("type") == "due":
+            # A due routine run by hand with no sample starts as its scheduler would for its next due day.
+            day = _next_due_day(row, flow["trigger"], datetime.now(timezone.utc)) or D.first_due(flow["trigger"])
+            start = due_input(flow["trigger"], day)
+        rid = queue(c, row, {**start, "manual": {"by": who.actor}}, "manual", manual=True, chain=(aid,))
+        if not rid:
+            raise Problem("on_hold", "The automation is on hold: release or drop its held runs first", 409)
+        return {"run": rid}
 
-        return mutate(request, body, work)
+    done = mutate(request, body, work)
+    if done.get("dropped"):
+        return done
+    rid = done["run"]
+    from . import drains
 
-    @app.get(
-        "/api/v2/humans/{person}/assistant",
-        **api_v2(
-            "Automations",
-            "getPersonAssistant",
-            "The bot behind a person's Assistant, or null until it is first used",
-            "PersonAssistant",
-        ),
-    )
-    def person_assistant(request: Request, person: str):
-        """The bot an `assistant:<person>` step runs on, once one has run (null before)."""
-        from . import assistant
+    hub.drain_now(wait=drains.MANUAL_WAIT)  # answers once the run has gone as far as it can now
+    with store.read() as c:
+        return {"run": run_view(c.execute("SELECT * FROM automation_runs WHERE id=?", (rid,)).fetchone())}
 
-        with store.read() as c:
-            auth.domain(request.state.identity)
-            from . import teammate_access
 
-            if not H.human(c, person) or not teammate_access.can(
-                c, request.state.identity, "see", "human:" + person, auth
-            ):
-                raise Problem("not_found", "No such person", 404)
-            return {"bot": hub.settings.assistant_bot if assistant.find_room(c, "human:" + person) else None}
+@late_router.post(
+    "/api/v2/automations/{aid}/held",
+    **api_v2(
+        "Automations",
+        "endAutomationHold",
+        "End the run guard's hold: `release` queues its held runs, oldest first; `drop` skips them. "
+        "For conversation intake, only the inbox owner may do this. `moved` is how many",
+        "AutomationHeld",
+    ),
+)
+def automations_held(request: Request, deps: Injected, aid: str, body: HeldAction):
+    """End the run guard's hold: `release` queues its held runs, oldest first; `drop` skips them. Whoever may
+    change the automation may do either. For intake, its inbox owner decides."""
+    auth, mutate = deps.auth, deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        if aid.startswith(INTAKE_AUTOMATION):
+            row = _found(auth, c, who, aid, rule=may_see)
+            if not _may_end_intake_hold(c, who, aid):
+                raise Problem("forbidden", "Only the inbox owner may release or drop held intake runs", 403)
+        else:
+            row = _found(auth, c, who, aid, "release or drop its held runs")
+        n = _unhold(c, aid, who.actor, body.action, _via(who))
+        if n is None:
+            raise Problem("not_on_hold", "The automation is not on hold", 409)
+        return {**view(c, row, who, detail=True), "moved": n}  # released runs drain after the commit (_ring)
+
+    return mutate(request, body, work)
+
+
+@late_router.get(
+    "/api/v2/automations/{aid}/runs",
+    **api_v2(
+        "Automations",
+        "listAutomationRuns",
+        "Its runs, newest first (limit, before → next), step detail for 30 days, and daily run and drop counts",
+        "AutomationRuns",
+    ),
+)
+def automations_runs(request: Request, deps: Injected, aid: str, limit: int = 25, before: str = ""):
+    """Its runs, newest first, each with its steps' status, outputs and cost (kept 30 days); `next` is the `before`
+    for the page after. `daily` holds the counts, which include what the trigger's filters dropped. A system job's
+    built-in shows the job's own runs (no steps; `count` the quiet runs folded into one)."""
+    store, auth = deps.store, deps.auth
+    limit = max(1, min(limit, 100))
+    with store.read() as c:
+        from . import automation_overview as AO
+
+        row = _found(auth, c, request.state.identity, aid, rule=may_see)
+        job = AO.system_key(flow_of(row))
+        if job:
+            rows, more = AO.system_runs_of(c, job, limit, before)
+            runs = [AO.system_run_view(r, aid) for r in rows]
+            return {"runs": runs, "next": runs[-1]["id"] if more and runs else None, "daily": []}
+        at = (
+            c.execute(
+                "SELECT started_at, id FROM automation_runs WHERE id=? AND automation_id=?", (before, aid)
+            ).fetchone()
+            if before
+            else None
+        )
+        if before and not at:
+            raise Problem("not_found", "No such run", 404)
+        rows = c.execute(
+            "SELECT * FROM automation_runs WHERE automation_id=?"
+            + (" AND (started_at<? OR (started_at=? AND id<?))" if at else "")
+            + " ORDER BY started_at DESC, id DESC LIMIT ?",
+            (aid, *((at["started_at"], at["started_at"], at["id"]) if at else ()), limit + 1),
+        ).fetchall()
+        days = [
+            dict(r)
+            for r in c.execute(
+                "SELECT day, runs, dropped FROM automation_daily WHERE automation_id=? ORDER BY day DESC LIMIT 30",
+                (aid,),
+            )
+        ]
+    runs, cut = page([run_view(r) for r in rows], limit, 0, RUN_BYTES)
+    return {"runs": runs, "next": runs[-1]["id"] if cut is not None and runs else None, "daily": days}
+
+
+@late_router.get(
+    "/api/v2/automations/{aid}/versions",
+    **api_v2(
+        "Automations",
+        "listAutomationVersions",
+        "Its versions, newest first; status=pending for proposals",
+        "AutomationVersions",
+    ),
+)
+def automations_versions(
+    request: Request, deps: Injected, aid: str, status: str = "", limit: int = 50, cursor: int = 0
+):
+    """Its versions, newest first; `status=pending` for the proposals waiting on a person."""
+    store, auth = deps.store, deps.auth
+    with store.read() as c:
+        _found(auth, c, request.state.identity, aid, rule=may_see)
+        rows = [
+            {
+                "n": r["n"],
+                "actor": r["actor"],
+                "created_at": r["created_at"],
+                "status": r["status"],
+                **({"summary": r["summary"]} if r["summary"] else {}),
+                "flow": json.loads(r["flow"]),
+            }
+            for r in c.execute(
+                "SELECT * FROM automation_versions WHERE automation_id=?"
+                + (" AND status=?" if status else "")
+                + " ORDER BY n DESC",
+                (aid, *((status,) if status else ())),
+            )
+        ]
+    shown, more = page(rows[max(cursor, 0) :], max(1, min(limit, 200)), max(cursor, 0), LIST_BYTES)
+    return {"versions": shown, "next": more}
+
+
+@late_router.post(
+    "/api/v2/automations/{aid}/versions/{n}/restore",
+    **api_v2(
+        "Automations",
+        "restoreAutomationVersion",
+        "Make a version current: a pending one keeps its number, an older one is saved as a new version; a draft's first pending version turns it on",
+        "Automation",
+    ),
+)
+def automations_restore(request: Request, deps: Injected, aid: str, n: int, body: Empty | None = None):
+    """A pending version becomes the current one and keeps its number; an older one is saved as a new version.
+    Either way its trigger, steps and batch times replace the current ones."""
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    who, body = request.state.identity, body or Empty()
+
+    def work(c):
+        row = _found(auth, c, who, aid, "change this automation")
+        old = c.execute("SELECT * FROM automation_versions WHERE automation_id=? AND n=?", (aid, n)).fetchone()
+        if not old:
+            raise Problem("not_found", f"No version {n}", 404)
+        before = flow_of(row)
+        pending = old["status"] == "pending"
+        # A draft (off, with no version live yet) is turned on by its first pending version: Turn on.
+        draft = (
+            pending
+            and not before["enabled"]
+            and not c.execute(
+                "SELECT 1 FROM automation_versions WHERE automation_id=? AND status='active'", (aid,)
+            ).fetchone()
+        )
+        flow = _checked(
+            c,
+            {
+                **{k: v for k, v in before.items() if k not in VERSIONED},
+                **json.loads(old["flow"]),
+                **({"enabled": True} if draft else {}),
+            },
+            store.settings,
+            saved=before,
+            aid=aid,
+        )
+        _require(c, who, flow, "restore this version")
+        if F.ended(flow, H.now()):  # extend or clear the end date first
+            raise Problem("ended", ENDED, 422)
+        # A draft's row already holds the steps its pending version turns on, so nothing of it counts as kept.
+        blocked = _stamp_blocked(c, auth, who, flow, before if _approved(c, row) else None)
+        if blocked:
+            raise Problem(
+                "forbidden",
+                f"Only whoever may change {blocked}'s model may restore a version that sets the model its tasks run on",
+                403,
+            )
+        saved = _save(
+            c, who.actor, aid, flow, before, current=n if pending else None, new_version=not pending, via=_via(who)
+        )
+        return view(c, saved, who, detail=True)
+
+    return mutate(request, body, work)
+
+
+@late_router.delete(
+    "/api/v2/automations/{aid}/versions/{n}",
+    **api_v2("Automations", "discardAutomationVersion", "Discard a pending version (409 for any other)", "Automation"),
+)
+def automations_discard(request: Request, deps: Injected, aid: str, n: int, body: Empty | None = None):
+    """Discard a pending version (a proposal); any other version stays (409)."""
+    auth, mutate = deps.auth, deps.mutate
+    who, body = request.state.identity, body or Empty()
+
+    def work(c):
+        row = _found(auth, c, who, aid, "discard a proposal")
+        old = c.execute("SELECT status FROM automation_versions WHERE automation_id=? AND n=?", (aid, n)).fetchone()
+        if not old:
+            raise Problem("not_found", f"No version {n}", 404)
+        if old["status"] != "pending":
+            raise Problem("not_pending", "Only a pending version can be discarded", 409)
+        c.execute("DELETE FROM automation_versions WHERE automation_id=? AND n=?", (aid, n))
+        return view(c, row, who, detail=True)
+
+    return mutate(request, body, work)
+
+
+# An inbox's send switch: on by default; off, send_reply saves a draft and logs send_off.
+def _inbox_rights(auth: "Auth", c, who, inbox) -> None:
+    auth.domain(who)
+    if who.role == "owner":
+        return
+    person = H.human(c, H.actor_id(who.actor)) if who.role == "human" else None
+    if not (person and "@" in inbox and str(person.get("email") or "").lower() == inbox):
+        raise Problem("forbidden", "Only the inbox's person or the top of the org sets its send switch", 403)
+
+
+@late_router.get(
+    "/api/v2/inboxes/{inbox}",
+    **api_v2(
+        "Automations",
+        "getInboxSend",
+        "An inbox's send switch (on by default): email address, slack:dm or slack:#<channel>",
+        "InboxSwitch",
+    ),
+)
+def inbox_view(request: Request, deps: Injected, inbox: str):
+    store, auth = deps.store, deps.auth
+    inbox = inbox.strip().lower()
+    with store.read() as c:
+        _inbox_rights(auth, c, request.state.identity, inbox)
+        return {"inbox": inbox, "send": A.send_on(c, inbox)}
+
+
+@late_router.patch(
+    "/api/v2/inboxes/{inbox}",
+    **api_v2(
+        "Automations",
+        "setInboxSend",
+        "Turn the send switch on or off (the inbox's person, or the owner); off, send_reply saves a draft",
+        "InboxSwitch",
+    ),
+)
+def inbox_update(request: Request, deps: Injected, inbox: str, body: InboxSend):
+    auth, mutate = deps.auth, deps.mutate
+    who, inbox = request.state.identity, inbox.strip().lower()
+
+    def work(c):
+        _inbox_rights(auth, c, who, inbox)
+        before = {"inbox": inbox, "send": A.send_on(c, inbox)}
+        c.execute(
+            "INSERT INTO automation_inboxes(inbox,send,updated_at,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(inbox) DO UPDATE SET send=excluded.send,updated_at=excluded.updated_at,"
+            "updated_by=excluded.updated_by",
+            (inbox, int(body.send), H.now(), who.actor),
+        )
+        after = {"inbox": inbox, "send": body.send}
+        if after != before:
+            audit_log.write(c, who.actor, "inbox:" + inbox, before, after, _via(who))
+        return after
+
+    return mutate(request, body, work)
+
+
+@late_router.get(
+    "/api/v2/humans/{person}/assistant",
+    **api_v2(
+        "Automations",
+        "getPersonAssistant",
+        "The bot behind a person's Assistant, or null until it is first used",
+        "PersonAssistant",
+    ),
+)
+def person_assistant(request: Request, deps: Injected, person: str):
+    """The bot an `assistant:<person>` step runs on, once one has run (null before)."""
+    store, auth = deps.store, deps.auth
+    hub = _services(request).hub
+    from . import assistant
+
+    with store.read() as c:
+        auth.domain(request.state.identity)
+        from . import teammate_access
+
+        if not H.human(c, person) or not teammate_access.can(c, request.state.identity, "see", "human:" + person, auth):
+            raise Problem("not_found", "No such person", 404)
+        return {"bot": hub.settings.assistant_bot if assistant.find_room(c, "human:" + person) else None}
