@@ -5,6 +5,7 @@ order: the task and message triggers, then what a computer is told, then threads
 is everything that writes or reads the log at run time, and every name a test patches (TRIGGERS, the stream's limits)."""
 
 import ast
+import json
 import re
 import subprocess
 import sys
@@ -45,6 +46,7 @@ MOVED = {
         "_letters_for_task",
         "_letters_for_thread",
         "TRIGGERS",
+        "OWN_TRIGGERS",
         "_MARKET_TASK",
         "_setup",
         "SETUP_TRIGGERS",
@@ -133,6 +135,7 @@ def test_ensure_installs_every_domain_s_triggers_in_their_order():
     # the split: one list object, so a patch of events.TRIGGERS still reaches ensure.
     assert events.TRIGGERS is events_triggers.TRIGGERS
     count = len(events.TRIGGERS)
+    assert events.TRIGGERS[: len(events_triggers.OWN_TRIGGERS)] == list(events_triggers.OWN_TRIGGERS)
     tail = [
         *events_runner_triggers.RUNNER_TRIGGERS,
         *events_thread_triggers.THREAD_TRIGGERS,
@@ -143,6 +146,22 @@ def test_ensure_installs_every_domain_s_triggers_in_their_order():
     assert len(names) == len(set(names))
     # Every trigger NEEDS names is one ensure knows, whichever domain defines it.
     assert sorted(set(events.NEEDS) - set(names)) == []
+
+
+def test_reloading_events_assembles_the_same_trigger_list_again():
+    # events builds TRIGGERS from events_triggers' own definitions and the other domains' lists, which stay cached across
+    # importlib.reload(events): assembling it again must give the same list, in the same order, as the same object.
+    probe = (
+        "import importlib, json, backend.events as e\n"
+        "held, before = e.TRIGGERS, [list(t) for t in e.TRIGGERS]\n"
+        "importlib.reload(e)\n"
+        "print(json.dumps({'same': e.TRIGGERS is held, 'equal': [list(t) for t in e.TRIGGERS] == before, "
+        "'count': [len(before), len(e.TRIGGERS)]}))"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True)
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found["count"][0] == found["count"][1]
+    assert found == {"same": True, "equal": True, "count": found["count"]}
 
 
 def test_each_trigger_is_five_strings_in_the_shape_ensure_reads():
