@@ -17,7 +17,7 @@ Do not read `docs/mail.md` or the skill, search the docs, or file a task to hand
 
 | Connection | Where | What the person does |
 |---|---|---|
-| Email and Calendar (Google) | Library > Tools > Email (`/library/tools?tool=mailbox`) | Workspace admin: ⋯ > **Setup command** connects every mailbox at once. Anyone else: ⋯ > **Connect your Google** for their own mailbox. Never a Google key in chat. |
+| Email and Calendar (Google) | Library > Tools > Email (`/library/tools?tool=mailbox`) | Workspace admin: **Connect Workspace** on that page connects every mailbox at once in three steps: enter the domain, run the one command it shows in Google Cloud Shell, then authorize under **Allow in Google**. Anyone else: **Connect Google** on that page for their own mailbox. Never a Google key in chat. |
 | Slack | Library > Tools > Slack (`/library/tools?tool=slack`) | Make the app from **Copy the manifest** there and paste its two tokens on that page, never in chat. |
 | GitHub | Library > Tools > GitHub (`/library/tools?tool=github`) | The owner selects **Connect GitHub**; no key. |
 | Texts (inbound SMS) | Library > Tools > Phone number (`/library/tools?tool=number`) | An owner or admin adds a number. |
