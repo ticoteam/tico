@@ -4,7 +4,8 @@ from itertools import islice
 
 from fastapi import Request
 
-from . import context_search, page_links
+from . import api_routing, context_search, page_links
+from .deps import Injected
 from .files import visible_rows
 from .store import Problem
 from .api_contract import api_v2
@@ -76,16 +77,18 @@ def for_turn(c, auth, who, task):
     return listing(c, auth, who, tid)
 
 
-def install(app, store, auth):
-    @app.get(
-        "/api/v2/tasks/{tid}/context",
-        **api_v2(
-            "Tasks",
-            "getTaskContext",
-            "Up to 10 pages and 10 meetings, newest first, filtered by your current read access; metadata only",
-            TaskContext,
-        ),
-    )
-    def context(request: Request, tid: str):
-        with store.read_transaction() as c:
-            return listing(c, auth, request.state.identity, tid)
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/tasks/{tid}/context",
+    **api_v2(
+        "Tasks",
+        "getTaskContext",
+        "Up to 10 pages and 10 meetings, newest first, filtered by your current read access; metadata only",
+        TaskContext,
+    ),
+)
+def context(request: Request, tid: str, deps: Injected):
+    with deps.store.read_transaction() as c:
+        return listing(c, deps.auth, request.state.identity, tid)

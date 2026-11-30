@@ -5,7 +5,8 @@ from datetime import timedelta
 from fastapi import Request
 from pydantic import Field
 
-from . import media, models as M
+from . import api_routing, media, models as M
+from .deps import Injected
 from .store import H, Problem
 from .views import human_only
 from .api_contract import api_v2
@@ -51,51 +52,54 @@ def listing(c, place):
     }
 
 
-def install(app, store, mutate, auth):
-    @app.get(
-        '/api/v2/presence',
-        **api_v2(
-            "Live events", "getPresence", "Current actors aggregated across unexpired sessions at an authorized place"
-        ),
-    )
-    def get(request: Request, place: str):
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            authorized(c, auth, who, place)
-            return listing(c, place)
+router = api_routing.router()
 
-    @app.post(
-        '/api/v2/presence',
-        **api_v2(
-            "Live events",
-            "heartbeatPresence",
-            "Heartbeat one session every 15 seconds, or leave with gone=true; sessions expire after 30 seconds",
-        ),
-    )
-    def post(request: Request, body: Heartbeat):
-        who = request.state.identity
-        human_only(who)
 
-        def work(c):
-            authorized(c, auth, who, body.place)
-            c.execute('DELETE FROM presences WHERE place=? AND seen_at<=?', (body.place, cutoff()))
-            existing = c.execute(
-                'SELECT actor FROM presences WHERE place=? AND session_id=?', (body.place, body.session_id)
-            ).fetchone()
-            if existing and existing[0] != who.actor:
-                raise Problem('session', 'This session belongs to another person', 409)
-            if body.gone:
-                c.execute(
-                    'DELETE FROM presences WHERE place=? AND session_id=? AND actor=?',
-                    (body.place, body.session_id, who.actor),
-                )
-            else:
-                c.execute(
-                    'INSERT INTO presences(id,place,actor,session_id,seen_at) VALUES(?,?,?,?,?) '
-                    'ON CONFLICT(place,session_id) DO UPDATE SET seen_at=excluded.seen_at',
-                    (H.new_id(), body.place, who.actor, body.session_id, H.now()),
-                )
-            return listing(c, body.place)
+@router.get(
+    '/api/v2/presence',
+    **api_v2(
+        "Live events", "getPresence", "Current actors aggregated across unexpired sessions at an authorized place"
+    ),
+)
+def get(request: Request, place: str, deps: Injected):
+    who = request.state.identity
+    human_only(who)
+    with deps.store.read() as c:
+        authorized(c, deps.auth, who, place)
+        return listing(c, place)
 
-        return mutate(request, body, work, check=lambda c: authorized(c, auth, who, body.place))
+
+@router.post(
+    '/api/v2/presence',
+    **api_v2(
+        "Live events",
+        "heartbeatPresence",
+        "Heartbeat one session every 15 seconds, or leave with gone=true; sessions expire after 30 seconds",
+    ),
+)
+def post(request: Request, body: Heartbeat, deps: Injected):
+    who = request.state.identity
+    human_only(who)
+
+    def work(c):
+        authorized(c, deps.auth, who, body.place)
+        c.execute('DELETE FROM presences WHERE place=? AND seen_at<=?', (body.place, cutoff()))
+        existing = c.execute(
+            'SELECT actor FROM presences WHERE place=? AND session_id=?', (body.place, body.session_id)
+        ).fetchone()
+        if existing and existing[0] != who.actor:
+            raise Problem('session', 'This session belongs to another person', 409)
+        if body.gone:
+            c.execute(
+                'DELETE FROM presences WHERE place=? AND session_id=? AND actor=?',
+                (body.place, body.session_id, who.actor),
+            )
+        else:
+            c.execute(
+                'INSERT INTO presences(id,place,actor,session_id,seen_at) VALUES(?,?,?,?,?) '
+                'ON CONFLICT(place,session_id) DO UPDATE SET seen_at=excluded.seen_at',
+                (H.new_id(), body.place, who.actor, body.session_id, H.now()),
+            )
+        return listing(c, body.place)
+
+    return deps.mutate(request, body, work, check=lambda c: authorized(c, deps.auth, who, body.place))
