@@ -3625,8 +3625,12 @@ def install(app, store, auth, mutate, settings):
                 "403": error("forbidden: only the provider's owner or an admin manages it"),
                 "404": error("not_found: no such subscription"),
                 "409": {
-                    "description": "confirm_restart: runs would stop; error says how many, send again with confirm",
-                    "content": {"application/json": {"schema": ref("ConfirmRestartProblem")}},
+                    "description": "confirm_restart: runs would stop; error says how many, send again with confirm. "
+                    "account: another plan holds this Claude account. exit_platform: the plan's exit computer cannot "
+                    "refresh a full Claude login",
+                    "content": {
+                        "application/json": {"schema": {"anyOf": [ref("ConfirmRestartProblem"), ref("Problem")]}}
+                    },
                 },
             },
         ),

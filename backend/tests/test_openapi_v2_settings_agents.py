@@ -10,6 +10,7 @@ import pytest
 from backend.tests.helpers.api import get, headers, post, restrict, runner
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.api import claim
+from backend.tests.helpers.claude_login import full
 from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine, on, pick
 from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
 
@@ -183,3 +184,35 @@ def test_a_reconnect_and_a_removal_that_would_stop_runs_are_refusals_the_contrac
     assert error["running"] == 1 and "ops" in [a["bot"] for a in error["agents"]]
     other = api.delete(f"/api/v2/model-subscriptions/{sid}?confirm=true", headers=headers("cara-test"))
     refused(document, "removeModelSubscription", other, 403, "forbidden")
+
+
+def test_reconnecting_a_plan_with_another_plans_claude_account_is_a_refusal_the_contract_publishes(api):
+    """The change's 409 is not only confirm_restart: a reconnect with an account another plan holds answers 409
+    `account`, the shared error without restart counts, and the contract accepts both."""
+    setup(api)
+    m = runner(api, operator="ana", label="Linux box")
+    readiness = {
+        "schema_version": 1,
+        "runtimes": {"claude": {"installed": True, "authenticated": "missing"}},
+        "bots": {},
+    }
+    caps = [
+        "model_subscriptions_v1",
+        "model_sign_out_v1",
+        "model_connect_v1",
+        "claude_login_v1",
+        "attempt_credentials_v1",
+    ]
+    beat = {"version": "test", "platform": "linux", "capabilities": caps, "readiness": readiness}
+    post(api, "runners/heartbeat", beat, token=m["token"])
+    sids = []
+    for n, email in enumerate(("ana@acme.example", "ben@acme.example"), start=1):
+        login = post(api, "model-subscriptions/connect", {"kind": "claude_token"})
+        sent = post(api, f"runner-logins/{login['id']}/subscription", {"value": full(email, n=n)}, m["token"])
+        assert sent["state"] == "done", sent
+        sids.append({s["preview"]: s["id"] for s in get(api, "model-subscriptions")["subscriptions"]}[email])
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    taken = api.post(
+        f"/api/v2/model-subscriptions/{sids[0]}", json={"secret": full("ben@acme.example", n=3)}, headers=headers()
+    )
+    refused(document, "changeModelSubscription", taken, 409, "account")
