@@ -65,9 +65,11 @@ def test_owing_again_keeps_the_backoff_of_a_verdict_whose_call_failed(store):
     assert again["next_try_at"] == waited["next_try_at"], "a failed call's retry wait is not cut short"
 
 
-def test_owing_again_a_failed_verdict_put_off_as_an_orphan_waits_only_its_retry(store):
+def test_owing_again_a_failed_verdict_put_off_as_an_orphan_waits_only_its_retry(store, monkeypatch):
     page = _attached(store)
     verdict = _verdict(store, page)
+    frozen = H.now()
+    monkeypatch.setattr(H, "now", lambda: frozen)  # owe clamps to now: one instant for record and owe
     with store.transaction() as c:
         V.record(c, verdict["id"], {"reason": "model down"}, failed=True)
         retry = V.get(c, page["file_id"], page["version"], page["rubric_hash"])["next_try_at"]
