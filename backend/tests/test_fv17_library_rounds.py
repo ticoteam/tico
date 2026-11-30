@@ -88,3 +88,16 @@ def test_a_version_attached_again_after_another_keeps_each_rounds_own_note(c, st
     P.attach(c, row["id"], "Spec page", f"page:{fid}@1", WRITER, seen_version=_v(c, row), note="Back to the first")
     rounds = PR.rounds(c, row["id"], rid)
     assert [(r["version"], r["note"]) for r in rounds] == [(1, "First draft"), (2, ""), (1, "Back to the first")]
+
+
+def test_a_page_attached_again_after_another_page_is_a_round_of_its_own(c, store):
+    """A, then page B beside it, then A's same version again (a new commit to judge it against): the second A attach
+    comes after another attach, so it is a round of its own, not folded into A's first one."""
+    rid = _pipeline(c, who_oks="people_only")
+    row = _task(c)
+    a, _ = _page(c, store)
+    b, _ = _page(c, store, "<h1>Spec</h1><p>Build the exporter.</p>")
+    _attach(c, row, "page:" + a)
+    P.attach(c, row["id"], "Spec page", "page:" + b, WRITER, seen_version=_v(c, row), add=True)
+    P.attach(c, row["id"], "Spec page", f"page:{a}@1", WRITER, seen_version=_v(c, row), add=True)
+    assert [(r["file_id"], r["version"]) for r in PR.rounds(c, row["id"], rid)] == [(a, 1), (b, 1), (a, 1)]
