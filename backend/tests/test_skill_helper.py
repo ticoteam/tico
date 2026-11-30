@@ -43,7 +43,7 @@ def server():
     httpd.shutdown()
 
 
-def report(tmp_path, url, hook, trigger="model", reporting=True):
+def report(tmp_path, url, hook, trigger="model", reporting=True, timeout=30):
     (tmp_path / "skills.json").write_text(
         json.dumps(
             {"server": url, "token": "tico_sd_x", "device_id": "skd_1", "reporting": reporting, "skills": ["deploy"]}
@@ -54,7 +54,7 @@ def report(tmp_path, url, hook, trigger="model", reporting=True):
         input=json.dumps(hook),
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
         env={**os.environ, "TICO_SKILLS_DIR": str(tmp_path)},
     )
 
@@ -147,7 +147,8 @@ def test_report_exits_0_quietly_when_the_server_is_down(tmp_path):
 
 def test_report_exits_0_quietly_while_the_server_holds_its_answer(tmp_path):
     """A server that takes the report and never answers until the hook has ended: the hook ends on its own short
-    timeout, quietly, and does not wait for the answer (a hook that waited would be cut by run's 30 s)."""
+    timeout (2 s), quietly, and does not wait for the answer. The run is cut at 10 s, under the 15 s the request would
+    wait without that timeout, so a hook that lost it fails here."""
     taken, release = threading.Event(), threading.Event()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -166,7 +167,7 @@ def test_report_exits_0_quietly_while_the_server_holds_its_answer(tmp_path):
         holder.start()
         hook = {"session_id": "s", "tool_name": "Skill", "tool_input": {"skill": "deploy"}, "tool_use_id": "t"}
         try:
-            done = report(tmp_path, f"http://127.0.0.1:{port}", hook)
+            done = report(tmp_path, f"http://127.0.0.1:{port}", hook, timeout=10)
             # The hook may end before the holder thread reads the request it sent: wait for that read, not on luck.
             assert taken.wait(30) and not release.is_set(), "the report reached the server, which still holds it"
             assert done.returncode == 0 and done.stdout == ""

@@ -16,6 +16,7 @@ from backend.modules.growth import growth_customers as GC
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.growth_computed import HEADER, TODAY, as_csv, customer, september
+from backend.tests.helpers.growth_sizes import AC18_CHANNELS, ac18_facts
 
 
 @pytest.fixture(autouse=True)
@@ -393,30 +394,18 @@ READS = [0]
 
 
 def test_size_100000_customers_over_36_months_compute_in_work_that_grows_with_them_alone():  # AC-18
-    """AC-18 asks for 100,000 customers over 36 months well inside 60 seconds. The work is counted instead of timed: in
-    every cut and grain, twice the customers (each spell twice) are read at most twice as often, so the compute is
-    linear in its customers and 100,000 cost what 50,000 do, twice over."""
-    start = date(2023, 11, 1)
-    facts = []
-    for n in range(50_000):
-        became = start + timedelta(days=n % 1095)
-        facts.append(
-            Read(
-                f"cus_{n}",
-                became,
-                became + timedelta(days=20 + n % 400) if n % 3 else None,
-                ["search-ads", "referrals", "social", "other"][n % 4],
-                ["agency", "studio", "solo"][n % 3],
-                ["pro", "basic"][n % 2],
-            )
-        )
+    """AC-18 asks for 100,000 customers over 36 months well inside 60 seconds. Here the work is counted instead of
+    timed: in every cut and grain, twice the customers (each spell twice) are read at most twice as often, so the
+    compute is linear in its customers and 100,000 cost what 50,000 do, twice over. The time itself is
+    scripts/benchmark_growth.py's, on the same data."""
+    facts = ac18_facts(50_000, Read)
     twice = facts + facts
     for cut in GX.CUTS:
         for grain in GX.GRAINS:
             counts = []
             for some in (facts, twice):
                 READS[0] = 0
-                GX.compute(some, TODAY, cut=cut, grain=grain, channels={"search-ads", "referrals", "social"})
+                GX.compute(some, TODAY, cut=cut, grain=grain, channels=AC18_CHANNELS)
                 counts.append(READS[0])
             assert 0 < counts[1] <= 2 * counts[0], (cut, grain, counts)
 

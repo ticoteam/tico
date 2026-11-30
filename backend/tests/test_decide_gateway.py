@@ -5,6 +5,7 @@ every step. All against a fake Gateway, a fake TypeSafe and a fake Anthropic: no
 import io
 import json
 import queue
+import socket
 import socketserver
 import ssl
 import threading
@@ -630,23 +631,35 @@ def test_a_peer_that_dribbles_its_headers_is_cut_at_the_deadline_and_the_next_pr
             super().__init__(interval, shut)
 
     monkeypatch.setattr(J, "threading", types.SimpleNamespace(Timer=Recorded))
+    # Every connection the client opens is counted where it opens it, watched or not.
+    connected = []
+
+    def counted(*args, **kwargs):
+        connected.append(socket.create_connection(*args, **kwargs))
+        return connected[-1]
+
+    monkeypatch.setattr(J, "socket", types.SimpleNamespace(**{**vars(socket), "create_connection": counted}))
     try:
         monkeypatch.setattr(B, "CHAIN_SECONDS", 2.5)
         result = B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), answers])({"team": "Acme"}, QUESTIONS)
         assert result["model"] == "next-provider" and result["fallback"] == "unavailable"
         assert server.ends.get(timeout=15) == "cut", "the dribbling peer was cut, not waited out"
+        assert len(connected) == 1
         assert len(shut_after) == 1 and shut_after[0] <= 1.2, "the attempt is cut at its own deadline, not the chain's"
         assert fired == shut_after, "the watchdog shut the connection: the peer did not run out"
         # Every provider dribbling: the whole chain still ends by its deadline. The second attempt has only what the
         # first left (it may be asked nothing when under MIN_ATTEMPT is left), and every connection is cut.
         shut_after.clear()
         fired.clear()
+        connected.clear()
         with pytest.raises(J.JudgeError) as caught:
             B.ordered([J.gateway("gw-synthetic", url, timeout=1.2), J.gateway("gw-synthetic", url)])(
                 {"team": "Acme"}, QUESTIONS
             )
         assert caught.value.code == "unavailable"
-        assert [server.ends.get(timeout=15) for _ in shut_after] == ["cut"] * len(shut_after)
+        # Every connection the chain opened, watched or not, ended cut: one that ran on to the end shows as "finished".
+        assert len(connected) == len(shut_after), (connected, shut_after)
+        assert [server.ends.get(timeout=15) for _ in connected] == ["cut"] * len(connected)
         assert 1 <= len(shut_after) <= 2 and sum(shut_after) <= B.CHAIN_SECONDS, shut_after
         assert fired == shut_after, "each connection was shut by its watchdog"
     finally:
