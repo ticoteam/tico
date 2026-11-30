@@ -10,7 +10,6 @@ from clients.catalog import free_slug, slug_from_name
 from . import access as Access
 from . import strategy_acts as CA
 from . import strategy_bot
-from . import message_bots as MessageBots
 from . import bot_access as BA
 from . import models as M
 from . import runner_online
@@ -869,7 +868,6 @@ class SettingsAdmin:
             if card.get("session"):
                 declared["session"] = card["session"]
             BS.write(c, bot_id, declared)
-            MessageBots.link(c, who.actor, bot_id, who.actor)  # Agent Ops built it for them: it is their message bot
         self._note_making_task(c, bot_id)
         return {**result, **self.definition(c, bot_id), "created": True}
 

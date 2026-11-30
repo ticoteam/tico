@@ -17,10 +17,9 @@ NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)
 # The routines the Tools Owner starts with: each is an enabled schedule in the demo, named by its title.
 TOOLS_OWNER_BOT = Path(__file__).resolve().parents[2] / "templates" / "catalog" / "tools-owner" / "bot.yaml"
 TOOLS_OWNER_ROUTINES = [entry["title"] for entry in yaml.safe_load(TOOLS_OWNER_BOT.read_text())["routines"]]
-# The enabled schedules on main, by source: the demo's own routines (D.ROUTINES; the Inbox's is the one the demo keeps
-# off), the Tools Owner's, and the built-in ones, whose titles live in routines.py, the catalog (Librarian, Strategy
+# The enabled schedules on main, by source: the demo's own routines (D.ROUTINES), the Tools Owner's, and the built-in ones, whose titles live in routines.py, the catalog (Librarian, Strategy
 # Owner, Assistant) and demo_sections (nightly and weekly), with no registry to read them from.
-DEMO_ROUTINES_ON = [title for bot, _key, title, *_ in D.ROUTINES if bot != "inbox-manager"]
+DEMO_ROUTINES_ON = [title for _bot, _key, title, *_ in D.ROUTINES]
 BUILT_IN_ON = {
     "Sweep stuck tasks",
     "Curate the market",
@@ -184,8 +183,6 @@ def sweep_automation_id(api):
 
 def _every_enabled_schedule_ran_at_its_times_this_week_and_is_next_in_the_future(api):
     rows = api.get("/api/v2/automations?limit=100").json()["automations"]
-    enabled = {row["name"]: row["enabled"] for row in rows}
-    assert enabled["Weekday inbox sweep"] is False
     schedules = [row for row in rows if row["enabled"] and row["trigger"]["type"] == "schedule"]
     # The Tools Owner's routines are made by the start's complete_company (onboarding.ensure_tools_owner).
     assert {row["name"] for row in schedules} == EXPECTED_ON

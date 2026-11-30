@@ -41,15 +41,6 @@ def run(store, onboarding, telemetry, vault=None):
             onboarding.complete_company(c, failed=telemetry.capture)
     except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
         telemetry.capture("complete_company", exc)
-    # A message bot made before the server linked it to its person is linked now, when there is no doubt whose
-    # it is. A backfill: the bot works unlinked meanwhile, as it did before.
-    try:
-        from . import message_bots
-
-        with _transaction(store) as c:
-            message_bots.backfill(c)
-    except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
-        telemetry.capture("message_bots", exc)
     # Each person a live Connect Google grant or the active Workspace key covers has their own mailbox row, which the
     # server's mail watch reads (backend/gmail_watch.py due): one connected before connecting made a row gets it now.
     # Idempotent: an existing row, a stopped one included, is left as it is.

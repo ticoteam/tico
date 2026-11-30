@@ -111,7 +111,10 @@ off) happen at once, and each can be undone from Settings > Bots history.
 - "Delete X" or "remove X": `tico bot archive <bot>`. Say that its history stays. A repository is
   separate: delete one only when asked, with `tico api DELETE github/repos/<owner>/<repo>` using the
   Team Owner's rights. A successful response says `deleted: true`; a 404 is not proof of removal.
-- "Read a different mailbox" or "that's not my address" on a message bot: as them,
+- "Sort my email", "manage my inbox" or any other work on one person's own mailbox: never build a bot for it.
+  It is their Assistant's job with their inbox's Message automation ("<Name>'s inbox", trigger `message` on the
+  mailbox): tell them to ask their Assistant to set up their inbox, and stop.
+- "Read a different mailbox" or "that's not my address" on an existing message bot: as them,
   `tico api POST access/people/<person id> '{"inbox_bot": "<bot>", "mailbox": "<address>"}'`.
   Change the `Mailbox:` line in its `AGENTS.md`
   and its `gmail` identity in `bot.yaml` to match.

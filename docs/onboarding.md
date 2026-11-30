@@ -630,7 +630,7 @@ the same template is one of the two command line routes; Tico gives it a slug of
 
 ## Adding a template
 
-Tico ships 108 role templates, by group, each with a card. `templates/catalog/` holds 120 folders in all: those 108, four built-in bots (`assistant`, `agent-ops`, `strategy-owner`, `librarian`) and eight helper bots (`finance-owner`, `design-owner`, `inbox-manager`, `general-manager`, `rules-owner`, `updates-owner`, `automations-owner`, `tools-owner`). [Starter bots](starter-bots.md) lists the 108.
+Tico ships 108 role templates, by group, each with a card. `templates/catalog/` holds 119 templates in all: those 108, four built-in bots (`assistant`, `agent-ops`, `strategy-owner`, `librarian`) and seven helper bots (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`, `updates-owner`, `automations-owner`, `tools-owner`). [Starter bots](starter-bots.md) lists the 108.
 
 `templates/catalog/<template>/` is one template. The folder name is what `--template` takes.
 
@@ -650,8 +650,7 @@ Tico ships 108 role templates, by group, each with a card. `templates/catalog/` 
   materializes it itself and no Agent Ops task is filed for it. Both are true for all four Built-in bots:
   Assistant, Agent Ops, Librarian and Strategy Owner.
 - `recommend_when` says who a card is for. The team builder reads only `sells_to_businesses` and `sells_to_consumers` (a business-only card is suggested last to a team that sells only to consumers); the rest
-  (`publishes_content`, `has_pipeline`, `uses_github`, ...) are descriptive and harmless. The `inbox-manager` card (the message bot) needs a
-  human's mailbox chosen whenever it is switched on.
+  (`publishes_content`, `has_pipeline`, `uses_github`, ...) are descriptive and harmless.
 - The release ships `templates/catalog` as `.yaml` and `.md` files only, which is all the server
   reads. The full folder is materialized from the checkout on the computer, so a template only works
   for real once that computer has pulled it. `TICO_CATALOG_DIR` points either side at another template folder.

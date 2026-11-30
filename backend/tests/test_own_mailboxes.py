@@ -10,6 +10,7 @@ import pytest
 import time_machine
 
 from backend import access as Access
+from backend import bot_settings as BS
 from backend import gmail_watch, routines
 from backend import google_workspace as W
 from backend import hubdb as H
@@ -160,3 +161,34 @@ def test_a_message_bot_s_declared_mailbox_still_stands_for_its_person_before_the
         assert ("ben@acme.example", "") in [(b["address"], b["bot"]) for b in MA.person_mailboxes(c, roster)]
         left = {**roster, "people": [{**p, "directory_left": p["id"] == "ben"} for p in roster["people"]]}
         assert "ben@acme.example" not in [b["address"] for b in MA.person_mailboxes(c, left)]
+
+
+def test_a_paused_inbox_manager_still_named_as_a_message_bot_keeps_its_grant_watch_and_automation(app, fake_gmail):
+    """An install from before the Inbox Manager template and its start-up linking were retired: Cara's `inbox_bot` still
+    names her paused Inbox Manager. Its grant, her mailbox's watch and her inbox's Message automation work as they did,
+    with no template or linking left to lean on, until a person moves her off it."""
+    with app.app.state.store.transaction() as c:
+        gmail = {"service": "gmail", "identity": CARA, "can": ["read", "draft"]}
+        BS.write(c, "ops", {**BS.read(c, "ops"), "template": "inbox-manager", "tools": [gmail]})
+    post(app, "access/humans/cara", {"inbox_bot": "ops", "mailbox": CARA})
+    with app.app.state.store.transaction() as c:
+        H.status_set(c, "bot:ops", "ops", state="paused", reason="Paused before the move to the Assistant")
+    signed_in(app)
+    with app.app.state.store.read() as c:
+        assert H.bot(c, "ops")["state"] == "paused"
+        assert [(b["address"], b["level"]) for b in MA.mailboxes_for(c, "bot:ops")] == [(CARA, "read_write")]
+        assert [(b["address"], b["bot"]) for b in routines.message_bot_mailboxes(c)] == [(CARA, "ops")]
+    row = mailbox(app, CARA)
+    assert (row["status"], row["kind"], row["person_id"]) == ("active", "personal", "cara")
+    assert CARA in due(app)
+    aid = post(
+        app,
+        "automations",
+        {"name": "Mail", "owner": "person:cara", "trigger": {"type": "message", "inbox": CARA}, "steps": [NOOP]},
+        "cara-test",
+    )["id"]
+    fake_gmail.add(CARA, "hello", epoch=int((T0 - timedelta(hours=1)).timestamp()))
+    with time_machine.travel(T0, tick=False):
+        assert gmail_watch.drain(app.app.state.store) == 1
+    runs = get(app, f"automations/{aid}/runs", "cara-test")["runs"]
+    assert [r["trigger_ref"] for r in runs] == [f"mail:{CARA}:hello"]

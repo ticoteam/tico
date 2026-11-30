@@ -3,7 +3,7 @@
 > **Beta**: message bots (mail and calendar) work today and may still change. See [Beta features](support.md#beta-features).
 
 In the web app, each connected mailbox and Slack channel is listed in the Team sidebar under the bot that covers it:
-an Inbox Manager's under **Message bots**, a team bot's under that bot. Open one to see that bot's instructions and routines on the
+a message bot's under **Message bots**, a team bot's under that bot. Open one to see that bot's instructions and routines on the
 left and example messages on the right. Whole Workspace email threads are read and organized live in Gmail.
 A messaging icon beside a human in the team chart opens their message bot.
 The old `#/mail` route remains available for existing deep links.
@@ -140,8 +140,6 @@ only sets the level it starts with when it becomes a person's message bot: Read 
 longer does anything: the upgrade (migration 0092) turned each `org_read: true` into Read grants on the mailboxes
 below, so nobody lost access, and a manager's view of reports' mail is now a grant their reports give. This boundary
 applies to Gmail; [calendar Tools](#calendar) have separate access rules.
-The Inbox Manager starts with one disabled weekday 07:30 Routine in America/Los_Angeles; Setup
-switches it on. Change its time zone on its automation in **Automations**.
 
 And the record:
 
@@ -389,8 +387,7 @@ mailbox. It runs on every new message as it arrives, before a bot reads anything
 example, legal risk words and money-owed words like past due or final notice are left for the person (`hub/needs-owner`) and never
 archived; receipts and the senders Ana has settled are archived; marketing is archived or unsubscribed; machine
 senders are labelled. Rules cost no tokens, so everything they settle is free. Its decide step sorts what the rules
-leave with a few questions a small model answers (a message bot's template carries them as
-`questions/mail-triage.json`), and its actions archive, label, leave for you, draft, send, forward or unsubscribe.
+leave with a few questions a small model answers (`questions/mail-triage.json`), and its actions archive, label, leave for you, draft, send, forward or unsubscribe.
 `backend/automation_templates/founder.json` is a worked example, and [Inbox templates](routines.md#inbox-templates)
 lists the others.
 
@@ -644,13 +641,9 @@ is sealed on the Tico server, and so is each person's grant. No computer gets ei
 people act through the server's routes at their own level.
 
 A bot is a message bot to the server when it is its person's `inbox_bot`, which is what the server checks before it
-gives the bot its grant on a mailbox. Making a bot from the `inbox-manager` template does that itself: adding it in
-Settings, in the team builder, or through Agent Ops records the bot as the `inbox_bot` of the person the `Mailbox:` line
-names (by their roster email; for a bot Agent Ops registers in a DM, the person who asked), and writes that address as its
-`gmail` identity, or the person's own email when there is no line. A bot made before this is linked when the server
-starts, if it is unambiguous: a message-bot template, a mailbox in its instructions or its `gmail` identity, and the
-person whose email it is (or the only person on the roster). Changing it later is an owner's or admin's call, or
-Agent Ops's as the requester (an ask for their OK):
+gives the bot its grant on a mailbox. No template makes one any more: a person's own inbox is their Assistant's work with
+the inbox's Message automation. A message bot from the retired Inbox Manager template keeps its link, its grant and its
+mailbox's watch until someone changes it. Changing it is an owner's or admin's call, or Agent Ops's as the requester (an ask for their OK):
 `tico api POST access/humans/<person> '{"inbox_bot": "<bot>", "mailbox": "ana@acme.example"}'`. Without the link the
 bot has no mailbox, and its Tools list shows a problem.
 
@@ -737,8 +730,8 @@ An older daily cap stays as the bot's cap. A retired `registry/mail-policy.yaml`
 inbox policies (blocked recipients, owner-handled addresses, sending off, paused inboxes, caps) and never again.
 The older `tico bot mail` / `/bots/{bot}/mail-settings` controls remain
 compatible: their switch sets the bot's mode, and forward addresses are refused. `bot.yaml` carries no sending
-setting, and Tico reads no `registry/mail-policy.yaml`. The message
-bot's template also carries `questions/mail-triage.json`, so the decision questions are in the bot's own repository wherever it runs.
+setting, and Tico reads no `registry/mail-policy.yaml`. A message bot made from the retired Inbox Manager template
+carries `questions/mail-triage.json` in its own repository, so its decision questions are there wherever it runs.
 
 **The decision model.** A Message automation's decide step and the spam and injection check (`tico classify`) ask the
 server's decision model. It asks the Tico AI Gateway first, with the gateway key in the server's `.env`

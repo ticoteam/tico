@@ -94,7 +94,6 @@ SETTINGS = [
     ("bot:search-ads-owner", {"tasks_per_day": 8}),
     ("bot:video-owner", {"chats_per_day": 0}),
     ("bot:botops", {"chats_per_day": 30}),
-    ("bot:inbox-manager", {"tasks_per_day": 100}),
     ("human:ben", {"tasks_per_day": 20}),
     ("human:cara", {"chats_per_day": 100}),
 ]

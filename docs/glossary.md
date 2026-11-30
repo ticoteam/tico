@@ -25,7 +25,7 @@ The words Tico uses, and what each replaces.
 - **Version**: the strategy as one save left it, numbered, with a note. Every save that changes something is the next version. Also a Tico release.
 - **Company section**: the old Vision and Description at the top of Goals; both now live on the Strategy page, and Goals shows one line linking there ([Goals](goals-and-kpis.md#the-company-section)).
 - **Why**: one line on a goal tying it to the team's vision. The Strategy Owner proposes it and a person accepts it; a goal tied to a bet needs none ([Goals](goals-and-kpis.md#a-goals-why)).
-- **Message bot**: a bot that works a human's email or a Slack channel, such as Inbox Manager. These appear separately under **Message bots** in the sidebar, Goals and setup.
+- **Message bot**: a bot that works a human's email or a Slack channel. A person's own inbox is their Assistant's work with the inbox's Message automation; a message bot made from the retired Inbox Manager template keeps working. These appear separately under **Message bots** in the sidebar, Goals and setup.
 - **External agent**: an agent outside the team connected to Tico (Codex, Claude, Grok), run by a human or a bot.
 - **MCP** and **CLI**: two ways for humans and agents to reach the same shared Tico tools; an external agent connects over MCP with a token.
 - **Owner**: the humans responsible for a bot, a goal or a computer.

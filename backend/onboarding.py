@@ -29,7 +29,6 @@ from .config import ASSISTANT_NAME
 from . import strategy_bot, lifecycle, rooms, routines, statuses
 from . import access as Access
 from . import groups as Groups
-from . import message_bots as MessageBots
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
 
@@ -201,7 +200,7 @@ def _card(document, instructions):
         "tags": _strings(document.get("tags")),
         "suggest": str(document.get("suggest") or ""),
         "team_templates": _strings(document.get("team_templates")),
-        # A helper serves a person (the Inbox Manager), sits outside the org chart and is offered on its own.
+        # A helper sits outside the org chart and is offered on its own.
         "kind": "helper" if document.get("kind") == "helper" else "role",
         # A retired card is offered nowhere; a bot already built from it keeps it (`Onboarding.catalog`).
         "retired": bool(document.get("retired")),
@@ -899,8 +898,8 @@ class Onboarding:
         if seats:
             for slug, choice in plan.items():
                 raw = cards.get(choice["template"]) or {}
-                # A message bot (`kind: helper`, the Inbox Manager) serves one person and is never on the chart, so it
-                # is made as a bot linked to its mailbox, like the built-ins; only a role becomes a seat.
+                # A helper (`kind: helper`) is never on the chart, so it is made as a bot like the built-ins; only a role
+                # becomes a seat.
                 if not (
                     raw.get("required") or raw.get("bootstrap") or raw.get("kind") == "helper"
                 ) and not H.resolve_bot(c, slug):
@@ -916,7 +915,6 @@ class Onboarding:
             now = reports_to if reports_to.startswith("human:") else (found or {}).get("id", "")
             bot_id = self._define(c, who, slug, choice, card, reports_to=now)
             ids[slug] = bot_id
-            MessageBots.link(c, who.actor, bot_id, who.actor)
             if reports_to and not found and not reports_to.startswith("human:"):
                 parents[bot_id] = reports_to  # it reports to a bot that is created later in this plan
             if starter:
@@ -1217,13 +1215,11 @@ class Onboarding:
         self._write_config(c, slug, declared)
         if card.get("starter") and not card.get("bootstrap"):
             self._make_starter(c, who, slug, template)
-            MessageBots.link(c, who.actor, slug, who.actor)
             return {"template": template, "setup_task_id": None, "onboarding_state": NEEDS_SETUP}
         if queue_build and not card.get("bootstrap") and not H.bot(c, AGENT_OPS):
             raise Problem("not_found", "Add Agent Ops from Templates to build this bot", 409)
         declared["template_version"] = releases.version()
         self._write_config(c, slug, declared)
-        MessageBots.link(c, who.actor, slug, who.actor)  # a message bot is its person's from the start
         return {"template": template, "setup_task_id": self._setup_task(c, who, slug, choice, card, record["answers"])}
 
     def assign_pending(self, c, runner_id):

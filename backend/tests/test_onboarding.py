@@ -19,7 +19,6 @@ from backend.tests.helpers.onboarding import (
     ASSISTANT_CARD,
     AGENT_OPS_CARD,
     LIBRARIAN_CARD,
-    OWNER_EMAIL,
     SEED,
     SUPPORT_AGENT,
     SUPPORT_CARD,
@@ -120,19 +119,19 @@ def test_the_default_marketing_chart_hires_the_writer_first_and_moves_it_under_t
     assert seats(api) == []
 
 
-def test_the_inbox_manager_turned_on_in_setup_is_a_message_bot_linked_to_the_owner_not_a_seat(environment):
-    """A message bot (`kind: helper`) serves one person and is never on the chart: setup makes the bot, reporting to
-    the owner and linked to their mailbox (docs/starter-bots.md), while a role picked beside it is still a seat."""
-    from backend import routines, views
+def test_a_helper_turned_on_in_setup_is_a_bot_under_the_owner_not_a_seat_nor_their_message_bot(environment):
+    """A helper (`kind: helper`) is never on the chart: setup makes the bot, reporting to the owner, while a role picked
+    beside it is still a seat. Setup names no message bot: a person's own inbox is their Assistant's work."""
+    from backend import views
 
     inbox = {
-        "template": "inbox-manager",
+        "template": "travel-helper",
         "slug": "inbox",
-        "name": "Inbox Manager",
+        "name": "Travel Helper",
         "required": False,
         "bootstrap": False,
         "kind": "helper",
-        "summary": "Runs one human's mailbox.",
+        "summary": "Books one human's travel.",
         "owns": ["the morning brief"],
         "never": ["sends"],
         "reasoning_effort": "high",
@@ -143,15 +142,15 @@ def test_the_inbox_manager_turned_on_in_setup_is_a_message_bot_linked_to_the_own
             (ASSISTANT_CARD, ASSISTANT_AGENT),
             (AGENT_OPS_CARD, ""),
             (SUPPORT_CARD, SUPPORT_AGENT),
-            (inbox, "# {{bot_name}}\n\nYou run one human's mailbox.\n"),
+            (inbox, "# {{bot_name}}\n\nYou book one human's travel.\n"),
         ]
     )
     machine(api)
-    # The wizard sends a message bot under the owner (docs/onboarding.md, Finish).
+    # The wizard sends a helper under the owner (docs/onboarding.md, Finish).
     draft(
         api,
         selected={
-            "inbox": {"template": "inbox-manager", "display_name": "Inbox Manager", "reports_to": "human:morgan"},
+            "inbox": {"template": "travel-helper", "display_name": "Travel Helper", "reports_to": "human:morgan"},
             "support": {"template": "support-owner", "display_name": "Help"},
         },
     )
@@ -167,9 +166,7 @@ def test_the_inbox_manager_turned_on_in_setup_is_a_message_bot_linked_to_the_own
             == "human:morgan"
         )
         owner = next(p for p in views.roster(c)["people"] if p["id"] == "morgan")
-        config = BS.read(c, H.resolve_bot(c, "inbox")["id"])
-        inbox_id = c.execute("SELECT id FROM bots WHERE slug='inbox'").fetchone()[0]
-    assert owner["inbox_bot"] == inbox_id and routines.declared_mailbox(config) == OWNER_EMAIL
+    assert not owner.get("inbox_bot")
 
 
 def test_direct_signup_with_no_chosen_chart_is_the_built_ins_and_an_empty_chart(environment):

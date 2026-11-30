@@ -1013,8 +1013,6 @@ def onboard(c, who, onboarding, row, card, slug, *, name, description, instructi
     """Put the bot that fills a seat into Onboarding, in the seat's place, and only then give it its repository: a starter's
     computer builds it from this definition (`materialize`), any other template's Agent Ops does on its "Set up" task. A hire
     and a cloud agent's add to a seat both land here, so they land the same way. Returns the setup task's id, if any."""
-    from . import message_bots
-
     if card.get("session") == "task":
         BS.update(c, slug, {"session": "task"})
     if row["team"]:
@@ -1036,7 +1034,6 @@ def onboard(c, who, onboarding, row, card, slug, *, name, description, instructi
     onboarding._write_config(c, slug, declared)
     # Onboarding from the start: it learns, takes no work, and a person above it marks it complete (lifecycle.py).
     c.execute("UPDATE bot_config SET onboarding_state=? WHERE bot=?", (lifecycle.statuses.NEEDS_SETUP, slug))
-    message_bots.link(c, who.actor, slug, who.actor)
     now = H.now()
     c.execute(
         "UPDATE seats SET closed_at=?,closed_by=?,filled_by=?,updated_at=?,updated_by=? WHERE id=?",
