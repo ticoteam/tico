@@ -143,7 +143,7 @@ def until(check, timeout=60.0):
 
 
 def test_a_stop_kills_a_slow_server_after_the_grace_then_lets_litestream_sync(tmp_path):
-    release = tmp_path / "release"
+    release = tmp_path / "grace-ended"
     p, log = start(tmp_path, TICO_STOP_GRACE="0.5", STUB_RELEASE=str(release))
     try:
         until(lambda: {"server up", "litestream up"} <= set(lines(log)))
@@ -190,7 +190,7 @@ def test_a_generation_switch_that_broke_off_keeps_litestream_from_starting_on_it
 def test_a_reset_job_waiting_for_the_backup_location_leaves_the_server_up_and_ends_on_a_stop(tmp_path):
     # An unfinished generation switch waits in the reset job while the backup location cannot be read. The server keeps
     # running meanwhile, and a stop ends the wait (the job is a shell subshell, which a TERM ends at once).
-    release = tmp_path / "release"
+    release = tmp_path / "grace-ended"
     p, log = start(tmp_path, STUB_RESET_WAIT="1", TICO_STOP_GRACE="0.2", STUB_RELEASE=str(release))
     try:
         until(lambda: {"server up", "reset waiting"} <= set(lines(log)))
@@ -204,7 +204,7 @@ def test_a_reset_job_waiting_for_the_backup_location_leaves_the_server_up_and_en
 
 
 def test_backups_off_stops_the_server_the_same_way(tmp_path):
-    release = tmp_path / "release"
+    release = tmp_path / "grace-ended"
     p, log = start(tmp_path, TICO_BACKUP="off", TICO_STOP_GRACE="0.3", STUB_RELEASE=str(release))
     try:
         until(lambda: "server up" in lines(log))
