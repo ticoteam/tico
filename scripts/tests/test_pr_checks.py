@@ -2848,6 +2848,26 @@ def test_an_edit_to_a_models_split_module_keeps_the_tests_an_edit_to_models_ran(
         assert after["narrow"]["left_transitive"] == before["narrow"]["left_transitive"], event
 
 
+@pytest.mark.parametrize(
+    ("changed", "test"),
+    [
+        ("backend/views_machines.py", "backend/tests/test_holds.py"),
+        ("backend/views_machines.py", "backend/tests/test_status_reads.py"),
+        ("backend/views_conversations.py", "backend/tests/test_execution_recovery_dependencies.py"),
+        ("backend/views_needs.py", "backend/tests/test_needs_share.py"),
+        ("backend/views_needs.py", "backend/tests/test_needs_order.py"),
+    ],
+)
+def test_an_edit_to_a_views_split_module_keeps_the_tests_an_edit_to_views_ran(changed, test, repo_map):
+    # M-8a moved views.py's computers, chat runs and Needs you into these modules. views.py is a hub the map stops at
+    # (more than HUB_TEST_USERS tests use it), so without explicit links an edit here selected none of the tests that
+    # read or patch its moved names, in either plan; the queue also follows views.py to every direct test again.
+    for event in checks.NARROW:
+        assert test in set(light_plan([changed], event, repo_map, added=[])["python"]), event
+    queue = set(light_plan([changed], "merge_group", repo_map, added=[])["python"])
+    assert "backend/tests/test_task_privacy_reads.py" in queue  # a direct views test that names no moved name
+
+
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_cli_command_change_runs_the_cli_spec_test_even_in_a_light_plan(event, repo_map):
     # Nov 13: #3598 added `tico growth source push src_1 --file signups.csv` in clients/commands/strategy.py; its light

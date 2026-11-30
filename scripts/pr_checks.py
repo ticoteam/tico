@@ -33,6 +33,39 @@ CHECK_ALSO = {
     "backend/thread_post.py": _THREAD_SQL,
     "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
     "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
+    # views.py's split (M-8a): views.py is a hub the map stops at, so these are the tests that exercise each module's
+    # moved code through `views.<name>` (they read or patch one of its names).
+    "backend/views_machines.py": tuple(
+        f"backend/tests/test_{name}.py"
+        for name in (
+            "agent_subscriptions",
+            "bot_tools",
+            "cloud_sleep",
+            "holds",
+            "models_preset",
+            "org_turns",
+            "run_view",
+            "start_places",
+            "status_reads",
+            "turn_cap",
+        )
+    ),
+    "backend/views_conversations.py": ("backend/tests/test_execution_recovery_dependencies.py",),
+    "backend/views_needs.py": tuple(
+        f"backend/tests/test_{name}.py"
+        for name in (
+            "needs_lane",
+            "needs_order",
+            "needs_share",
+            "needs_you_build_reads",
+            "needs_you_stages",
+            "recent_bots_messages",
+            "run_header",
+            "task_asks_routes",
+            "threads_audit_reads",
+            "threads_perf",
+        )
+    ),
 }
 
 
@@ -1599,7 +1632,7 @@ NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
 # The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
 # threads split's modules (thread_record, thread_post, thread_create) were threads.py, whose direct tests (delivery
-# among them) a change to that code ran before the split.
+# among them) a change to that code ran before the split; views.py's split modules (M-8a) likewise.
 QUEUE_HUB_INPUTS = {
     "backend/threads.py": (
         "backend/thread_attention.py",
@@ -1607,6 +1640,7 @@ QUEUE_HUB_INPUTS = {
         "backend/thread_post.py",
         "backend/thread_create.py",
     ),
+    "backend/views.py": ("backend/views_machines.py", "backend/views_conversations.py", "backend/views_needs.py"),
     "backend/store.py": ("backend/threads.py",),
     "backend/hubdb.py": ("backend/waiting_on.py",),
 }
