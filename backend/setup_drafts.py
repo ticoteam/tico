@@ -141,7 +141,8 @@ def _asked_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -> 
 
 def plan_connected(c: sqlite3.Connection) -> bool:
     """Whether the company can run work on its own plan or key: a connected plan or API key (model_subscriptions, one
-    not waiting to be reconnected), or a computer signed in to a runtime itself."""
+    not waiting to be reconnected), or a computer signed in to a runtime itself. Not the Gateway's own runtime: pi
+    reads signed in whenever none of its bots needs an OpenRouter key, which is no plan."""
     from . import models_preset as _models_preset
     from . import store as _store
 
@@ -156,7 +157,7 @@ def plan_connected(c: sqlite3.Connection) -> bool:
     for found in c.execute("SELECT readiness FROM runners_with_state WHERE revoked_at IS NULL"):
         ready: Any = store.readiness_document(found[0])
         runtimes: Any = ready.get("runtimes") or {}
-        if any(preset.signed_in(ready, runtime) for runtime in runtimes):
+        if any(preset.signed_in(ready, runtime) for runtime in runtimes if runtime != preset.GATEWAY_RUNTIME):
             return True
     return False
 

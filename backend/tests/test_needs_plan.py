@@ -87,7 +87,10 @@ def test_the_assistant_runs_though_agents_waiting_for_a_plan_are_ahead_of_it(api
     readiness = {
         "schema_version": 1,
         "isolated": True,
-        "runtimes": {"claude": {"installed": True, "authenticated": "missing"}, "pi": {"installed": True}},
+        "runtimes": {
+            "claude": {"installed": True, "authenticated": "missing"},
+            "pi": {"installed": True, "authenticated": "ready"},
+        },
         "bots": {ids[bot]: {**signed_out, "ready": False, "configuration_valid": True} for bot in bots},
     }
     heartbeat = {"version": "test", "platform": "test", "readiness": readiness}
