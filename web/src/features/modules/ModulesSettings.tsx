@@ -6,7 +6,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Section } from '@/pagekinds';
-import { acknowledge, freezeCards, modulesQuery, setModule, type ModuleView } from './queries';
+import { acknowledge, freezeCards, modulesQuery, setModule, type FreezeOutcome, type ModuleView } from './queries';
 import './modules.css';
 
 /* Settings > Modules: Finance on, turning off, ready or off (A-6). Turning off starts a fence (new payments, cards and
@@ -152,8 +152,22 @@ function TurnOffSheet({ module: m, open, onOpenChange }: { module: ModuleView; o
   );
 }
 
+/** Why a card's freeze did not freeze it, in a few words. */
+const notFrozen = (o: FreezeOutcome) => o.reason || (o.status === 'needs_approval' ? 'waiting on an OK' : o.status);
+
 function BlockerRow({ blocker: b, turning }: { blocker: ModuleBlocker; turning: boolean }) {
   const key = b.id === 'gateway_key' ? keyOf(b) : undefined;
+  // The cards the last Freeze all left active, each with why: the list read again may still show them.
+  const [left, setLeft] = useState<string[]>([]);
+  const freezeAll = async () => {
+    const cards = cardsOf(b);
+    const outcomes = await freezeCards();
+    setLeft(
+      Object.entries(outcomes)
+        .filter(([, o]) => o.status !== 'committed')
+        .map(([id, o]) => `${cards.find((card) => card.id === id)?.label ?? 'A card'}: ${notFrozen(o)}`),
+    );
+  };
   return (
     <li className="mod-blocker">
       <div className="mod-head">
@@ -165,8 +179,15 @@ function BlockerRow({ blocker: b, turning }: { blocker: ModuleBlocker; turning: 
       {turning && b.id === 'cards' && (
         <>
           <div className="mod-actions">
-            <Button onClick={freezeCards}>Freeze all</Button>
+            <Button onClick={freezeAll}>Freeze all</Button>
           </div>
+          {left.length > 0 && (
+            <ul className="mod-items" role="alert" aria-label="Not frozen">
+              {left.map((line) => (
+                <li key={line}>Not frozen, {line}</li>
+              ))}
+            </ul>
+          )}
           <ul className="mod-items">
             {cardsOf(b).map((card) => (
               <li key={card.id} className="mod-head">

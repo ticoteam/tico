@@ -38,6 +38,7 @@ webhook triggers are made again. Until it ends Finance upkeep leaves the kept ev
 The turn-off's own bookkeeping (the owner's acknowledgements and when Finance went off) lives in `registry_metadata`
 under `OFF_KEY`, never in a `fin_*` table: turning Finance off and on again keeps every `fin_*` table's row count."""
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -398,6 +399,13 @@ def ask_fenced(c: sqlite3.Connection, kind: str, body: Mapping[str, object]) -> 
 
 
 # ------------------------------------------------------------------------------------------------ resolving
+def _child(key: str, card: Mapping[str, Any]) -> str:
+    """One card's freeze key under the request's: the same on a retry, its own per card, and within actions.MAX_KEY
+    however long the request's key is."""
+    digest = hashlib.sha256(f"{key}\n{card['id']}".encode()).hexdigest()[:40]
+    return f"turn-off-freeze:{digest}"
+
+
 def freeze_cards(c: sqlite3.Connection, who: str, key: str, at: str | None = None) -> dict[str, Any]:
     """Freeze every active card an owner did not keep active, as `who` through card_freeze (one action per card, each
     with its own idempotency key under `key`). What each came to, by card id."""
@@ -408,7 +416,7 @@ def freeze_cards(c: sqlite3.Connection, who: str, key: str, at: str | None = Non
         if card["kept"]:
             continue
         res = actions.act(
-            c, who, "card_freeze", {"card_id": card["id"], "reason": FENCED_WORDS}, f"{key}:{card['id']}", at=at
+            c, who, "card_freeze", {"card_id": card["id"], "reason": FENCED_WORDS}, _child(key, card), at=at
         )
         done[card["id"]] = {"status": res.status, "reason": res.reason}
     return done
@@ -464,7 +472,7 @@ def catching_up(c: sqlite3.Connection) -> bool:
 RETAINED = "retained"  # fin_inbox.status of a row kept from before Finance went off, until the catch-up's sync ends
 
 
-Step = Callable[[], object]
+Step = Callable[[], object]  # a full pass; what it answers is what failed in it (None or empty: nothing)
 
 
 def set_aside(store: Any) -> bool:
@@ -510,24 +518,32 @@ def catch_up(
         ran.append("periods")
     with store.transaction() as c:  # every connection is due now: the passes below read each one in full
         c.execute("UPDATE fin_connections SET next_sync_at=NULL WHERE status IN ('active','error')")
-    sync_bank()
+    bank = sync_bank()
     ran.append("bank_sync")
-    sync_books()
+    books = sync_books()
     ran.append("books_sync")
     with store.transaction() as c:
         synced = at()
+        # Kept events are skipped as stale only when both passes read everything afresh. After a pass that failed
+        # (a connection in error, a books problem) they are left to upkeep's drain as usual: applied, never dropped.
+        fresh = not bank and not books and not _count(c, "SELECT count(*) FROM fin_connections WHERE status='error'")
         stale = c.execute(
             "UPDATE fin_inbox SET status='ignored', processed_at=? WHERE status=? AND connection_id IN "
             "(SELECT id FROM fin_connections WHERE last_ok_at IS NOT NULL AND last_ok_at>=?)",
             (synced, RETAINED, since),
         ).rowcount
         back = c.execute("UPDATE fin_inbox SET status='new' WHERE status=?", (RETAINED,)).rowcount
-        events = [
-            str(r[0])
-            for r in c.execute(
-                "SELECT id FROM fin_events WHERE drained_at IS NULL AND created_at<=? ORDER BY created_at, id", (since,)
-            ).fetchall()
-        ]
+        events = (
+            [
+                str(r[0])
+                for r in c.execute(
+                    "SELECT id FROM fin_events WHERE drained_at IS NULL AND created_at<=? ORDER BY created_at, id",
+                    (since,),
+                ).fetchall()
+            ]
+            if fresh
+            else []
+        )
         if events:
             c.execute(
                 f"UPDATE fin_events SET drained_at=? WHERE drained_at IS NULL AND id IN ({_marks(events)})",
@@ -538,11 +554,19 @@ def catch_up(
             SYSTEM,
             "finance.caught_up",
             "finance",
-            {"off_at": since, "inbox_skipped": stale, "inbox_kept": back, "events_skipped": len(events)},
+            {
+                "off_at": since,
+                "synced": fresh,
+                "inbox_skipped": stale,
+                "inbox_kept": back,
+                "events_skipped": len(events),
+            },
         )
         ran.append("drain")
     books_link.ensure_triggers(store, now=at())
     ran.append("webhooks")
-    with store.transaction() as c:
-        _store_it(c, {})
+    with store.transaction() as c:  # only the catch-up's own mark: a turn-off asked for meanwhile keeps its acks
+        stored = _stored(c)
+        stored.pop("off_at", None)
+        _store_it(c, stored)
     return ran

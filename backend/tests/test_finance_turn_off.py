@@ -252,6 +252,42 @@ def test_while_finance_turns_off_new_obligations_are_refused_and_wind_down_actio
         T.ask_fenced(c, "card_freeze", {})
 
 
+def test_an_allocation_while_finance_turns_off_keeps_a_held_back_card_unissued(books):
+    """Review: allocation_set stays allowed while Finance turns off, but a card held back for want of an allocation
+    must not be issued by it: issuing a card is a new obligation."""
+    from backend.tests.helpers.finance_fixtures import account
+
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        b = act(c, OWNER, "budget_create", {"name": "Cloud", "account_id": account(c, "6100"), "amount": 30_000})
+        budget_id = str(b.result["budget_id"])
+        made = act(
+            c,
+            OWNER,
+            "card_create",
+            {"holder": "human:eve", "budget_id": budget_id, "amount": 20_000, "provider_user_id": "user-eve"},
+        )
+        card_id = str(made.result["card_id"])
+        zero = {"budget_id": budget_id, "target_kind": "card", "target_id": card_id, "amount": 0}
+        assert act(c, OWNER, "allocation_set", zero).status == "committed"
+    sync_once(books, fake, AT)
+    sync_once(books, fake, LATER)
+    with books.read() as c:
+        assert c.execute("SELECT sync_status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "waiting"
+    turning_off(books)
+    with books.transaction() as c:
+        room = {"budget_id": budget_id, "target_kind": "card", "target_id": card_id, "amount": 12_000}
+        assert act(c, OWNER, "allocation_set", room).status == "committed"  # a budget edit stays allowed
+        assert (
+            c.execute("SELECT count(*) FROM fin_outbox WHERE op='card_create' AND status='pending'").fetchone()[0] == 0
+        )
+    sync_once(books, fake, "2026-10-17T09:00:00.000000Z")
+    assert fake.sent("create_card") == []
+    with books.read() as c:
+        assert c.execute("SELECT sync_status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "waiting"
+
+
 def test_the_fence_lifts_when_the_turn_off_is_cancelled(books):
     turning_off(books)
     with books.transaction() as c:
@@ -310,7 +346,8 @@ def test_freeze_all_cards_and_keep_active_resolve_the_cards_blocker_and_ready_fo
     )
     assert counts(back.json())["cards"] == 1
 
-    froze = api.post("/api/v2/finance/turn-off/freeze-cards", json={}, headers=headers())
+    long_key = {**headers(), "Idempotency-Key": "k" * 200}  # the longest key a request may carry
+    froze = api.post("/api/v2/finance/turn-off/freeze-cards", json={}, headers=long_key)
     assert froze.status_code == 200, froze.text
     assert froze.json()["cards"][card_id]["status"] == "committed"
     assert sync_once(store, fake, LATER) == "ok"  # the freeze reaches the bank: its write is no longer pending
@@ -462,6 +499,41 @@ def test_back_on_the_catch_up_syncs_in_full_before_draining_the_kept_inbox_and_e
         assert c.execute("SELECT drained_at FROM fin_events WHERE id='e-old'").fetchone()[0] == now
         assert T.catching_up(c) is False and T.off_since(c) is None
     assert T.catch_up(store, sync_bank=bank, sync_books=books_pass) == []  # once
+    store.close()
+
+
+def test_a_catch_up_whose_sync_failed_skips_no_kept_event_and_keeps_a_new_turn_offs_acks(books):
+    """Review: after a pass that failed, a kept event is not marked drained unprocessed; it is left to upkeep's drain.
+    The catch-up clears only its own mark, so an owner's keep made meanwhile stays."""
+    path = books.settings.db_path
+    fake = FakeMercury()
+    connect(books, fake)
+    assert sync_once(books, fake) == "ok"
+    row(path, "fin_events", id="e-old", name="budget.limit", subject="b1", created_at=AT)
+    turning_off(books, off_at_restart=True)
+    books.close()
+    off = Store(books.settings)
+    assert off.boot_modules() == {"finance": "off"}
+    off.update_module_state("finance", OWNER, state="on")
+    off.close()
+
+    store = Store(books.settings)
+    assert store.boot_modules() == {"finance": "on"}
+    now = finance_tico.now()
+    assert T.set_aside(store) is True
+
+    def books_pass():  # an owner starts turning Finance off again, and keeps the key stopped, while the books fail
+        store.update_module_state("finance", OWNER, state="turning_off")
+        with store.transaction() as c:
+            T.acknowledge(c, "gateway_key", OWNER, now, card_id="", fingerprint="fp-1", keep=True)
+        return ["books: the provider answered 503"]
+
+    ran = T.catch_up(store, sync_bank=lambda: None, sync_books=books_pass, at=lambda: now)
+    assert ran[-2:] == ["drain", "webhooks"]
+    with store.read() as c:
+        assert c.execute("SELECT drained_at FROM fin_events WHERE id='e-old'").fetchone()[0] is None
+        assert T.off_since(c) is None
+        assert T.acks(c)["gateway_key"]["for"] == "fp-1"
     store.close()
 
 

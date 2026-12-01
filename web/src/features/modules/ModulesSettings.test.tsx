@@ -43,12 +43,14 @@ const finance = (more: Partial<ModuleView> = {}): ModuleView => ({
 });
 
 let mod = finance();
+let freezes: Record<string, { status: string; reason: string }> = {};
 const sent: { url: string; body: Record<string, unknown> }[] = [];
 
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
   mod = finance();
+  freezes = {};
   queryClient.clear();
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
@@ -61,7 +63,8 @@ beforeEach(() => {
         if (body.state === 'on') mod = finance({ running: mod.running, phase: 'on' });
         if (body.off_at_restart !== undefined) mod = { ...mod, off_at_restart: body.off_at_restart as boolean };
         answer = mod;
-      } else answer = mod.readiness;
+      } else if (String(url).endsWith('/freeze-cards')) answer = { readiness: mod.readiness, cards: freezes };
+      else answer = mod.readiness;
     }
     return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -117,8 +120,12 @@ describe('Settings > Modules: Finance', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'See blockers' }));
     const sheet = await screen.findByRole('dialog');
+    freezes = { 'card-1': { status: 'committed', reason: '' }, 'card-2': { status: 'denied', reason: 'The card is already being changed' } };
     fireEvent.click(within(sheet).getByRole('button', { name: 'Freeze all' }));
     await waitFor(() => expect(sent.at(-1)?.url).toMatch(/\/api\/v2\/finance\/turn-off\/freeze-cards$/));
+    // The card the freeze left active is named with its reason; the one it froze is not.
+    const left = await within(sheet).findByRole('alert', { name: 'Not frozen' });
+    expect(left.textContent).toBe('Not frozen, Travel ••1111: The card is already being changed');
     fireEvent.click(within(sheet).getAllByRole('button', { name: 'Keep active' })[1]!);
     await waitFor(() => expect(sent.at(-1)?.body).toEqual({ what: 'card', card_id: 'card-2', keep: true }));
     fireEvent.click(within(sheet).getByRole('button', { name: 'Keep stopped' }));

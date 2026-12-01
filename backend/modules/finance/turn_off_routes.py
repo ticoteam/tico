@@ -21,7 +21,7 @@ from pydantic import Field
 from ... import api_routing, module_state
 from ...api_contract import api_v2, error
 from ...deps import Injected
-from ...models_base import Contract
+from ...models import Contract
 from .finance import turn_off
 from .finance.core.errors import FinanceError
 

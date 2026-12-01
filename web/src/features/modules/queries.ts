@@ -29,10 +29,17 @@ export async function setModule(id: string, body: { state?: 'on' | 'turning_off'
   return view;
 }
 
-/** While Finance turns off: freeze every active card no one kept active. */
-export async function freezeCards(): Promise<void> {
-  await operation('POST /api/v2/finance/turn-off/freeze-cards', { body: {} });
+/** What one card's freeze came to: `committed` froze it; anything else (denied, failed, waiting on an OK) did not. */
+export interface FreezeOutcome {
+  status: string;
+  reason: string;
+}
+
+/** While Finance turns off: freeze every active card no one kept active. What each card's freeze came to, by card. */
+export async function freezeCards(): Promise<Record<string, FreezeOutcome>> {
+  const answer = (await operation('POST /api/v2/finance/turn-off/freeze-cards', { body: {} })) as { cards?: Record<string, FreezeOutcome> };
   await queryClient.invalidateQueries({ queryKey: modulesKey });
+  return answer.cards ?? {};
 }
 
 /** While Finance turns off: keep one card active, or the current Gateway key stopped; `keep: false` takes it back. */

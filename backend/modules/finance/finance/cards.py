@@ -132,8 +132,16 @@ def sync(ctx: Ctx, card_id: str, aid: str, by: str, after: str = "") -> None:
         key = f"card-sync-{card_id}-after-{after}" if after else f"card-sync-{card_id}-{aid or ctx.at}"
         queue(ctx, card, "card_sync", {}, key, aid, by)
         return
+    from . import turn_off
+
     limit = issue_limit(ctx.c, card)
-    if str(card["sync_status"]) == WAITING and limit > 0 and not SK.card_create_waiting(ctx.c, card_id):
+    # While Finance turns off, a held-back card stays held back: issuing it is a new obligation (turn_off.py).
+    if (
+        str(card["sync_status"]) == WAITING
+        and limit > 0
+        and not turn_off.turning_off(ctx.c)
+        and not SK.card_create_waiting(ctx.c, card_id)
+    ):
         asked = SK.card_create_payload(ctx.c, card_id)
         queue(
             ctx,

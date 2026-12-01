@@ -52,7 +52,7 @@ from pydantic import StrictBool
 from . import api_routing
 from .api_contract import api_v2, error
 from .deps import Injected
-from .models_base import Contract
+from .models import Contract
 
 log = logging.getLogger(__name__)
 
