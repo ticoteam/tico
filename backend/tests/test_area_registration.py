@@ -273,3 +273,19 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
     lens_card = {"kind": "strategy_draft", "payload": {"source": strategy.LENS, "lens": "pm"}}
     assert goal_asks._lens_name(lens_card) == "Pre-mortem"
     assert strategy.card_view(None, lens_card)["lens_name"] == "Pre-mortem"
+
+
+def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypatch):
+    """backend/app.py's start sets Finance up (idempotent) through area_hooks, not by importing finance.actions (A-3b):
+    the stand-in swapped in after register_modules is what it calls."""
+    from types import SimpleNamespace
+
+    from backend.modules.areas import registration as areas
+
+    api_routing.register_modules()
+    set_up: list[tuple[object, str]] = []
+    monkeypatch.setattr(
+        areas, "_finance_actions", SimpleNamespace(ensure_setup=lambda c, owner: set_up.append((c, owner)) or True)
+    )
+    assert area_hooks.finance().ensure_setup("conn", "owner@example.test") is True
+    assert set_up == [("conn", "owner@example.test")]

@@ -9,7 +9,7 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   backend/bills_address.py); the CI budget and its holds
   (backend/ci_runs.py), the turn's Finance lines, the budget cutoffs, who edits Finance's triggers, what a reader sees
   of the book's contacts and what the books keep from an erase (the Directory), and the Finance Owner's state and slug;
-  a run's hold and its settle (execution), the org chart's changes (backend/org_hooks.py) and a Finance action's OK
+  a run's hold and its settle (execution), its setup at each start (backend/app.py), the org chart's changes (backend/org_hooks.py) and a Finance action's OK
   (task_asks.ON_OK "finance"). Also its webhook presets and what a call to its triggers or its system relay does
   (backend/webhook_hooks.py), its three rule actions (backend/rules.py `register_event_action`), and its custody
   (backend/custody_hooks.py, backend/finance/custody.py): the keys its connections read, its payees' fingerprints in a
@@ -162,6 +162,9 @@ class Finance:
 
     def revalidate_org(self, c: Any) -> None:
         _finance_actions.revalidate_org(c)
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        return bool(_finance_actions.ensure_setup(c, owner_email))
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
         try:

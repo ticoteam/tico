@@ -112,8 +112,10 @@ ROOT = Path(__file__).resolve().parents[2]
             "def f():\n    import runner_rs_bridge\n",
         ),
         ("core-imports-app", CORE, "from .mail import send\n", "from .people import roster\n"),
-        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .finance import actions as FA\n"),
-        ("core-imports-app", CORE, "from .finance import reads as FR\n", "from .finance.actions import run_hold\n"),
+        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .area_hooks import finance\n"),
+        # finance.actions is Finance like the rest of it (A-3b deleted the one bridge): Core reaches it through a hook.
+        ("core-imports-app", CORE, "from .finance import actions as FA\n", "from . import area_hooks\n"),
+        ("core-imports-app", CORE, "from .finance.actions import run_hold\n", "from .area_hooks import finance_of\n"),
         ("core-imports-app", CORE, "from .mail_lib.parse import parts\n", "from .tasks_lib import parts\n"),
         ("core-imports-app", CORE, "from backend import calls\n", "from backend import cards\n"),
         ("core-imports-app", CORE, "import backend.slack_app\n", "import backend.slack\n"),
@@ -560,7 +562,7 @@ def test_core_imports_app_reads_only_core_backend_code():
 
 # The Core files whose Finance calls moved onto registries Finance fills (A-3b): webhook presets and deliveries
 # (backend/webhook_hooks.py), rule actions (backend/rules.py register_event_action) and custody
-# (backend/custody_hooks.py). None imports any of Finance, its bridge (finance.actions) included.
+# (backend/custody_hooks.py). None imports any of Finance, finance.actions included.
 OFF_FINANCE = (
     "backend/trigger_presets.py",
     "backend/triggers.py",

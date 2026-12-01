@@ -511,10 +511,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             company_import.forget(store)
         # Finance on every install (backend/finance/setup.py): idempotent, after the migrations, one short transaction.
         try:
-            from .finance import actions as finance
+            from . import area_hooks
 
             with store.transaction() as c:
-                finance.ensure_setup(c, settings.owner_email)
+                area_hooks.finance().ensure_setup(c, settings.owner_email)
         except Exception as exc:
             telemetry.capture("finance_setup", exc)
         # The Assistant's routines it never had, the Finance Owner once Finance is set up and the rest of what completes a

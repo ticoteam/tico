@@ -15,7 +15,8 @@ import an area themselves.
   store), and whether the Finance Owner runs and its slug (system routines, Updates, onboarding).
   Also a run's hold on its Finance budget at claim and its settle when it ends (execution), and the org chart's
   changes, which Finance's view grants follow (backend/org_hooks.py, spec 7.5).
-  Finance's own jobs and setup still go through backend/finance/actions.py, the one bridge Core imports.
+  Also Finance's setup at each start (backend/app.py). Its jobs and upkeep run in its own lifespan
+  (backend/module_lifespans.py), so no Core file imports Finance's actions any more.
 - Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
@@ -167,6 +168,10 @@ class Finance(Protocol):
 
     def revalidate_org(self, c: Any) -> None:
         """The org chart changed: Finance's view grants follow it at once (spec 7.5)."""
+        ...
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        """Finance set up on this install (backend/finance/setup.py), at each start: idempotent, one short step."""
         ...
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
@@ -404,6 +409,9 @@ class _StoreFinance:
 
     def revalidate_org(self, c: Any) -> None:
         finance_of(c).revalidate_org(c)
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        return finance_of(c).ensure_setup(c, owner_email)
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
         return finance_of(c).run_hold(c, bot, job_id)
