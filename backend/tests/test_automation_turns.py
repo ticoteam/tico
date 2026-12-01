@@ -21,7 +21,8 @@ def test_an_llm_step_waits_for_the_bots_turn_in_its_own_room_and_goes_on(api):
         room = c.execute("SELECT room_key, scope FROM conversations WHERE id=?", (turn["session"],)).fetchone()
         task = c.execute("SELECT owner_id, requester_id FROM tasks WHERE id=?", (turn["task"],)).fetchone()
     assert room is not None  # a task of its own, with its own room: never a person's chat or another task's session
-    assert task["owner_id"] == "bot:ops" and task["requester_id"] == "bot:ops"  # filed by the owner, bot:ops
+    assert task["owner_id"] == "bot:ops"
+    assert task["requester_id"] == "keeper"
     finish(api, r)
     done = get(api, f"automations/{aid}/runs")["runs"][0]
     assert done["status"] == "ok" and [s["status"] for s in done["steps"]] == ["ok", "ok"]
