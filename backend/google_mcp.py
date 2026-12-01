@@ -65,6 +65,10 @@ _lock = threading.Lock()
 _fallbacks: dict[tuple[str, str], float] = {}
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 def clear_cache() -> None:
     """Drop every cached fallback entry. Call alongside ``google_tokens.forget()``."""
     with _lock:
@@ -73,13 +77,13 @@ def clear_cache() -> None:
 
 def _record_fallback(service: str, identity: str) -> None:
     with _lock:
-        _fallbacks[(service, identity)] = time.monotonic() + _FALLBACK_TTL
+        _fallbacks[(service, identity)] = _monotonic() + _FALLBACK_TTL
 
 
 def _cached_fallback(service: str, identity: str) -> bool:
     with _lock:
         expiry = _fallbacks.get((service, identity))
-        if expiry is not None and time.monotonic() < expiry:
+        if expiry is not None and _monotonic() < expiry:
             return True
         if expiry is not None:
             del _fallbacks[(service, identity)]

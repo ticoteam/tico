@@ -184,7 +184,7 @@ class TestFallbackCache:
     def test_expired_entry_removed(self, monkeypatch):
         google_mcp._record_fallback("gmail", "user@acme.example")
         future = time.monotonic() + google_mcp._FALLBACK_TTL + 1
-        monkeypatch.setattr(time, "monotonic", lambda: future)
+        monkeypatch.setattr(google_mcp, "_monotonic", lambda: future)
         assert not google_mcp._cached_fallback("gmail", "user@acme.example")
 
     def test_forget_clears_mcp_cache(self):
