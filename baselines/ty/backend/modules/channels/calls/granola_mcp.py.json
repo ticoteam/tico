@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/calls/granola_mcp.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 68,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 22,
+        "endColumn": 63,
+        "lineCount": 1
+      }
+    ]
+  }
+}

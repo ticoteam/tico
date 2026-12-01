@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/automation_flow.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 7,
+        "endColumn": 25,
+        "lineCount": 1
+      }
+    ]
+  }
+}

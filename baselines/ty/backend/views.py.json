@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/views.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 13,
+        "endColumn": 31,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 49,
+        "endColumn": 67,
+        "lineCount": 1
+      }
+    ]
+  }
+}

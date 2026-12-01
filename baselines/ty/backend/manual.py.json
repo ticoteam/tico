@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/manual.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}

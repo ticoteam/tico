@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/pipeline_judges.py": [
+      {
+        "rule": "disjoint-cast",
+        "startColumn": 9,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ]
+  }
+}

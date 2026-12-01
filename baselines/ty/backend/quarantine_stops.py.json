@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/quarantine_stops.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 25,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 53,
+        "endColumn": 63,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 87,
+        "endColumn": 97,
+        "lineCount": 1
+      }
+    ]
+  }
+}

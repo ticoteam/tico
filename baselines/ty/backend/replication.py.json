@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/replication.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 21,
+        "endColumn": 30,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 88,
+        "endColumn": 97,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 15,
+        "endColumn": 89,
+        "lineCount": 1
+      }
+    ]
+  }
+}

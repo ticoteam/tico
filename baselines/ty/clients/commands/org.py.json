@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "clients/commands/org.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 12,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

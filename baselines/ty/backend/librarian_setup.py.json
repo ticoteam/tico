@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/librarian_setup.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 31,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ]
+  }
+}

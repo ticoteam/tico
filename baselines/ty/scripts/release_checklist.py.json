@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/release_checklist.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 43,
+        "endColumn": 68,
+        "lineCount": 1
+      }
+    ]
+  }
+}

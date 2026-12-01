@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/support/support_access.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 58,
+        "endColumn": 62,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/fake_xero.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 39,
+        "endColumn": 57,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 4,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "lost-keyword-for-regular-parameter",
+        "startColumn": 8,
+        "endColumn": 58,
+        "lineCount": 1
+      }
+    ]
+  }
+}

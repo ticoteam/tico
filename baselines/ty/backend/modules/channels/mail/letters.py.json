@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/mail/letters.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 11,
+        "endColumn": 105,
+        "lineCount": 1
+      }
+    ]
+  }
+}

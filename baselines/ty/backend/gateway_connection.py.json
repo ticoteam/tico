@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/gateway_connection.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 51,
+        "endColumn": 63,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/demo/demo_clock.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 15,
+        "lineCount": 1
+      }
+    ]
+  }
+}

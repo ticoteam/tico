@@ -1,0 +1,38 @@
+# Static type checking for Tico's Python code (ty 1.0.0).
+# The gate is scripts/check_types.sh, which generates .ty/baseline.json from baselines/ty/ and passes
+# --baseline .ty/baseline.json so bare `uvx ty@1.0.0 check` works on a fresh checkout and reports every finding.
+# CONTRIBUTING.md and scripts/check_ty_ratchet.py describe how the baseline only shrinks.
+
+[environment]
+python-version = "3.15"
+python-platform = "linux"
+
+[src]
+include = [
+    "backend",
+    "clients",
+    "connectors",
+    "docker",
+    "infra",
+    "runner",
+    "runner_support",
+    "scripts",
+    "setup",
+]
+exclude = [
+    "**/node_modules",
+    "**/__pycache__",
+    "**/tests",
+    "**/test_*.py",
+    "backend/migrations/renames_data.py",
+    ".venv*",
+    ".remote-runs",
+]
+
+[rules]
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+division-by-zero = "error"
+
+[terminal]
+error-on-warning = true

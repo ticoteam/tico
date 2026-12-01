@@ -1,9 +1,9 @@
-"""Plumbing shared by scripts/lint_baseline.py and scripts/pyright_baseline.py.
+"""Plumbing shared by scripts/lint_baseline.py and scripts/ty_baseline.py.
 
 A per-file baseline is a folder of pieces: one JSON file per source file, at <folder>/<source path>.json. Two branches that
 change the baselines of different source files change different pieces, so git merges them without a conflict and no
 merge driver is needed (GitHub's merge queue runs none). The single file that each tool reads (ruff-baseline.toml,
-.basedpyright/baseline.json) is generated from the pieces and git-ignored.
+.ty/baseline.json) is generated from the pieces and git-ignored.
 
 Every function takes the repository root, so tests can run them on a scratch repository.
 """

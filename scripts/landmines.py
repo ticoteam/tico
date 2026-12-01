@@ -1351,7 +1351,7 @@ def rules_at(ref):
 
 def renames_since(root, ref):
     """{old path: new path} for each file git sees as renamed between `ref` and the working tree, so a moved file keeps
-    its base counts (scripts/check_pyright_ratchet.py reads renames the same way)."""
+    its base counts (scripts/check_ty_ratchet.py reads renames the same way)."""
     done = baseline_files.git(root, "diff", "--name-status", "-M", ref)
     renames = {}
     for line in done.stdout.splitlines() if done.returncode == 0 else []:

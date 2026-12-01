@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/freeze_guard.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 65,
+        "endColumn": 79,
+        "lineCount": 1
+      }
+    ]
+  }
+}

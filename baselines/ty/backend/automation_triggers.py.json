@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/automation_triggers.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

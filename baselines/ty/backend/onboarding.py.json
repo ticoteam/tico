@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/onboarding.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 27,
+        "endColumn": 34,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 27,
+        "endColumn": 34,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 35,
+        "endColumn": 55,
+        "lineCount": 1
+      }
+    ]
+  }
+}

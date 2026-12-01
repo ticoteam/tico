@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/files.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 21,
+        "lineCount": 1
+      }
+    ]
+  }
+}

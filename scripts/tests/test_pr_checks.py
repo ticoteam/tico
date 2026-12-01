@@ -1178,8 +1178,8 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             assert len(setup) == 1 and steps[setup[0]].get("id") == "python" and setup[0] < at[0], name
             install = [i for i, step in enumerate(steps) if "scripts/ci_install.sh" in str(step.get("run", ""))]
             assert install and at[0] < install[0], name
-    # plan, tests, static, types, web, formal, merge, caddy-linux
-    assert sum(venv in str(job) for job in pr["jobs"].values()) == 8
+    # plan, tests, static, web, formal, merge, caddy-linux
+    assert sum(venv in str(job) for job in pr["jobs"].values()) == 7
     for ident, uses, args, runner, lookup in warmed:
         assert runner in ("ubuntu-24.04", "macos-latest"), ident
         assert any((uses, args) == (r[1], r[2]) and runner == r[3] for r in restored), ident
@@ -1336,7 +1336,7 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     ):
         assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
     # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
-    # checks and types jobs run the same list on its head) run in the merge queue alone.
+    # checks job runs the same list on its head) run in the merge queue alone.
     for name in ("timings", "merge-checks", "release-owner"):
         assert "github.event_name == 'merge_group'" in jobs[name]["if"], name
         assert "github.event_name == 'pull_request'" not in jobs[name]["if"], name
@@ -1345,7 +1345,6 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     assert set(jobs) == {
         "plan",
         "static",
-        "types",
         "web",
         "formal",
         "merge-checks",
@@ -1373,10 +1372,9 @@ def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_r
     # On a ready pull request nothing but the draft flag holds back the plan, the static checks and the gate. The static
     # checks run on pull requests only: the merge queue runs them in its merge commit checks job.
     assert doc["jobs"]["plan"]["if"] == "${{ !github.event.pull_request.draft }}"
-    for name in ("static", "types"):
-        assert (
-            doc["jobs"][name]["if"] == "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
-        ), name
+    assert (
+        doc["jobs"]["static"]["if"] == "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+    )
     assert doc["jobs"]["checks"]["if"] == "${{ always() && !github.event.pull_request.draft }}"
     # Every other workflow that runs on a pull request holds its jobs back on a draft too (a push to main still runs).
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
@@ -1692,7 +1690,7 @@ def test_a_ui_change_selects_test_icon_font_through_the_module_that_globs_the_ui
 
 OWNED_TESTS = {  # each test the baselines/ table lists, and the module it tests
     "scripts/tests/test_lint_baseline.py": "lint_baseline",
-    "scripts/tests/test_pyright_baseline.py": "pyright_baseline",
+    "scripts/tests/test_ty_baseline.py": "ty_baseline",
     "scripts/tests/test_baseline_files.py": "baseline_files",
 }
 
@@ -1704,7 +1702,7 @@ def test_a_baseline_piece_runs_only_the_tests_that_own_its_folder():
     assert set(owners) == set(OWNED_TESTS)
     for changed in (
         ["baselines/ruff/backend/hubdb.py.json"],  # changed
-        ["baselines/pyright/backend/store.py.json"],  # changed, in the other baseline
+        ["baselines/ty/backend/store.py.json"],  # changed, in the other baseline
         ["baselines/ruff/backend/removed.py.json"],  # deleted: the piece is no longer in the tree
         ["baselines/ruff/backend/old.py.json", "baselines/ruff/backend/new.py.json"],  # renamed: old and new names
     ):
@@ -1896,7 +1894,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     script = (ROOT / "scripts/ci/merge_commit_checks.sh").read_text()
     # Every static check runs on the merge commit too, the per-file ones included: they share configuration (a lint rule
     # one pull request turns on can fail the other's new code).
-    static = [str(step.get("run", "")) for job in ("static", "types") for step in jobs[job]["steps"] if step.get("run")]
+    static = [str(step.get("run", "")) for step in jobs["static"]["steps"] if step.get("run")]
     found = {re.search(r"scripts/[\w/]+\.(?:py|sh)", run).group(0) for run in static if "scripts/" in run}
     found -= {"scripts/ci_install.sh"}  # the static job's install, which the merge commit checks job has already done
     # The old web app's checks are no-ops that the static job still lists until its steps go; the merge commit skips them.
@@ -1914,7 +1912,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     }
     for name in found:
         assert name in script, name
-    assert 'LINT_BASE_REF="$base"' in script and 'PYRIGHT_BASE_REF="$base"' in script
+    assert 'LINT_BASE_REF="$base"' in script and 'TY_BASE_REF="$base"' in script
 
     # Each check runs even after one fails, and any failure fails the script.
     fake = tmp_path / "repo"

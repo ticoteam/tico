@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/fake_mercury.py": [
+      {
+        "rule": "lost-keyword-for-regular-parameter",
+        "startColumn": 8,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

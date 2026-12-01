@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/bot_names.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 8,
+        "endColumn": 29,
+        "lineCount": 1
+      }
+    ]
+  }
+}
