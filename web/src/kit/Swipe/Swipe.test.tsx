@@ -107,9 +107,10 @@ describe('Swipe', () => {
     expect(right.run).toHaveBeenCalledOnce();
     expect(box.style.transform).toBe('');
 
+    // the row's own capture lost: back in place, and letting go sends nothing
     fireEvent.pointerDown(link, { ...one, clientX: 200 });
     fireEvent.pointerMove(link, { ...one, clientX: 260 });
-    fireEvent.lostPointerCapture(link, { ...one, clientX: 260 });
+    fireEvent.lostPointerCapture(link.closest('.sw-clip')!, { ...one, clientX: 260 });
     expect(box.style.transform).toBe('');
     fireEvent.pointerUp(link, { ...one, clientX: 400 });
     expect(right.run).toHaveBeenCalledOnce();
@@ -155,5 +156,44 @@ describe('Swipe', () => {
     expect(acts.closest('a')).toBeNull();
     expect(acts.closest('.sw-clip')).toBeNull();
     expect(screen.getByRole('button', { name: 'Do In progress' }).tabIndex).toBe(0);
+  });
+
+  it('a touch on the row’s link keeps swiping when the swipe takes the link’s capture (its lostpointercapture bubbles up)', () => {
+    const right = side('Bot QA');
+    const { link } = row({ right });
+    const one = { pointerId: 1, pointerType: 'touch', isPrimary: true, clientY: 100 };
+    fireEvent.pointerDown(link, { ...one, clientX: 200 });
+    fireEvent.pointerMove(link, { ...one, clientX: 260 });
+    // a touchscreen captured the finger on the link; the row taking it fires the link's own loss
+    fireEvent.lostPointerCapture(link, { ...one, clientX: 260 });
+    expect((link.closest('.sw-row') as HTMLElement).style.transform).toBe('translateX(60px)');
+    fireEvent.pointerMove(link, { ...one, clientX: 340 });
+    fireEvent.pointerUp(link, { ...one, clientX: 340 });
+    expect(right.run).toHaveBeenCalledOnce();
+  });
+
+  it('letting go sends the side as the row was drawn when the finger went down, not a redraw’s since', async () => {
+    const before = side('Bot QA');
+    const after = side('Bot QA');
+    const draw = (right: SwipeSide) => (
+      <Swipe right={right}>
+        <a href="#t">Ship the export</a>
+      </Swipe>
+    );
+    const { rerender } = render(draw(before));
+    const link = screen.getByText('Ship the export');
+    const one = { pointerId: 1, pointerType: 'touch', isPrimary: true, clientY: 100 };
+    fireEvent.pointerDown(link, { ...one, clientX: 200 });
+    fireEvent.pointerMove(link, { ...one, clientX: 260 });
+    // the task changed on the stream mid-swipe: the row draws with a newer version
+    rerender(draw(after));
+    fireEvent.pointerMove(link, { ...one, clientX: 340 });
+    fireEvent.pointerUp(link, { ...one, clientX: 340 });
+    expect(before.run).toHaveBeenCalledOnce();
+    expect(after.run).not.toHaveBeenCalled();
+    await act(async () => undefined);
+    // a button press after it is the row as drawn now
+    fireEvent.click(screen.getByRole('button', { name: 'Do Bot QA' }));
+    expect(after.run).toHaveBeenCalledOnce();
   });
 });

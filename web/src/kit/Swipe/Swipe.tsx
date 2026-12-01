@@ -61,6 +61,10 @@ interface Drag {
   y: number;
   width: number;
   on: boolean;
+  /** The sides as the row was drawn when the finger went down: a redraw mid-swipe (a newer version of the task) never
+      changes what letting go sends. */
+  left: SwipeSide | undefined;
+  right: SwipeSide | undefined;
 }
 
 /**
@@ -95,7 +99,7 @@ export function Swipe({
     swiped.current = false;
     // a mouse has the ← → buttons; a finger near the edge is going Back
     if (busy || e.pointerType === 'mouse' || !e.isPrimary || e.clientX < EDGE) return;
-    drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, width: e.currentTarget.offsetWidth, on: false };
+    drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, width: e.currentTarget.offsetWidth, on: false, left, right };
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
@@ -112,7 +116,7 @@ export function Swipe({
       d.on = true;
       e.currentTarget.setPointerCapture?.(e.pointerId);
     }
-    setDx((mx > 0 ? right : left) ? mx : mx * RESIST);
+    setDx((mx > 0 ? d.right : d.left) ? mx : mx * RESIST);
   };
   const up = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
@@ -122,14 +126,20 @@ export function Swipe({
     swiped.current = true;
     setDx(0);
     const mx = e.clientX - d.x;
-    const side = mx > 0 ? right : left;
+    const side = mx > 0 ? d.right : d.left;
     if (side && Math.abs(mx) >= Math.min(FAR, d.width / 3 || FAR)) void go(side.run);
   };
-  // the swiping finger's own end without a let-go (the browser took it, the capture went): back in place
-  const lost = (e: PointerEvent<HTMLDivElement>) => {
+  // the swiping finger's own end without a let-go (the browser took it): back in place
+  const cancel = (e: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointer !== e.pointerId) return;
     drag.current = null;
     setDx(0);
+  };
+  // the row's own capture lost. A touch is captured first by what it landed on (the row's link); the swipe taking
+  // that capture fires the link's lostpointercapture, which bubbles here and is not this row's
+  const lost = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    cancel(e);
   };
   const click = (e: MouseEvent) => {
     // only a pointer's click (detail 1 and up): Enter and assistive presses have none, and always open
@@ -147,7 +157,7 @@ export function Swipe({
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
-        onPointerCancel={lost}
+        onPointerCancel={cancel}
         onLostPointerCapture={lost}
         onClickCapture={click}
       >
