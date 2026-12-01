@@ -573,8 +573,8 @@ def _held(blobs, location, digest, size, mime):
 VISUAL_TYPES = {"page": "text/html; charset=utf-8", "svg": "image/svg+xml"}
 # Per kind, raise when visuals.clean or visuals.with_reporter change what its copy holds: each copy is then made again.
 # A page's earlier copies are no longer read, but a deleted page's purge removes them too (`visual_paths`).
-VISUAL_COPY = {"page": 4, "svg": 2}
-EARLIER_PAGE_COPIES = (3,)
+VISUAL_COPY = {"page": 5, "svg": 2}
+EARLIER_PAGE_COPIES = (3, 4)
 # The edge template a copy asks for (infra/files-edge/response.js): 2 runs a page as written (visuals.policy); an SVG
 # keeps 1, its closed template, which every deployed edge serves, so its copies stay as they were. An edge that does not
 # know 2 yet sends a 404 for a page, and the chat card falls back to its plain page card.

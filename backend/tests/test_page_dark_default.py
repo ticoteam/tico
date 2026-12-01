@@ -42,7 +42,19 @@ const make = (spec, parent) => {
   return e;
 };
 const body = make({tag: 'body', css: page.body.css, kids: page.body.kids}, html);
-global.document = {documentElement: html, body};
+const injected = [];
+const head = {appendChild: (el) => { injected.push(el.textContent || ''); }};
+const hasStyleOrAttr = () => {
+  if (Object.keys(html.style).length) return true;
+  return body.getElementsByTagName('*').some((e) => e.tagName === 'STYLE' || (e.spec && e.spec.inlineStyle));
+};
+global.document = {
+  documentElement: html,
+  body,
+  head,
+  querySelector: (sel) => (sel.includes('style') && hasStyleOrAttr() ? {} : null),
+  createElement: (tag) => ({tagName: tag.toUpperCase(), textContent: '', setAttribute() {}}),
+};
 global.getComputedStyle = (e) => {
   calls++;
   if (e.spec && e.spec.throws) throw new Error('no style');
@@ -63,7 +75,7 @@ global.window = {};
 global.addEventListener = (type) => { listeners.push(type); };
 global.parent = {postMessage() {}};
 eval(fs.readFileSync(file, 'utf8'));
-console.log(JSON.stringify({style: html.style, attrs, listeners, calls}));
+console.log(JSON.stringify({style: html.style, attrs, listeners, calls, injected}));
 """
 
 INK, MUTED, LIGHT, BLUE = "rgb(26, 26, 26)", "rgb(85, 85, 85)", "rgb(238, 238, 238)", "rgb(59, 130, 246)"
@@ -235,3 +247,38 @@ def test_the_text_walk_is_bounded(tmp_path):
     }
     out = run(empty, tmp_path)
     assert out["style"] == DARK and out["calls"] <= 3000 + 5
+
+
+def test_fallback_tokens_and_unstyled_defaults(tmp_path):
+    # 1. Bare unstyled fragment (like spec.html): u is recorded BEFORE k() paints html.style, so it gets dark tokens + layout defaults.
+    bare = {"body": {"kids": [{"tag": "h3", "text": "Summary"}, {"tag": "p", "text": "Pause ends after one hour."}]}}
+    out = run(bare, tmp_path)
+    assert out["style"] == DARK
+    css = "\n".join(out["injected"])
+    assert (
+        ":where(:root){" in css and "--t-base:15px" in css and "--ink:#e8eae9" in css and "--on-accent:#101010" in css
+    )
+    assert ":where(body){" in css and ":where(table){border-collapse:collapse;width:100%;font-size:inherit}" in css
+
+    # 2. Styled dark page (has <style>): gets dark tokens, NO unstyled body/table defaults.
+    styled = {
+        "body": {
+            "kids": [
+                {"tag": "style", "hidden": True, "text": ".pg{font:var(--t-base)/1.55 var(--sans)}"},
+                {"tag": "h1", "text": "QA report"},
+            ]
+        }
+    }
+    css_styled = "\n".join(run(styled, tmp_path)["injected"])
+    assert ":where(:root){" in css_styled and "--ink:#e8eae9" in css_styled
+    assert ":where(body){" not in css_styled
+
+    # 3. Light-flipped page (dark text on transparent bg): gets light tokens, not dark tokens.
+    css_light = "\n".join(run(report(), tmp_path)["injected"])
+    assert "--ink:#1a1d1f" in css_light and "--bg:#ffffff" in css_light and "--ink:#e8eae9" not in css_light
+
+    # 4. Author-painted white page: k() leaves colorScheme unset, so ONLY size/font tokens are injected (no colour tokens).
+    painted = run(report(css={"backgroundColor": "rgb(255, 255, 255)"}), tmp_path)
+    assert painted["style"] == {}
+    css_painted = "\n".join(painted["injected"])
+    assert "--t-base:15px" in css_painted and "--ink:" not in css_painted and "--bg:" not in css_painted
