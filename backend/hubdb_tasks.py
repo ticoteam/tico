@@ -1634,6 +1634,7 @@ def task_create(
     trigger_source: Any = None,
     routine: Any = False,
     routine_for: Any = None,
+    housekeeping: Any = False,
     same: Any = None,
     occurrence: Any = None,
     occurrence_step: Any = None,
@@ -1664,6 +1665,11 @@ def task_create(
     `top`.
     `number` keeps an imported task's number: a mover's (`mover`), and free.
     `routine` is an automation's own run: a Monitor or Reviewer takes it as its own work.
+    `housekeeping` is upkeep the server files for a bot (an auto dream, backend/dream_auto.py; an automation's own turn,
+    automation_actions.start_turn): Tico is its requester, while `actor` still files it, routes it and keeps reading it
+    (a reader when it is private), and it is stored as routine (`tasks.routine`), so lists can keep it quiet. A person's
+    own message routine's turn keeps that person as its requester. A task for a person is never housekeeping. Only
+    server code passes it: no request body reaches it.
     `unassigned` enters it with no assignee: `owner` is still its requester and reach, but a stage owned by the task's
     assignee has nobody, and its pipeline's manager is woken to pick one (a handoff, backend/stage_effects.py).
     `occurrence` is the marker of a due-date routine's occurrence, "<automation_id>:<due_on>": each day's task is its
@@ -1750,7 +1756,10 @@ def task_create(
         H.refuse(
             conn, actor, 'lint', 'Write a public title to publish this task; its internal title and body stay private'
         )
-    if requester_actor is not None:
+    keeps_house = bool(housekeeping) and H.is_bot(target)
+    if keeps_house and requester_actor in (None, H.TICO_ACTOR):
+        requester = H.TICO_ACTOR  # nobody asked for it: the server's own upkeep
+    elif requester_actor is not None:
         # Tico may attribute server-filed work to a person; a bot may attribute only its own verified work, or
         # a person's own ask, checked against the message they sent (`requester_said`: app.filed_for).
         if (
@@ -1772,6 +1781,9 @@ def task_create(
     )
     if routine_turn:
         requester = routine_for
+    # Whoever housekeeping is filed for read it as its requester before Tico was: they still read it, and can be asked
+    # on it. Tico makes them a reader once it is filed (they cannot read it yet to add themselves).
+    filer_reads = bool(keeps_house and private and requester == H.TICO_ACTOR and actor not in (target, H.TICO_ACTOR))
     title = str(title or "").strip()
     body = str(body or "")
     instructions = str(instructions or "").strip()
@@ -1860,7 +1872,13 @@ def task_create(
             )
         number = H._number_free(conn, actor, number)
     if private:
-        H.refuse_shared_assistant(conn, actor, *(() if routine_turn else (target, requester)), *(readers or ()))
+        H.refuse_shared_assistant(
+            conn,
+            actor,
+            *(() if routine_turn else (target, requester)),
+            *((actor,) if filer_reads else ()),
+            *(readers or ()),
+        )
     from contextlib import ExitStack
 
     from . import task_trigger_rules
@@ -1926,14 +1944,16 @@ def task_create(
             "occurrence_step": occurrence_step or None,
             "rule_due_id": (rule_due_id or None) if occurrence else None,
             "entity_id": entity_id or "",
+            "routine": int(keeps_house),
         }
         conn.execute(
             "INSERT INTO tasks (id, title, body, requester_id, owner_id, status, due_at, "
             "conversation_id, created_at, updated_at, done_at, closed_at, closed_by_id, note, lane, rank, "
-            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id) VALUES "
+            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id, routine) VALUES "
             "(:id, :title, :body, :requester_id, :owner_id, :status, :due_at, "
             ":conversation_id, :created_at, :updated_at, :done_at, :closed_at, :closed_by_id, :note, "
-            ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id)",
+            ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id, "
+            ":routine)",
             row,
         )
         H._building(conn, row["id"])  # its first stage is part of task.created, not a change
@@ -1943,6 +1963,8 @@ def task_create(
             H._task_event(conn, row["id"], actor, "parent_id", None, parent["id"], "")
             H._task_event(conn, parent["id"], actor, "subtask", None, row["id"], "")
         H._set_task_tags(conn, actor, row["id"], labels)
+        if filer_reads:
+            H.task_reach(conn, H.TICO_ACTOR, row, actor)
         if readers:
             H.set_task_readers(
                 conn,

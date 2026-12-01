@@ -553,13 +553,17 @@ WRITES = frozenset(
         "closed_at",
         "closed_by_id",
         "prefix",
+        "routine",
     }
 )
 
 
 def _write(conn: "sqlite3.Connection", task_id: str, **fields: Any) -> None:
     """The only statement that changes a task's status, stage, owner or pipeline. The guard is open for this one
-    statement on this one task, and closed again before anything else runs, inside the caller's transaction."""
+    statement on this one task, and closed again before anything else runs, inside the caller's transaction. A task a
+    person comes to own is not routine (`tasks.routine`)."""
+    if _h().is_human(fields.get("owner_id")):
+        fields = {**fields, "routine": 0}  # a person holds it now: their work, no longer a bot's housekeeping
     names = list(fields)
     if set(names) - WRITES:
         raise ValueError(f"not a column the engine writes: {sorted(set(names) - WRITES)}")

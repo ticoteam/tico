@@ -118,12 +118,14 @@ last dream with the hub tools. If no warm window comes in 48 hours the job is sk
 A dream that never ran is not the bot's last dream: its work still counts, and the next dream reads from the last one
 that ran. `backend/dream_auto.py` holds the rule.
 
-The requester is the bot's nearest human manager (the first person above it in its reporting chain, if still on the
-roster), else the company owner. The task is filed as a dream, with a `dream.auto` event under the system actor and
+An auto dream is filed for the bot's nearest human manager (the first person above it in its reporting chain, if still
+on the roster), else the company owner: on their rights, where their work lands (a shared bot's branch included), and
+with its questions for them. Nobody asked for it, so its requester is Tico and the task is routine (`routine: true` on
+the task, which lists can keep quiet). The task is filed as a dream, with a `dream.auto` event under the system actor and
 its reason ("Auto dream: 23 turns and 2 corrections from people since 2026-10-28") as the first line of its instructions. The
 panel shows that reason under the status line. Its instructions say nobody is waiting: the bot applies and commits what
-it can settle, commits, and finishes without waiting. Only if it needs the requester does it ask, at most three business
-questions, each its own task with one question (`skills/add-to-flow`), never on the dream: they reach the requester's Flow
+it can settle, commits, and finishes without waiting. Only if it needs that person does it ask, at most three business
+questions, each its own task with one question (`skills/add-to-flow`), never on the dream: they reach that person's Flow
 like any bot's question, with a plain title instead of the dream's instructions, and the answer reaches the bot on that
 task. A dream a person starts still asks on the dream itself, answered on the panel. **Automations › Maintenance** switches it off. Its **Run now** starts
 the Dream step only when that step is due, as the schedule does; the bot rules above still apply.

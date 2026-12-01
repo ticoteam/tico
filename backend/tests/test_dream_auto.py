@@ -116,6 +116,12 @@ def dream_rows(api, bot):
         return [H.task(c, row["id"]) for row in dream.dreams(c, owner_of(c, bot))]
 
 
+def filed_by(api, task_id):
+    """Who filed the task (its task.create event): the person an auto dream is filed and routed for."""
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT actor FROM events WHERE action='task.create' AND target=?", (task_id,)).fetchone()[0]
+
+
 def close(api, bot):
     """The bot's open dream is done, as a bot's own finish does it (backend/tests/test_dream.py)."""
     with api.app.state.store.transaction() as c:
@@ -187,7 +193,9 @@ def test_memory_commits_reported_with_no_run_are_not_corrections_and_the_dream_i
     started = run(api)
     assert started == [verdict(api, "ops", now()).name]
     [row] = dream_rows(api, "ops")
-    assert row["requester_id"] == "human:ben" and H.task_labels(row) == ["dream"]
+    assert H.task_labels(row) == ["dream"]
+    # Tico's upkeep, filed on Ben's rights: Tico asks for it, Ben files and routes it.
+    assert (row["requester_id"], row["routine"], filed_by(api, row["id"])) == (H.TICO_ACTOR, 1, "human:ben")
     assert row["title"].startswith("Tidy ") and row["title"].endswith("'s instructions and memory")
     with api.app.state.store.read() as c:
         first_line, _, _ = task_wakes.instructions(c, row["id"]).partition("\n")
@@ -197,6 +205,50 @@ def test_memory_commits_reported_with_no_run_are_not_corrections_and_the_dream_i
     view = get(api, "bots/ops/dream", token="ben-test")["dream"]
     assert view["auto"] is True and view["reason"] == first_line
     assert run(api) == [], "one open dream: nothing more for the bot"
+
+
+def test_an_auto_dream_is_ticos_routine_upkeep_routed_and_asked_for_the_manager(api):
+    """Housekeeping stops landing on people: Tico is the auto dream's requester and the task is routine, while Ben, the
+    bot's manager, still files it on his rights, decides where it lands and is the one its questions go to."""
+    from backend.shared_bots import route
+
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
+    aged(api)
+    worked(api, "ops", 10)
+    assert len(run(api)) == 1
+    [row] = dream_rows(api, "ops")
+    assert (row["requester_id"], row["routine"], filed_by(api, row["id"])) == (H.TICO_ACTOR, 1, "human:ben")
+    with api.app.state.store.read() as c:
+        assert DA.requester(c, "ops", api.app.state.auth) == "human:ben"
+        assert route(c, "human:ben", "bot:ops") == row["owner_id"]
+        ben = H.human(c, "ben")["name"]
+        assert f"If something only {ben} can settle" in task_wakes.instructions(c, row["id"])
+    seen = get(api, f"tasks/{row['id']}", token="ben-test")["task"]
+    assert (seen["requester_id"], seen["routine"]) == (H.TICO_ACTOR, True)
+
+
+def test_a_private_auto_dream_stays_readable_and_askable_for_the_person_it_is_filed_for(gate):
+    """A bot whose tasks are private by default, with its manager named only in its configuration: Tico is the dream's
+    requester, so Ben, the person it is filed for, reads it as a reader and is still asked on it."""
+    from backend import bot_settings as BS
+
+    api, _model, token = gate
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to=NULL WHERE bot='ops'")
+        BS.update(c, "ops", {"private_tasks_default": True, "reports_to": "human:ben"})
+    aged(api)
+    worked(api, "ops", 10)
+    assert len(run(api)) == 1
+    [row] = dream_rows(api, "ops")
+    assert (row["private"], row["requester_id"], filed_by(api, row["id"])) == (1, H.TICO_ACTOR, "human:ben")
+    assert "human:ben" in H.task_readers(row)
+    assert get(api, f"tasks/{row['id']}", token="ben-test")["task"]["routine"] is True
+    r = api.post(f"/api/v2/tasks/{row['id']}/questions", json={"to": "ben", "text": QUESTIONS}, headers=headers(token))
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        waits = H.task_waits(c, [row["id"]])[row["id"]]
+        assert [(w.state, w.who, w.ask) for w in waits][:1] == [("person", "human:ben", True)]
 
 
 def test_a_bot_gets_one_dream_per_48_hours_and_none_while_one_is_open(api):
@@ -232,8 +284,8 @@ def test_the_cap_starts_three_most_changed_first_and_says_what_it_held(api):
     assert started == [verdict(api, b, now()).name for b in ("assistant", "ops", "cpo")], "most need first"
     assert [b for b in ("assistant", "ops", "cpo") if dream_rows(api, b)] == ["assistant", "ops", "cpo"]
     assert not dream_rows(api, "product-design") and not dream_rows(api, "finance")
-    assert dream_rows(api, "assistant")[0]["requester_id"] == "human:ana", "no manager: the company owner"
-    assert dream_rows(api, "ops")[0]["requester_id"] == "human:ben", "the nearest human manager"
+    assert filed_by(api, dream_rows(api, "assistant")[0]["id"]) == "human:ana", "no manager: the company owner"
+    assert filed_by(api, dream_rows(api, "ops")[0]["id"]) == "human:ben", "the nearest human manager"
     assert (r["started"], r["due"], r["over"], r["held"]) == (started, 5, 2, []), "two due bots over the cap, none held"
     assert "Queued 3 dreams" in r["reason"] and "2 due past the 3 this run" in r["reason"], r
     assert "2 not due" in r["reason"], r

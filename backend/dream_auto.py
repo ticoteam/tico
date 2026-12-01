@@ -20,8 +20,9 @@ A queued dream whose job is skipped at the deadline (no warm window in 48 hours)
 policy itself (wake_presets). It never ran, so it is not the bot's last dream (dream.RAN): its work still counts, and the
 next dream reads from the last one that ran, so the bot is in need again on a later pass.
 
-The requester is the bot's nearest human manager (org_rule_check.represented), else the company owner. The dream lands
-where that requester's work goes (shared_bots.route, as the dream route files it), and the gates are read on that bot.
+The dream is filed for the bot's nearest human manager (org_rule_check.represented), else the company owner: it is filed
+on that person's rights, lands where their work goes (shared_bots.route, as the dream route files it), the gates are read
+on that bot, and its questions go to them. Its requester is Tico and it is routine (`tasks.routine`): nobody asked for it.
 
 `run` queues at most `limit` of them, most need first: the Maintenance run's dream step passes its "Most bots per run".
 A bot that is refused or fails is held, and the pass goes on. Maintenance claims each run once, so a restart does not
@@ -167,8 +168,9 @@ def verdict(c, bot, at, owner=None):
 
 
 def requester(c, bot, auth):
-    """The bot's nearest human manager (the first person above it, when on the roster and not left), else the company
-    owner. None when there is no owner either."""
+    """Whom the dream is filed for: the bot's nearest human manager (the first person above it, when on the roster and
+    not left), else the company owner; None when there is no owner either. It files and routes the dream and is asked
+    its questions; the task's requester is Tico (dream.start)."""
     from .org_rule_check import represented
 
     actor = represented(c, "bot:" + bot)

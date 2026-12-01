@@ -235,6 +235,8 @@ def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any) ->
     task_reads.brief(c, rows, visible, viewer)  # pyright: ignore[reportUnknownMemberType] - untyped task_reads.brief
     briefs: dict[str | None, dict[str, Any]] = {row["id"]: {k: row.get(k) for k in V.BRIEF_FIELDS} for row in rows}
     for row in rows:
+        if row.get("routine"):
+            briefs[row["id"]]["routine"] = True
         if row.get("entity_id"):
             briefs[row["id"]]["entity_id"] = row["entity_id"]
     return briefs

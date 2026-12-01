@@ -160,6 +160,8 @@ class TaskFields(TypedDict):
     """A due-date routine's occurrence, "<automation_id>:<due_on>", on the task it opened: the due is its deadline, not a wake date."""
     owner_name: NotRequired[str]
     """Display name of owner (`owner_id` stays the actor id)"""
+    routine: NotRequired[bool]
+    """Present and true only on server-set housekeeping filed for a bot (an auto dream, an automation's or due-date routine's own turn) that nobody asked for; a task for a person never has it. No request sets it"""
     entity_id: NotRequired[str]
     """The Contacts entity the task is for (an outside party's relationship), "" for none. Set with `entity` on create and update; list a relationship's tasks with `entity=`"""
     requester_name: NotRequired[str]

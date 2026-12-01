@@ -352,9 +352,12 @@ def core(
         judged=True,
         routed_to=None,
         close_read=None,
+        housekeeping=False,
     ):
         """`POST /api/v2/tasks`: the task is made and put in the first stage of its pipeline (H.task_create). A task
         for a bot wakes it; `wake_refs` go on that wake (an auto dream's release policy, backend/dream_auto.py).
+        `housekeeping` is the server's own upkeep filed on `who`'s rights (an auto dream): Tico is its requester and the
+        task is routine (H.task_create). No route passes it: a request body never sets either.
         `routed_to`: the person the route's org rule check judged as the recipient of a `route: true` create; a
         routed create the check judged for nobody is refused (409), never filed to someone it did not judge."""
         source = who
@@ -599,6 +602,8 @@ def core(
         if body.for_actor:
             # A bot files a person's own ask: the person asked for it, so it is theirs (Ideas: say it once, #227).
             requester_actor = filed_for(c, who, body.for_actor, body.from_message)
+        if housekeeping:
+            requester_actor = H.TICO_ACTOR
         # The person's own Assistant turn files their private handoff as them (privacy.as_the_person): the Assistant
         # stays out of it, so it is no participant to require.
         person = privacy.as_the_person(who) if private else None
@@ -624,6 +629,7 @@ def core(
                 parent_id,
                 requester_actor=requester_actor,
                 requester_said=bool(body.for_actor),
+                housekeeping=housekeeping,
                 visibility=body.visibility,
                 public_title=body.public_title,
                 public_summary=body.public_summary,

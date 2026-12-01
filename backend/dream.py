@@ -14,8 +14,9 @@ be asked.
 
 An auto dream (backend/dream_auto.py) is the same task, queued by the Maintenance pass with its wake held on the release
 policy: it starts while the bot's cache is warm, on a fork of the bot's latest session. Its marker is a `dream.auto` event
-under the system actor, and its instructions open with the reason line the pass wrote. Its requester is a person who did not
-start it; the question it asks that person goes through the same exemption.
+under the system actor, and its instructions open with the reason line the pass wrote. Its requester is Tico (it is
+routine upkeep, `tasks.routine`), while the person it is filed for (the bot's manager, else the owner) files and routes
+it and is the one its questions go to; those questions go through the same exemption.
 """
 
 import json
@@ -156,12 +157,10 @@ def auto_event(c, row):
 
 def exempt(c, row):
     """A dream's question to the person who started it is never judged by ask ingest: they asked to be asked. The
-    label alone does not count; a bot can put it on any task. An auto dream's requester is a person too."""
-    return (
-        bool(row)
-        and H.is_human(row.get("requester_id") or "")
-        and (started_here(c, row) or auto_event(c, row) is not None)
-    )
+    label alone does not count; a bot can put it on any task. An auto dream (Tico its requester) counts by its event."""
+    if not row:
+        return False
+    return auto_event(c, row) is not None or (H.is_human(row.get("requester_id") or "") and started_here(c, row))
 
 
 # A finished dream counts as the bot's last one only when it ran: an auto dream skipped at its release deadline (no warm
@@ -339,7 +338,15 @@ def start(c, who, owner, task_create, reason=None, wake_refs=None):
     bot = H.bot(c, H.actor_id(owner)) or {}
     title = TITLE.format(name=bot.get("display_name") or H.actor_id(owner))
     body = M.TaskCreate(title=title, owner=owner, labels=[LABEL])
-    made = task_create(c, who, body, lint=False, wake_refs={**(wake_refs or {}), task_wakes.INSTRUCTIONS: text})
+    # An auto dream is Tico's upkeep: `who` still files and routes it, and Tico is its requester (housekeeping).
+    made = task_create(
+        c,
+        who,
+        body,
+        lint=False,
+        wake_refs={**(wake_refs or {}), task_wakes.INSTRUCTIONS: text},
+        **({"housekeeping": True} if reason is not None else {}),
+    )
     task = made.get("task") if isinstance(made, dict) else None
     if not task:
         return None, made  # held by an org rule: its answer, as POST /api/v2/tasks gives it
