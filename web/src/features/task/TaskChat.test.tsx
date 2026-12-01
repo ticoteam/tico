@@ -1,10 +1,10 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
-import type { StreamAsk } from '@/conversation';
+import type { Aim, StreamAsk } from '@/conversation';
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the test hands the chat a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
@@ -15,9 +15,10 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 // The conversation itself is tested in its own folder: here, only which one the task's chat opens.
 vi.mock('@/conversation', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
-  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null }) => (
+  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null }) => (
     <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)}
       data-send={JSON.stringify(task ?? null)} data-compose={compose ?? ''} data-can-send={String(canSend ?? true)}
+      data-aim={JSON.stringify(aim === undefined ? 'none' : aim && { ...aim, replyTo: aim.replyTo?.id })}
       data-asks={JSON.stringify((asks ?? []).map(({ node: _n, ...a }) => a))} data-focus={focus ?? ''}>
       {/* what waits on the person is drawn in the stream: here, each ask's own part */}
       {asks?.map((a) => <div key={a.key}>{a.node}</div>)}
@@ -181,8 +182,8 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
     await waitFor(() => expect(asksOf(chat).find((a) => a.key === 'qmark:m1')?.who).toBe('bot:r2'));
     expect(asksOf(chat)).toEqual([
-      { key: 'qmark:m1', who: 'bot:r2', at: null, text: 'Ship the fix on Friday?' },
-      { key: 'qmark:m3', who: 'bot:a1', at: null, text: 'Keep the old page?' },
+      { key: 'qmark:m1', who: 'bot:r2', at: null, text: 'Ship the fix on Friday?', answers: true },
+      { key: 'qmark:m3', who: 'bot:a1', at: null, text: 'Keep the old page?', answers: true },
     ]);
     // it says it needs them where it was asked: the status line does not say so again
     expect(within(chat).queryByText('Up next')).toBeNull();
@@ -231,15 +232,55 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     expect(asksOf(chat).some((a) => a.again)).toBe(false);
   });
 
-  it('answers a free-text ❓ from its own reply box, which names that question alone', async () => {
+  it('holds a free-text ❓ in the box, a ↩ chip answering it as a Reply to its message, with no reply box of its own', async () => {
     detail = { ...task, waits: [asked('m1', 'human:me', 'Which DSN should production use?')] };
     said = [{ id: 'msg1', seq: 4, sender_id: 'bot:r2', body: 'Which DSN should production use?', created_at: '2026-11-30T12:00:00Z', refs: { question: { id: 'm1', to: 'human:me' } } }];
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    const box = await within(chat).findByRole('textbox', { name: 'Reply' });
-    fireEvent.change(box, { target: { value: 'A new project, same as staging.' } });
-    act(() => within(chat).getByRole('button', { name: 'Send' }).click());
-    await waitFor(() => expect(posted).toEqual([{ text: 'A new project, same as staging.', ask: 'qmark:m1' }]));
+    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-aim')!)).toEqual({ key: 'ask:qmark:m1', who: 'bot:r2', words: 'Which DSN should…', ask: 'qmark:m1', replyTo: 'msg1' }));
+    expect(within(chat).queryByRole('textbox', { name: 'Reply' })).toBeNull();
+    // the box sends a plain comment of its own: the chip names the ❓
+    expect(JSON.parse(chat.getAttribute('data-send')!)).toEqual({ id: 't1' });
+  });
+
+  it('aims the box at the newest free-text ❓ to the person, else @ the owner, else @ the assignee, never at the person', async () => {
+    const aimOf = async () => {
+      const chat = await screen.findByRole('region', { name: /^Chat with / });
+      await waitFor(() => expect(chat.getAttribute('data-aim')).not.toBe('"none"'));
+      return JSON.parse(chat.getAttribute('data-aim')!) as Record<string, unknown> | null;
+    };
+    // a fresh page for each task: what the last one read is gone
+    const again = (next: Record<string, unknown>) => {
+      cleanup();
+      const [me, directory] = [queryClient.getQueryData(['me']), queryClient.getQueryData(['directory'])];
+      queryClient.clear();
+      queryClient.setQueryData(['me'], me);
+      queryClient.setQueryData(['directory'], directory);
+      detail = next;
+      show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    };
+    // the newest of two free-text ❓s; one with answers to tap, another's, or an OK never sets it
+    detail = {
+      ...task,
+      waits: [
+        { ...asked('m1', 'human:me', 'Keep the old page?'), since: '2026-11-30T09:00:00Z' },
+        { ...asked('m2', 'human:me', 'Ship it on Friday morning?'), since: '2026-11-30T10:00:00Z' },
+        { ...asked('m3', 'human:me', 'Which carrier?'), since: '2026-11-30T11:00:00Z', choices: ['UPS', 'DHL'] },
+        { ...asked('m4', 'human:pat', 'Can Pat check?'), since: '2026-11-30T12:00:00Z' },
+      ],
+    };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    await waitFor(async () => expect((await aimOf())?.ask).toBe('qmark:m2'));
+    expect(await aimOf()).toEqual({ key: 'ask:qmark:m2', who: 'bot:a1', words: 'Ship it on…', ask: 'qmark:m2' });
+    // nothing asked of them: @ the owner, as its @ list writes it
+    again({ ...task, assignee_id: 'bot:r2' });
+    expect(await aimOf()).toEqual({ key: 'at:bot:a1', who: 'bot:a1', at: '@Birch Builder' });
+    // their own task: @ the assignee
+    again({ ...task, owner_id: 'human:me', assignee_id: 'bot:r2' });
+    expect(await aimOf()).toEqual({ key: 'at:bot:r2', who: 'bot:r2', at: '@Rowan Reviewer' });
+    // their own, and theirs to do: no one
+    again({ ...task, owner_id: 'human:me', assignee_id: 'human:me' });
+    expect(await aimOf()).toBeNull();
   });
 
   it('draws an OK waiting on the person as a row of its own in Comments, its card answering it there', async () => {

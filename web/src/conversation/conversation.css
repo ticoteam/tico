@@ -274,9 +274,20 @@ button.ev:hover .ev-text{color:var(--ink)}
 .ask-row{padding-top:var(--s-3)}
 .ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
-.ask-choices .askcard-reply{flex:1 1 160px;min-width:0}
 .your-turn{align-self:center;padding:var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}
 @media (prefers-reduced-motion:reduce){.vl-item.is-lit{animation:none;background:var(--well)}}
+
+/* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
+.composer-aim{flex:none;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}
+.composer.is-typing .composer-aim{align-self:center}
+.composer-aim-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.composer-aim.is-at .composer-aim-text{font-weight:var(--w-strong)}
+.composer-aim-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-pill);background:none;color:var(--muted);cursor:pointer;position:relative}
+.composer-aim-x .ico{width:12px;height:12px}
+.composer-aim-x:hover{color:var(--ink)}
+:where(html[data-layout="cards"]){
+  .composer-aim-x::before{content:"";position:absolute;inset:-12px -8px}
+}

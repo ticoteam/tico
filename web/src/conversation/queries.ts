@@ -222,7 +222,7 @@ export interface Send {
   /** A task's chat: the person's words are a task comment (POST /api/v2/tasks/{task}/comments), which reaches only whom
       it addresses; with `to`, the agent whose session it is written to, which wakes it. A reply goes to its author
       instead, as a Reply does. Files go as a thread message (a comment, which wakes nobody): with `to` it takes none.
-      A ❓ is answered on its own card (QuestionCard), not here. */
+      With `ask`, it answers that ❓ by name (the Comments box's ↩ chip). */
   task?: TaskSend;
   /** The view of the task's thread the chat shows: the pending row goes there. */
   view?: TimelineView | null;
@@ -235,8 +235,8 @@ export interface Send {
 export interface TaskSend {
   id: string;
   to?: string;
-  /** The newest ❓ on the task waiting on the person (`qmark:<id>`): a plain comment answers it (`ask`), since a comment
-      answers only the ❓ it names. Interim, until the box shows which ❓ it answers. */
+  /** The ❓ waiting on the person that this comment answers (`qmark:<id>`), as the Comments box's ↩ chip names it: a
+      comment answers only the ❓ it names. Never with `to`. */
   ask?: string;
 }
 
@@ -256,18 +256,21 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
 /** The ❓ a comment answered by name was answered already, elsewhere or by an earlier send (409). */
 const answered = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === 'answered';
 
-/** A task comment. A plain one answers the task's ❓ to the person (`ask`, TaskSend); that ❓ answered meanwhile, the
-    words go once more as a plain comment that answers nothing, under a key of their own that a retry sends again. */
+/** A task comment, answering the ❓ it names (`ask`, TaskSend), alone or as a Reply to the ❓'s own message. That ❓
+    answered meanwhile (elsewhere, while the words were typed), the words go once more answering nothing: a plain
+    comment, or the same Reply marked `no_answer` (else the server would pin the ❓ from its message again), under a key
+    of their own that a resend of this one sends again. */
 function comment(s: Send & { task: TaskSend }, body: Record<string, unknown>, idempotencyKey: string): Promise<Sent> {
   const url = `/api/v2/tasks/${enc(s.task.id)}/comments` as const;
-  const ask = !body.to && !body.in_reply_to ? s.task.ask : undefined;
+  const ask = !body.to ? s.task.ask : undefined;
   if (!ask) return api.post<Sent>(url, body, { idempotencyKey });
-  return api.post<Sent>(url, { ...body, ask }, { idempotencyKey }).then(
-    (r) => {
-      void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(s.task.id) }); // the ❓ it answered no longer waits
-      return r;
-    },
-    (e: unknown) => (answered(e) ? api.post<Sent>(url, body, { idempotencyKey: `${idempotencyKey}:plain` }) : Promise.reject(e)),
+  const settled = (r: Sent) => {
+    void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(s.task.id) }); // the ❓ it named no longer waits
+    return r;
+  };
+  const plain = body.in_reply_to ? { ...body, no_answer: true } : body;
+  return api.post<Sent>(url, { ...body, ask }, { idempotencyKey }).then(settled, (e: unknown) =>
+    answered(e) ? api.post<Sent>(url, plain, { idempotencyKey: `${idempotencyKey}:plain` }).then(settled) : Promise.reject(e),
   );
 }
 

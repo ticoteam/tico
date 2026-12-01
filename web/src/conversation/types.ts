@@ -203,4 +203,6 @@ export interface StreamAsk {
   /** A row of its own that is its card alone (an approval, a rule's hold, a stopped agent): its card names who asks. */
   bare?: boolean;
   again?: boolean;
+  /** A ❓ to the person: a reply to its message (↩) answers it by name, its key the `ask`. */
+  answers?: boolean;
 }
