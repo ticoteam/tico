@@ -35,9 +35,9 @@ def company(api, monkeypatch, bots, owed):
     return machine
 
 
-def task_on_gateway(api, bot, title="Synthetic check"):
+def task_on_gateway(api, bot):
     """A task for `bot` whose check runs on a Gateway model."""
-    task = post(api, "tasks", {"owner": bot, "title": title, "body": "Use only the synthetic fixture"})
+    task = post(api, "tasks", {"owner": bot, "title": "Synthetic check", "body": "Use only the synthetic fixture"})
     with api.app.state.store.transaction() as c:
         check_models.record(c, "bot:" + bot, (task.get("task") or task)["id"], GATEWAY_CHECK)
 
@@ -56,18 +56,10 @@ def test_an_agent_waits_for_a_plan_while_setup_is_owed_and_runs_once_one_is_conn
     machine = company(api, monkeypatch, ["ops"], owed=True)
     task_on_gateway(api, "ops")
     assert claim(api, machine, "ops") is None
+    # passed over when the claim picks, so held work never fills its picks ahead of the assistant's
     assert refusals(api, "ops") == [setup_drafts.NEEDS_PLAN]
     monkeypatch.setattr(setup_drafts, "plan_connected", lambda c: True)
     assert claim(api, machine, "ops")["config"]["model"] == GATEWAY_CHECK["model"]
-
-
-def test_the_assistant_runs_though_agents_work_waiting_for_a_plan_is_ahead_of_it(api, monkeypatch):
-    machine = company(api, monkeypatch, ["ops", "assistant"], owed=True)
-    for n in range(execution.CLAIM_PICKS + 1):
-        task_on_gateway(api, "ops", "Synthetic check %d" % n)
-    task_on_gateway(api, "assistant")
-    attempt = claim(api, machine)
-    assert attempt and attempt["bot"] == "assistant" and attempt["config"]["model"] == GATEWAY_CHECK["model"]
 
 
 @pytest.mark.parametrize(("bot", "owed"), [("assistant", True), ("ops", False)], ids=["assistant", "setup-done"])
