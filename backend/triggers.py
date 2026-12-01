@@ -60,6 +60,7 @@ from . import webhook_hooks as WH
 from .models import Contract
 from .slugs import slugify
 from .store import Problem
+from .store_hooks import NotRegistered
 from .api_contract import api_v2
 from .deps import Injected
 
@@ -99,7 +100,9 @@ _state: "dict[str, Auth | None]" = {"auth": None}  # set by wire: who is an admi
 class Received:
     """What one call to a trigger came to; every outcome is final (the Gateway relay acks after the commit)."""
 
-    outcome: str  # accepted | duplicate | refused | rate_limited | not_found | challenge
+    outcome: (
+        str  # accepted | duplicate | refused | rate_limited | not_found | challenge (a `module_off` call: accepted)
+    )
     status: int  # the HTTP status a direct sender gets
     delivery: Optional[str]
     reason: Optional[str]
@@ -221,6 +224,11 @@ def _module_of(trigger):
     if owner is not None:
         return owner
     return trigger["consumer"] if trigger["consumer"] != AUTOMATIONS else None
+
+
+MODULE_OFF = (
+    "module_off"  # a delivery log row's outcome: acked unchecked while its module is Off here, never "accepted"
+)
 
 
 def _module_off(module):
@@ -665,12 +673,17 @@ def _payload_of(body):
 
 
 def _judge(c, ctx, event=RECEIVED):
-    """What the rules did with this call. Rules never raise; a surprise is rolled back and costs only the rules."""
+    """What the rules did with this call. A surprise is rolled back and costs only the rules; a process that registered
+    no module's rule actions (NotRegistered) fails the whole call, so it is tried again, never judged without them."""
     from . import rules
 
     c.execute("SAVEPOINT trigger_rules")
     try:
         out = [r for r in (rules.judge_event(c, event, ctx) or []) if isinstance(r, dict)]
+    except NotRegistered:
+        c.execute("ROLLBACK TO trigger_rules")
+        c.execute("RELEASE trigger_rules")
+        raise
     except Exception as exc:
         c.execute("ROLLBACK TO trigger_rules")
         c.execute("RELEASE trigger_rules")
@@ -782,10 +795,12 @@ def receive(
     preset = effective_preset(found)
     delivery = delivery_id or sender or P.body_id(preset, body) or P.fallback_id(headers, body, at)
     if (module := _module_of(found)) is not None and WH.handlers(c, module) is None:
-        # The company runs this trigger's module Off: the call is acked and recorded, and neither its body, its
-        # headers, its type nor its id in the ledger is kept, so nothing of it waits for the module to come back.
+        # The company runs this trigger's module Off: the call is acked and recorded as `module_off`, before its
+        # signature, HQ gating, dedupe or hourly cap are checked, so it never counts as an accepted call. Neither its
+        # body, its headers, its type nor its id in the dedupe ledger is kept, so nothing of it waits for the module to
+        # come back. The logged delivery id is the one the call carried: a sender header, else the body's own id.
         off = [_module_off(module)]
-        _log(c, trigger_id, delivery, sender, body, 0, "accepted", WH.off_words(module), via=via, results=off, at=at)
+        _log(c, trigger_id, delivery, sender, body, 0, MODULE_OFF, WH.off_words(module), via=via, results=off, at=at)
         return Received("accepted", 202, delivery, None, rules=off)
     if WH.hq_checked(preset):
         # Tico HQ checked this call with the provider's key (spec §3.4), so the install takes it only over its own relay.

@@ -29,6 +29,7 @@ const OUTCOME: Record<string, string> = {
   rate_limited: 'Too many',
   replayed: 'Sent twice',
   duplicate: 'Sent twice',
+  module_off: 'Off',
 };
 
 const copy = (text: string, what = 'Address') =>

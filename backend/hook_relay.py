@@ -55,6 +55,7 @@ from .auth import validate_identity
 from .models import Contract, Empty
 from .deps import Injected
 from .store import Problem
+from .store_hooks import NotRegistered
 from .api_contract import KEYLESS, api_v2
 
 TRANSPORT = None  # tests' fake HQ, never the live one
@@ -465,6 +466,10 @@ class HookRelay:
             raise Failed("bad_answer")
         try:
             saved = self.deliver(item, seq)
+        except NotRegistered as error:
+            # This process never registered the module the delivery needs: not the delivery's fault, so it is never
+            # counted toward POISON and the cursor stays, to take it once the module is registered.
+            raise Failed("not_registered") from error
         except Exception as error:
             self.poison[seq] = self.poison.get(seq, 0) + 1
             if self.poison[seq] < POISON:
