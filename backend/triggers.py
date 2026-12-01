@@ -231,6 +231,19 @@ MODULE_OFF = "module_off"
 OFF_SUFFIX = ":off"  # the log id of a module_off call whose own id is already logged with another outcome
 
 
+def _off_key(c, trigger_id, delivery):
+    """The log id of a module_off call: its own, else the first of `<id>:off`, `<id>:off:2`, ... that holds no row of
+    another outcome, so an off call never replaces an accepted (or refused) call's row."""
+    key, n = delivery, 1
+    while True:
+        logged = c.execute(
+            "SELECT outcome FROM trigger_deliveries WHERE trigger_id=? AND delivery=?", (trigger_id, key)
+        ).fetchone()
+        if logged is None or logged["outcome"] == MODULE_OFF:
+            return key
+        key, n = delivery + OFF_SUFFIX + (f":{n}" if n > 1 else ""), n + 1
+
+
 def _module_off(module):
     """The result row of a delivery its module does not take in this store: "Finance is off"."""
     words = WH.off_words(module)
@@ -800,12 +813,9 @@ def receive(
         # body, its headers, its type nor its id in the dedupe ledger is kept, so nothing of it waits for the module to
         # come back. The logged delivery id is the one the call carried: a sender header, else the body's own id. An id
         # already logged with another outcome (a call accepted before Finance went off, sent again) keeps its row: this
-        # call is logged beside it as `<id>:off`, unchecked as it is.
+        # call is logged beside it as `<id>:off` (`<id>:off:2` and on, where a sender used that id too), unchecked.
         off = [_module_off(module)]
-        logged = c.execute(
-            "SELECT outcome FROM trigger_deliveries WHERE trigger_id=? AND delivery=?", (trigger_id, delivery)
-        ).fetchone()
-        key = delivery if logged is None or logged["outcome"] == MODULE_OFF else delivery + OFF_SUFFIX
+        key = _off_key(c, trigger_id, delivery)
         _log(c, trigger_id, key, sender, body, 0, MODULE_OFF, WH.off_words(module), via=via, results=off, at=at)
         return Received("accepted", 202, delivery, None, rules=off)
     if WH.hq_checked(preset):

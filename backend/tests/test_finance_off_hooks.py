@@ -212,6 +212,11 @@ def test_a_resent_call_where_finance_is_off_keeps_the_accepted_call_of_that_id(a
     took = hook(api, url, body, {"Mercury-Signature": F.sign(body, SECRET, int(time.time()))})
     assert took.status_code == 202, took.text
     kept = took.json()["delivery"]
+    with api.app.state.store.transaction() as c:  # a sender's own id that is the off key of `kept`
+        c.execute(
+            "INSERT INTO trigger_deliveries(trigger_id,delivery,received_at,outcome) VALUES('mercury',?,?,'accepted')",
+            (kept + triggers.OFF_SUFFIX, H.now()),
+        )
     before = get(api, "triggers/mercury")["trigger"]
     finance_off()
     monkeypatch.setattr(FA, "receive", lambda *a, **k: pytest.fail("Finance read a call while it is off"))
@@ -222,10 +227,10 @@ def test_a_resent_call_where_finance_is_off_keeps_the_accepted_call_of_that_id(a
             r["delivery"]: r["outcome"]
             for r in c.execute("SELECT delivery, outcome FROM trigger_deliveries WHERE trigger_id='mercury'")
         }
-    assert logged[kept] == "accepted"
-    assert sorted(logged.values()) == ["accepted", "module_off"]
+    assert (logged[kept], logged[kept + triggers.OFF_SUFFIX]) == ("accepted", "accepted")
+    assert sorted(logged.values()) == ["accepted", "accepted", "module_off"]
     shown = get(api, "triggers/mercury")["trigger"]
-    assert (shown["received_24h"], shown["last_received"]) == (1, before["last_received"])
+    assert (shown["received_24h"], shown["last_received"]) == (2, before["last_received"])
 
 
 @pytest.mark.parametrize("seen_before", [False, True])
