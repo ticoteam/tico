@@ -1454,6 +1454,7 @@ def needs_cards(c, actor):
         "WHERE owner=? AND status='pending' AND created_at>=? ORDER BY created_at DESC LIMIT ?",
         (actor, H.shift(H.now(), hours=-CONFIRM_TTL_H), NEEDS_CARDS),
     ).fetchall()
+    shown = _card_messages(c, rows)
     out = []
     for row in rows:
         paths = [row["path"]]
@@ -1463,20 +1464,10 @@ def needs_cards(c, actor):
             except (TypeError, ValueError, AttributeError):
                 paths = []
         linked = [list(m.groups()[:2]) for p in paths if (m := LINKED_ASK.fullmatch(normalize_path(p) or ""))]
-        # the card's own message in its chat, written as it was proposed: a range of the room from then on
-        shown = (
-            c.execute(
-                "SELECT id FROM messages WHERE conversation_id=? AND created_at>=? "
-                "AND json_extract(refs,'$.action')=? ORDER BY created_at LIMIT 1",
-                (row["conversation_id"], row["created_at"], row["id"]),
-            ).fetchone()
-            if row["conversation_id"]
-            else None
-        )
         out.append(
             {
                 "id": row["id"],
-                "message_id": shown["id"] if shown else None,
+                "message_id": shown.get(row["id"]),
                 "summary": row["summary"],
                 "description": row["description"] or "",
                 "proposer": row["proposer"] or "assistant",
@@ -1486,6 +1477,25 @@ def needs_cards(c, actor):
                 "asks": linked if paths and len(linked) == len(paths) else None,
             }
         )
+    return out
+
+
+def _card_messages(c, rows):
+    """{card id: its own message in its chat}: the first message of the card's chat, from when it was proposed on, whose
+    refs name it (`action`), for every card in one read on the messages' `action` index, not one read a card."""
+    wanted = {row["id"]: row for row in rows if row["conversation_id"]}
+    out = {}
+    for part in H.chunks(list(wanted)):
+        for found in c.execute(
+            "SELECT id, conversation_id, created_at, json_extract(refs,'$.action') FROM messages "
+            f"WHERE json_extract(refs,'$.action') IN ({','.join('?' * len(part))}) ORDER BY created_at, rowid",
+            part,
+        ):
+            card = wanted.get(found[3])
+            if card is None or found[3] in out:
+                continue
+            if found[1] == card["conversation_id"] and found[2] >= card["created_at"]:
+                out[found[3]] = found[0]
     return out
 
 

@@ -733,15 +733,25 @@ def asked_of(conn, person, owner_id=None, reads=None):
 
 def _whys_for(conn, person, owner_id, reads):
     """The ids of the pending Why proposals `person` decides now (as `wanted` asks them), sorted: a goal that serves a
-    bet has its why, and a bot's goal only for a person who may Read the bot."""
+    bet has its why, and a bot's goal only for a person who may Read the bot. The proposals and their goals are one
+    read each, and the org chart is read once, when a goal's person is looked up."""
+    found = conn.execute(
+        "SELECT id, goal_id FROM goal_proposals WHERE status='pending' AND kind='goal_why' "
+        "AND goal_id IS NOT NULL AND goal_id != '' ORDER BY proposed_at"
+    ).fetchall()
+    ids = sorted({r["goal_id"] for r in found})
+    goals = {}
+    for part in H.chunks(ids):
+        for g in conn.execute(
+            "SELECT id, owner_id, bet_id FROM goals WHERE id IN (%s)" % ",".join("?" * len(part)), part
+        ):
+            goals[g["id"]] = g
     org, out = None, []
-    for p in G.proposals(conn, "pending"):
-        if p["kind"] != "goal_why" or not p["goal_id"]:
+    for p in found:
+        goal = goals.get(p["goal_id"])
+        if not goal or goal["bet_id"] or not _may_read(reads, person, goal["owner_id"]):
             continue
-        goal = G.goal(conn, p["goal_id"])
-        if not goal or goal.get("bet_id") or not _may_read(reads, person, goal["owner_id"]):
-            continue
-        org = org or _org(conn)
+        org = org if org is not None else _org(conn)
         if _person(conn, goal["owner_id"], owner_id, org) == person:
             out.append(p["id"])
     return sorted(out)
@@ -749,15 +759,20 @@ def _whys_for(conn, person, owner_id, reads):
 
 def _filed_marks(conn, person, rows):
     """{task id: the ❓ each decision was filed with}: the mark whose message names it (FILED_REF), else, for a task
-    filed before the refs named it, the first ❓ asked of `person` on that task."""
+    filed before the refs named it, the first ❓ asked of `person` on that task. Every task's marks in one read."""
+    marks = {}
+    tasks = sorted({r["task_id"] for r in rows})
+    for part in H.chunks(tasks):
+        for found in conn.execute(
+            "SELECT q.task_id, q.id, CASE WHEN json_valid(m.refs) THEN json_extract(m.refs, '$.' || ?) END "
+            "FROM question_marks q LEFT JOIN messages m ON m.id = q.message_id "
+            f"WHERE q.task_id IN ({','.join('?' * len(part))}) AND q.person_id=? ORDER BY q.created_at, q.rowid",
+            (FILED_REF, *part, person),
+        ):
+            marks.setdefault(found[0], []).append((found[1], found[2]))
     out = {}
     for r in rows:
-        found = conn.execute(
-            "SELECT q.id, CASE WHEN json_valid(m.refs) THEN json_extract(m.refs, '$.' || ?) END FROM question_marks q "
-            "LEFT JOIN messages m ON m.id = q.message_id WHERE q.task_id=? AND q.person_id=? "
-            "ORDER BY q.created_at, q.rowid",
-            (FILED_REF, r["task_id"], person),
-        ).fetchall()
+        found = marks.get(r["task_id"], [])
         key = f"{r['kind']}:{r['ref']}"
         tagged = next((f[0] for f in found if f[1] == key), None)
         first = next((f[0] for f in found if f[1] is None), None)

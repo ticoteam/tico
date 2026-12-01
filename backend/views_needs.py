@@ -36,6 +36,7 @@ __all__ = [
     "needs_wake",
     "needs_taskless_still",
     "NOTICE_TASKS",
+    "_step_reads",
     "_settles_asks",
     "_waits_on",
     "_taskless_mark",
@@ -315,7 +316,9 @@ def needs_items(
     items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
     # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
     asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
-    cards = [card for card in V.tico_items(c, who) if not V._settles_asks(c, auth, who, card, asked)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
+    cards = V.tico_items(c, who)
+    read = V._step_reads(c, auth, who, cards) if any(card["tico_ok"].get("asks") for card in cards) else None  # pyright: ignore[reportPrivateUsage] - views' own _step_reads, read through V so a patch of views reaches it
+    cards = [card for card in cards if not V._settles_asks(c, auth, who, card, asked, read)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
     taskless: list[dict[str, Any]] = []
     for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
         until = ask_snoozes.held(snoozes, me, it) if it["kind"] in ask_snoozes.TASKLESS else None
@@ -535,29 +538,65 @@ def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
 NOTICE_TASKS = 20  # the open tasks of a held bot read for work that waits on it
 
 
-def _settles_asks(c: Any, auth: Any, who: Any, card: dict[str, Any], asked: set[tuple[str, str]]) -> bool:
-    """Whether a Confirm card only settles asks that wait on the caller now, listed or snoozed (their list in
-    snoozed="keep"): each step's task, by its canonical id, read by the caller, with an ask of that requirement waiting
-    on them as their Needs you lists it (waiting_on.listed). Such a card is those asks, listed once."""
+def _step_reads(c: Any, auth: Any, who: Any, cards: Any) -> tuple[dict[str, str], dict[str, Any], set[str]]:
+    """What _settles_asks reads of every step of these Confirm cards, read together: ({step's task ref: its canonical
+    id}, {canonical id: the task as task_engine.task gives it, or None}, the ids among them the caller reads). A task
+    named by its number is read by it in one statement, every task in one prime (waiting_on.prime), which the waits of
+    each step then read from, and the caller's task rules are applied once."""
     from . import task_engine, waiting_on
 
+    refs = {
+        str(task_ref)
+        for card in cards
+        for task_ref, _requirement in cast("list[list[str]]", card["tico_ok"].get("asks") or [])
+    }
+    numbers = sorted({int(ref.lstrip("#")) for ref in refs if ref.lstrip("#").isdigit()})
+    by_number: dict[int, str] = {}
+    for part in H.chunks(numbers):
+        for found in c.execute(f"SELECT number, id FROM tasks WHERE number IN ({','.join('?' * len(part))})", part):
+            by_number.setdefault(int(found[0]), str(found[1]))
+    named = {ref: by_number.get(int(ref.lstrip("#")), ref) if ref.lstrip("#").isdigit() else ref for ref in refs}
+    primed = waiting_on.prime(c, set(named.values()))
+    rows: dict[str, Any] = {}
+    for ref, tid in named.items():
+        row = primed[tid] if tid in primed else task_engine.task(c, tid)
+        named[ref] = str(row["id"]) if row is not None else tid
+        rows[named[ref]] = row
+    visible = auth.task_sql(c, who)
+    readable = _V()._readable_task_ids(c, visible, [tid for tid, row in rows.items() if row is not None])  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids
+    return named, rows, readable
+
+
+def _settles_asks(
+    c: Any,
+    auth: Any,
+    who: Any,
+    card: dict[str, Any],
+    asked: set[tuple[str, str]],
+    read: tuple[dict[str, str], dict[str, Any], set[str]] | None = None,
+) -> bool:
+    """Whether a Confirm card only settles asks that wait on the caller now, listed or snoozed (their list in
+    snoozed="keep"): each step's task, by its canonical id, read by the caller, with an ask of that requirement waiting
+    on them as their Needs you lists it (waiting_on.listed). Such a card is those asks, listed once. `read` is
+    _step_reads of the cards a list weighs together; without it, this card's own."""
+    from . import waiting_on
+
+    V = _V()
     steps = cast("list[list[str]] | None", card["tico_ok"].get("asks"))
     if not steps:
         return False
     me = str(who.actor)
-    visible = auth.task_sql(c, who)
+    named, rows, readable = (
+        read if read is not None else V._step_reads(c, auth, who, [card])  # pyright: ignore[reportPrivateUsage] - views' own _step_reads
+    )
     for task_ref, requirement_id in steps:
-        tid = str(task_ref)
-        if tid.lstrip("#").isdigit():  # a task named by its number: its canonical id
-            found = c.execute("SELECT id FROM tasks WHERE number=?", (int(tid.lstrip("#")),)).fetchone()
-            tid = str(found[0]) if found else tid
-        row = task_engine.task(c, tid)
+        tid = named.get(str(task_ref), str(task_ref))
+        row = rows.get(tid)
         if row is None:
             return False
-        tid = str(row["id"])
         if (tid, str(requirement_id)) in asked:
             continue
-        if not _V()._readable_task_ids(c, visible, [tid]) or row["status"] != "open":  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids
+        if tid not in readable or row["status"] != "open":
             return False
         waits = waiting_on.listed(waiting_on.of(c, row), row)
         if not any(
@@ -580,28 +619,33 @@ def _waits_on(c: Any, task_id: str, actor: str) -> bool:
 
 def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     """The caller's bots held from new work by a spending limit set on the bot itself, while it holds
-    (usage_limits.over, read at one moment, so it clears by itself when the period turns over or the limit is raised),
-    as Needs-you rows (`kind` notice): the person is the bot's operator (usage_limits.recipients), who raises the
-    limit, and a task the caller reads has work waiting on the bot now. Read for each operated bot with a cap of its
-    own, whether or not a notice was sent (a cap lowered below what is spent holds at once). A cap the bot inherits
-    from the company default, a pool's and a budget's are the company's, not one person's: not here."""
-    from . import usage_limits
+    (usage_limits.held_by_own, over()'s answer read at one moment, so it clears by itself when the period turns over or
+    the limit is raised), as Needs-you rows (`kind` notice): the person is the bot's operator (usage_limits.recipients),
+    who raises the limit, and a task the caller reads has work waiting on the bot now. Read for each operated bot with
+    a cap of its own, whether or not a notice was sent (a cap lowered below what is spent holds at once). A cap the bot
+    inherits from the company default, a pool's and a budget's are the company's, not one person's: not here. Only
+    the held bots' tasks are read, all of them in one prime."""
+    from . import usage_limits, waiting_on
 
     me = H.actor_id(who.actor)  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
     bots = [str(r[0]) for r in c.execute("SELECT bot FROM bot_config WHERE owner_id=?", (me,)).fetchall()]
     if not bots:
         return []
     own = cast("dict[str, dict[str, Any]]", usage_limits.own_many(c, bots))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.own_many
-    capped = [bot for bot in bots if any(own.get(bot, {}).values())]
-    if not capped:
+    if not any(any(caps.values()) for caps in own.values()):
         return []
-    visible = auth.task_sql(c, who)
     default = usage_limits.company(c)  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.company
-    # One moment for every bot here, the one over() reads each at.
+    held = cast("dict[str, dict[str, Any]]", usage_limits.held_by_own(c, own, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.held_by_own
+    if not held:
+        return []
+    # The moment held_by_own read every bot at.
     at = cast("datetime", usage_limits.moment(None, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.moment
+    visible = auth.task_sql(c, who)
     V = _V()
-    out: list[dict[str, Any]] = []
-    for bot in capped:
+    work: list[tuple[str, str, dict[str, Any], list[str]]] = []
+    for bot in bots:
+        if bot not in held:
+            continue
         actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
         found: dict[str, Any] = H.bot(c, bot) or {}
         if found.get("state") == "archived":
@@ -614,11 +658,14 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
                 (actor, actor, V.NOTICE_TASKS),
             ).fetchall()
         ]
-        if not tasks:
-            continue
-        met = cast("dict[str, Any] | None", usage_limits.over(c, bot, default=default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
-        if not met or met.get("scope") != "bot" or met.get("cap_source") != "bot":
-            continue
+        if tasks:
+            work.append((bot, actor, found, tasks))
+    if not work:
+        return []
+    waiting_on.prime(c, {tid for *_, tasks in work for tid in tasks})
+    out: list[dict[str, Any]] = []
+    for bot, actor, found, tasks in work:
+        met = held[bot]
         if not any(V._waits_on(c, tid, actor) for tid in tasks):  # pyright: ignore[reportPrivateUsage] - views' own _waits_on, read through V so a patch of views reaches it
             continue
         name = found.get("display_name") or found.get("slug") or bot
