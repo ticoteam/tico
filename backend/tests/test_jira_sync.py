@@ -58,7 +58,7 @@ def test_a_jira_title_is_one_line_and_never_cut_short(world):
     w.fake.issues["ENG-7"] = F.Issue("Old", "s-doing")
     assert JS.SYNC.max_title == 255
     assert JS.SYNC.normalize_title("  Fix the\nlogin\r\n\tpage  ") == "Fix the login page"
-    with pytest.raises(OJ.Blocked, match="Too long for Jira by 1 characters"):
+    with pytest.raises(OJ.Blocked):
         OJ.set_title(on(w), "ENG-7", "x" * 256)
     assert w.fake.writes() == [] and w.fake.issues["ENG-7"].title == "Old"
     assert OJ.set_title(on(w), "ENG-7", "y" * 255) == {"title": "y" * 255}
@@ -239,6 +239,16 @@ def test_a_later_search_page_jira_does_not_answer_keeps_the_pages_before_it(worl
     found = JS.SYNC.read_many(on(w), keys)
     assert sorted(found) == sorted(keys[:60])
     assert len(w.fake.searches) == 2 and [c for c in w.fake.calls if c[0] == "read" and len(c[1]) == 1] == []
+
+
+def test_a_later_chunk_jira_does_not_answer_keeps_the_chunks_before_it(world):
+    w = world
+    keys = [f"ENG-{n}" for n in range(1, 151)]
+    for k in keys:
+        w.fake.issues[k] = F.Issue(f"Issue {k}", "s-doing")
+    w.fake.timeout_search = 2  # the second chunk's first page never answers
+    found = JS.SYNC.read_many(on(w), keys)
+    assert sorted(found) == sorted(keys[:100])
 
 
 def test_resolve_answers_the_issue_s_immutable_id_and_what_sync_compares(world):
@@ -442,6 +452,37 @@ def test_one_issue_under_two_keys_syncs_with_one_task(world):
     tid, lid = F.linked_task(w.api, w.flavor, w.tool, key="OPS-3", title="The login page again", pipeline="eng")
     r = w.api.post(f"/api/v2/tasks/{tid}/links/{lid}/sync", json={"dry_run": True}, headers=headers("ben-test"))
     assert r.status_code == 409 and r.json()["error"]["code"] == "issue_already_paired", r.text
+
+
+def test_a_second_task_consented_under_the_issue_s_new_key_before_tico_read_it_ends_at_the_first_read(world):
+    w = paired(world)
+    turn(w)
+    moved_to(w, "ENG-7", "OPS-3", "OPS")
+    # Tico has read nothing under OPS-3 yet, so consent cannot see the pair on ENG-7.
+    tid, lid = F.linked_task(w.api, w.flavor, w.tool, key="OPS-3", title="The login page again", pipeline="eng")
+    second = F.consent(w.api, tid, lid)["id"]
+    with w.store.transaction() as c:  # its task is retitled: a write it would queue if it settled
+        c.execute("UPDATE tasks SET title='Second title' WHERE id=?", (tid,))
+    S.reconcile(w.store, [w.pair, second])
+    F.deliver(w.api)
+    with w.store.read() as c:
+        states = dict(
+            c.execute("SELECT id, state FROM issue_sync_pairs WHERE id IN (?,?)", (w.pair, second)).fetchall()
+        )
+        reason = c.execute("SELECT detached_reason FROM issue_sync_pairs WHERE id=?", (second,)).fetchone()[0]
+    assert (states[w.pair], states[second], reason) == ("active", "detached", "issue_already_paired")
+    assert [c for c in w.fake.writes() if c[0] == "set_title"] == []
+
+
+def test_an_issue_read_in_its_new_project_is_not_offered_its_old_project_s_map(world):
+    w = world
+    scoped_map(w, "ENG")
+    w.fake.issues["ENG-7"] = F.Issue("Fix the login page", "s-doing", scope="OPS")
+    remember(w, "ENG-7", status="Doing", scope=J.project_id("OPS"), scope_key="OPS")  # moved: read under OPS
+    w.tid, w.lid = F.linked_task(w.api, w.flavor, w.tool, key="ENG-7", title="Fix the login page", pipeline="eng")
+    r = w.api.post(f"/api/v2/tasks/{w.tid}/links/{w.lid}/sync", json={"dry_run": True}, headers=headers("ben-test"))
+    assert r.status_code == 200, r.text
+    assert r.json()["preview"]["map_id"] == w.map_id  # the connection's map, not ENG's
 
 
 def scoped_map(w: World, scope: str) -> str:

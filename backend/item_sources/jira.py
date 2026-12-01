@@ -43,6 +43,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlsplit
 
+import httpx
+
 from ..tool_services import RECORD_INTEGRATION, SHARED_KEY
 from . import Condition, Item, hosts
 from . import http
@@ -542,8 +544,8 @@ class JiraSync:
                     one = self._one(on, ident, left())
                     if one is not None:
                         out[ident] = one
-        except (_Stop, Busy):
-            pass  # what was read stands; the rest is read on the next wake or sweep
+        except (_Stop, Busy, TimeoutError, OSError, httpx.HTTPError):
+            pass  # what was read stands, earlier chunks included; the rest is read on the next wake or sweep
         return {
             i: S.Remote(
                 str(f["title"]),

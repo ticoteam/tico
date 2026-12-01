@@ -336,15 +336,16 @@ def _map_for(c: Any, task: Row, provider: str, connection_id: str, scopes: list[
 
 
 def _scopes(c: Any, provider: P.Provider, link: Row) -> list[str]:
-    """The names of the issue's scope, as Tico last read it (Jira: the project's id, then its key) and as its key
-    spells it."""
+    """The names of the issue's scope, as Tico last read it (Jira: the project's id, then its key), or, for an issue
+    not read yet, as its key spells it (never beside a read one: the key may name the project it moved from)."""
     found = _one(
         c,
         "SELECT fields FROM item_metadata WHERE source=? AND item_type=? AND item_key=? AND connection_id=?",
         (link["source"], link["item_type"], link["item_key"], link["connection_id"]),
     )
     fields: Row = json.loads(found["fields"] or "{}") if found else {}
-    return [str(fields.get("scope") or ""), str(fields.get("scope_key") or ""), provider.scope(str(link["item_key"]))]
+    read = [str(fields.get("scope") or ""), str(fields.get("scope_key") or "")]
+    return read if any(read) else [provider.scope(str(link["item_key"]))]
 
 
 def _remote(c: Any, link: Row) -> Row:
@@ -1653,6 +1654,17 @@ def _status_in(
     return None
 
 
+def _later_pairs(c: Any, provider: P.Provider, pair: Row, remote: Remote) -> list[str]:
+    """The live pairs on the issue the read names (by any id it answers to now), this one included, but the one
+    consented first: what ends so one task syncs with the issue. Seen from whichever pair is read."""
+    ids = _pair_ids(c, provider, pair, remote.aliases)
+    group = [pair, *_pairs_on(c, provider, str(pair["tenant_id"]), str(pair["connection_id"]), ids, str(pair["id"]))]
+    if len(group) < 2:
+        return []
+    first = min(group, key=lambda p: (str(p["consented_at"]), str(p["id"])))
+    return [str(p["id"]) for p in group if p["id"] != first["id"]]
+
+
 def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Remote) -> str:
     """Settle the pair against the issue as `remote` read it, in the caller's transaction: pause it when its task's
     audience changed, then each field on its own. What happened: 'gone' (not active, or another generation now),
@@ -1670,6 +1682,14 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
     sync = sync_of(str(pair["provider"]))
     if sync is None:
         return "unsynced"
+    provider = P.get(str(pair["provider"]))
+    later = _later_pairs(c, provider, pair, remote) if provider is not None and remote.aliases else []
+    if later:
+        # The issue answers to keys more than one live pair was consented on (it moved before Tico read the new key,
+        # so consent could not see the other): every pair but the first ends, before it writes anything.
+        _detach(c, H.TICO_ACTOR, f"id IN ({_marks(set(later))})", tuple(set(later)), "issue_already_paired")
+        if str(pair["id"]) in later:
+            return "gone"
     states = {str(r["field"]): r for r in _rows(c, "SELECT * FROM issue_sync_fields WHERE pair_id=?", (pair_id,))}
     if "title" in states and states["title"]["state"] != "off":
         if _title(c, settings, pair, sync, task, states["title"], remote):
@@ -1677,7 +1697,6 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair_id,)) or pair  # a send may raise its generation
     moved: Row = H.task(c, pair["task_id"]) or task
     if "status" in states and states["status"]["state"] != "off":
-        provider = P.get(str(pair["provider"]))
         if provider is not None and closeout_owned(
             c, provider, str(pair["tenant_id"]), _pair_ids(c, provider, pair, remote.aliases)
         ):

@@ -45,6 +45,7 @@ class FakeJiraSite:
     searches: list[dict[str, Any]] = field(default_factory=list)
     search_pages: int = 0
     fail_page: int = 0
+    timeout_search: int = 0  # the search call (1 the first) that never answers
     omit_last: bool = False
     ids: dict[str, str] = field(default_factory=dict)
     moved: dict[str, str] = field(default_factory=dict)  # an old key Jira still answers for: the issue's key now
@@ -157,6 +158,8 @@ class FakeJiraSite:
 
     def _search(self, body: dict[str, Any]) -> httpx.Response:
         self.searches.append(body)
+        if len(self.searches) == self.timeout_search:
+            raise httpx.ReadTimeout("synthetic: no answer")
         found = re.fullmatch(r"id in \((.*)\)", body["jql"])
         asked = [t.strip() for t in found.group(1).split(",")] if found else []
         self.calls.append(("read", tuple(asked)))
