@@ -13,6 +13,7 @@ import pytest
 
 from backend import automations
 from backend import hubdb as H
+from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import post
 from backend.tests.helpers.triggers import hook
 
@@ -230,23 +231,29 @@ def test_a_first_failure_without_its_green_run_is_still_the_breaks_task_after_an
     assert comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1"]
 
 
-def test_a_reopen_tico_refuses_still_leaves_the_run_link_on_the_task(api, monkeypatch):
-    """CodeRabbit: a move can be refused for a reason checked nowhere before it; the run link must not be lost."""
+def test_a_reopen_tico_refuses_still_leaves_the_run_link_on_the_task(api):
+    """CodeRabbit: a move can be refused for a reason checked nowhere before it. Here the task went private and its
+    stage now asks a person who cannot read it, so the engine refuses the reopen (task_engine.shut_out); the run link
+    must still land, and the refused move must leave nothing behind."""
     automation(api)
     deliver(api, "1-1-validation-red", red(1))
     [first] = tasks(api)
     close(api, first["id"])
-
-    def refused(c, actor, task_id, *args, **kwargs):
-        c.execute("UPDATE tasks SET title='moved' WHERE id=?", (task_id,))  # a write made before the refusal
-        H.refuse(c, actor, "identity", "No room for it there.", task=task_id)
-
-    monkeypatch.setattr(H, "task_move", refused)
+    with api.app.state.store.transaction() as c:
+        stage = c.execute(
+            "SELECT v.stage_id FROM visits v JOIN stages s ON s.id=v.stage_id WHERE v.task_id=? AND s.kind='work' "
+            "ORDER BY v.rowid DESC LIMIT 1",
+            (first["id"],),
+        ).fetchone()[0]
+        X.requirement(c, stage, "ok", person="human:cara")
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (first["id"],))
+        before = c.execute("SELECT count(*) FROM refusals").fetchone()[0]
+        assert not H.task_private_readable(c, "human:cara", H.task(c, first["id"]))
     deliver(api, "2-1-validation-red", red(2, alarm="5721"))
     [only] = tasks(api)
     assert only["status"] == "closed" and comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1"]
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM refusals WHERE detail LIKE '%No room%'").fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM refusals").fetchone()[0] == before
 
 
 def test_without_an_alarm_or_a_green_run_the_version_decides_for_an_open_task_only(api):
@@ -280,6 +287,18 @@ def test_an_open_task_filed_before_reuse_takes_the_later_failures(api):
     deliver(api, "3-1-validation-red", red(3, alarm="5115"))
     assert [t["id"] for t in tasks(api)] == [legacy["id"]]
     assert comments(api, legacy["id"]) == [f"Failed again: {RUNS}2/attempts/1", f"Failed again: {RUNS}3/attempts/1"]
+
+
+def test_an_open_task_filed_before_reuse_and_before_the_last_green_run_is_not_the_new_breaks(api):
+    """CodeRabbit: the title fallback also keeps to `since`, so a legacy task left open is not joined after recovery."""
+    with api.app.state.store.transaction() as c:
+        H.task_create(
+            c, "human:ana", "validation-red: Validate " + "0" * 40 + " as v0.6.254 from v0.6.253", "1", "bot:ops"
+        )
+    automation(api)
+    deliver(api, "2-1-validation-red", red(2, green=RUNS + "200", green_at=H.now()))
+    legacy, new = tasks(api)
+    assert comments(api, legacy["id"]) == [] and comments(api, new["id"]) == []
 
 
 def test_a_duplicate_or_replayed_delivery_adds_no_task_or_comment(api):
@@ -413,6 +432,7 @@ SECRET = "release-hook-secret-0123456789"
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.slow  # a real HTTP server and the hand-off script in a subprocess
 def test_the_signed_hand_off_keeps_one_task_through_an_early_close_and_files_anew_after_recovery(api):
     """The normal hand-off, end to end: the CI script reads the fake GitHub and posts a signed call; Tico's webhook
     checks it and runs the Release Owner's step. Nov 30's sequence, with the first green lookup failing, then a

@@ -406,7 +406,7 @@ def _create_task(c, auto, run_id, args, values, step=None):
 # it names a different `green` key, so a stale alarm read with no green run cannot reach it. `event` names this call (a run link): an event any task
 # of this automation already took, open or ended, files and says nothing, so a re-run of a delivery acts once.
 # `title_has` covers the open tasks filed before the step had keys: one this automation's owner filed for the same
-# owner, with no keys, whose title holds that text, is the break's task.
+# owner, with no keys, whose title holds that text, and not before `since`, is the break's task.
 REOPENED = "Another run of this break failed after the task ended: main is still red."
 GREEN = "green"  # the kind that names the last green run before a break: a newer one on a later task ends this one
 EVENT = "#event"  # automation_task_keys.kind of an event the task already took; a step's own kinds never start with #
@@ -504,13 +504,15 @@ def _twin(c, auto, owner, actor, reuse):
         return best[1]
     if not reuse["title_has"].strip():
         return None
-    row = c.execute(
-        "SELECT id FROM tasks WHERE status='open' AND owner_id=? AND requester_id=? AND instr(title, ?) > 0 "
-        "AND id NOT IN (SELECT task_id FROM automation_task_keys WHERE automation_id=?) ORDER BY created_at, rowid "
-        "LIMIT 1",
+    for row in c.execute(
+        "SELECT id, created_at FROM tasks WHERE status='open' AND owner_id=? AND requester_id=? AND instr(title, ?) > 0 "
+        "AND id NOT IN (SELECT task_id FROM automation_task_keys WHERE automation_id=?) ORDER BY created_at, rowid",
         (owner, actor, reuse["title_has"], auto["id"]),
-    ).fetchone()
-    return row["id"] if row else None
+    ):
+        filed = _instant(row["created_at"])
+        if not since or (filed is not None and filed >= since):
+            return row["id"]
+    return None
 
 
 def _join(c, auto, actor, task_id, reuse, said):
