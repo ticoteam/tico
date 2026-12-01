@@ -188,11 +188,16 @@ describe("a teammate's list", () => {
 
 describe('search hits', () => {
   it("are Cmd+K's: the same few, the id a board shows found by its number first, the task picked among them", async () => {
-    tasks = (p) => (p.get('search') === '412' ? { tasks: [row(412, 'Rate fallback', 'qa')] } : { tasks: [row(7, 'G412 notes', 'qa')] });
+    tasks = (p) => (p.get('number') === '412' ? { tasks: [row(412, 'Rate fallback', 'qa')] } : { tasks: [row(7, 'G412 notes', 'qa')] });
     show({ list: 'search:G412', open: '412', current: cur(row(412, 'Rate fallback', 'qa')) });
     await waitFor(() => expect(titles()).toEqual(['Rate fallback', 'G412 notes']));
     expect(head().textContent).toBe('“G412”');
-    expect(calls.filter((c) => c.includes('search=')).map((c) => new URL(c, 'http://x').searchParams.get('limit'))).toEqual(['8', '8']);
+    // the words, Cmd+K's few; the id a board shows, by its exact number: that one task
+    const asked = calls.map((c) => new URL(c, 'http://x').searchParams).filter((p) => p.has('search') || p.has('number'));
+    expect(asked.map((p) => [p.get('search') ?? `number=${p.get('number')}`, p.get('limit')])).toEqual([
+      ['G412', '8'],
+      ['number=412', '1'],
+    ]);
     expect(screen.getByRole('link', { name: /Rate fallback/ }).getAttribute('aria-current')).toBe('true');
   });
 });

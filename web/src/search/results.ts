@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
-import { pageKey, recentViewsNow, viewKey, type RecentView } from '@/data';
+import { isGoneView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
+import { stripTitleTags } from '@/lib/titleTags';
 import type { SearchHit, SearchProvider } from './providers';
 
 export interface Group {
@@ -10,7 +11,8 @@ export interface Group {
   boost?: number;
 }
 
-const RECENT_KEY = 'tico-next:search-recent';
+// v2: kept for one person in one company (data/recentViews.ts recentWho); the unscoped list before it reads as empty
+const RECENT_KEY = 'tico-next:search-recent.v2';
 const RECENT_MAX = 6;
 export const RECENT = 'Recent';
 /** The top bar's Recent views (data/recentViews.ts), first in Search with nothing typed. */
@@ -80,6 +82,78 @@ export function highlight(text: string, q: string): { text: string; hit: boolean
     .filter(Boolean)
     .map((part) => ({ text: part, hit: ws.some((w) => new RegExp(`^${w}$`, 'i').test(part)) }));
 }
+
+/** Tasks' pill: first, and the one shown as Search opens while its hits are on their way or when it has any. */
+export const TASKS = 'Tasks';
+/** The kinds that always have a pill once words are typed, in this order; any other group with hits (Pipelines,
+    Settings, Actions…) gets one after them. */
+const KINDS = [TASKS, 'Threads', 'Files', 'People'];
+/** A pill's name where it is not its group's: a thread is found by what was said in it. */
+const PILL_NAME: Record<string, string> = { Threads: 'Comments' };
+
+export interface Pill {
+  /** The group it shows (Group.name). */
+  group: string;
+  label: string;
+  /** Open first, then the finished ones (finishedLast). */
+  hits: SearchHit[];
+}
+
+/** The results as pills: the fixed kinds, empty or not, then the other groups that found something, best first. */
+export function pillsOf(groups: Group[]): Pill[] {
+  const by = new Map(groups.map((g) => [g.name, g.hits]));
+  const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: PILL_NAME[group] ?? group, hits: finishedLast(hits) });
+  return [...KINDS.map((k) => pill(k, by.get(k) ?? [])), ...groups.filter((g) => !KINDS.includes(g.name)).map((g) => pill(g.name, g.hits))];
+}
+
+/** Open things first, in their order; then the done and closed tasks, in theirs, under a divider. */
+export const finishedLast = (hits: SearchHit[]): SearchHit[] => [...hits.filter((h) => !h.ended), ...hits.filter((h) => h.ended)];
+
+const norm = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
+const numberOf = (q: string) => norm(q).replace(/^#/, '');
+
+/** A task's row: only a task's title carries leading filing tags ("(B)") to drop. */
+const isTask = (h: SearchHit): boolean => /^task:\d+$/.test(h.key);
+const bareTitle = (h: SearchHit): string => (isTask(h) ? stripTitleTags(h.title) : h.title);
+
+/** The words are a task's number ("412", "#412", or the id its board shows, which its provider names it by). */
+const numberHit = (h: SearchHit, q: string): boolean =>
+  h.number !== undefined && !!norm(q) && (numberOf(q) === String(h.number) || (!!h.name && norm(h.name) === norm(q)));
+
+/** The words name the hit exactly: its whole title (with or without a task's leading tags), its own name, or a task's
+    number. Only such a hit opens on Enter without being picked; any other words add a task. */
+export function isExact(h: SearchHit, q: string): boolean {
+  const w = norm(q);
+  if (!w) return false;
+  return numberHit(h, q) || [h.title, bareTitle(h), h.name].some((t) => t !== undefined && norm(t) === w);
+}
+
+/** A row's title as Search draws it: a task's leading tags ("(B)") only when a searched word is found in them and not
+    in the rest, and its number only when the number is what was searched for. */
+export function shownTitle(h: SearchHit, q: string): { title: string; number?: string } {
+  const bare = bareTitle(h);
+  const tags = bare === h.title ? '' : h.title.slice(0, h.title.lastIndexOf(bare)).toLowerCase();
+  const inTags = words(q).some((w) => {
+    const t = w.replace(/^\(|\)$/g, '');
+    return !!t && tags.includes(t) && !bare.toLowerCase().includes(t);
+  });
+  return { title: inTags ? h.title : bare, ...(numberHit(h, q) && { number: `#${h.number}` }) };
+}
+
+/** The titles two or more of these rows show: each of those rows says where it lives (its aside) after its title. */
+export function sharedTitles(hits: SearchHit[], q: string): Set<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const h of hits) {
+    const t = norm(shownTitle(h, q).title);
+    if (seen.has(t)) twice.add(t);
+    seen.add(t);
+  }
+  return twice;
+}
+
+/** Whether this row says where it lives: another row shows the same title. */
+export const showsAside = (h: SearchHit, q: string, shared: Set<string>): boolean => !!h.aside && shared.has(norm(shownTitle(h, q).title));
 
 /** Rows the actions themselves offer: each `offer()` row, or the action alone when it needs no input. */
 export function actionHits(q: string, actions: Iterable<AnyAction>, ctx: Ctx | null): SearchHit[] {
@@ -210,19 +284,33 @@ export function empty(views: RecentView[], recent: SearchHit[]): Group[] {
   return [...(views.length ? [{ name: VIEWS, hits: views.map(viewHit) }] : []), ...(own.length ? [{ name: RECENT, hits: own }] : [])];
 }
 
+/** A Recent row the app has learned is gone or no longer this person's to see: by its own key (`task:<n>`) or by the
+    view it opens (a doc's `page:/library/<id>`, a thread's, a pipeline's). */
+const gone = (h: SearchHit): boolean => {
+  if (isGoneView(h.key)) return true;
+  const v = viewOf(h);
+  return !!v && isGoneView(v);
+};
+
+/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
+    sees it), without a thing the app has learned is gone or no longer theirs to see. */
 export function readRecent(): SearchHit[] {
+  const who = recentWho();
+  if (!who) return [];
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
-    return Array.isArray(v) ? (v as SearchHit[]).filter((h) => typeof h?.key === 'string' && typeof h.run?.id === 'string') : [];
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? 'null') as { who?: unknown; hits?: unknown } | null;
+    if (!v || v.who !== who || !Array.isArray(v.hits)) return [];
+    return (v.hits as SearchHit[]).filter((h) => typeof h?.key === 'string' && typeof h.run?.id === 'string' && !gone(h));
   } catch {
     return [];
   }
 }
 
 export function remember(hit: SearchHit): void {
+  if (!recentWho()) return;
   try {
-    const next = [hit, ...readRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    const hits = [hit, ...readRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
+    localStorage.setItem(RECENT_KEY, JSON.stringify({ who: recentWho(), hits }));
   } catch {
     // private window or blocked storage: Recent just stays empty
   }

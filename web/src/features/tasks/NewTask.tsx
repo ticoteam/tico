@@ -14,6 +14,9 @@ import { taskHref } from './parts';
 import { holdsNew, listParams, type Filters, type Pipeline, type TaskItem } from './queries';
 import './tasks.css';
 
+/** The longest title a task takes (tasks.create). */
+const TITLE_MAX = 300;
+
 /** A failure that may have been filed anyway (no answer came, the server broke off, or its answer broke off on the way
     and could not be read: `failed: …`, a thrown error that is not the server's): Add again resends it as it was, with
     the same Idempotency-Key, so it lands once. Any answer the server gave takes a new key. */
@@ -78,14 +81,15 @@ export function NewTask({
   // A refusal gives the title back its focus (busy took it away)
   const titleBox = useRef<HTMLInputElement>(null);
   const refused = useRef(false);
-  const ready = title.trim().length > 0;
+  // a title opened from search's words can be longer than a task takes: it stays, and says so, until cut
+  const long = title.trim().length > TITLE_MAX;
+  const ready = title.trim().length > 0 && !long;
   const chosen = pipelines.find((p) => p.id === into);
   // another pipeline starts at its first stage; back on the page's own, at the stage it opened with
   const pick = (p: string) => {
     setInto(p);
     setAt(p === pipeline && stage ? stage : firstOf(p));
   };
-
   const submit = async () => {
     if (!ready || sending.current) return;
     sending.current = true;
@@ -172,7 +176,7 @@ export function NewTask({
           void submit();
         }}
       >
-        <Field ref={titleBox} label="Title" labelHidden placeholder="Title" value={title} onValueChange={setTitle} disabled={busy} autoFocus />
+        <Field ref={titleBox} label="Title" labelHidden placeholder="Title" value={title} onValueChange={setTitle} disabled={busy} autoFocus {...(long && { error: `At most ${TITLE_MAX} characters` })} />
         <div className="field is-wide is-area new-about">
           <textarea
             ref={area}

@@ -49,10 +49,10 @@ describe('task reads by operation', () => {
     expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&per_stage_limit=50&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
   });
 
-  it('searches by words and by the number a board shows', async () => {
+  it('searches by words in the server’s search ranking, and by the number a board shows', async () => {
     answer = () => page;
     await queryClient.fetchQuery(taskHitsQuery('E-12', 5));
-    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true', 'GET /api/v2/tasks?search=12&limit=5&brief=true']);
+    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true&rank=search', 'GET /api/v2/tasks?number=12&limit=1&brief=true']);
   });
 
   it('reads requesters without an offset on the first page and with it after', async () => {

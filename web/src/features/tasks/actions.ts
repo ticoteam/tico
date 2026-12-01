@@ -22,7 +22,7 @@ import {
   type Skipped,
 } from './queries';
 import { firstPipeline } from './home';
-import { VIEW_PREF } from './search';
+import { NEW_TITLE, VIEW_PREF } from './search';
 import { createTag, createTaggedTask, moreTagTasks, saveTag, tagKeyOf } from './queries';
 
 const pipeline = z.string().check(z.minLength(1), z.maxLength(100), z.describe('a pipeline id'));
@@ -78,19 +78,25 @@ export const openTasks = defineAction({
     })),
 });
 
-/** "New task" from search (or Tico): the pipeline opened last, with the New task box up. */
+/** "New task" from search (or Tico): the pipeline opened last, with the New task box up, its title what was searched
+    for when given. The title rides in the step's state, not the address: words typed into search stay out of links. */
 export const composeTask = defineAction({
   id: 'tasks.compose',
   title: 'New task',
   kind: 'view',
-  input: z.strictObject({ pipeline: z.optional(pipeline) }),
-  run: async ({ router, queryClient }, { pipeline: chosen }) => {
+  input: z.strictObject({
+    pipeline: z.optional(pipeline),
+    // not capped here: the words searched for open the box whole, and the box says when a title is too long to file
+    title: z.optional(z.string().check(z.describe('the title the New task box opens with'))),
+  }),
+  run: async ({ router, queryClient }, { pipeline: chosen, title }) => {
     const to = chosen ?? firstPipeline(await queryClient.ensureQueryData(pipelinesQuery));
-    await router.navigate(to ? { to: where(to), search: { new: 1 } as never } : { to: '/tasks' });
+    const state = title?.trim() ? { [NEW_TITLE]: title.trim() } : undefined;
+    await router.navigate(to ? { to: where(to), search: { new: 1 } as never, ...(state && { state: state as never }) } : { to: '/tasks' });
   },
   did: () => 'Opened New task',
   target: () => ({ kind: 'tasks', id: 'new' }),
-  offer: () => [{ input: {} as { pipeline?: string } }],
+  offer: () => [{ input: {} as { pipeline?: string; title?: string } }],
 });
 
 /** Board or list is remembered per pipeline; Archived is a place to look, so going back finds the view it left. */

@@ -1,5 +1,5 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActors } from '@/data';
@@ -54,7 +54,7 @@ import {
   type TaskListParams,
   type TaskItem,
 } from './queries';
-import { filtersOf, LAST_PREF, VIEW_PREF, type PipelinePill, type TasksSearch, type View } from './search';
+import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type PipelinePill, type TasksSearch, type View } from './search';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
 
@@ -120,6 +120,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   // search's "New task" lands here with `new=1`: the box is up, and closing it takes the word out of the address
   const navigate = useNavigate();
   const composing = newIn ?? (search.new ? { stage: null } : null);
+  // search's Add: the words searched for, in the step's state (tasks.compose)
+  const typed = useRouterState({ select: (r) => (r.location.state as unknown as Record<string, unknown> | undefined)?.[NEW_TITLE] });
   const closeNew = () => {
     setNewIn(null);
     if (search.new) void navigate({ to: '.', search: ((prev: TasksSearch) => ({ ...prev, new: undefined })) as never, replace: true });
@@ -189,6 +191,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           owner={filters.owner ?? null}
           // as saved: in this pipeline, under these filters, its stage not drawn shut
           shows={(t) => landsIn(pipeline, filters, t, folds)}
+          initialTitle={!newIn && typeof typed === 'string' ? typed : ''}
         />
       )}
     </>

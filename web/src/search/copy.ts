@@ -3,3 +3,10 @@ export const label = 'Search';
 export const clear = 'Clear';
 export const nothing = 'Nothing for';
 export const ask = 'Ask Tico about';
+export const askShort = 'Ask Tico';
+export const add = '＋ New';
+export const kinds = 'Kinds';
+export const finding = 'Searching';
+// what Enter does, beside ↵ in the foot
+export const open = 'Open';
+export const addKey = 'Add';

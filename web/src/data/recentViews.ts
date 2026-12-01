@@ -81,6 +81,13 @@ export function setRecentHere(who: string, open: string): void {
 
 const out = (r: RecentView) => gone.has(r.key) || r.key === fault || (r.key.startsWith('task:') && gone.has(`task:${taskIn(r.to)}`));
 
+/** Whose lists these are now (`<company>\0<person id>`, '' before the root knows): Search keeps its own Recent for the
+    same person alone. */
+export const recentWho = (): string => here.who;
+
+/** The app learned this view is gone (deleted, not found, no access) in this load. */
+export const isGoneView = (key: string): boolean => gone.has(key);
+
 /** The address's path as one key: without the app's base and a closing slash. */
 export const pageKey = (path: string): string => `page:${path.replace(/^\/next(?=\/|$)/, '').replace(/(.)\/+$/, '$1') || '/'}`;
 

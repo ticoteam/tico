@@ -223,6 +223,10 @@ Type a task's number in the Tasks search (`556`, `#556` or its label, `P556`) an
 pipeline and whether it is open, snoozed, done or closed, if you may read it. Enter opens it. A search with words in it
 looks in the view on screen only. Bots and the CLI take `#556` wherever they take a task.
 
+Search (⌘K) shows Tasks first among its pills: open tasks, then done and closed ones under a line. Enter opens the top
+row when the words are its whole title or its number, or a row picked with the arrows; any other words open New task
+with them as its title. Ask Tico, at the foot, is the one way the words go to Tico.
+
 ## Done, closed and reopen
 
 `tico task done <id> -m "what was done"` says the work of this stage is finished. In General that makes the task Done.

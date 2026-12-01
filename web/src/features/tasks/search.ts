@@ -16,6 +16,9 @@ export const LAST_PREF = 'tasks.pipeline.v1';
 export type PipelinePill = 'for-you' | 'snoozed' | 'done' | 'closed';
 const PILLS: readonly PipelinePill[] = ['for-you', 'snoozed', 'done', 'closed'];
 
+/** The history state's key for the title search's Add opens the New task box with (`tasks.compose`). */
+export const NEW_TITLE = 'newTitle';
+
 /** What a pipeline's address holds: the view (when chosen), the pill (none is All), and the filters. */
 export interface TasksSearch extends Filters {
   view?: View;
@@ -94,8 +97,8 @@ export const pipelinesSearch = defineSearch({
   },
 });
 
-/** Tasks in any pipeline by title words, #N or the id a board shows (G35001), from the server's search; each shows
-    its stage and owner's face. */
+/** Tasks in any pipeline by title words, #N or the id a board shows (G35001), from the server's ranked search; each
+    shows its stage and owner's face, and says whether it is finished and where it lives. */
 export const tasksSearch = defineSearch({
   group: 'Tasks',
   order: 10,
@@ -117,12 +120,16 @@ export const tasksSearch = defineSearch({
     }
     return page.tasks.map((t) => {
       const owner = t.owner_id ? directory?.byId[t.owner_id] : undefined;
+      const pipeline = (t.pipeline_id && names.get(t.pipeline_id)) || undefined;
       return {
         key: `task:${t.number}`,
         title: t.title,
         // "412" or "#412" finds it by its number, "G412" by the id its board shows
         name: id && String(t.number) === id ? words : `#${t.number}`,
-        meta: (t.stage_id && stages.get(t.stage_id)) || (t.pipeline_id && names.get(t.pipeline_id)) || undefined,
+        ...(t.number != null && { number: t.number }),
+        meta: (t.stage_id && stages.get(t.stage_id)) || pipeline,
+        ...(pipeline && { aside: pipeline }),
+        ...((t.status === 'done' || t.status === 'closed') && { ended: t.status }),
         lead: owner ? faceOf(owner) : { icon: 'tasks' as const },
         // opened from here, its list is this search's hits
         run: { id: 'task.open', input: { task: t.number, list: `search:${words}` } },
