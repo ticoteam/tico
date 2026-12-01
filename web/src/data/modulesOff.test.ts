@@ -46,9 +46,12 @@ describe('a module the company runs off', () => {
     queryClient.setQueryData(configQuery.queryKey, { features: { finance: false } } as never);
     expect(recentViewsNow().map((v) => v.key)).toEqual(['page:/company/growth']);
     expect(readRecent()).toEqual([]);
+    // another hit remembered while Finance is off keeps the Finance one on the device
+    remember({ key: 'page:/company/growth', title: 'Company, Growth', run: { id: 'shell.goTo', input: { to: '/company/growth' } } });
+    expect(readRecent().map((h) => h.key)).toEqual(['page:/company/growth']);
     queryClient.setQueryData(configQuery.queryKey, { features: {} } as never);
     expect(recentViewsNow().map((v) => v.key)).toEqual(['page:/company/growth', 'page:/company/finance']);
-    expect(readRecent().map((h) => h.key)).toEqual(['page:/company/finance']);
+    expect(readRecent().map((h) => h.key)).toEqual(['page:/company/growth', 'page:/company/finance']);
     setRecentHere('', '');
   });
 });

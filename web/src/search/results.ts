@@ -289,12 +289,16 @@ export function empty(views: RecentView[], recent: SearchHit[]): Group[] {
 const gone = (h: SearchHit): boolean => {
   if (isGoneView(h.key)) return true;
   const v = viewOf(h);
-  return !!v && (isGoneView(v) || isOffView(v));
+  return !!v && isGoneView(v);
 };
 
-/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
-    sees it), without a thing the app has learned is gone or no longer theirs to see. */
-export function readRecent(): SearchHit[] {
+/** A Recent row of a module this company runs off: kept on the device, listed again once the module is on. */
+const off = (h: SearchHit): boolean => {
+  const v = viewOf(h);
+  return !!v && isOffView(v);
+};
+
+function storedRecent(): SearchHit[] {
   const who = recentWho();
   if (!who) return [];
   try {
@@ -306,10 +310,16 @@ export function readRecent(): SearchHit[] {
   }
 }
 
+/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
+    sees it), without a thing the app has learned is gone or no longer theirs to see. */
+export function readRecent(): SearchHit[] {
+  return storedRecent().filter((h) => !off(h));
+}
+
 export function remember(hit: SearchHit): void {
   if (!recentWho()) return;
   try {
-    const hits = [hit, ...readRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
+    const hits = [hit, ...storedRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
     localStorage.setItem(RECENT_KEY, JSON.stringify({ who: recentWho(), hits }));
   } catch {
     // private window or blocked storage: Recent just stays empty

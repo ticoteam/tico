@@ -340,12 +340,23 @@ def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, cap
     asked = []
     monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
     monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
-    assert hubcli.modules_off(["finance", "budgets"]) == frozenset({"finance"})
-    assert hubcli.modules_off(["tasks", "list"]) == frozenset() and asked == [1]  # only a Finance line asks
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["finance", "-h"]) == frozenset({"finance"})
+    # a command line asks nothing before its call: a company running Finance sees no extra request
+    assert hubcli.modules_off(["finance", "budgets"]) == hubcli.modules_off(["tasks", "list"]) == frozenset()
+    assert hubcli.modules_off(["tasks", "list"], refused=True) == frozenset() and asked == [1, 1]
+    sent = []
+    monkeypatch.setattr(hubcli, "_run", lambda argv, *a: hubcli.cli_plumbing.EXIT_REFUSED)  # refused for its own reason
+    assert hubcli.run(["finance", "budgets"], None) == hubcli.cli_plumbing.EXIT_REFUSED and asked == [1, 1]
+    not_found = hubcli.cli_plumbing.EXIT_NOT_FOUND  # no such route: Finance's are not mounted where it is off
+    monkeypatch.setattr(hubcli, "_run", lambda argv, *a: sent.append(argv) or not_found)
     assert hubcli.run(["finance", "budgets"], None) == hubcli.cli_plumbing.EXIT_USAGE
+    assert "Finance is off for this company" in capsys.readouterr().err and sent == [["finance", "budgets"]]
+    monkeypatch.setattr(hubcli, "_run", lambda argv, *a: 0)  # answered: nothing more is asked
+    assert hubcli.run(["finance", "budgets"], None) == 0 and asked == [1, 1, 1]
+    assert hubcli.run(["finance", "--help"], None) == hubcli.cli_plumbing.EXIT_USAGE and asked == [1, 1, 1, 1]
     assert "Finance is off for this company" in capsys.readouterr().err
     monkeypatch.delenv("HUB_API_URL")
-    assert hubcli.modules_off(["finance", "budgets"]) == frozenset()
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == frozenset()
 
 
 def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monkeypatch, tmp_path):
@@ -360,8 +371,10 @@ def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monke
     monkeypatch.delenv("TICO_PROFILE", raising=False)
     monkeypatch.setenv("HUB_API_URL", "http://localhost:9")  # Finance off there
     monkeypatch.setattr("clients.tico.Client.features", lambda self: {"finance": not self.url.endswith(":9")})
-    assert hubcli.modules_off(["finance", "budgets"]) == frozenset({"finance"})
-    assert hubcli.modules_off(["finance", "budgets"], "on") == frozenset()
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == frozenset({"finance"})
+    assert hubcli.modules_off(["finance", "budgets"], "on", refused=True) == frozenset()
     monkeypatch.setenv("TICO_PROFILE", "on")
-    assert hubcli.modules_off(["finance", "budgets"]) == frozenset()
-    assert hubcli.modules_off(["finance", "budgets"], "missing") == frozenset()  # sign-in is the command's to report
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == frozenset()
+    assert (
+        hubcli.modules_off(["finance", "budgets"], "missing", refused=True) == frozenset()
+    )  # sign-in is the command's to report

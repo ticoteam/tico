@@ -1733,14 +1733,18 @@ def main(argv):
 MODULE_COMMANDS = ("finance",)
 
 
-def modules_off(argv, profile=None):
+def modules_off(argv, profile=None, refused=False):
     """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
-    line that names one of their commands or asks for the whole list (no command, or top-level help). The company is
-    the one the command runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py
-    `company`). None are off when it cannot be read: the hub still refuses each call itself."""
+    line that lists commands (no command, or help) or a module's command the hub `refused` as not found (its routes are
+    not mounted where the module is off): a command it answers, or refuses for another reason, makes
+    no extra request, so a company running Finance sees the same calls as before. The company is the one the command
+    runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py `company`). None are off
+    when it cannot be read: the hub still refuses each call itself."""
     words = [a for a in argv if not a.startswith("-")]
-    listing = not words and (not argv or "-h" in argv or "--help" in argv)
-    if not (listing or words and words[0] in MODULE_COMMANDS):
+    listing = not words or "-h" in argv or "--help" in argv
+    if not (
+        listing and (not words or words[0] in MODULE_COMMANDS) or refused and words and words[0] in MODULE_COMMANDS
+    ):
         return frozenset()
     from clients import profiles
     from clients.tico import APIError, Client
@@ -1758,11 +1762,17 @@ def modules_off(argv, profile=None):
 def run(argv, who, profile=None, fields=None):
     """One command line in its current spelling: parsed here, then answered here or sent to the hub. `profile` and
     `fields` are the global --profile and --fields main() took off the line (clients/cli_plumbing.py)."""
-    off = modules_off(argv, profile)
     words = [a for a in argv if not a.startswith("-")]
-    if words and words[0] in off:
-        print(f"tico {words[0]}: {words[0].title()} is off for this company", file=sys.stderr)
-        return cli_plumbing.EXIT_USAGE
+    off = modules_off(argv, profile)  # asked only for a listing: help, or no command
+    if not (words and words[0] in off):
+        code = _run(argv, who, profile, fields, off)
+        if code != cli_plumbing.EXIT_NOT_FOUND or not (words and words[0] in modules_off(argv, profile, refused=True)):
+            return code
+    print(f"tico {words[0]}: {words[0].title()} is off for this company", file=sys.stderr)
+    return cli_plumbing.EXIT_USAGE
+
+
+def _run(argv, who, profile, fields, off):
     p = parser(off)
     try:
         args = parse(p, argv)
