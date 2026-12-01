@@ -12,7 +12,6 @@ export interface Beat {
 }
 
 export interface Intro {
-  name: string;
   line: string;
   beats?: readonly Beat[];
 }
@@ -22,70 +21,62 @@ const AGENT_BAR: Beat = { sel: '.pane.chat-2, .shell-edge[data-edge="chat"]', la
 
 export const INTROS: Readonly<Record<string, Intro>> = {
   tasks: {
-    name: 'Tasks',
     line: 'Everything your agents made, in order of what moves the goal.',
     beats: [
       { sel: '.col-flow, .nav-flow', label: 'Flow: one by one' },
       { sel: '[data-target="tasks:new"]', label: 'Ask for something new' },
     ],
   },
-  strategy: { name: 'Strategy', line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
+  strategy: { line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
   growth: {
-    name: 'Growth',
     line: 'Every section is an agent and a page.',
     beats: [AGENT_BAR, { sel: '.pane.page', label: 'Or work on its page' }],
   },
-  products: { name: 'Products', line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
-  risk: { name: 'Risk', line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
-  listening: { name: 'Listening', line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR] },
-  contacts: { name: 'Contacts', line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
+  products: { line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
+  risk: { line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
+  listening: { line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR] },
+  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
   finance: {
-    name: 'Finance',
     line: 'Bring in your books. Get a P&L, and give agents budgets.',
     beats: [{ sel: '.page-tabs a[href*="tab=budgets"]', label: 'Agents spend only what you budget' }],
   },
   // The constitution is a locked doc at the top of Rules, not a page of its own: its beat is here.
   rules: {
-    name: 'Rules',
     line: 'Rules between agents, with you, and with outsiders. Each shows who made it.',
     beats: [{ sel: '[data-target="constitution"]', label: 'Above every rule: agents can’t change it' }],
   },
-  routines: { name: 'Routines', line: 'Put repeat work on a schedule.' },
-  usage: { name: 'Usage', line: 'Two meters: your plan runs agents; the credit runs rule checks.' },
+  routines: { line: 'Put repeat work on a schedule.' },
+  usage: { line: 'Two meters: your plan runs agents; the credit runs rule checks.' },
   tools: {
-    name: 'Tools',
     line: 'Connect a tool once. Agents use it, but never see the password.',
     beats: [{ sel: '[data-target^="tool:"]', label: 'Tico holds the keys' }],
   },
   skills: {
-    name: 'Skills',
     line: 'Save how your company does a job. Every agent follows it.',
     beats: [{ sel: '[data-target="skills:new"]', label: 'Save one' }],
   },
   agent: {
-    name: 'an agent',
     line: 'Coach an agent from its own work. Its page updates as you talk.',
     beats: [{ sel: '.pane.page', label: 'Its goal and its work' }],
   },
-  teammate: { name: 'a teammate', line: 'Hand work to a person in one tap.' },
+  teammate: { line: 'Hand work to a person in one tap.' },
   team: {
-    name: 'Team',
     line: 'Add owners and managers any time. Managers can be people or agents.',
     beats: [{ sel: '[data-target="org:add"]', label: 'Add owners and managers' }],
   },
-  company: { name: 'Company', line: 'Your company at a glance. Each section has its own agent.' },
-  pipeline: { name: 'the pipeline editor', line: 'Shape how work moves: its stages, and who does each.' },
-  'needs-you': { name: 'Needs you', line: 'Everything that waits on you, in one place.' },
-  roadmap: { name: 'Roadmap', line: 'What comes now, next and later, and what shipped.' },
-  updates: { name: 'Updates', line: 'What changed across the company.' },
-  tags: { name: 'Tags', line: 'Tags gather tasks from every pipeline.' },
-  learned: { name: 'Learned', line: 'What Tico has learned about how you work.' },
-  calendar: { name: 'Calendar', line: 'Meetings, launches and deadlines land here. Agents add them as they plan.' },
-  files: { name: 'Files', line: 'Uploads attach to the task you choose.' },
-  pages: { name: 'Pages', line: 'Find published pages, open a version, or duplicate a template.' },
-  docs: { name: 'Docs', line: 'Agents write plans and reports here. You can too.' },
-  threads: { name: 'Threads', line: 'Every conversation with people and agents, in one place.' },
-  settings: { name: 'Settings', line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
+  company: { line: 'Your company at a glance. Each section has its own agent.' },
+  pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
+  'needs-you': { line: 'Everything that waits on you, in one place.' },
+  roadmap: { line: 'What comes now, next and later, and what shipped.' },
+  updates: { line: 'What changed across the company.' },
+  tags: { line: 'Tags gather tasks from every pipeline.' },
+  learned: { line: 'What Tico has learned about how you work.' },
+  calendar: { line: 'Meetings, launches and deadlines land here. Agents add them as they plan.' },
+  files: { line: 'Uploads attach to the task you choose.' },
+  pages: { line: 'Find published pages, open a version, or duplicate a template.' },
+  docs: { line: 'Agents write plans and reports here. You can too.' },
+  threads: { line: 'Every conversation with people and agents, in one place.' },
+  settings: { line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
 };
 
 const COMPANY = new Set(['strategy', 'growth', 'products', 'risk', 'listening', 'finance', 'rules', 'routines', 'usage']);

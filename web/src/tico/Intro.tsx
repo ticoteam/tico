@@ -99,7 +99,11 @@ export function PageIntro() {
   useEffect(() => {
     if (replays === asked.current) return;
     asked.current = replays;
-    if (key && person) play(key);
+    if (!key || !person) return;
+    // a replay before the first visit's is the first: said once, and seen
+    if (!played.has(key)) void markIntroSeen(key).catch(() => undefined);
+    played.add(key);
+    play(key);
   }, [replays, key, person]);
 
   if (!shown || shown.key !== key || isPhone()) return null;

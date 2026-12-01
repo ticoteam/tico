@@ -174,6 +174,19 @@ describe('page intros', () => {
     expect(askReplay()).toBe(false);
   });
 
+  it('count "Show me how this works" before the first visit’s as that one: said once, seen once', async () => {
+    seed({ noConfig: true });
+    mount('/company/finance');
+    await wait();
+    expect(said()).toEqual([]);
+    act(() => void askReplay());
+    await waitFor(() => expect(said()).toEqual([INTROS.finance!.line]));
+    act(() => queryClient.setQueryData(configQuery.queryKey, { onboarding_needed: false } as never));
+    await wait();
+    expect(said()).toEqual([INTROS.finance!.line]);
+    expect(posts()).toHaveLength(1);
+  });
+
   it('say it in Tico’s chat and point at the page; with Tico folded on a computer wait, marking nothing', async () => {
     seed();
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(BOX);
