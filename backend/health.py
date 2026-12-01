@@ -73,6 +73,8 @@ from .health_fleet import (
     _rejected as _rejected,
     _needs_sign_in as _needs_sign_in,
     _plans_held as _plans_held,
+    _subscription_runtimes as _subscription_runtimes,
+    _has_working_subscription as _has_working_subscription,
     _rejected_summary as _rejected_summary,
     _computer_login_fixes as _computer_login_fixes,
     _rejected_fixes as _rejected_fixes,
@@ -1842,6 +1844,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             (r["name"] for x in computers if x["online"] for r in x["runtimes"] if r["gateway_covered"]),
             "",
         )
+        # Covered by agent subscriptions: every active bot that would need a computer login for a wanted
+        # runtime has an agent_subscriptions row instead, and the runtime is installed on an online computer.
+        sub_ok = _subscription_runtimes(c, computers, wanted) if not signed else ""
         rejected = _rejected(computers)
         if not wanted:
             checks.append(
@@ -1850,6 +1855,25 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     "Models",
                     "warn",
                     "No AI provider is chosen yet.",
+                    [_fix("Open Providers", "#/settings/providers")],
+                )
+            )
+        elif online and not signed and sub_ok and _has_working_subscription(c, sub_ok):
+            checks.append(
+                _check(
+                    "models",
+                    "Models",
+                    "ok",
+                    f"{_harness_name(sub_ok)} runs on your AI subscriptions.",
+                )
+            )
+        elif online and not signed and sub_ok:
+            checks.append(
+                _check(
+                    "models",
+                    "Models",
+                    "bad",
+                    f"Your {_harness_name(sub_ok)} subscription needs to be reconnected.",
                     [_fix("Open Providers", "#/settings/providers")],
                 )
             )

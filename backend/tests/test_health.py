@@ -909,6 +909,81 @@ def test_queued_work_the_gateway_runs_is_not_held_behind_a_sign_in(environment, 
     assert row["bot"] == "writer" and row["why"] == "Claude login required on Team box"
 
 
+def test_models_check_recognises_agent_subscriptions(environment):
+    """When every active bot on a wanted runtime has an agent_subscription backed by a working
+    model_subscription, the models check is "ok" even though the computer has no local login.
+    When the subscription needs reconnection the check is "bad" with a subscription-specific message.
+    Without any subscription the existing "No online computer is signed in" message stays."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # No subscription at all: the existing blocker stays.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert checks["models"]["summary"] == "No online computer is signed in to your model."
+
+    # Add a working model_subscription and assign it to the bot via agent_subscriptions.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+            "VALUES('writer','claude','plan','sub1','human:ana',?)",
+            (H.now(),),
+        )
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "ok"
+    assert checks["models"]["summary"] == "Claude Code runs on your AI subscriptions."
+
+    # Break the subscription: status becomes needs_reconnect.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id='sub1'")
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert "subscription needs to be reconnected" in checks["models"]["summary"]
+
+    # Restore the subscription.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='working' WHERE id='sub1'")
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "ok"
+
+
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     """Uncached input only: cache reads are cheap and would dominate the count."""
     api = environment()

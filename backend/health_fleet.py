@@ -23,6 +23,8 @@ __all__ = [
     "_rejected",
     "_needs_sign_in",
     "_plans_held",
+    "_subscription_runtimes",
+    "_has_working_subscription",
     "_rejected_summary",
     "_computer_login_fixes",
     "_rejected_fixes",
@@ -132,7 +134,13 @@ def _silent_words(computer: Any):
 
 
 def _login_dependencies(c: Any, settings: Any) -> Any:
-    """Active bots by computer and runtime for the tools that use a computer login."""
+    """Active bots by computer and runtime for the tools that use a computer login.
+
+    Returns ``(run_on, subscription_runtimes)``: *run_on* is
+    ``{runner_id: {runtime: set(bots)}}``, *subscription_runtimes* is the
+    frozenset of runtimes where every active bot that would need a computer
+    login has an ``agent_subscriptions`` row instead (at least one bot does).
+    """
     HE = _HE()
     from .harnesses import harness_caps, normalize_fallback, resolve_harness  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -141,6 +149,8 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     paid = {
         (row["bot"], row["runtime"]) for row in HE.read_cache.rows(c, "SELECT bot,runtime FROM agent_subscriptions")
     }
+    paid_runtimes: set[Any] = {runtime for _, runtime in paid}
+    login_needed: set[Any] = set()
     for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
@@ -159,7 +169,8 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
                 found.setdefault(row['runner_id'], cast("dict[Any, Any]", {})).setdefault(
                     runtime, cast("set[Any]", set())
                 ).add(row['bot'])
-    return found
+                login_needed.add(runtime)
+    return found, frozenset(paid_runtimes - login_needed)
 
 
 def _gateway_covered(c: Any, settings: Any, documents: Any) -> Any:
@@ -268,7 +279,9 @@ def _computers(c: Any, runners_online: Any, settings: Any, limits: Any = None) -
     since = {r["id"] for r in runners_online}
     rows, fleet = cast("list[Any]", []), HE.runner_versions.load(c)
     _, assigned = HE.providers.runtimes_needed(c, settings)
-    run_on = HE._login_dependencies(c, settings)
+    run_on, sub_runtimes = HE._login_dependencies(c, settings)
+    # Stash subscription-covered runtimes for the models check (backend/health.py).
+    HE.read_cache.value(c, ("health_sub_runtimes",), lambda: sub_runtimes, shared=True)
     # The one default a computer installs for its first sign-in (providers.default_runtime), not every provider's
     # runtime while the company has no default model: the runner installs only that one.
     default = HE.providers.default_runtime(HE.providers.load(c, settings))
@@ -453,6 +466,44 @@ def _plans_held(computers: Any):
     return out
 
 
+def _subscription_runtimes(c: Any, computers: Any, wanted: Any) -> str:
+    """The first wanted runtime that runs on agent subscriptions on an online computer where it is
+    installed, or ``""`` when none does.  Uses the frozenset stashed by ``_computers``."""
+    HE = _HE()
+    sub_managed: Any = HE.read_cache.value(c, ("health_sub_runtimes",), lambda: frozenset[str](), shared=True)
+    if not sub_managed:
+        return ""
+    return next(
+        (
+            r["name"]
+            for x in computers
+            if x["online"]
+            for r in x["runtimes"]
+            if r["name"] in wanted and r["installed"] and r["name"] in sub_managed
+        ),
+        "",
+    )
+
+
+def _has_working_subscription(c: Any, runtime: str) -> bool:
+    """Whether at least one active bot has a working ``model_subscriptions`` row backing its
+    ``agent_subscriptions`` choice for *runtime*."""
+    from .agent_subscriptions import POOL_KINDS_SQL  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    return bool(
+        c.execute(
+            "SELECT 1 FROM agent_subscriptions a JOIN bots b ON b.id=a.bot AND b.state='active' "
+            "WHERE a.runtime=? AND ("
+            "(a.kind<>'pool' AND a.subscription_id<>'' AND EXISTS ("
+            "SELECT 1 FROM model_subscriptions s WHERE s.id=a.subscription_id AND s.status='working')) OR "
+            "(a.kind='pool' AND a.person<>'' AND EXISTS ("
+            f"SELECT 1 FROM model_subscriptions s WHERE s.owner_id=a.person AND s.kind IN ({POOL_KINDS_SQL}) "
+            "AND s.status='working'))) LIMIT 1",
+            (runtime,),
+        ).fetchone()
+    )
+
+
 def _rejected_summary(rows: Any):
     """What to do about it; the reason is the harness's own sanitized words, never the key."""
     HE = _HE()
@@ -479,7 +530,7 @@ def _computer_login_fixes(c: Any, settings: Any, rows: Any):
     HE = _HE()
     from urllib.parse import quote
 
-    logins = HE._login_dependencies(c, settings)
+    logins, _ = HE._login_dependencies(c, settings)
     fixes: dict[Any, Any] = {}
     for label, runtime, runner in rows:
         if runner not in fixes and len(fixes) == 5:
