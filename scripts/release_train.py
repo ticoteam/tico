@@ -412,8 +412,14 @@ class GitHub:
 
     def ceiling_stopped(self, run):
         """Whether ci.yml's ceiling job stopped this validation run: that job failed on the ceiling's message (an API
-        error would fail it too, so the message is what counts)."""
-        for entry in self.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs"):
+        error would fail it too, so the message is what counts). A GitHub error reading one run's jobs (e.g. a
+        persistent 502 on an older run) is logged and skipped so it never blocks the whole day's train."""
+        try:
+            entries = self.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs")
+        except Fail as exc:
+            print("ceiling_stopped: skipping run %s (%s)" % (run.get("id"), exc), file=sys.stderr)
+            return False
+        for entry in entries:
             if entry.get("name") == "ceiling" and entry.get("conclusion") == "failure":
                 return "ceiling reached" in self.job_log(entry["id"])
         return False

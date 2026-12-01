@@ -503,6 +503,12 @@ def test_the_ceiling_job_counts_as_a_stop_only_on_its_own_message(monkeypatch):
     jobs[0]["conclusion"] = "skipped"
     assert not gh.ceiling_stopped({"id": 9})
 
+    def fail_502(path, key=None, limit=10):
+        raise rt.Fail("GitHub GET actions/runs/9/jobs: 502 Server Error")
+
+    monkeypatch.setattr(gh, "pages", fail_502)
+    assert not gh.ceiling_stopped({"id": 9})
+
 
 class FakeCheckout:
     """The checkout's answers: the tokens a range selects (None when its diff cannot be read) and the plan it makes."""
