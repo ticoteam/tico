@@ -81,6 +81,9 @@ const modal = (page: Page, title?: string) => {
 };
 /** The layers open: the task, a file over it. */
 const layers = (page: Page) => page.locator('.vw');
+const preview = (page: Page) => layers(page).filter({ has: page.locator('.tv-preview') });
+const comments = (task: Locator) => task.getByRole('complementary', { name: 'Comments', exact: true });
+const approveEmail = (sheet: Locator) => sheet.getByRole('button', { name: 'Approve', exact: true });
 /** The address's search, as the app wrote it. */
 const searchOf = (page: Page) => Object.fromEntries(new URL(page.url()).searchParams);
 const sql = <T = Record<string, unknown>>(hub: Seeded, query: string) => call<T[]>(hub, `/_e2e/sql?q=${encodeURIComponent(query)}`);
@@ -145,29 +148,25 @@ test('For you: open the first case over Tasks and approve it; the next case open
   const top = await rows.first().getAttribute('href');
   const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
   await rows.first().click();
-  // the task opens over Tasks: its list (Needs you), its agent's chat and the task, Tasks still under it
   const over = modal(page);
-  await expect(over.locator('.ap-subj')).toHaveText(first!.subject);
+  const email = preview(page);
   expect(new URL(page.url()).pathname).toBe('/tasks');
   const list = over.locator('nav[aria-label="List"]');
   await expect(list.locator('.li-head')).toContainText('Needs you');
   await expect(list.locator('a.li')).toHaveCount(2);
-  await expect(over.locator('aside[aria-label="Chat"]')).toBeVisible();
-  // the email fills the task's column: its subject and letter drawn, its scroll down to the column's foot
-  const box = async (sel: string) => (await over.locator(sel).first().boundingBox())!;
-  expect((await box('.ap-subj')).height).toBeGreaterThan(0);
-  expect((await box('.ap-mail')).height).toBeGreaterThan(0);
-  const [scroll, column] = [await box('.ap-scroll'), await box('.tmd-task')];
-  expect(scroll.height).toBeGreaterThan(300);
-  expect(Math.abs(scroll.y + scroll.height - (column.y + column.height))).toBeLessThan(2);
+  await expect(comments(over)).toBeVisible();
+  await expect(over.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
+  await expect(email.locator('.ap-subj')).toHaveText(first!.subject);
+  await expect(email.locator('.ap-mail')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('modal-1440.png') });
-  const decision = over.locator('section[aria-label="The decision"]');
-  const approve = decision.getByRole('button', { name: 'Approve', exact: true });
+  const approve = approveEmail(email);
   await expect(approve).toBeEnabled();
   const opened = page.url();
   await approve.click();
   // nothing else on it waits on Dana: the next case of Needs you opens in place, its row left the list
-  await expect(over.locator('.ap-subj')).toHaveText(second!.subject);
+  await expect(email).toHaveCount(0);
+  await expect.poll(() => searchOf(page).task).toBe(String(second!.number));
   expect(page.url()).not.toBe(opened);
   await expect(list.locator('a.li')).toHaveCount(1);
   // The OK is Dana's own, bound to the copy she was shown; the other still waits
@@ -175,8 +174,10 @@ test('For you: open the first case over Tasks and approve it; the next case open
   await expect.poll(() => okAt(first!.approval)).not.toBeNull();
   expect(await okAt(second!.approval)).toBeNull();
   // the last case: approved, the list is done and the task closes, back on Tasks as it was
-  await expect(decision.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
-  await decision.getByRole('button', { name: 'Approve', exact: true }).click();
+  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
+  await expect(email.locator('.ap-subj')).toHaveText(second!.subject);
+  await expect(approve).toBeEnabled();
+  await approve.click();
   await expect(over).toHaveCount(0);
   await expect(page).toHaveURL(`${hub.url}/tasks`);
   // the send's toast stays, with its Undo
@@ -199,16 +200,20 @@ test('For you: Undo on the sent case, with the next one open over Tasks, takes t
   const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
   await rows.first().click();
   const over = modal(page);
-  await expect(over.locator('.ap-subj')).toHaveText(first!.subject);
-  await over.locator('section[aria-label="The decision"]').getByRole('button', { name: 'Approve', exact: true }).click();
-  await expect(over.locator('.ap-subj')).toHaveText(second!.subject);
+  const email = preview(page);
+  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
+  await expect(email.locator('.ap-subj')).toHaveText(first!.subject);
+  await approveEmail(email).click();
+  await expect(email).toHaveCount(0);
+  await expect.poll(() => searchOf(page).task).toBe(String(second!.number));
   const grant = async () => (await sql<{ ok_at: string | null; revoked_at: string | null }>(hub, `SELECT ok_at, revoked_at FROM ok_grants WHERE requirement_id='${first!.approval}'`))[0];
   await expect.poll(async () => (await grant())?.ok_at ?? null).not.toBeNull();
   // the send's toast is in the task's layer, its Undo in reach while the next case is open
   await over.getByRole('button', { name: 'Undo' }).click();
   // the OK taken back is revoked for good (answers.undo)
   await expect.poll(async () => (await grant())?.revoked_at ?? null).not.toBeNull();
-  await expect(over.locator('.ap-subj')).toHaveText(second!.subject);
+  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
+  await expect(email.locator('.ap-subj')).toHaveText(second!.subject);
   clean(page);
 });
 
@@ -233,7 +238,7 @@ test("a task on an agent's page opens over it; Close leaves the page as it was",
   clean(page);
 });
 
-test("an agent's newest pictures and videos lead its sidebar and its task; each opens in the viewer", async ({ browser, hub }) => {
+test("an agent's newest pictures and videos appear in its sidebar and task gallery and open in the viewer", async ({ browser, hub }) => {
   const made = await call<{ id: string; number: number; title: string; video: string }>(hub, `/_e2e/made?title=${encodeURIComponent('Beach clean promo')}`, 'POST');
   const page = await open(browser, hub, '/team/engineering-manager');
   // the sidebar's Made recently: the video and the two pictures as tiles, each captioned with its task
@@ -250,13 +255,14 @@ test("an agent's newest pictures and videos lead its sidebar and its task; each 
   await page.keyboard.press('Escape');
   await expect(page.locator('.pv-img')).toHaveCount(0);
 
-  // its task is a click away: it opens over the page, its pictures and videos first, above the page it opens on
+  // The task's gallery lives in Details, under Pages and files.
   await recent.getByRole('link', { name: made.title }).first().click();
   const over = modal(page, made.title);
   await expect(over).toBeVisible();
-  const strip = over.locator('[data-target="task-media"]').getByRole('list', { name: 'Pictures and videos' });
+  const gallery = over.getByRole('region', { name: 'Pages and files' });
+  await gallery.getByRole('button', { name: /Pages and files/ }).click();
+  const strip = gallery.getByRole('list', { name: 'Pictures and videos' });
   await expect(strip.getByRole('button')).toHaveCount(3);
-  await expect(over.locator('.tv-view > *').first()).toHaveAttribute('data-target', 'task-media');
   // a task's strip reads each picture as it nears the screen; the sidebar's six at most read at once
   await expect(strip.locator('img[loading="lazy"]')).toHaveCount(3);
   await shown(strip, 3);
@@ -317,9 +323,11 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   await page.locator('a.row.task', { hasText: draft!.title }).click();
   const over = modal(page, draft!.title);
   await expect(over).toBeVisible();
-  await over.getByRole('link', { name: 'Details', exact: true }).first().click();
-  await over.locator('a.dt-file', { hasText: 'launch-notes' }).click();
+  const gallery = over.getByRole('region', { name: 'Pages and files' });
+  await gallery.getByRole('button', { name: /Pages and files/ }).click();
+  await gallery.getByRole('link', { name: 'launch-notes', exact: true }).click();
   await expect(layers(page)).toHaveCount(2);
+  await expect(preview(page)).toContainText('Launch on Friday.');
   await page.keyboard.press('Escape');
   await expect(layers(page)).toHaveCount(1);
   await over.getByRole('button', { name: 'Close', exact: true }).click();
@@ -396,10 +404,12 @@ test("an approval card in an agent's chat opens the case over the agent's page; 
   const before = page.url();
   await card.click();
   const over = modal(page);
-  await expect(over.locator('.ap-subj')).toHaveText(subject);
+  const email = preview(page);
+  await expect(email.locator('.ap-subj')).toHaveText(subject);
   expect(new URL(page.url()).pathname).toBe('/team/engineering-manager');
-  // the case's own chat is beside it
-  await expect(over.locator('aside[aria-label="Chat"]')).toBeVisible();
+  await email.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(email).toHaveCount(0);
+  await expect(comments(over)).toBeVisible();
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(over).toHaveCount(0);
   await expect(page).toHaveURL(before);
@@ -434,12 +444,10 @@ test('board: drag a card to another stage, and Move to does the same', async ({ 
 test("an agent answering: an @mention in a task's comments shows it got it, its reply being written, then the reply, on every page open on it; its own chat shows the same row", async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, `/task/${draft!.number}`);
-  const chat = modal(page, draft!.title).locator('aside[aria-label="Chat"]');
+  const chat = comments(modal(page, draft!.title));
   // the same task open on a phone: what it shows comes pushed, not from the click
   const phone = await open(browser, hub, `/task/${draft!.number}`, PHONE);
-  const over = modal(phone, draft!.title);
-  await over.locator('.tmd-panes').getByRole('button', { name: 'Chat', exact: true }).tap();
-  const small = over.locator('aside[aria-label="Chat"]');
+  const small = comments(modal(phone, draft!.title));
   const both = [chat, small];
 
   const box = chat.getByRole('textbox', { name: 'Add a comment' });
@@ -733,22 +741,18 @@ test("phone: a case opening shows its page while it loads; its chat's card for t
   await page.goto(`${hub.url}${href}`);
   const over = modal(page);
   await expect(over.locator('.tmd-task')).toBeVisible();
-  await expect(over.locator('.ap-subj')).toHaveCount(0);
+  const email = preview(page);
+  await expect(email).toHaveCount(0);
   release();
-  await expect(over.locator('.ap-subj')).toHaveText(subject);
-  // its chat up: the decision docked under the page goes with it
-  const decision = over.locator('section[aria-label="The decision"]');
-  await expect(decision).toBeVisible();
-  await over.locator('.tmd-panes').getByRole('button', { name: 'Chat', exact: true }).tap();
-  const chat = over.locator('aside[aria-label="Chat"]');
+  const chat = comments(over);
   await expect(chat).toBeVisible();
-  await expect(decision).toBeHidden();
-  // the email's card in the chat: the email itself shows again, its Approve with it
-  await chat.locator('a[data-target^="approval:"]').first().tap();
-  await expect(over.locator('.tmd-task')).toBeVisible();
-  await expect(over.locator('.ap-subj')).toHaveText(subject);
-  await expect(decision.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
-  await expect(chat).toBeHidden();
+  await expect(approveEmail(over)).toHaveCount(0);
+  await chat.locator('a[data-target^="approval:"]').tap();
+  await expect(email.locator('.ap-subj')).toHaveText(subject);
+  await expect(approveEmail(email)).toBeEnabled();
+  await email.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(email).toHaveCount(0);
+  await expect(chat).toBeVisible();
   clean(page);
 });
 
@@ -760,17 +764,22 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   const over = modal(page, draft!.title);
   await expect(over).toBeVisible();
   expect(searchOf(page)).toMatchObject({ view: 'list', task: String(draft!.number), list: 'launch' });
-  // the task, or its chat: two tabs
-  const panes = over.locator('.tmd-panes');
-  await expect(over.locator('.tmd-task')).toBeVisible();
-  await panes.getByRole('button', { name: 'Chat', exact: true }).tap();
-  await expect(over.locator('aside[aria-label="Chat"]')).toBeVisible();
+  const commentsTab = over.getByRole('tab', { name: 'Comments', exact: true });
+  const detailsTab = over.getByRole('tab', { name: 'Details', exact: true });
+  await expect(commentsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(comments(over)).toBeVisible();
   await expect(over.locator('.tmd-task')).toBeHidden();
   // its fields at 16px or more: iOS zooms the page into a smaller one when it is typed in
-  const sizes = await over.locator('input:not([type=file]), textarea, [contenteditable="true"]').evaluateAll((els) => els.map((e) => parseFloat(getComputedStyle(e).fontSize)));
+  const fields = comments(over).locator('input:not([type=file]), textarea, [contenteditable="true"]');
+  // Comments is picked as soon as the task arrives, and its thread loads after: wait for the editor to mount
+  await expect(fields.first()).toBeVisible();
+  const sizes = await fields.evaluateAll((els) => els.map((e) => parseFloat(getComputedStyle(e).fontSize)));
   expect(sizes.length).toBeGreaterThan(0);
   expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
-  await panes.getByRole('button', { name: 'Task', exact: true }).tap();
+  await detailsTab.tap();
+  await expect(detailsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(over.locator('.tmd-task')).toBeVisible();
+  await expect(comments(over)).toBeHidden();
   await page.screenshot({ path: test.info().outputPath('modal-390.png') });
   // the board's list pulls up from the bottom; another task from it opens in place
   const list = over.locator('nav[aria-label="List"]');

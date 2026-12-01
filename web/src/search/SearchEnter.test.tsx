@@ -191,6 +191,8 @@ describe('Search Enter opens an exact match, else adds a task, and never hands t
   it('never presses the foot’s ＋ New or Ask Tico on Enter, even with the pointer over them', async () => {
     gather.mockResolvedValue([people]);
     const field = await open('QA Owner');
+    // the foot's buttons show before the results arrive: wait for the row the arrows will pick
+    await screen.findByRole('option', { name: /QA Owner/ });
     const ask = await askButton();
     await screen.findByRole('option', { name: /QA Owner/ });
     const add = screen.getByRole('button', { name: '＋ New' });
