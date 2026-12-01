@@ -182,6 +182,15 @@ export function listParams(pipeline: string, f: Filters): TaskListParams {
   return p;
 }
 
+/** Whether a list read with `p` holds a task just filed, as the server would read it: the owner it narrows to, its
+    words in the title. A new task has no tag, no date, nobody's turn yet, and the server may match an asker or a
+    search's #N it cannot see here, so any other narrowing says no: such a list is read again, never guessed into. */
+export function holdsNew(p: Partial<TaskListParams>, t: Pick<TaskItem, 'title' | 'owner_id'>): boolean {
+  if (p.owner && p.owner !== t.owner_id) return false;
+  if (p.search && !t.title.toLowerCase().includes(p.search.toLowerCase())) return false;
+  return !(p.label || p.late || p.turn || p.requester || p.due);
+}
+
 /** The rows in the order `sort` draws them: as read for the board's order and Priority (the server's), else by when each was made, as the
     server pages them (a missing date first in Oldest), so a row the stream adds lands in its place, not at the end. */
 export function inOrder<T extends Pick<TaskItem, 'id' | 'created_at'>>(rows: readonly T[], sort: Sort | undefined): readonly T[] {
@@ -415,8 +424,9 @@ function filed<T extends { task?: unknown }>(made: T): T {
   throw Object.assign(new Error(reason), { code: `held: ${reason}` });
 }
 
-/** File a task: a pending row shows in its stage at once, and becomes the real one when it lands. `key`: the
-    Idempotency-Key, the same for a resend of the same task. */
+/** File a task: a pending row shows in its stage at once in the lists it fits, and becomes the real one when it lands;
+    the pipeline's other lists (a tag's, Late) are read again then. `key`: the Idempotency-Key, the same for a resend
+    of the same task. */
 export async function createTask(input: NewTask, lists: QueryKey[], key?: string): Promise<Created> {
   const tmp = `tmp:${newId()}`;
   const first = queryClient.getQueryData<Pipeline[]>(pipelinesQuery.queryKey)?.find((p) => p.id === input.pipeline)?.stages[0];
@@ -438,8 +448,9 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
     stage_since: now,
     version: 0,
   };
+  const fits = lists.filter((k) => holdsNew((k[2] ?? {}) as Partial<TaskListParams>, row));
   const { task } = await write<{ task: TaskItem }>({
-    key: lists.length ? lists : keys.tasks.list(listParams(input.pipeline, {})),
+    key: fits.length ? fits : keys.tasks.list(listParams(input.pipeline, {})),
     idempotencyKey: key,
     optimistic: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: [row, ...cur.tasks] },
     send: async (idempotencyKey) => {
@@ -469,6 +480,7 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
       },
     revert: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: cur.tasks.filter((t) => t.id !== tmp) },
   });
+  for (const queryKey of lists) if (!fits.includes(queryKey)) void queryClient.invalidateQueries({ queryKey, exact: true });
   return { task, notMoved };
 }
 

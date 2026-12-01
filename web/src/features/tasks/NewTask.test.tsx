@@ -6,11 +6,11 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { queryClient } from '@/data';
+import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import type { Actor } from '@/data';
-import { landsIn, NewTask, type Filed } from './NewTask';
-import { pipelinesQuery, type Pipeline, type TaskItem } from './queries';
+import { landsIn, NewTask } from './NewTask';
+import { listParams, pipelinesQuery, type Pipeline, type TaskItem, type TaskPage } from './queries';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -79,7 +79,7 @@ function show(node: ReactNode) {
   return router;
 }
 
-type More = { stage?: string; initialTitle?: string; tag?: { id: string; key: string }; owner?: string | null; shows?: (f: Filed) => boolean };
+type More = { stage?: string; initialTitle?: string; tag?: { id: string; key: string }; owner?: string | null; shows?: (t: TaskItem) => boolean };
 let shown: ReturnType<typeof show>;
 const openNew = (more: More = {}) => {
   const onOpenChange = vi.fn();
@@ -121,6 +121,8 @@ describe('New task', () => {
     await waitFor(() => expect(add.disabled).toBe(false));
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect((within(dialog).getByLabelText('Title') as HTMLInputElement).value).toBe('Check the copy');
+    // busy took the title's focus; the refusal gives it back, to fix and send again
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText('Title')));
     expect(posts.map((p) => p.url)).toEqual(['/api/v2/tasks']);
   });
 
@@ -136,8 +138,14 @@ describe('New task', () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.body).toEqual({ title: 'Check the copy', pipeline: 'eng' });
     expect(add.getAttribute('aria-busy')).toBe('true');
-    // one button, Add; Escape does not take it away while it is sent: its answer decides
-    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['Add']);
+    // nothing in the draft changes while it is sent: what was typed then would be lost when it closes
+    for (const field of ['Title', 'Description']) expect((within(dialog).getByLabelText(field) as HTMLInputElement).disabled).toBe(true);
+    for (const chip of ['Pipeline', 'Stage', 'Owner']) fireEvent.click(within(dialog).getByRole('combobox', { name: chip }));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    // neither Cancel nor Escape takes it away while it is sent: its answer decides
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    fireEvent.click(cancel);
     fireEvent.keyDown(within(dialog).getByLabelText('Title'), { key: 'Escape' });
     expect(onOpenChange).not.toHaveBeenCalled();
     await act(async () => land({ status: 200, body: { task: made() } }));
@@ -159,12 +167,13 @@ describe('New task', () => {
     expect(posts.map((p) => p.url)).toEqual(['/api/v2/tasks', '/api/v2/tasks/n1/move']);
   });
 
-  it('Add again after no sure answer resends it with the same key; a changed title or a refusal takes a new one', async () => {
+  it('Add again after no sure answer resends it with the same key, a new stage too; a changed title or a refusal takes a new one', async () => {
     const answers: Reply[] = [
       { status: 502, body: 'Bad Gateway' },
       { status: 502, body: 'Bad Gateway' },
       { status: 422, body: { error: { code: 'bad_title', detail: 'That title is taken.' } } },
       { status: 200, body: { task: made() } },
+      { status: 200, body: { task: made('qa') } },
     ];
     serve(() => answers.shift());
     const onOpenChange = openNew({ initialTitle: 'Check the copy' });
@@ -176,6 +185,8 @@ describe('New task', () => {
       await waitFor(() => expect(add.disabled).toBe(false));
     };
     await press(1);
+    // the stage is a move after the create, not part of it: the create sent again is the same one
+    await choose('Stage', 'QA');
     await press(2);
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the copy again' } });
     await press(3);
@@ -291,18 +302,60 @@ describe('New task', () => {
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain("Couldn't create the task"));
     expect(added()).toBeUndefined();
   });
+
+  it('reads the task as saved: the list narrowed to GM, the stage giving it to nobody, says "Added to"', async () => {
+    serve(() => ({ status: 200, body: { task: made() } }));
+    const onOpenChange = openNew({ initialTitle: 'Check the copy', owner: GM.id, shows: (t) => landsIn('eng', { owner: GM.id }, t) });
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(posts[0]?.body).toEqual({ title: 'Check the copy', pipeline: 'eng', owner: GM.id });
+    await waitFor(() => expect(added()?.textContent).toContain('Added to Engineering'));
+  });
+
+  it('Cancel closes it while nothing is sent', async () => {
+    serve(() => undefined);
+    const onOpenChange = openNew({ initialTitle: 'Check the copy' });
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(posts).toEqual([]);
+  });
+
+  it('shows the pending row only in the lists it fits; a tag-filtered list is read again, never guessed into', async () => {
+    let land!: (r: Reply) => void;
+    serve(() => new Promise<Reply>((done) => (land = done)));
+    const page = (): TaskPage => ({ tasks: [], next_after: null }) as unknown as TaskPage;
+    const plain = keys.tasks.list(listParams('eng', {}));
+    const tagged = keys.tasks.list(listParams('eng', { tag: 'bug' }));
+    queryClient.setQueryData(plain, page());
+    queryClient.setQueryData(tagged, page());
+    const onOpenChange = openNew({ initialTitle: 'Check the copy' });
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const titles = (k: readonly unknown[]) => queryClient.getQueryData<TaskPage>(k)?.tasks.map((x) => x.title);
+    expect(titles(plain)).toEqual(['Check the copy']);
+    expect(titles(tagged)).toEqual([]);
+    await act(async () => land({ status: 200, body: { task: made() } }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(titles(tagged)).toEqual([]);
+    expect(queryClient.getQueryState(tagged)?.isInvalidated).toBe(true);
+  });
 });
 
-describe('landsIn: whether the list on screen shows a task just filed', () => {
-  const filed: Filed = { title: 'Check the copy', pipeline: 'gen', stage: 'todo', owner: 'bot:gm' };
+describe('landsIn: whether the list on screen shows the task as saved', () => {
+  const saved: TaskItem = { ...made('todo', 'gen'), owner_id: 'bot:gm' };
   it.each([
-    ['the same pipeline, unfiltered', 'gen', {}, true],
-    ['narrowed to its owner, words in its title', 'gen', { owner: 'bot:gm', q: 'COPY' }, true],
-    ['another pipeline', 'eng', {}, false],
-    ['narrowed to another owner', 'gen', { owner: 'human:me' }, false],
-    ['words not in its title', 'gen', { q: 'pricing' }, false],
-    ['a filter a new task never meets (a tag)', 'gen', { tag: 'bug' }, false],
-  ] as const)('%s', (_name, pipeline, filters, out) => {
-    expect(landsIn(pipeline, filters, filed)).toBe(out);
+    ['the same pipeline, unfiltered', 'gen', {}, [], true],
+    ['narrowed to its owner, words in its title', 'gen', { owner: 'bot:gm', q: 'COPY' }, [], true],
+    ['another stage drawn shut', 'gen', {}, ['doing'], true],
+    ['its stage drawn shut', 'gen', {}, ['todo'], false],
+    ['another pipeline', 'eng', {}, [], false],
+    ['narrowed to another owner', 'gen', { owner: 'human:me' }, [], false],
+    ['words not in its title', 'gen', { q: 'pricing' }, [], false],
+    ['a filter a new task never meets (a tag)', 'gen', { tag: 'bug' }, [], false],
+  ] as const)('%s', (_name, pipeline, filters, folded, out) => {
+    expect(landsIn(pipeline, filters, saved, folded)).toBe(out);
   });
 });

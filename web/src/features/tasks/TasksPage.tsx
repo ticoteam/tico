@@ -187,7 +187,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           pipeline={pipeline}
           stage={composing.stage}
           owner={filters.owner ?? null}
-          shows={(f) => landsIn(pipeline, filters, f)}
+          // as saved: in this pipeline, under these filters, its stage not drawn shut
+          shows={(t) => landsIn(pipeline, filters, t, folds)}
         />
       )}
     </>

@@ -11,7 +11,7 @@ import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { watchKeyboard } from '@/lib/keyboard';
 import { taskHref } from './parts';
-import type { Filters, Pipeline, TaskItem } from './queries';
+import { holdsNew, listParams, type Filters, type Pipeline, type TaskItem } from './queries';
 import './tasks.css';
 
 /** A failure that may have been filed anyway (no answer came, the server broke off, or its answer broke off on the way
@@ -25,23 +25,16 @@ const ADDED_MS = 4000;
 /** The owner chip's "nobody": actor ids always carry a kind (`human:`, `bot:`), so this names none of them. */
 const NOBODY = 'nobody';
 
-/** What was filed, for the page to say whether its list shows it. */
-export type Filed = { title: string; pipeline: string; stage: string | null; owner: string | null };
-
-/** Whether a pipeline's board or list (or its Roadmap) under `filters` shows a task just filed: in that pipeline, for
-    the owner it narrows to, its words in the title. A new task has no tag, no date, nobody's turn and nobody asked by
-    name yet, so any other filter leaves it out of sight; when unsure it says no, so the link to it is never missing. */
-export function landsIn(pipeline: string, filters: Filters, f: Filed): boolean {
-  if (f.pipeline !== pipeline) return false;
-  if (filters.owner && filters.owner !== f.owner) return false;
-  if (filters.q && !f.title.toLowerCase().includes(filters.q.toLowerCase())) return false;
-  return !(filters.tag || filters.late || filters.waiting || filters.asked || filters.due);
+/** Whether a pipeline's board or list under `filters` shows the task as saved: in that pipeline, a list that holds it
+    (`holdsNew`: when unsure it says no, so the link to it is never missing), and not in a stage drawn shut (`folded`). */
+export function landsIn(pipeline: string, filters: Filters, t: TaskItem, folded: readonly string[] = []): boolean {
+  return t.pipeline_id === pipeline && holdsNew(listParams(pipeline, filters), t) && !(t.stage_id && folded.includes(t.stage_id));
 }
 
-/** New task, the Add sheet (P9): a title, a description, the defaults as chips (pipeline, stage, owner) and one Add. On a
-    phone it is a sheet on the keyboard. The row shows at once; the sheet stays, busy, until the server has the task, and
-    keeps the draft when it refuses. When the page's list will not show the new task, "Added to <pipeline> ›" stays 4 s
-    and opens it. */
+/** New task, the Add sheet (P9): a title, a description, the defaults as chips (pipeline, stage, owner), Cancel and Add.
+    On a phone it is a sheet on the keyboard. The row shows at once; the sheet stays, busy and unchanged, until the
+    server has the task, and keeps the draft when it refuses. When the page's list will not show the task as saved,
+    "Added to <pipeline> ›" stays 4 s and opens it. */
 export function NewTask({
   open,
   onOpenChange,
@@ -51,7 +44,7 @@ export function NewTask({
   owner,
   tag,
   initialTitle = '',
-  shows = (f) => f.pipeline === pipeline,
+  shows = (t) => t.pipeline_id === pipeline,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -64,9 +57,9 @@ export function NewTask({
   tag?: { id: string; key: string };
   /** The title it opens with (search's Add: the words searched for). Read as it opens: each caller mounts it to open. */
   initialTitle?: string;
-  /** Whether the list on screen shows the task filed: when not, "Added to <pipeline> ›" says where it went. By default
-      the list is `pipeline`'s, unfiltered. */
-  shows?: (filed: Filed) => boolean;
+  /** Whether the list on screen shows the task as the server saved it (its pipeline, stage, owner and title): when not,
+      "Added to <pipeline> ›" says where it went. By default the list is `pipeline`'s, unfiltered and open. */
+  shows?: (saved: TaskItem) => boolean;
 }) {
   const create = useAction(tag ? 'tags.newTask' : 'tasks.create');
   const actors = useActors();
@@ -82,6 +75,9 @@ export function NewTask({
   const sending = useRef(false);
   // The draft as last sent and its Idempotency-Key: the same draft sent again keeps it, a changed one takes a new one.
   const sent = useRef<{ draft: string; key: string } | null>(null);
+  // A refusal gives the title back its focus (busy took it away)
+  const titleBox = useRef<HTMLInputElement>(null);
+  const refused = useRef(false);
   const ready = title.trim().length > 0;
   const chosen = pipelines.find((p) => p.id === into);
   // another pipeline starts at its first stage; back on the page's own, at the stage it opened with
@@ -98,22 +94,24 @@ export function NewTask({
       const fields = { title: title.trim(), pipeline: into, owner: who || null, message: about.trim() || null };
       // it is filed into the first stage: only another one is a move once it lands (a tag's New task files it there)
       const moveTo = !tag && at && at !== firstOf(into) ? at : null;
-      const draft = JSON.stringify([fields, tag?.id ?? null, moveTo]);
+      // the key is the create's: the move is its own request after it, so a new stage keeps the key
+      const draft = JSON.stringify([fields, tag?.id ?? null]);
       if (sent.current?.draft !== draft) sent.current = { draft, key: newId() };
       const once = sent.current.key;
       const r = tag ? await create.run({ ...fields, tag: tag.id, key: tag.key, once }) : await create.run({ ...fields, stage: moveTo, once });
       // Refused: the draft stays to send again. Filed but not moved to its stage is filed (the action says why it stayed
       // in the first stage), so it closes: Add again would file a second task.
       if (!r.ok) {
+        refused.current = true;
         if (!UNSURE.test(r.error ?? '')) sent.current = null;
         if (!r.told) toast({ text: "Couldn't create the task", ...(r.why && { name: r.why }), kind: 'failed' });
         return;
       }
       sent.current = null;
       const task = r.out as TaskItem | undefined;
-      // Out of sight (another pipeline, a filter it misses): where it went, and the way to it. In sight, its row at the
-      // top of the list says so.
-      if (task && !shows({ title: fields.title, pipeline: into, stage: moveTo ?? firstOf(into), owner: fields.owner })) {
+      // Out of sight as saved (another pipeline, a filter it misses, a stage drawn shut, an owner the stage picked):
+      // where it went, and the way to it. In sight, its row at the top of the list says so.
+      if (task && !shows(task)) {
         const go = () => void router.navigate({ href: taskHref(into, task) });
         toast({ text: `Added to ${chosen?.name ?? 'its pipeline'}`, action: { label: '›', aria: 'Open the task', run: go }, timeout: ADDED_MS });
       }
@@ -124,6 +122,17 @@ export function NewTask({
       sending.current = false;
       setBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (busy || !refused.current) return;
+    refused.current = false;
+    titleBox.current?.focus();
+  }, [busy]);
+
+  // not while it is sent (Cancel, Escape, a press outside): its answer closes it, or keeps the draft
+  const close = () => {
+    if (!sending.current) onOpenChange(false);
   };
 
   // The description starts as one line and grows with its words; CSS stops it at three, then it scrolls.
@@ -151,10 +160,7 @@ export function NewTask({
   return (
     <Dialog
       open={open}
-      // not while it is sent: its answer closes it, or keeps the draft
-      onOpenChange={(next) => {
-        if (next || !sending.current) onOpenChange(next);
-      }}
+      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
       title="New task"
       className="new-sheet"
     >
@@ -166,13 +172,14 @@ export function NewTask({
           void submit();
         }}
       >
-        <Field label="Title" labelHidden placeholder="Title" value={title} onValueChange={setTitle} autoFocus />
+        <Field ref={titleBox} label="Title" labelHidden placeholder="Title" value={title} onValueChange={setTitle} disabled={busy} autoFocus />
         <div className="field is-wide is-area new-about">
           <textarea
             ref={area}
             aria-label="Description"
             placeholder="Description"
             rows={1}
+            disabled={busy}
             value={about}
             onChange={(e) => setAbout(e.target.value)}
             onKeyDown={(e) => {
@@ -186,8 +193,8 @@ export function NewTask({
         </div>
         <div className="new-foot">
           <span className="new-chips">
-            <Select look="quiet" labelHidden label="Pipeline" options={pipelines.map((p) => ({ value: p.id, label: p.name }))} value={into} onValueChange={pick} />
-            {!tag && stages.length > 0 && <Select look="quiet" labelHidden label="Stage" options={stages.map((s) => ({ value: s.id, label: s.name }))} value={at} onValueChange={setAt} />}
+            <Select look="quiet" labelHidden label="Pipeline" options={pipelines.map((p) => ({ value: p.id, label: p.name }))} value={into} onValueChange={pick} disabled={busy} />
+            {!tag && stages.length > 0 && <Select look="quiet" labelHidden label="Stage" options={stages.map((s) => ({ value: s.id, label: s.name }))} value={at} onValueChange={setAt} disabled={busy} />}
             <Select
               look="quiet"
               labelHidden
@@ -195,8 +202,12 @@ export function NewTask({
               options={[{ value: NOBODY, label: 'Nobody' }, ...actors.map((a) => ({ value: a.id, label: a.name }))]}
               value={who || NOBODY}
               onValueChange={(v) => setWho(v === NOBODY ? '' : v)}
+              disabled={busy}
             />
           </span>
+          <Button disabled={busy} onClick={close}>
+            Cancel
+          </Button>
           <Button type="submit" variant="primary" disabled={!ready} busy={busy}>
             Add
           </Button>
