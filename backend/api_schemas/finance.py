@@ -4,10 +4,10 @@
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
-# Finance (backend/finance_routes.py): every read is cut to the caller's own view.
+# Finance (backend/modules/finance/finance_routes.py): every read is cut to the caller's own view.
 CENTS_N = {"type": ["integer", "null"]}
 
-# A budget as the budgets list and budget vs actual give it (backend/finance/reads.py _budget_row, budget_platform).
+# A budget as the budgets list and budget vs actual give it (backend/modules/finance/finance/reads.py _budget_row, budget_platform).
 BUDGET_FIELDS = {
     "id": "s",
     "name": "s",

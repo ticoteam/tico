@@ -9,8 +9,8 @@ import pytest
 
 from backend.modules.growth import growth_finance as GF
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance.store import ads as SA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance.store import ads as SA
 from backend.store import Problem, Store
 from backend.tests.helpers.finance_ad_spend import http, meta
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store  # noqa: F401  (fixtures)
@@ -192,7 +192,7 @@ def test_window_counts_back_whole_months():
 
 
 def test_the_mapping_step_route_is_for_an_admin_who_sees_every_ad_account(api: Any):
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
     from backend.tests.helpers.api import headers
     from backend.tests.helpers.finance_ad_spend import setup_import, tool
 
@@ -217,7 +217,7 @@ def test_the_mapping_step_route_is_for_an_admin_who_sees_every_ad_account(api: A
 # ------------------------------------------------------------------------------------------------ into Growth
 def _finance_with_spend(store: Store, days: list[tuple[str, str, int]]) -> str:
     """Finance set up with one Meta Ads account (act_111) holding these (day, campaign, cents); its ad account id."""
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
     from backend.tests.helpers.finance_ad_spend import setup_import, tool
 
     with store.transaction() as c:

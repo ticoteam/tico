@@ -13,9 +13,10 @@ invoices are sent by hand and the book has no bank feed.
 import contextlib
 from datetime import date, datetime, timedelta, timezone
 
-from backend import bookkeeper, hubdb
-from backend.finance import actions as FA
-from backend.finance import reads as RD
+from backend import hubdb
+from backend.modules.finance import bookkeeper
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as RD
 
 OWNER = "human:ana"
 FINANCE_OWNER = "bot:finance-owner"

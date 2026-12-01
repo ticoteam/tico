@@ -171,7 +171,7 @@ def stop_all(timeout: float = STOP_WAIT) -> None:
 
 
 def stop_loops(loops: Iterable[Loop], timeout: float = STOP_WAIT) -> None:
-    """Stop these Loops (a module's own workers, backend/finance/lifespan.py) as `stop_all` stops every one."""
+    """Stop these Loops (a module's own workers, backend/modules/finance/finance/lifespan.py) as `stop_all` stops every one."""
     joined = [(loop, loop.signal()) for loop in loops]
     join([thread for _, threads in joined for thread in threads], timeout)
     for loop, threads in joined:

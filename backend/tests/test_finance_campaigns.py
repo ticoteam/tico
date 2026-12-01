@@ -1,4 +1,4 @@
-"""Finance's ad campaigns (backend/finance/campaigns.py, store/ads.py, ad_import.py): the import stores each campaign once
+"""Finance's ad campaigns (backend/modules/finance/finance/campaigns.py, store/ads.py, ad_import.py): the import stores each campaign once
 with its clicks and conversions (Meta's scalar `conversions` wins over `actions`; both offsite and onsite conversion types
 count), a restated day overwrites, a campaign's owner (a teammate or a team) decides the platform share of the charges
 its spend is in and re-judges them, undo puts the owner back, the cost per conversion is null with no conversions, and
@@ -8,13 +8,13 @@ Slugs echo TIDY's (paid-rental-ads, consumer-google-ad-owner) for realism only; 
 teammate who sees only their own campaigns is not covered here; the full-detail reader is."""
 
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance import budgeting
-from backend.finance import campaigns as CP
-from backend.finance.context import load
-from backend.finance import reads as RD
-from backend.finance.store import ads as SA
-from backend.finance.store import attribution as ATT
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance import budgeting
+from backend.modules.finance.finance import campaigns as CP
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance import reads as RD
+from backend.modules.finance.finance.store import ads as SA
+from backend.modules.finance.finance.store import attribution as ATT
 from backend.store import Store
 from backend.tests.helpers.finance_ad_spend import http, meta
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, spend, store  # noqa: F401
@@ -251,7 +251,7 @@ def test_a_list_read_checks_the_platform_lines_once_for_every_campaign(books: St
     feed(books, g["b"], "cz", "Winter sale", "2026-10-07", 7000)
     with books.transaction() as c:
         spend(c, "6300", 12_000, day="2026-10-12", vendor=g["vendor"])
-    from backend.finance import visible as VIS
+    from backend.modules.finance.finance import visible as VIS
 
     calls = {"n": 0}
     real = VIS._platform_attributed

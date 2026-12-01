@@ -10,8 +10,8 @@ from typing import Any, cast
 import pytest
 from backend import hubdb as H
 from backend.credentials import Vault
-from backend.finance import actions as FA
-from backend.finance.store import access as SA
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.store import access as SA
 from backend.store import Store
 from backend.tests.helpers.api import api_settings
 from backend import bot_settings as BS
@@ -98,7 +98,7 @@ def store(tmp_path: Path, finance_template: Path) -> Store:
 
 def open_views(c: sqlite3.Connection) -> None:
     """Open the view defaults up the way an owner can (Access, Edit defaults): managers see what they manage and
-    everyone else their own expenses. Finance starts owner only (backend/finance/core/view.py Defaults); most tests
+    everyone else their own expenses. Finance starts owner only (backend/modules/finance/finance/core/view.py Defaults); most tests
     here are about the views those defaults give."""
     SA.set_default(c, "manager", "team_expenses", OWNER, AT)
     SA.set_default(c, "member", "own_expenses", OWNER, AT)
@@ -260,7 +260,7 @@ class FakeMercury:
     /transactions holds (by id), `events` the Events API in order, `queue[name]` answers to give `name` first."""
 
     def __init__(self) -> None:
-        from backend.finance.mercury import Answer
+        from backend.modules.finance.finance.mercury import Answer
 
         self.Answer = Answer
         self.txns: dict[str, dict[str, object]] = {}
@@ -479,7 +479,7 @@ def connect(
     **extra: object,
 ) -> dict[str, object]:
     """Connect Acme's Mercury (checking, savings and IO) as the owner; the connection_create result."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     found, why = sync.probe(fake)  # type: ignore[arg-type]
     assert not why, why
@@ -504,7 +504,7 @@ def connect(
 
 def sync_once(store: Store, fake: FakeMercury, at: str = AT, **kw: object) -> str:
     """One pass of the bank worker over every connection, with `fake` as Mercury."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     with store.read() as c:
         ids = [str(r[0]) for r in c.execute("SELECT id FROM fin_connections")]

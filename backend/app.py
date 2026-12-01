@@ -512,7 +512,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import company_import
 
             company_import.forget(store)
-        # Finance on every install (backend/finance/setup.py): idempotent, after the migrations, one short transaction.
+        # Finance on every install (backend/modules/finance/finance/setup.py): idempotent, after the migrations, one short transaction.
         try:
             from . import area_hooks
 
@@ -724,7 +724,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
             webhook_delivery.start(store, app.state.vault, rehearsal=settings.rehearsal)
         # Each module's own background work (backend/module_lifespans.py): Finance's workers and its upkeep
-        # (backend/finance/lifespan.py) decide from this run what they start, rehearsal and demo included.
+        # (backend/modules/finance/finance/lifespan.py) decide from this run what they start, rehearsal and demo included.
         from . import module_lifespans
 
         module_lifespans.start(
@@ -2578,21 +2578,17 @@ def _install_features(
 
     screening.wire(app, store=store, auth=auth)  # prompt-injection screening at webhooks, mail, ideas and watchers
     api_routing.include(app, screening.router)
-    from . import finance_routes
+    from .modules.finance import registration as finance_module
 
-    finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
+    # Finance: budgets, P&L, expenses and actions, ad spend import settings on ad tools' pages, and the bills address
+    # (emailed bills become draft bills), all under /api/v2/finance/ (backend/modules/finance/registration.py).
+    finance_module.mount(app)
     from .entities import routes as entity_routes
 
     api_routing.include(app, entity_routes.router)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
     api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
-    from . import finance_ads_routes
-
-    finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
-    from . import bills_address
-
-    api_routing.include(app, bills_address.router)  # the bills address: emailed bills become draft bills
     api_routing.include(app, outcome_stats.router)
     from .modules.channels.calls import live_meetings
 

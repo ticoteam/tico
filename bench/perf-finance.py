@@ -30,10 +30,10 @@ if __name__ == "__main__":
     import conftest  # noqa: F401  (the fictional registry and isolated benchmark settings)
 
 from backend.credentials import Vault
-from backend.finance import actions as FA
-from backend.finance import brief as BR
-from backend.finance import reads as R
-from backend.finance.core import ledger as L
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import brief as BR
+from backend.modules.finance.finance import reads as R
+from backend.modules.finance.finance.core import ledger as L
 from backend.store import Store
 from backend.tests.helpers import finance_fixtures as F
 from backend.tests.helpers.api import api_settings

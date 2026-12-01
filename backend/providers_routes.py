@@ -360,10 +360,10 @@ def _gateway_for(store, vault, settings, who):
 def _video_budget_refusal(store, telemetry, who, what):
     """A Finance budget for video production at its cutoff refuses new pictures and videos (`what` names them)."""
     cut = None
-    try:  # a fault in Finance refuses nothing (backend/finance/limits.py)
+    try:  # a fault in Finance refuses nothing (backend/modules/finance/finance/limits.py)
         with store.read() as c:
             cut = area_hooks.finance().video_cutoff(c, who.actor)
-    except Exception as exc:  # noqa: BLE001  a fault in Finance refuses nothing (backend/finance/limits.py)
+    except Exception as exc:  # noqa: BLE001  a fault in Finance refuses nothing (backend/modules/finance/finance/limits.py)
         telemetry.capture("finance_video_cutoff", exc)
     if cut is not None:
         raise Problem("video_budget_reached", f"{cut.name} budget reached: no new {what} until it is raised", 409)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Finance's tables belong to backend/finance: everything else writes through finance/actions.py and reads through
-finance/reads.py. This fails when Python outside backend/finance writes a fin_* table, reads a fin_* business table
-(reading an action's or a connection's status is allowed), names a fin_* table in quotes, or imports Finance's inner
-layers.
+"""Finance's tables belong to backend/modules/finance/finance: everything else writes through finance/actions.py and
+reads through finance/reads.py. This fails when Python outside backend/modules/finance/finance writes a fin_* table,
+reads a fin_* business table (reading an action's or a connection's status is allowed), names a fin_* table in quotes,
+or imports Finance's inner layers (`finance.store` from the old place or `finance.finance.store` from the new one).
 
     python3 scripts/finance_lint.py            # exit 1 and one line per problem
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCAN = ("backend", "clients", "connectors", "integrations", "scripts", "tools", "runner_support")
 SKIP_DIRS = {"node_modules", "__pycache__", ".git", ".venv", "venv"}
-OWNED = ("backend/finance/",)
+OWNED = ("backend/modules/finance/finance/",)
 EXEMPT = ("scripts/finance_lint.py", "backend/tests/test_status_values.py")  # that test builds its own small tables
 # The migration files are the one schema authority (backend/migrations): they make and rebuild every table. The Finance
 # tests and the helpers they share (backend/tests/helpers/finance_*, moved out of the test_finance_ files) set up and
@@ -36,7 +36,8 @@ NAMED_OK = (
     "scripts/cleanup/",
 )
 INNER = re.compile(
-    r"(?:from|import)\s+(?:backend\.|\.+)?finance\.(core|store|handlers|budgeting|posting|context|setup)\b"
+    r"(?:from|import)\s+(?:backend\.|\.+)?(?:modules\.)?(?:finance\.)?finance\."
+    r"(core|store|handlers|budgeting|posting|context|setup)\b"
 )
 # The store's start makes Finance's org-chart triggers (finance/store/tico.py); nothing else reaches past the two doors.
 INNER_OK = {("backend/store.py", "store")}
@@ -54,12 +55,14 @@ def problems(root: Path = ROOT, files: list[Path] | None = None) -> list[str]:
             continue
         for n, line in enumerate(text.splitlines(), 1):
             for m in WRITE.finditer(line):
-                out.append(f"{rel}:{n}: writes {m.group(1)}; go through backend/finance/actions.py")
+                out.append(f"{rel}:{n}: writes {m.group(1)}; go through backend/modules/finance/finance/actions.py")
             for m in READ.finditer(line):
                 if m.group(1) not in READ_OK:
-                    out.append(f"{rel}:{n}: reads {m.group(1)}; go through backend/finance/reads.py")
+                    out.append(f"{rel}:{n}: reads {m.group(1)}; go through backend/modules/finance/finance/reads.py")
             for m in NAMED.finditer(line) if not rel.startswith(NAMED_OK) else ():
-                out.append(f"{rel}:{n}: names {m.group(1)}; Finance's tables are named in backend/finance/ only")
+                out.append(
+                    f"{rel}:{n}: names {m.group(1)}; Finance's tables are named in backend/modules/finance/finance/ only"
+                )
             for m in INNER.finditer(line):
                 if (rel, m.group(1)) not in INNER_OK:
                     out.append(f"{rel}:{n}: imports finance.{m.group(1)}; use finance.actions or finance.reads")

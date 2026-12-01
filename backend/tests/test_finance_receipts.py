@@ -1,4 +1,4 @@
-"""Receipt matching (backend/finance/receipts.py, store/receipts.py): a Library file with the amount, date and vendor read
+"""Receipt matching (backend/modules/finance/finance/receipts.py, store/receipts.py): a Library file with the amount, date and vendor read
 from its indexed text (no model), suggested on the card or bank row it matches, attached by accept, undone, refused for
 good, or read by a bot that looked at a file with no text. Covers the parser (a table of realistic receipts), the match
 rules (one good candidate is a suggestion, two equal ones are not, a row that syncs later is matched, nothing attaches
@@ -11,13 +11,13 @@ import json
 import pytest
 
 from backend import file_library as FL
-from backend.finance import reads as FR
-from backend.finance import receipts as RCP
-from backend.finance.context import load
-from backend.finance.core.errors import FinanceError
-from backend.finance.store import ap as SAP
-from backend.finance.store import ledger as SL
-from backend.finance.store import receipts as RS
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import receipts as RCP
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import receipts as RS
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 
 NOV = "2026-11-08T12:00:00.000000Z"  # the briefing is read on this day: Canva Nov 1 and Later Nov 3 are a week back

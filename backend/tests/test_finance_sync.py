@@ -8,9 +8,9 @@ import time
 import pytest
 
 from backend.credentials import Vault
-from backend.finance import banking, sync
-from backend.finance.mercury import Answer
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import banking, sync
+from backend.modules.finance.finance.mercury import Answer
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.wait import wait_for
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -368,10 +368,10 @@ def test_an_older_or_versionless_snapshot_never_overwrites_a_newer_row(books):
         }
     )
     sync_once(books, fake, HOURS[0])
-    from backend.finance.core import feeds as F
+    from backend.modules.finance.finance.core import feeds as F
 
     with books.transaction() as c:
-        from backend.finance.context import load
+        from backend.modules.finance.finance.context import load
 
         ctx = load(c, HOURS[1])
         cid = str(c.execute("SELECT id FROM fin_connections").fetchone()[0])
@@ -392,7 +392,7 @@ def test_an_older_or_versionless_snapshot_never_overwrites_a_newer_row(books):
 def test_a_cards_writes_go_one_at_a_time_and_an_out_of_step_answer_requeues(books):
     """N1: while one write for a card is at Mercury, a later write for the same card can't be claimed; an answer that
     leaves the card out of step with its desired state keeps a card_sync queued and the card pending."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     fake = FakeMercury()
     connect(books, fake)
@@ -588,10 +588,10 @@ def test_a_stray_base_naming_another_host_is_ignored_with_one_warning(monkeypatc
     """TICO_MERCURY_BASE only counts for a local or sandbox host. Any other host is ignored: the real token must never
     be sent elsewhere. The warning is logged once per process."""
     import logging
-    from backend.finance import mercury
+    from backend.modules.finance.finance import mercury
 
     monkeypatch.setattr(mercury, "_warned", [False])
-    caplog.set_level(logging.WARNING, logger="backend.finance.mercury")
+    caplog.set_level(logging.WARNING, logger="backend.modules.finance.finance.mercury")
     monkeypatch.setenv("TICO_MERCURY_BASE", "https://evil.example.com/api/v1")
     assert mercury.base_url() == mercury.BASE
     assert mercury.base_url() == mercury.BASE
@@ -636,7 +636,7 @@ def test_an_undone_card_change_does_not_ring_the_bank_worker(books, monkeypatch)
     connect(books, fake)
     _, card_id = _card(books)
     sync_once(books, fake, HOURS[0])
-    import backend.finance.actions as A
+    import backend.modules.finance.finance.actions as A
 
     real = A._audit
 

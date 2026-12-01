@@ -55,7 +55,7 @@ not on Tools, not in a bot's tools, not by a name an Add would collide with. The
 can see the tool, changes it (`set_audience`, event `tool.audience_changed`); a non-owner who narrows it stays on the
 list. The proxy follows grants alone, so it keeps working for whoever can use the tool.
 
-A Finance connection (`fin_connections.credential_ref`, backend/finance) that reads one of a tool's keys shows under
+A Finance connection (`fin_connections.credential_ref`, backend/modules/finance/finance) that reads one of a tool's keys shows under
 Who can use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
 it reads a key, deleting that key or its tool (or the vault's credential) is a 409 `key_in_use`; replacing its value
 is fine.

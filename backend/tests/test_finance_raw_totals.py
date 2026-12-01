@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.core import raw_totals as RT
-from backend.finance.core.errors import CONFLICT, DENIED, INVALID, PERIOD_CLOSED, FinanceError
-from backend.finance.core.ledger import name_key
-from backend.finance.raw_totals import OUTSIDE
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import raw_totals as RT
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, INVALID, PERIOD_CLOSED, FinanceError
+from backend.modules.finance.finance.core.ledger import name_key
+from backend.modules.finance.finance.raw_totals import OUTSIDE
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,

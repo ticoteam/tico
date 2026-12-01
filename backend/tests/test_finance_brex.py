@@ -18,13 +18,13 @@ from typing import Any
 import httpx
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance import brex, brex_sync, cards, sync, tab
-from backend.finance.core import feeds as F
-from backend.finance.core.errors import FinanceError
-from backend.finance.context import load
-from backend.finance.mercury import Answer
-from backend.finance.store import banking as store_banking
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import brex, brex_sync, cards, sync, tab
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.mercury import Answer
+from backend.modules.finance.finance.store import banking as store_banking
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.finance_banking import _txn
 from backend.tests.helpers.finance_fixtures import AT, OWNER, FakeMercury, account, act, books, finance_template, store
@@ -1086,7 +1086,7 @@ def test_a_debit_on_other_expenses_by_a_contact_default_or_with_a_refund_is_not_
 
 
 def test_a_card_account_with_no_connection_never_looks_across(books):
-    from backend.finance import banking
+    from backend.modules.finance.finance import banking
 
     _mercury, fake = _paid_from_mercury(books, "2026-10-08")
     fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))

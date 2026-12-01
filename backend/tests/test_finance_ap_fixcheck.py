@@ -6,13 +6,13 @@ in every period. Synthetic fixtures (Acme)."""
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import documents as FD
-from backend.finance import payments as FP
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core.errors import CONFLICT
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import documents as FD
+from backend.modules.finance.finance import payments as FP
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.errors import CONFLICT
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_ap import _balance, _bill, _events, _ingest, _txn, _vendor
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -232,7 +232,7 @@ def test_a_combined_search_that_stops_early_is_unclear(books):  # noqa: F811
 
 
 def test_the_inbox_pages_each_kind_past_its_cap(books, monkeypatch):  # noqa: F811
-    import backend.finance.reads as reads
+    import backend.modules.finance.finance.reads as reads
 
     monkeypatch.setattr(reads, "INBOX_EACH", 3)
     with books.transaction() as c:

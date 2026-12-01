@@ -13,7 +13,7 @@ from typing_extensions import TypeAliasType
 
 from backend import openapi_v2
 from backend.api_answers._base import ONE_OF, DateTime, answer, hand_written
-from backend.finance import actions as FA
+from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.credentials import setup as setup_vault
 from backend.tests.helpers.finance_fixtures import account

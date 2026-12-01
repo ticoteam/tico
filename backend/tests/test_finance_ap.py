@@ -8,12 +8,12 @@ import time
 import pytest
 
 from backend.credentials import Vault
-from backend.finance import actions as FA
-from backend.finance import sync
-from backend.finance import reads as FR
-from backend.finance.core import feeds as F
-from backend.finance.store import ap as SAP
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import sync
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_fixtures import (
     ACME_ADDRESS,
     AT,
@@ -799,7 +799,7 @@ def test_a_vendor_has_one_key_across_its_bills_and_card_rows(books):
     """Spec §3, §4.4: a card row whose merchant is a vendor contact's name (any case) posts under the contact's id, so
     one vendor budget counts the vendor's bill line and card row once each, and spend-by vendor shows one row. The
     budget was made on the plain name before the contact existed; it matches once the contact does."""
-    from backend.finance import budgeting
+    from backend.modules.finance.finance import budgeting
     from backend.tests.helpers.finance_banking import _arrives, _card_for_eve
 
     fake = FakeMercury()
@@ -854,7 +854,7 @@ def test_vendor_keys_fold_names_aliases_keep_history_and_inactive_contacts_captu
     its actual as a contact takes the name and is renamed (the old name stays an alias); a budget on a contact's name
     stores its id; siblings on one vendor are refused, and so is a rename that would make two count the same spend;
     an inactive contact's name captures no new bank row; a merchant with no contact reads as its newest row's text."""
-    from backend.finance import budgeting
+    from backend.modules.finance.finance import budgeting
     from backend.tests.helpers.finance_fixtures import spend
 
     connect(books, FakeMercury())
@@ -931,9 +931,9 @@ def test_a_budget_vendor_name_is_keyed_and_never_takes_a_contact_id(books):
     """A budget counts lines under its vendor's key. A key is folded whole (two long names never meet by truncation) and
     folding it again changes nothing. A contact's id is never another vendor's name, and a stored contact id never goes
     by an alias."""
-    from backend.finance import budgeting
-    from backend.finance.core.ledger import name_key
-    from backend.finance.store import budgets as SB
+    from backend.modules.finance.finance import budgeting
+    from backend.modules.finance.finance.core.ledger import name_key
+    from backend.modules.finance.finance.store import budgets as SB
     from backend.tests.helpers.finance_fixtures import spend
 
     assert name_key("A" * 79 + "ß") != name_key("A" * 79 + "s")
@@ -975,7 +975,7 @@ def test_a_budget_vendor_name_is_keyed_and_never_takes_a_contact_id(books):
 
 def test_vendor_keys_follow_aliases(books):
     """A vendor's keys come from its contact's id and its names, aliases included."""
-    from backend.finance.store import ap as SAP
+    from backend.modules.finance.finance.store import ap as SAP
 
     with books.transaction() as c:
         book = str(c.execute("SELECT id FROM fin_books").fetchone()[0])
@@ -990,10 +990,10 @@ def test_a_long_vendor_name_whose_key_folds_longer_still_reclassifies_and_settle
     """Codex fix check: 79 A's and ß fold to an 81-character key (names are capped at 80 before folding, keys never
     after). A reconciled debit under that name, found as a lost payment, moves to the payment's line and settles:
     lines take back the stored folded key."""
-    from backend.finance.core.ledger import name_key
+    from backend.modules.finance.finance.core.ledger import name_key
     from backend.tests.helpers.finance_payments import _debit, _lost_send, _reconcile
-    from backend.finance.core import ledger as L
-    from backend.finance.core.errors import FinanceError
+    from backend.modules.finance.finance.core import ledger as L
+    from backend.modules.finance.finance.core.errors import FinanceError
 
     long = "A" * 79 + "ß"
     assert len(name_key(long)) == 81
@@ -1137,7 +1137,7 @@ def test_a_pays_invoice_line_never_names_an_invoice_with_a_private_line(books):
     """Grok fix check: an invoice with a line on a private account is cut from dan's receivables (keep_docs), so its
     "Pays invoice" line shows the line it moved off, with no invoice number, to dan; the owner sees the invoice.
     Private lines are expense lines today, so the income line is made private in the store, as a later rule might."""
-    from backend.finance.store import access as SA
+    from backend.modules.finance.finance.store import access as SA
 
     connect(books, FakeMercury())
     with books.transaction() as c:

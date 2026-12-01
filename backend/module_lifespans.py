@@ -1,7 +1,7 @@
 # pyright: strict
 """Background work a module owns, started with each run of the app's lifespan (backend/app.py `_lifespan`) and ended by
 its way out. Core starts no module's workers itself and names none of them: each module registers one `start` here
-(backend/modules/areas/registration.py registers Finance's, backend/finance/lifespan.py), and the lifespan calls every
+(backend/modules/finance/registration.py registers Finance's, backend/modules/finance/finance/lifespan.py), and the lifespan calls every
 registered start once per run, with that run's `Run`.
 
 A start decides from the run what it starts: its workers on `run.workers` (each stop and cleanup with them), its loops on

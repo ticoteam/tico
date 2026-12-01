@@ -514,7 +514,6 @@ MOVED += (
 MOVED += (
     "assistant",
     "automations",
-    "bills_address",
     "bot_settings_routes",
     "browser_commands",
     "browser_exit",
@@ -534,6 +533,12 @@ MOVED += (
 )
 
 
+# Finance's three route modules, moved into backend/modules/finance/ (A-4): the bills address was already a router, and
+# finance_routes and finance_ads_routes left their install closures. backend/modules/finance/registration.py mounts them.
+FINANCE = ("modules.finance.finance_routes", "modules.finance.finance_ads_routes", "modules.finance.bills_address")
+MOVED += FINANCE
+
+
 def test_moved_route_modules_answer_from_module_handlers(api):
     """Every route a moved module serves is one of its module-level handlers, added from its router: none is a
     function built inside an install closure (its qualified name would read `install.<locals>.handler`)."""
@@ -545,6 +550,25 @@ def test_moved_route_modules_answer_from_module_handlers(api):
             served[module].append(endpoint.__qualname__)
     assert {name: found for name, found in served.items() if not found} == {}
     assert {name: [q for q in found if "<locals>" in q] for name, found in served.items()} == {n: [] for n in MOVED}
+
+
+def test_finance_mounts_its_three_routers_in_their_old_order_and_serves_nothing_else(api):
+    """create_app adds Finance's routes through its registration's `mount` (A-4): the app serves each route of
+    finance_routes, finance_ads_routes and the bills address once, in the order their installers added them, and no
+    other Finance route."""
+    from backend.modules.finance import bills_address, finance_ads_routes, finance_routes
+
+    def key(route):
+        return route.path, sorted(route.methods), route.endpoint
+
+    made = [key(r) for m in (finance_routes, finance_ads_routes, bills_address) for r in m.router.routes]
+    served = [
+        key(r)
+        for r in api.app.routes
+        if getattr(getattr(r, "endpoint", None), "__module__", "").startswith("backend.modules.finance.")
+    ]
+    assert len(made) == 54 and served == made
+    assert not hasattr(finance_routes, "install") and not hasattr(finance_ads_routes, "install")
 
 
 def test_the_factory_manager_route_stays_on_a_router_nothing_includes(api):

@@ -8,13 +8,13 @@ import sqlite3
 from datetime import date
 from typing import Any
 
-from backend.finance import actions as FA
-from backend.finance import brief as BR
-from backend.finance import reads as RD
-from backend.finance import subscriptions as SUB
-from backend.finance.core import watch as W
-from backend.finance.store import ledger as SL
-from backend.finance.store import subscriptions as SS
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import brief as BR
+from backend.modules.finance.finance import reads as RD
+from backend.modules.finance.finance import subscriptions as SUB
+from backend.modules.finance.finance.core import watch as W
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import subscriptions as SS
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_watch import PRIOR_MONTHS, WATCH_AT, _bot_card_charges

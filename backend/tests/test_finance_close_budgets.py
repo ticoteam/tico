@@ -6,14 +6,14 @@ from datetime import date
 
 import pytest
 
-from backend.finance import reads as FR
+from backend.modules.finance.finance import reads as FR
 from backend import usage_limits
-from backend.finance import actions as FA
-from backend.finance import closing as CL
-from backend.finance import mirror as M
-from backend.finance.context import load
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import closing as CL
+from backend.modules.finance.finance import mirror as M
+from backend.modules.finance.finance.context import load
 from clients import hubtools
-from backend.finance.core.errors import NOT_FOUND, FinanceError
+from backend.modules.finance.finance.core.errors import NOT_FOUND, FinanceError
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,
@@ -250,8 +250,8 @@ def test_a_gateway_key_allocation_reserves_but_pauses_no_bot_until_the_ai_budget
     and its hold counts as spend. Spend that reaches the budget does both, and the refused run reads the pause reason."""
     from datetime import datetime, timezone
 
-    from backend.finance import jobs
-    from backend.finance import limits
+    from backend.modules.finance.finance import jobs
+    from backend.modules.finance.finance import limits
 
     at = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
     with books.transaction() as c:

@@ -15,7 +15,8 @@ This script adds what it does not do:
 A module is strict when a path in pyrightconfig.json's "strict" list covers it, or one of its first 10 lines is
 `# pyright: strict`. A new module may carry no other `# pyright:` mode comment. A legacy module is exempt; once it is
 strict it must be removed from the list, so the list shrinks. Renames since REF carry their legacy and baseline entries
-to the new path, so moving a file does not count as growth.
+to the new path, so moving a file does not count as growth (`renames_since`: a module re-indented as it moved counts
+too), and a strict path that moved with every module it covered is not a removal.
 
 Migrations (backend/migrations/) are exempt from the strict rule: they run once, so they are checked at standard level
 only.
@@ -23,6 +24,7 @@ only.
 
 import argparse
 import collections
+import difflib
 import fnmatch
 import json
 import re
@@ -109,17 +111,49 @@ def new_module_problems(path, text):
     ]
 
 
+def _code_lines(text):
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def renames_since(ref):
+    """Old path -> new path for each file moved since `ref`. Git pairs most renames itself. It does not pair a module
+    whose move also re-indented it (an install closure made module-level re-indents every line, A-4): such a deleted
+    and an added module are paired here when they share a file name and at least half their lines match once leading
+    whitespace is set aside. A new module that only shares the name is not paired."""
+    renames, gone, added = {}, [], []
+    for line in git("diff", "--name-status", "-M", ref).stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[0].startswith("R"):
+            renames[fields[1]] = fields[2]
+        elif len(fields) == 2 and fields[0] in ("D", "A") and fields[1].endswith(".py"):
+            (gone if fields[0] == "D" else added).append(fields[1])
+    for old in gone:
+        old_text = git_show(ref, old)
+        for new in (n for n in added if n.rsplit("/", 1)[-1] == old.rsplit("/", 1)[-1]):
+            new_path = ROOT / new
+            if old_text is None or not new_path.exists() or new in renames.values():
+                continue
+            same = difflib.SequenceMatcher(
+                None, _code_lines(old_text), _code_lines(new_path.read_text(encoding="utf-8")), autojunk=False
+            )
+            if same.ratio() >= 0.5:
+                renames[old] = new
+                break
+    return renames
+
+
+def git_files(ref, path):
+    done = git("ls-tree", "-r", "--name-only", ref, "--", path)
+    return done.stdout.split() if done.returncode == 0 else []
+
+
 def growth(ref, config, legacy):
     """Problems versus git ref `ref`. Skipped while the ref has no baseline (the first PR that adds one)."""
     old_files = pyright_baseline.layout_at(ref)  # either layout: the single file of before the split, or the pieces
     if old_files is None:
         print(f"pyright ratchet: {ref} has no type baseline yet; growth checks skipped")
         return []
-    renames = {}  # old path -> new path, for each file git sees as renamed since ref
-    for line in git("diff", "--name-status", "-M", ref).stdout.splitlines():
-        fields = line.split("\t")
-        if len(fields) == 3 and fields[0].startswith("R"):
-            renames[fields[1]] = fields[2]
+    renames = renames_since(ref)
     problems = []
     old_counts = collections.Counter()
     for key, entries in old_files.items():
@@ -145,6 +179,9 @@ def growth(ref, config, legacy):
         for pattern in sorted(set(config.get("exclude", [])) - set(old_config.get("exclude", []))):
             problems.append(f"pyrightconfig.json exclude added: {pattern} (excluded code is not checked)")
         for path in sorted(set(old_config.get("strict", [])) - set(config.get("strict", []))):
+            covered = [p for p in git_files(ref, path) if p.endswith(".py")]
+            if covered and all(is_strict_path(renames.get(p, ""), config) for p in covered):
+                continue  # the path moved: every module it covered is strict by path where it is now
             problems.append(f"pyrightconfig.json strict path removed: {path}")
         old_mode = old_config.get("typeCheckingMode", "standard")
         if MODE_RANK.get(config.get("typeCheckingMode"), -1) < MODE_RANK.get(old_mode, -1):

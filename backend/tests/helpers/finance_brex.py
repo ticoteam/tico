@@ -6,10 +6,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from backend.finance import brex, brex_sync, sync
-from backend.finance.core import feeds as F
-from backend.finance.core.errors import FinanceError
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance import brex, brex_sync, sync
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.mercury import Answer
 from backend.tests.helpers.finance_fixtures import AT, OWNER, act
 
 CARD = "card_acc_1"

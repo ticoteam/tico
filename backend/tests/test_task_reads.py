@@ -558,8 +558,8 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
 
 
 def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
-    from backend.finance import actions as finance
-    from backend.finance.store import contacts, ledger
+    from backend.modules.finance.finance import actions as finance
+    from backend.modules.finance.finance.store import contacts, ledger
     from backend.tests.helpers.finance_fixtures import AT, OWNER, act, spend
 
     time_machine.move_to(AT, tick=False)

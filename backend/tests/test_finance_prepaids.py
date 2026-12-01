@@ -1,12 +1,12 @@
-"""Prepaid expenses (backend/finance/prepaids.py, spec §4.2, §4.4): a prepaid bill line's asset is posted untagged when
+"""Prepaid expenses (backend/modules/finance/finance/prepaids.py, spec §4.2, §4.4): a prepaid bill line's asset is posted untagged when
 the bill is entered, and each due month comes out as expense with the line's tags; a due month that will not post is
 asked for once per line and month, and tried again on each look instead of being dropped silently."""
 
 import json
 
-from backend.finance import actions as FA
-from backend.finance import jobs
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import jobs
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_ap import _bill, _vendor
 from backend.tests.helpers.finance_fixtures import OWNER, account, act, books, finance_template, store  # noqa: F401
 

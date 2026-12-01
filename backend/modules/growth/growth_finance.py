@@ -1,6 +1,6 @@
 # pyright: strict
 """Growth's Finance ad spend source (spec "Growth fills its own numbers", part 3): the spend Finance already imports
-from Google Ads and Meta (backend/finance/ad_import.py, fin_ad_spends), added up per channel and month for Growth's
+from Google Ads and Meta (backend/modules/finance/finance/ad_import.py, fin_ad_spends), added up per channel and month for Growth's
 cohort rows. The sync engine (backend/modules/growth/growth_sync.py) owns the source, its runs, the months window, who wins and
 health; this module only answers what a run of kind `finance_ad_spend` writes.
 
@@ -30,10 +30,10 @@ from fastapi import Request
 
 from ... import api_routing
 from ...deps import Injected
-from ...finance.context import load as finance_load
-from ...finance.core import rights as finance_rights
-from ...finance.core.errors import FinanceError
-from ...finance.store import ads as SA
+from ..finance.finance.context import load as finance_load
+from ..finance.finance.core import rights as finance_rights
+from ..finance.finance.core.errors import FinanceError
+from ..finance.finance.store import ads as SA
 from ...store import Problem
 
 KIND = "finance_ad_spend"
@@ -332,7 +332,7 @@ def wire(app: Any) -> None:
     """Finance's ad import refreshes every Finance ad spend source after a good run: hooked once, where the routes are
     added."""
     del app  # the hook is Finance's, one per process
-    from ...finance import ad_import
+    from ..finance.finance import ad_import
 
     if refresh not in ad_import.AFTER_RUN:
         ad_import.AFTER_RUN.append(refresh)

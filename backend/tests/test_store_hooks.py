@@ -96,16 +96,16 @@ def test_a_store_with_finance_off_reaches_its_own_and_is_no_lookup_error_while_t
 
 
 def test_a_finance_refusal_holds_nothing_and_refuses_no_run(two, monkeypatch):
-    from backend.finance.core.errors import INVALID, FinanceError
-    from backend.modules.areas import registration as areas
+    from backend.modules.finance.finance.core.errors import INVALID, FinanceError
+    from backend.modules.finance import registration as finance_reg
 
     def refuses(c, bot, job_id, at=None):
         c.execute("CREATE TABLE half_made_hold(x)")  # what it wrote before refusing goes with it
         raise FinanceError(INVALID, "No budget covers this run")
 
-    monkeypatch.setattr(areas, "_finance_actions", SimpleNamespace(run_hold=refuses, FinanceError=FinanceError))
+    monkeypatch.setattr(finance_reg, "_finance_actions", SimpleNamespace(run_hold=refuses, FinanceError=FinanceError))
     one, _ = two
-    area_hooks.register_finance(areas.FINANCE, store=one)
+    area_hooks.register_finance(finance_reg.FINANCE, store=one)
     with one.transaction() as c:
         assert execution.finance_run_hold(c, "coder", "job-1") is False
         assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='half_made_hold'").fetchone()
@@ -149,25 +149,27 @@ def test_only_a_store_turns_a_kinds_step_off():
 
 
 def test_finance_registers_its_ok_step_and_core_names_none_of_its_own():
-    from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
-    assert task_asks.ON_OK["finance"] is areas.finance_ok
+    assert task_asks.ON_OK["finance"] is finance_reg.finance_ok
 
 
 def test_an_org_change_tells_nobody_until_finance_subscribes_and_then_its_stores_finance(two, monkeypatch):
-    from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     one, other = two
     revalidated = []
-    monkeypatch.setattr(areas, "_finance_actions", SimpleNamespace(revalidate_org=lambda c: revalidated.append(c)))
-    monkeypatch.setattr(area_hooks, "_finance", areas.FINANCE)
+    monkeypatch.setattr(
+        finance_reg, "_finance_actions", SimpleNamespace(revalidate_org=lambda c: revalidated.append(c))
+    )
+    monkeypatch.setattr(area_hooks, "_finance", finance_reg.FINANCE)
     monkeypatch.setattr(org_hooks, "_subscribers", [])  # after the stores' initialize, which registers the modules
     with one.transaction() as c:
         org_hooks.changed(c)  # nobody subscribed: nothing to tell, and no error
     assert revalidated == []
-    areas.register()
-    areas.register()  # once a process: a second registration subscribes nothing twice
+    finance_reg.register()
+    finance_reg.register()  # once a process: a second registration subscribes nothing twice
     off = Books("off")
     area_hooks.register_finance(off, store=other)
     with one.transaction() as c:

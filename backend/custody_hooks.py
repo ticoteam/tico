@@ -2,7 +2,7 @@
 """What a module does for the records and secrets it keeps in Core's database, whether or not it runs.
 
 A module that keeps rows or sealed values in the company's database (Finance: its books, its payees' fingerprints, its
-connections' keys) registers its custody here once a process (backend/modules/areas/registration.py, called from
+connections' keys) registers its custody here once a process (backend/modules/finance/registration.py, called from
 backend/api_routing.py `register_modules`). Custody is apart from the module's runtime hooks (backend/area_hooks.py,
 backend/webhook_hooks.py, the rule actions in backend/rules.py): a company that turns the module off still keeps its
 records, so a key the module reads is still refused deletion, a vault rotation still rekeys its fingerprints, a dev copy

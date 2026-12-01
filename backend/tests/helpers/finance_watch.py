@@ -1,6 +1,6 @@
 """Test helpers shared with other test files (moved out of backend/tests/test_finance_watch.py so they no longer import it)."""
 
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account
 
 

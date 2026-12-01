@@ -5,9 +5,9 @@ and the reads cut nested lists, private amounts and unseen accounts. Synthetic f
 
 import json
 
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_ap import LATER, _balance, _events, _ingest, _pnl, _txn, _vendor
 from backend.tests.helpers.finance_fixtures import (
     AT,

@@ -1,12 +1,12 @@
-"""Finance is the owner's alone by default (backend/finance/core/view.py Defaults): a new book shows nothing to a
+"""Finance is the owner's alone by default (backend/modules/finance/finance/core/view.py Defaults): a new book shows nothing to a
 manager, a member or a bot until the owner grants it or opens the defaults up. A teammate always sees their own budgets
 (handlers.reads_budget: Finance's My budget, the bot reads, the warnings) and nothing more."""
 
 import pytest
 
-from backend.finance import reads, tab
-from backend.finance.core.errors import NOT_FOUND, FinanceError
-from backend.finance.context import load
+from backend.modules.finance.finance import reads, tab
+from backend.modules.finance.finance.core.errors import NOT_FOUND, FinanceError
+from backend.modules.finance.finance.context import load
 from backend.store import Store
 from backend.tests.helpers.finance_ad_budgets import WARN_AT, platform_spend, rows_by_name, warn, warning_notes, world
 from backend.tests.helpers.finance_fixtures import (
@@ -93,7 +93,7 @@ def test_a_bot_needs_no_grant_for_its_own_budget_warnings(owner_only_books: Stor
 
 
 def test_a_bot_with_no_finance_view_is_briefed_on_its_own_budget_only(owner_only_books: Store):
-    from backend.finance import brief
+    from backend.modules.finance.finance import brief
 
     w = world(owner_only_books)
     platform_spend(owner_only_books, w["google_ads"], [("2026-10-03", 50_000)], "2026-10-01", "2026-10-15")
@@ -179,7 +179,7 @@ def test_a_grant_asked_for_a_bot_by_slug_goes_to_that_bot_even_if_the_slug_chang
     """A bot's grant waits for a person's OK. The subject is fixed to the bot's id when it is asked: a slug renamed and
     handed to another bot before the OK still grants the bot that was asked about."""
     from backend import hubdb as H
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
     from backend.tests.helpers.finance_oks import give
 
     with books.transaction() as c:
@@ -203,7 +203,7 @@ def test_every_teammate_a_request_names_is_kept_by_bot_id(owner_only_books: Stor
     """What is stored for an approval names bots by id: a teammate anywhere (attribution shares, a budget, a right), a
     card's holder, a teammate allocation's target and a teammate grant's subject; a team or a card is left alone."""
     from backend import hubdb as H
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
 
     with owner_only_books.transaction() as c:
         H.rename_bot(c, "coder", "example-ads")

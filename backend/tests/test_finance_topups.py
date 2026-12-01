@@ -4,10 +4,10 @@ account, for an amount that is not positive, for a book that is a provider's, an
 
 from decimal import Decimal
 
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.store import ledger as SL
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,

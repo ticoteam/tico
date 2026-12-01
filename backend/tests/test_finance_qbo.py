@@ -14,14 +14,14 @@ import pytest
 
 from backend import hook_relay, outbound_http
 from backend import trigger_presets as P
-from backend.finance import books_link, books_sync
-from backend.finance import qbo as QC
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo as Q
-from backend.finance.store import banking as SK
-from backend.finance.store import ledger as SL
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import books_link, books_sync
+from backend.modules.finance.finance import qbo as QC
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store
 
 LATER = "2026-10-15T12:40:00Z"
@@ -550,7 +550,7 @@ def test_a_relayed_quickbooks_payload_in_no_known_shape_is_refused_logged_and_wa
     _realm_123(books)
     rung: list[int] = []
     monkeypatch.setattr(books_sync, "ring", lambda: rung.append(1))
-    with caplog.at_level(logging.WARNING, logger="backend.finance.books_sync"):
+    with caplog.at_level(logging.WARNING, logger="backend.modules.finance.finance.books_sync"):
         with books.transaction() as c:
             assert books_sync.delivery(c, "intuit", _envelope(external_id="evt-x", payload=payload)) == "refused"
     assert rung == []

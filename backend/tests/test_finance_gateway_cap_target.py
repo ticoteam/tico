@@ -11,8 +11,8 @@ import pytest
 from backend import gateway_connection as GC
 from backend.auth import Identity
 from backend.credentials import Vault
-from backend.finance import gateway_sync as GS
-from backend.finance import jobs
+from backend.modules.finance.finance import gateway_sync as GS
+from backend.modules.finance.finance import jobs
 from backend.tests.helpers.finance_fixtures import OWNER, act, books, budget, finance_template, spend, store  # noqa: F401
 
 KEY_A, KEY_B = "synthetic-gateway-key-A", "synthetic-gateway-key-B"

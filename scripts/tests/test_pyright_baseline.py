@@ -1,6 +1,7 @@
 """scripts/pyright_baseline.py: the per-file pieces, the generated single file, migration from it, and the ratchet's growth
 check reading pieces at a ref. The tests run on a scratch root, never on the checkout."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -113,3 +114,66 @@ def test_the_ratchet_growth_check_counts_pieces_against_a_ref_with_pieces(tmp_pa
     monkeypatch.setattr(check_pyright_ratchet, "ROOT", tmp_path)
     problems = check_pyright_ratchet.growth("HEAD", {}, [])
     assert problems == ["baseline grew: a.py has 2 entries, HEAD had 1; fix the error instead of baselining it"]
+
+
+ROUTES = "".join(
+    f"    @app.get('/r{i}')\n    def r{i}(request):\n        return read(lambda c: c.execute('SELECT {i}'))\n\n"
+    for i in range(30)
+)
+
+
+def _moved_repo(tmp_path, monkeypatch, *, strict):
+    """A base with a legacy module and a strict package at the top of backend/, then both moved under
+    backend/modules/x/: the module's install closure made module-level (every line re-indented), the package as is."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "backend" / "routes.py", "def install(app):\n" + ROUTES)
+    write_text(tmp_path / "backend" / "books" / "ledger.py", "x: int = 1\n")
+    write_text(tmp_path / "backend" / "other.py", "x = 1\n")  # the base has a baseline, so growth is checked
+    write_text(piece(tmp_path, "backend/other.py.json"), pyright_baseline.render({"./backend/other.py": [ENTRY]}))
+    write_text(tmp_path / "scripts" / "pyright-legacy-modules.txt", "# legacy\nbackend/routes.py\n")
+    config = {"include": ["backend"], "strict": ["backend/books"], "typeCheckingMode": "standard"}
+    write_text(tmp_path / "pyrightconfig.json", json.dumps(config))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "base")
+    (tmp_path / "backend" / "modules" / "x").mkdir(parents=True)
+    git(tmp_path, "mv", "backend/books", "backend/modules/x/books")
+    git(tmp_path, "rm", "-q", "backend/routes.py")
+    dedented = "router = make()\n\n" + "\n".join(
+        line[4:] if line.startswith("    ") else line for line in ROUTES.split("\n")
+    )
+    write_text(tmp_path / "backend" / "modules" / "x" / "routes.py", dedented.replace("@app.", "@router."))
+    write_text(tmp_path / "scripts" / "pyright-legacy-modules.txt", "# legacy\nbackend/modules/x/routes.py\n")
+    config = {
+        "include": ["backend"],
+        "strict": ["backend/modules/x/books" if strict else "backend/records"],
+        "typeCheckingMode": "standard",
+    }
+    write_text(tmp_path / "pyrightconfig.json", json.dumps(config))
+    git(tmp_path, "add", "-A")
+    monkeypatch.setattr(pyright_baseline, "ROOT", tmp_path)
+    monkeypatch.setattr(check_pyright_ratchet, "ROOT", tmp_path)
+    return config
+
+
+def test_a_module_moved_and_reindented_and_a_strict_package_moved_whole_are_not_growth(tmp_path, monkeypatch):
+    """A-4 moved Finance under backend/modules/finance/: git pairs no rename for a route module whose install closure
+    became module-level (every line re-indented), and the strict path moved with its package. Neither loosens anything:
+    the module keeps its legacy entry and every module the old strict path covered is strict at its new path."""
+    config = _moved_repo(tmp_path, monkeypatch, strict=True)
+    assert check_pyright_ratchet.growth("HEAD", config, ["backend/modules/x/routes.py"]) == []
+
+
+def test_a_strict_path_whose_modules_are_no_longer_strict_is_still_a_removal(tmp_path, monkeypatch):
+    config = _moved_repo(tmp_path, monkeypatch, strict=False)
+    assert check_pyright_ratchet.growth("HEAD", config, ["backend/modules/x/routes.py"]) == [
+        "pyrightconfig.json strict path removed: backend/books"
+    ]
+
+
+def test_a_new_module_with_an_old_modules_name_and_other_code_is_still_new(tmp_path, monkeypatch):
+    config = _moved_repo(tmp_path, monkeypatch, strict=True)
+    write_text(tmp_path / "backend" / "modules" / "x" / "routes.py", "def other():\n    return 1\n" * 3)
+    git(tmp_path, "add", "-A")
+    assert check_pyright_ratchet.growth("HEAD", config, ["backend/modules/x/routes.py"]) == [
+        "legacy list grew: backend/modules/x/routes.py (a new module must be strict; the list only shrinks)"
+    ]

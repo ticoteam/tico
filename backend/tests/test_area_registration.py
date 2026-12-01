@@ -1,5 +1,6 @@
 """Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
-which backend/modules/areas/registration.py fills from api_routing.register_modules. That no Core file but
+which backend/modules/finance/registration.py (Finance) and backend/modules/areas/registration.py (Market and the
+lenses) fill from api_routing.register_modules. That no Core file but
 backend/app.py and backend/store.py imports any of them is scripts/tests/test_landmines.py's to check."""
 
 import pytest
@@ -9,11 +10,12 @@ from backend import api_routing, area_hooks
 
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
     from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
     api_routing.register_modules()
     assert (
-        area_hooks.finance_of(None) is areas.FINANCE
+        area_hooks.finance_of(None) is finance_reg.FINANCE
     )  # finance() reaches it per store: backend/tests/test_store_hooks.py
     assert area_hooks.market() is areas.MARKET
     assert area_hooks.lenses() is areas.LENSES
@@ -37,6 +39,7 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     from types import SimpleNamespace
 
     from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
     ticked: list[object] = []
@@ -54,9 +57,9 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
             posted.append((who.actor, week, title, body, items, source)) or {"week": week}
         ),
     )
-    monkeypatch.setattr(areas, "_bookkeeper", books)
+    monkeypatch.setattr(finance_reg, "_bookkeeper", books)
     monkeypatch.setattr(
-        areas, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
+        finance_reg, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
     )
     monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
     monkeypatch.setattr(areas, "_market_briefing", briefing)
@@ -82,6 +85,7 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
     from types import SimpleNamespace
 
     from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
     calls: list[tuple[object, ...]] = []
@@ -109,7 +113,7 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         areas, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
     )
     monkeypatch.setattr(
-        areas,
+        finance_reg,
         "_bills_address",
         SimpleNamespace(
             emailed=lambda c, item: calls.append(("emailed", item)),
@@ -148,7 +152,7 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
 
     from backend import updates
     from backend.entities import visible
-    from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
     calls: list[tuple[object, ...]] = []
@@ -161,10 +165,10 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
         release_unused=lambda c, hold_id, at: calls.append(("release", hold_id, at)),
         post_run=lambda c, book, at, **kw: f"entry:{kw['github_run_id']}:{kw['cost_cents']}",
     )
-    monkeypatch.setattr(areas, "_finance_ci", ci)
-    monkeypatch.setattr(areas, "_finance_brief", SimpleNamespace(for_turn=lambda c, reader: {"reader": reader}))
+    monkeypatch.setattr(finance_reg, "_finance_ci", ci)
+    monkeypatch.setattr(finance_reg, "_finance_brief", SimpleNamespace(for_turn=lambda c, reader: {"reader": reader}))
     monkeypatch.setattr(
-        areas,
+        finance_reg,
         "_finance_reads",
         SimpleNamespace(
             cutoffs=lambda c, at: ("cutoffs", at),
@@ -174,24 +178,24 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
     )
     view = SimpleNamespace(everything=False)
     monkeypatch.setattr(
-        areas,
+        finance_reg,
         "_finance_context",
         SimpleNamespace(is_set_up=lambda c: c == "books", load=lambda c: SimpleNamespace(view=lambda actor: view)),
     )
     monkeypatch.setattr(
-        areas,
+        finance_reg,
         "_finance_visible",
         SimpleNamespace(named_all_time=lambda ctx, v, ids: {i: i == "contact-a" for i in ids} if v is view else {}),
     )
     monkeypatch.setattr(
-        areas,
+        finance_reg,
         "_finance_directory",
         SimpleNamespace(
             link_self=lambda c: calls.append(("link_self", c)),
             kept_for_books=lambda c, ids, handled: [f"bills:{i}" for i in sorted(set(ids) - set(handled))],
         ),
     )
-    monkeypatch.setattr(areas, "_bookkeeper", SimpleNamespace(active=lambda c: c == "on", SLUG="books-bot"))
+    monkeypatch.setattr(finance_reg, "_bookkeeper", SimpleNamespace(active=lambda c: c == "on", SLUG="books-bot"))
     finance = area_hooks.finance()
     assert finance.ci_book(None) == "book"
     assert finance.ci_budget(None, "book") == ("budget", "book")
@@ -280,12 +284,14 @@ def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypat
     the stand-in swapped in after register_modules is what it calls."""
     from types import SimpleNamespace
 
-    from backend.modules.areas import registration as areas
+    from backend.modules.finance import registration as finance_reg
 
     api_routing.register_modules()
     set_up: list[tuple[object, str]] = []
     monkeypatch.setattr(
-        areas, "_finance_actions", SimpleNamespace(ensure_setup=lambda c, owner: set_up.append((c, owner)) or True)
+        finance_reg,
+        "_finance_actions",
+        SimpleNamespace(ensure_setup=lambda c, owner: set_up.append((c, owner)) or True),
     )
     assert area_hooks.finance().ensure_setup("conn", "owner@example.test") is True
     assert set_up == [("conn", "owner@example.test")]

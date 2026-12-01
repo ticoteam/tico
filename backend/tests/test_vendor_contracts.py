@@ -23,8 +23,8 @@ import pytest
 
 from backend import company_billing, github, outbound_http, tico_storage
 from backend.modules.channels.slack import slack_gateway, slack_requests
-from backend.finance import stripe_sync
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance import stripe_sync
+from backend.modules.finance.finance.mercury import Answer
 from backend.github_app import GitHubApp
 from backend.tests.live import block_outside_network
 
@@ -105,7 +105,7 @@ def test_an_unknown_billing_state_is_refused():
         company_billing.parse(json.dumps(data).encode())
 
 
-# -- Stripe: the probe that connects an account (backend/finance/stripe_sync.py probe) --------------------------------
+# -- Stripe: the probe that connects an account (backend/modules/finance/finance/stripe_sync.py probe) --------------------------------
 
 
 class StripeAnswers:

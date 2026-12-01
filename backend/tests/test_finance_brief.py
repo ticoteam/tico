@@ -1,10 +1,10 @@
-"""What changed (backend/finance/brief.py): the lines a reader is handed are cut to what they see (a spending bot its own
+"""What changed (backend/modules/finance/finance/brief.py): the lines a reader is handed are cut to what they see (a spending bot its own
 budget, a manager bot its team's budget, over-pace teammates and the team's unattributed spend, the owner the company's
 cash, burn and unattributed spend, a person with no view none). The brief is cached per reader (same numbers keep
 `as_of`; a change in the reader's slice moves it and sets `changed_since`; a revoked grant changes it), and a turn start
 is handed the lines only when they differ from the ones that reader was last handed."""
 
-from backend.finance import brief as BR
+from backend.modules.finance.finance import brief as BR
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, spend, store
 
 LATER = "2026-10-15T14:00:00.000000Z"

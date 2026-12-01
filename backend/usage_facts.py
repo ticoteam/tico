@@ -2,7 +2,7 @@
 
 A finished run writes one `estimate` fact per primary or fallback segment: its tokens, model and maker, how it was
 billed and its list-price estimate in nanodollars. A run that counted nothing writes none (its `turns` row says why).
-The Tico AI Gateway's meter is the amount of record for Gateway-billed spend: each read of it (backend/finance/usage.py)
+The Tico AI Gateway's meter is the amount of record for Gateway-billed spend: each read of it (backend/modules/finance/finance/usage.py)
 adds a `meter` fact per model for what the meter moved since the last one. Both carry the same `meter_key`
 (`gateway:<YYYY-MM>:<model>`), so a month's estimate and its meter sit side by side, and `reconciled` prefers the meter.
 
@@ -14,7 +14,7 @@ NANO = 10**9
 
 
 def nano(usd):
-    """A USD amount as whole nanodollars, rounded half to even as Finance rounds (backend/finance/usage.py `nano`);
+    """A USD amount as whole nanodollars, rounded half to even as Finance rounds (backend/modules/finance/finance/usage.py `nano`);
     None stays None (a model with no list price), and so does anything that is not a finite number: a bad estimate
     never stops a run from finishing."""
     try:
@@ -119,7 +119,7 @@ def record_run(c, run, usage, at):
 def record_meter(c, month, as_of, charged, at):
     """One read of the Gateway's meter for `month` (YYYY-MM): {model: month-to-date charged nanodollars}, the whole
     month. Taken only when it is the month's newest: a read older than the newest taken adds nothing, and one at the
-    same time only when its total is higher (the rule a Finance snapshot is kept by, backend/finance/store/usage.py
+    same time only when its total is higher (the rule a Finance snapshot is kept by, backend/modules/finance/finance/store/usage.py
     `add_snapshot`). A taken read moves the month's newest (usage_meter_reads) even when nothing changed, so a
     delayed older read never walks the total back. Each model gets a fact for what moved since the facts kept: a model
     the read leaves out goes back to 0, and a model's first reading is kept even at 0, so the meter is preferred for

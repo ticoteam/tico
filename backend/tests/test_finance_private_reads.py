@@ -5,11 +5,11 @@ left out (of lists and of the balance sheet's due-out totals), and a payer whose
 from datetime import date
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import budgeting, tab
-from backend.finance import reads as FR
-from backend.finance.store import actions as SX
-from backend.finance.context import load
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting, tab
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import actions as SX
+from backend.modules.finance.finance.context import load
 from backend.tests.helpers.finance_fixtures import (
     ACME_ADDRESS,
     AT,

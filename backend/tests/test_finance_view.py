@@ -7,10 +7,10 @@ import json
 import random
 
 from backend import access as A
-from backend.finance import actions as FA
-from backend.finance.store import access as SA
-from backend.finance import reads as FR
-from backend.finance import tab as FT
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.store import access as SA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tab as FT
 from backend.tests.helpers.finance_fixtures import (
     AT,
     GROUPS,
