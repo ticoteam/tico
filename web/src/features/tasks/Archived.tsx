@@ -1,14 +1,21 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { queryClient } from '@/data';
+import { taskDetailQuery } from '@/features/task/exports';
 import { Ago } from '@/kit/Ago';
 import { Icon } from '@/kit/Icon';
 import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
+import { Swipe } from '@/kit/Swipe';
 import { stripTitleTags } from '@/lib/titleTags';
 import { ReadFault, Section } from '@/pagekinds';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { Face, taskHref } from './parts';
+import { unsnoozeTaskSide } from './swipe';
 import { loadMoreOf, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type Shelf, type TaskItem, type TaskPage } from './queries';
+
+/** Read a task's own page into the cache, unless a fresh read is there. */
+const readTask = (id: string) => void queryClient.prefetchQuery(taskDetailQuery(id));
 
 const SHELVES: readonly [Shelf, string][] = [
   ['snoozed', 'Snoozed'],
@@ -74,7 +81,19 @@ export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters
       height={cards ? PHONE_ROW_H : ROW_H}
       measure={cards}
       more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
-      draw={(t) => <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
+      // the Snoozed pill's rows swipe right to unsnooze (swipe.tsx)
+      draw={(t) =>
+        shelf === 'snoozed' ? (
+          // the task is read as the person reaches its row, so its Undo knows what snooze it ends (timedSnoozeShown)
+          <div key={t.id} onPointerEnter={() => readTask(t.id)} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
+            <Swipe right={unsnoozeTaskSide(t, p)}>
+              <ArchRow t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
+            </Swipe>
+          </div>
+        ) : (
+          <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
+        )
+      }
       moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
     />
   );

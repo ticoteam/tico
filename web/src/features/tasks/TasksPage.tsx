@@ -55,6 +55,7 @@ import {
 } from './queries';
 import { stripTitleTags } from '@/lib/titleTags';
 import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type PipelinePill, type TasksSearch, type View } from './search';
+import { StepSwipe } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
 
@@ -726,7 +727,12 @@ function StageRows({ p, needs, picking, toggle, stage, filters }: BodyProps & { 
       more={more}
       height={cards ? PHONE_ROW_H : ROW_H}
       measure={cards}
-      draw={(t) => <ListRow key={t.id} t={t} p={p} needs={needs} picking={picking} toggle={toggle} />}
+      // one stage's pill swipes its rows on and back (swipe.tsx), never while Select is on
+      draw={(t) => (
+        <StepSwipe key={t.id} t={t} p={p} off={!!picking}>
+          <ListRow t={t} p={p} needs={needs} picking={picking} toggle={toggle} />
+        </StepSwipe>
+      )}
       moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
     />
   );

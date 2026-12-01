@@ -200,3 +200,7 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 /* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
 html[data-layout="cards"] .modal.new-sheet::before{content:""}
 html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}
+
+/* Swipe (swipe.tsx): a stage row's ← → sit before its "⋯"; Move anyway lists what the stage still needs */
+.sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}
+.sw-missing{margin:0;padding-inline-start:var(--s-5);color:var(--muted)}

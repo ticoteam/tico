@@ -419,6 +419,102 @@ export async function moveTask(id: string, to: string): Promise<TaskItem> {
   return task;
 }
 
+/* ---------------------------------------------------------------- a swipe: one stage on or back, and its Undo */
+
+/** A swiped move's answer: saved, with the task's new `version` (the receipt its Undo names); nothing moved; or held by
+    a company rule (`held`, its words), which saved nothing and so has nothing to undo. */
+export type Stepped = { moved: true; version: number } | { moved: false } | { held: string };
+
+/** What a refused move says: its code, its reason, and what the stage still needs, one line each. */
+export interface StepRefusal {
+  code: string;
+  reason: string;
+  missing: string[];
+}
+
+export function stepRefusalOf(e: unknown): StepRefusal {
+  if (!(e instanceof ApiError)) return { code: '', reason: '', missing: [] };
+  const missing = Array.isArray(e.extra['missing']) ? e.extra['missing'].map(String) : [];
+  return { code: e.code, reason: e.message, missing };
+}
+
+/** Every list and shelf count of `pipeline` (open, snoozed, done), and any other list holding the task, read again
+    after a swipe's change: what the server holds now lands through the reads and the stream's version-aware patches,
+    never a receipt written over them. A read already on its way is let finish (`cancelRefetch: false`), never cut. */
+function readAgain(id: string, pipeline: string | null): Promise<unknown> {
+  const ofPipeline = (key: QueryKey) =>
+    key[0] === 'tasks' && (key[1] === 'list' || key[1] === 'shelf-count') && (key[2] as { pipeline?: unknown } | undefined)?.pipeline === pipeline;
+  const held = new Set(listsHolding(id).map((key) => JSON.stringify(key)));
+  return queryClient.invalidateQueries({ predicate: (q) => held.has(JSON.stringify(q.queryKey)) || (!!pipeline && ofPipeline(q.queryKey)) }, { cancelRefetch: false });
+}
+
+/** One swipe's move: the task as the row showed it (`version`, never a newer one read since) to `to`. The row stays,
+    waiting, until the answer and the reads after it (the swipe's muted row). Saved, it answers its receipt; held by a
+    company rule, why (nothing saved); refused (what is missing, a newer version), the refusal. */
+export async function stepTask(id: string, pipeline: string | null, to: string, version: number, why?: string): Promise<Stepped> {
+  try {
+    const a = await operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to, version, ...(why && { why }) } }, { idempotencyKey: newId() });
+    if ('held' in a) return { held: a.held.text };
+    return a.moved ? { moved: true, version: a.version } : { moved: false };
+  } finally {
+    await readAgain(id, pipeline);
+  }
+}
+
+/** Take back a swiped move, at the version its receipt names: a Done is reopened as its own Undo (the visit it ended
+    comes back, nobody is woken, no reason asked); a stage move goes back to the stage it left. Refused when the task
+    changed since, or when the stage it goes back to refuses it. */
+export async function unstepTask(id: string, pipeline: string | null, receipt: { version: number; done: boolean; from: string }): Promise<void> {
+  const body = receipt.done ? { to: 'reopen', undo: true, version: receipt.version } : { to: receipt.from, version: receipt.version };
+  try {
+    await operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body }, { idempotencyKey: newId() });
+  } finally {
+    void readAgain(id, pipeline);
+  }
+}
+
+/** When the snooze a task's row showed would have ended, for its Unsnooze's Undo: only a plain timed one, as the open
+    task last read it at the row's own `version` (none read, or read at another version: none). On ice (no end) and a
+    snooze that waits on a reply are never put back as a timed one, so they have none. */
+export function timedSnoozeShown(id: string, version: number, now = Date.now()): string | null {
+  const read = queryClient.getQueryData<{ version?: number; snooze?: { until?: string | null; waiting_for_reply?: boolean } | null }>(keys.tasks.detail(id));
+  const snooze = read?.version === version ? read.snooze : null;
+  return snooze?.until && !snooze.waiting_for_reply && Date.parse(snooze.until) > now ? snooze.until : null;
+}
+
+/** Unsnooze a whole task from a pipeline's Snoozed pill (POST /api/v2/tasks/{tid}/unsnooze): the version it answers,
+    which its Undo names. */
+export async function unsnoozeTaskNow(id: string, pipeline: string | null): Promise<number> {
+  try {
+    const done = await operation('POST /api/v2/tasks/{tid}/unsnooze', { path: { tid: id }, body: {} }, { idempotencyKey: newId() });
+    return done.task.version;
+  } finally {
+    await readAgain(id, pipeline);
+  }
+}
+
+/** Snooze a whole task again until `until` (the Undo of its Unsnooze), at the version that Unsnooze answered. */
+export async function resnoozeTask(id: string, pipeline: string | null, until: string, version: number): Promise<void> {
+  try {
+    await operation('POST /api/v2/tasks/{tid}/snooze', { path: { tid: id }, body: { until, version } }, { idempotencyKey: newId() });
+  } finally {
+    void readAgain(id, pipeline);
+  }
+}
+
+/** Snooze one For you row for the person alone until `until` (POST /api/v2/needs-you/snooze): an ask or a ❓ on a
+    task, or a row with none the server lets them snooze (`snoozable`). Snoozed reads again; For you is the caller's. */
+export async function snoozeForYou(id: string, until: string): Promise<void> {
+  await operation('POST /api/v2/needs-you/snooze', { body: { id, until } }, { idempotencyKey: newId() });
+  void queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
+}
+
+/** Bring a snoozed For you row back now (unsnoozeFlowAsk), Snoozed read again before it settles. */
+export async function unsnoozeForYou(id: string): Promise<void> {
+  await unsnoozeFlowAsk(id);
+  await queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
+}
+
 export interface NewTask {
   title: string;
   pipeline: string;
@@ -852,6 +948,8 @@ export interface FlowEntry {
   line: string;
   about?: string;
   question?: FlowQuestion;
+  /** The person may snooze it for themselves (snoozableOf). */
+  snoozable?: boolean;
 }
 
 /** A ❓ on a task's row (FlowItem `questions`). */
@@ -1120,6 +1218,10 @@ export function useStageSort(stage: string | null, page: { tasks: { id: string }
   return !!until && over !== until;
 }
 
+/** Whether the person may snooze this For you row for themselves (POST /api/v2/needs-you/snooze): the server's
+    `snoozable`, and from a server that does not say it, an ask or a ❓ (the kinds it snoozes). */
+export const snoozableOf = (it: NeedsYouItem): boolean => (it as { snoozable?: boolean }).snoozable ?? (it.kind === 'ask' || it.kind === 'question');
+
 /** A ❓ item as its task's row carries it. */
 const questionOf = (it: NeedsYouItem): FlowQuestion => ({
   id: it.id,
@@ -1133,7 +1235,7 @@ const questionOf = (it: NeedsYouItem): FlowQuestion => ({
 const entryOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait: string): FlowEntry => {
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   const about = it.requirement_id?.startsWith('paid_render:') ? `${it.line} · ${t.title}` : it.about;
-  return { id: it.id, wait, line: it.line, ...(about && { about }), ...(it.kind === 'question' && { question: questionOf(it) }) };
+  return { id: it.id, wait, line: it.line, ...(about && { about }), ...(it.kind === 'question' && { question: questionOf(it) }), snoozable: snoozableOf(it) };
 };
 
 /** One Needs-you row on a task, as Flow lists it. */

@@ -243,6 +243,18 @@ export function leaveNeedsYou(task: string, wait: string | null = null): () => v
   return () => READS.forEach((key, i) => queryClient.getQueryData(key) === now[i] && queryClient.setQueryData(key, was[i]));
 }
 
+/** A row without a task (a request) gone from For you, the server having taken it (a snooze): out of the list now,
+    then Needs you's reads are read again (settleNeedsYou). */
+export function settleRequestGone(id: string): void {
+  stop();
+  queryClient.setQueryData(flowQuery.queryKey, (f: Flow | undefined) => {
+    if (!f?.requests?.some((r) => r.id === id)) return f;
+    const out = (ids: string[] | undefined) => ids?.filter((x) => x !== id);
+    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds) };
+  });
+  settleNeedsYou();
+}
+
 /** The answer's reply heard: what was read meanwhile is stopped, what the server took (`gone`) stays out of the list
     (the count already fell once), and each read is read again once (after a refusal too, which brings back what it
     took out). The only reads of Needs you after an answer. */
