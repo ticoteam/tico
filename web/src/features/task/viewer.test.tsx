@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -153,15 +153,18 @@ describe('a task’s tabs: pages and plain files', () => {
     shown = task();
   });
 
-  it('lists each page once, its Markdown files and its other files but pictures, then Details', async () => {
+  it('lists each page once in Details’ Pages and files, its Markdown files and its other files but pictures', async () => {
     show(<TaskPage task="12" tab="details" />, '/tasks/p1/12/details');
-    // A file's tab reads its name without the extension; its address keeps the whole name.
-    const pdf = await screen.findByRole('link', { name: 'letter' });
-    expect(pdf.getAttribute('href')).toBe('/tasks/p1/12/letter-pdf');
-    const tabs = screen.getAllByRole('link').map((a) => a.textContent);
-    expect(tabs.filter((x) => x === 'Reply')).toHaveLength(1);
-    expect(tabs).not.toContain('Reply page');
-    expect(tabs).not.toContain('shot');
+    fireEvent.click(await screen.findByRole('button', { name: /Pages and files/ }));
+    const pages = screen.getByRole('region', { name: 'Pages and files' });
+    // A file reads its name without the extension; its address (its preview's) keeps the whole name.
+    await waitFor(() => expect(pages.querySelector('.dt-file[title="letter"]')).toBeTruthy());
+    expect(pages.querySelector('.dt-file[title="letter"]')?.getAttribute('href')).toBe('/tasks/p1/12/letter-pdf');
+    const rows = [...pages.querySelectorAll('.dt-file')].map((a) => a.getAttribute('title'));
+    expect(rows.filter((x) => x === 'Reply')).toHaveLength(1);
+    expect(rows).not.toContain('Reply page');
+    // a picture is in the strip above them, never a row
+    expect(rows).not.toContain('shot');
   });
 
   it('names a tab without its extension but keeps a version number whole', () => {
@@ -380,20 +383,23 @@ describe('an email the task asks about', () => {
     reply = () => null;
   });
 
-  it('opens on the email that waits, with its words and files', async () => {
-    const router = show(<TaskPage task="12" />, '/tasks/p1?task=12&list=p1');
+  it('opens the email that waits in its preview, with its words and files, and opens nothing by itself', async () => {
+    const router = show(<TaskPage task="12" tab="email" />, '/tasks/p1?task=12&list=p1&task.tab=email');
     openTasksOver(router);
     expect(await screen.findByRole('heading', { name: 'Your quote' })).toBeTruthy();
     expect(screen.getByText('Hello Pat, the quote is attached.')).toBeTruthy();
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ task: 12, 'task.tab': 'email' }));
+    cleanup();
+    // with no tab the task names none: the email waits as Review › in Comments
+    const plain = show(<TaskPage task="12" />, '/tasks/p1?task=12&list=p1');
+    openTasksOver(plain);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Answer the letter' })).toBeTruthy();
+    await act(async () => {});
+    expect((plain.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
   });
 
-  it('opens on the email that waits, as it will go: subject, From, To, its files as cards @approvals', async () => {
-    show(<TaskPage task="12" />, '/tasks/p1/12');
-    const tabs = await screen.findByRole('navigation', { name: 'Answer the letter pages' });
-    // the email is the first tab, marked as waiting on the person
-    await waitFor(() => expect(tabs.querySelector('.doc-tab')?.textContent).toBe('Email'));
-    expect(tabs.querySelector('.doc-tab .dot')).toBeTruthy();
+  it('opens the email that waits as it will go: subject, From, To, its files as cards @approvals', async () => {
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
+    expect(await screen.findByRole('dialog', { name: 'Email' })).toBeTruthy();
     expect(await screen.findByText('sales@example.test')).toBeTruthy();
     expect(screen.getByText('Pat Lee <pat@example.test>')).toBeTruthy();
     expect(screen.getByRole('link', { name: /quote\.docx/ }).getAttribute('href')).toBe('/tasks/p1/12/email?part=2');

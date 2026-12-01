@@ -13,7 +13,7 @@ import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTas
 import { renderHook } from '@testing-library/react';
 import { TaskModal } from './TaskModal';
 
-/* The task open over a page (plan: the task modal): its panes on a phone, what Esc closes first, the keyboard on a
+/* The task open over a page (plan: the task modal): Comments | Details on a phone, an old tab link's preview sheet, what Esc closes first, the keyboard on a
    phone, what it lets go once closed, and the page under it left alone. */
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -22,7 +22,6 @@ vi.mock('@/data', async (orig) => ({ ...(await orig<object>()), recordVisit: vi.
 
 type Reply = { status: number; body: unknown };
 const ok = (body: unknown): Reply => ({ status: 200, body });
-const question = { state: 'person', who: 'human:me', line: 'Which carrier?', requirement_id: 'qmark:m1', since: null, until: null, ask: true };
 const task = (more: Partial<TaskData> = {}): TaskData =>
   ({
     id: 't1',
@@ -96,13 +95,10 @@ function show(at: string, page: ReactNode = null) {
 const modal = () => document.querySelector<HTMLElement>('.tmd');
 const open = (router: ReturnType<typeof show>) => openOf(router.state.location.search as Record<string, unknown>);
 const esc = (target: Element) => fireEvent.keyDown(target, { key: 'Escape' });
-/** A link in the modal pressed (an approval card, a session row), its own going left to the router. */
-function press(where: Element, href: string) {
-  const a = Object.assign(document.createElement('a'), { href });
-  a.addEventListener('click', (e) => e.preventDefault());
-  where.append(a);
-  fireEvent.click(a);
-  a.remove();
+/** The phone's tabs, once the modal is drawn (it loads lazily) and its task is read. */
+async function tabsShown() {
+  await waitFor(() => expect(modal()).toBeTruthy());
+  return within(modal()!).findByRole('tablist', { name: 'Task' });
 }
 
 beforeAll(() => {
@@ -129,71 +125,64 @@ describe('on a phone', () => {
     document.documentElement.dataset.layout = 'cards';
   });
 
-  it('shows the chat when a ❓ waits on the person, chosen once the task is read: never the task first, then the chat', async () => {
-    shown = task({ waits: [question] } as Partial<TaskData>);
-    let go!: () => void;
-    held = new Promise((done) => (go = done));
+  it('opens on Comments with Comments | Details as its only tabs: none for its pages or files', async () => {
+    show('/tasks?task=12');
+    const tabs = await tabsShown();
+    expect(within(tabs).getAllByRole('tab').map((x) => x.textContent)).toEqual(['Comments', 'Details']);
+    expect(within(tabs).getByRole('tab', { name: 'Comments' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(modal()!).queryByRole('tab', { name: 'Packing list' })).toBeNull();
+    expect(within(modal()!).queryByRole('link', { name: 'Packing list' })).toBeNull();
+    expect(modal()!.dataset.pane).toBe('comments');
+  });
+
+  it('a tap on Details shows Details and names it in the address; a tap on Comments goes back', async () => {
+    const router = show('/tasks?task=12');
+    fireEvent.click(within(await tabsShown()).getByRole('tab', { name: 'Details' }));
+    await waitFor(() => expect(modal()!.dataset.pane).toBe('details'));
+    expect(open(router)?.words.tab).toBe('details');
+    fireEvent.click(within(modal()!).getByRole('tab', { name: 'Comments' }));
+    await waitFor(() => expect(modal()!.dataset.pane).toBe('comments'));
+    expect(open(router)?.words.tab).toBeUndefined();
+  });
+
+  it('an old link to a page’s tab opens it in the preview sheet over Comments; closing it leaves Comments', async () => {
+    const router = show('/tasks?task=12&task.tab=packing-list');
+    const sheet = await screen.findByRole('dialog', { name: 'Packing list' });
+    expect(modal()!.dataset.pane).toBe('comments');
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(open(router)?.words.tab).toBeUndefined());
+    expect(open(router)?.task).toBe('12');
+  });
+
+  it('an old link to a tab the task no longer has lands on Comments, never a blank sheet', async () => {
+    const router = show('/tasks?task=12&task.tab=gone&task.v=3');
+    await waitFor(() => expect(open(router)?.words.tab).toBeUndefined());
+    expect(open(router)?.words.v).toBeUndefined();
+    expect(screen.queryByRole('dialog', { name: 'Preview' })).toBeNull();
+    expect(modal()!.dataset.pane).toBe('comments');
+  });
+
+  it('a session opened from Details raises Comments, its session in the chat', async () => {
+    const router = show('/tasks?task=12&task.tab=details');
+    await waitFor(() => expect(modal()!.dataset.pane).toBe('details'));
+    await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'chat', session: 'bot:a1' })) as never }));
+    await waitFor(() => expect(modal()!.dataset.pane).toBe('comments'));
+    expect(open(router)?.words.session).toBe('bot:a1');
+  });
+
+  it('a task that is gone says so in its column, before Comments or Details is chosen', async () => {
+    deleted = true;
     show('/tasks?task=12');
     await waitFor(() => expect(modal()).toBeTruthy());
-    const seen: (string | null)[] = [];
-    const watch = new MutationObserver(() => seen.push(modal()?.getAttribute('data-pane') ?? null));
-    watch.observe(modal()!, { attributes: true, attributeFilter: ['data-pane'] });
+    expect(await within(modal()!).findByRole('heading', { name: 'This task is gone' })).toBeTruthy();
     expect(modal()!.hasAttribute('data-pane')).toBe(false);
-    await act(async () => go());
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('chat'));
-    watch.disconnect();
-    expect(seen).not.toContain('task');
-  });
-
-  it('a session picked in Details raises the chat, though Task was picked', async () => {
-    const router = show('/tasks?task=12');
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('task'));
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Chat' }));
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Task' }));
-    expect(modal()!.dataset.pane).toBe('task');
-    await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'chat', session: 'bot:a1' })) as never }));
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('chat'));
-  });
-
-  it('an approval card in the chat for the email already chosen shows that email, never its Approve over the chat', async () => {
-    const router = show('/tasks?task=12');
-    await waitFor(() => expect(open(router)?.words.tab).toBeTruthy());
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Chat' }));
-    expect(modal()!.dataset.pane).toBe('chat');
-    press(modal()!.querySelector('.tmd-chat')!, `/tasks/p1/12/${open(router)!.words.tab}`);
-    expect(modal()!.dataset.pane).toBe('task');
-  });
-
-  it('another of the task’s things picked on its address (another email, a file) shows the task, not its chat', async () => {
-    const router = show('/tasks?task=12');
-    await waitFor(() => expect(open(router)?.words.tab).toBeTruthy());
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Chat' }));
-    await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: w.tab === 'details' ? 'packing-list' : 'details' })) as never }));
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('task'));
-  });
-
-  it('Task picked over an address naming the chat stays on the task: never bounced back to the chat', async () => {
-    show('/tasks?task=12&task.tab=chat');
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('chat'));
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Task' }));
-    await act(async () => {});
-    expect(modal()!.dataset.pane).toBe('task');
-  });
-
-  it('the session already open, picked again in Details after Task was picked, raises its chat', async () => {
-    const router = show('/tasks?task=12&task.tab=chat&task.session=bot:a1');
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('chat'));
-    fireEvent.click(within(modal()!).getByRole('button', { name: 'Task' }));
-    press(modal()!.querySelector('.tmd-task')!, '/tasks/p1/12/chat?session=bot:a1');
-    expect(modal()!.dataset.pane).toBe('chat');
-    expect(open(router)?.words.session).toBe('bot:a1');
   });
 
   it('rides the keyboard while something in it is typed in: its bottom kept above the keys', async () => {
     const vv = Object.assign(new EventTarget(), { height: 768, scale: 1, offsetTop: 0 });
     vi.stubGlobal('visualViewport', vv);
     show('/tasks?task=12');
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('task'));
+    await tabsShown();
     // a field in it (the composer, a reply) typed in
     const box = document.createElement('textarea');
     modal()!.append(box);
@@ -206,6 +195,10 @@ describe('on a phone', () => {
     });
     // on its layer, which the toasts' Undo stands in too
     expect(modal()!.closest<HTMLElement>('.vw')!.style.getPropertyValue('--kb')).toBe('300px');
+    // the title and the tabs fold into one line, so the message answered stays in sight
+    const head = modal()!.querySelector('.th')!;
+    expect(head.classList.contains('is-compact')).toBe(true);
+    expect(within(head as HTMLElement).getAllByRole('tab')).toHaveLength(2);
   });
 
   it('follows the focus with the keys up: into a field of it, it rides them; out of it, it lets them go', async () => {
@@ -214,7 +207,7 @@ describe('on a phone', () => {
     const outside = document.body.appendChild(document.createElement('input'));
     act(() => outside.focus());
     show('/tasks?task=12');
-    await waitFor(() => expect(modal()!.dataset.pane).toBe('task'));
+    await tabsShown();
     const layer = modal()!.closest<HTMLElement>('.vw')!;
     await act(() => new Promise((r) => requestAnimationFrame(r)));
     expect(layer.style.getPropertyValue('--kb')).toBe('0px');
@@ -223,6 +216,25 @@ describe('on a phone', () => {
     act(() => box.focus());
     expect(layer.style.getPropertyValue('--kb')).toBe('300px');
     outside.remove();
+  });
+});
+
+describe('on a computer', () => {
+  it('heads both columns with the same crumb, ⋯ and ✕, and no tab row: Comments and Details side by side', async () => {
+    show('/tasks?task=12');
+    await waitFor(() => expect(modal()).toBeTruthy());
+    const head = await waitFor(() => {
+      const found = modal()!.querySelector<HTMLElement>('.tmd-panes .th');
+      if (!found?.querySelector('.th-crumb')) throw new Error('no head yet');
+      return found;
+    });
+    expect(within(head).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/tasks/p1');
+    expect(within(head).getByRole('button', { name: 'Close' })).toBeTruthy();
+    expect(within(head).queryByRole('tablist')).toBeNull();
+    // the page under it draws no second crumb
+    expect(modal()!.querySelectorAll('[data-target="task-stage:t1"]')).toHaveLength(1);
+    fireEvent.click(within(head).getByRole('button', { name: 'Stage: Pack' }));
+    expect(await screen.findByRole('dialog', { name: 'Ops' })).toBeTruthy();
   });
 });
 

@@ -3,16 +3,16 @@ import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { run } from '@/actions';
 import { ApiError } from '@/api/client';
+import type { TaskRequirement } from '@/api/schema';
 import { agentWords, Conversation, MessageBones, SessionLine, type ChatMessage, type Session } from '@/conversation';
 import { meQuery, useActor } from '@/data';
-import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { useCards } from '@/kit/Popover';
 import { Link } from '@/kit/Link';
 import { Viewer } from '@/kit/Viewer';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
-import { Document, faultHides, type PageState, type PageTab, ReadFault } from '@/pagekinds';
+import { Button } from '@/kit/Button';
+import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
@@ -24,10 +24,9 @@ import { EmailSource, Email as EmailView } from './Email';
 import { BlockedOn } from './Facts';
 import { ArchiveMenu } from './Files';
 import { FileTab, FileView, PageBones } from './FileView';
-import { TaskMedia } from './Media';
-import { MoreMenu, QuietLine, WhereLine } from './Head';
-import { askOf, CHAT, changesAskedOf, decisionOf, defaultTab, DETAILS, emailOf, failedToast, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, type TaskTab } from './model';
-import { FlowMark } from '@/kit/FlowMark';
+import { AskCard } from './AskCard';
+import { MoreMenu } from './Head';
+import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, personOf, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { Face } from './parts';
 import { taskDetailQuery, taskRefQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
@@ -36,8 +35,10 @@ import { TaskStatus } from './StatusLine';
 import { approvalCard, useApprovalCards } from './ThreadCards';
 import { QuestionCard } from './QuestionCard';
 import { PageView, useVersions, VersionBar } from './Versions';
-import { Brief, EmailPointers, MatterBrief, MatterDates, MatterDatesOf, WaitingOnYou } from './Waiting';
+import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
 import { answersHere, questionsFor, waitsNow } from './waits';
+import { viewOf } from './shell';
+import { StageCrumb } from './StageSheet';
 import { ChatNotRead, COMMENTS, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
 import './task.css';
 
@@ -47,10 +48,13 @@ const STATUS_BACKSTOP_MS = 5 * 60_000;
 export interface TaskPageProps {
   /** The address's task: its number, or its id. */
   task: string;
-  /** The open tab's slug; none opens the page that waits on the person, and the address then names it. */
+  /** The address's `tab`: Details, or a page, a file or an email of the task open in the preview sheet (an old tab
+      link, or Review on what waits on the person); none is Comments. */
   tab?: string;
   /** A file from Details, open in the page sheet. */
   file?: string;
+  /** Under the task modal's own head (TaskHead): the page names itself but draws no crumb or ⋯ of its own. */
+  bare?: boolean;
 }
 
 /** The address's task, read once and kept current by the stream while it is open. `opens`: the task's page, which
@@ -87,7 +91,7 @@ export function TaskPage(props: TaskPageProps) {
   return <OneTask key={props.task} {...props} />;
 }
 
-function OneTask({ task, tab, file }: TaskPageProps) {
+function OneTask({ task, tab, file, bare }: TaskPageProps) {
   const { t, error, reads } = useTask(task, true);
   if (!t) {
     const path = `/task/${task}`;
@@ -105,25 +109,8 @@ function OneTask({ task, tab, file }: TaskPageProps) {
       />
     );
   }
-  return <TaskView key={t.id} t={t} tab={tab} file={file} />;
+  return <TaskView key={t.id} t={t} tab={tab} file={file} bare={bare} />;
 }
-
-/** A tab's mark (parts-kit.js tab): approved, waits on you, not yet. */
-function markOf(x: TaskTab) {
-  if (x.mark === 'ok') return <Icon name="check" label="Approved" />;
-  if (x.mark === 'ask') return <FlowMark size={10} />;
-  if (x.mark === 'none') return <i className="hollow" />;
-  return undefined;
-}
-
-/** The tab the page shows for the address's `tab`: that tab when the task has it, else the one that waits on the person
-    (defaultTab), as the page opens it before the address names it. The page and the chat card beside it read this. */
-const resolveTab = (tabs: Tab[], tab: string | undefined): string => (tab && tabs.some((x) => x.slug === tab) ? tab : defaultTab(tabs));
-
-/** What the decision answers on tab `x`: an email tab its email's own OK (`email`), none on an email filed apart (its
-    own card shows on the page), else the task's ask that is not an email's (null: an email's OK is approved only
-    where the email is on screen). */
-const decisionFor = (x: Tab | undefined): { email: string | null } | null => (x?.wait ? null : { email: x?.email ?? null });
 
 /** On the person's own task the box is theirs to write on: never "Message <their own name>". */
 const ownTask = (t: Pick<TaskData, 'owner_id'>, me: string | undefined): string | undefined => (me && t.owner_id === me ? 'Add a note' : undefined);
@@ -203,33 +190,35 @@ const onTask = (t: Pick<TaskData, 'requester_id' | 'assignee_id' | 'owner_id' | 
   ...new Set([t.requester_id, t.assignee_id, t.owner_id, ...Object.values(t.roles ?? {}).flat()].filter((x): x is string => !!x)),
 ];
 
-function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }) {
+/** The requirement a page or file of the task is about: the ask the address names when it is about this thing, else
+    the first open one about it that the person may answer or asked changes on. None for an email (its own OK is
+    found by its send) or a thing nothing asks about. */
+function requirementFor(t: TaskData, x: Tab, me: string | undefined, ask: string | undefined): string | null {
+  const id = x.doc?.file_id ?? x.file?.id ?? x.other;
+  if (!id || x.email) return null;
+  const about = (r: TaskRequirement) => !emailOf(r) && (targetOf(r)?.id === id || thingsOf(r).has(id));
+  const named = ask ? requirementOf(t, ask) : null;
+  if (named && about(named)) return named.requirement_id;
+  const open = (r: TaskRequirement) => r.may.includes('ok') || r.may.includes('no') || (!!me && r.answer?.value === 'no' && r.answer.by === me);
+  return (t.to_leave ?? []).find((r) => !r.met && about(r) && open(r))?.requirement_id ?? null;
+}
+
+function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; file?: string; bare?: boolean }) {
   const navigate = useNavigate();
   const search = useTaskWords();
-  // The ask a card opened it for (`?ask=`): its tab, at the version it pinned, and its Approve.
+  // The ask a card opened it for (`?ask=`): its thing, at the version it pinned, and its Approve in the preview.
+  // Its pin holds while its answer is being sent (that clears `may`) or was refused.
   const ask = search.ask;
-  // Its tab and pin hold while its answer is being sent (that clears `may`) or was refused: whether it can be answered
-  // decides only the action.
   const named = ask ? requirementOf(t, ask) : null;
   const { tabs, videos, files, waiting } = useTabs(t, named ?? undefined);
-  const own = tabs.filter((x) => !x.wait);
-  // The chat's address (`…/chat`, an old link to the chat as the page) is the chat beside it: on a phone it raises the
-  // chat (TaskModal) and stays the address, so a reload comes back to it; on a computer the page shows a tab of its own.
-  const cards = useCards();
-  const chatCard = cards && tab === CHAT;
-  const known = tab !== undefined && tab !== CHAT && tabs.some((x) => x.slug === tab);
-  const unresolved = !!tab && !known && !chatCard && (!files.isSuccess || !waiting.settled);
-  // With no tab in the address, the page that waits on the person opens, and the address names it: the tab row reads
-  // the address, and an answer that changes which page waits does not move the person off the page they read. A
-  // file's tab is known once the files are read, so nothing is picked before.
-  const [first, setFirst] = useState<string | null>(null);
+  const { preview } = viewOf(tab);
+  // Which thing a slug is needs the files and the emails filed apart read: nothing is opened or dropped before, and a
+  // file list that failed keeps the slug, its sheet saying so with a way to read it again.
+  const settled = files.isSuccess && waiting.settled;
+  const current = preview ? tabs.find((x) => x.slug === preview && !x.chat && x.slug !== DETAILS) : undefined;
   const me = useQuery(meQuery).data?.id;
-  if (first === null && waiting.settled && (files.isSuccess || (!tab && files.isError))) setFirst(defaultTab(tabs));
-  // A tab that went (an email's OK answered, its Email tab with it): the page that waits now, never a blank page.
-  const opened = resolveTab(tabs, first ?? undefined);
-  const on = known ? tab : opened;
-  // Closing: the history steps back, and this page names no tab in the meantime; nor once the address no longer opens
-  // it (closed while its files were read, the layer still fading): naming its tab then would open it again.
+  // Closing: the history steps back, and this page changes no address in the meantime; nor once the address no longer
+  // opens it (closed while its files were read, the layer still fading).
   const router = useRouter();
   const leaving = useRef(false);
   // whether the address still opens this task: not once it closed (its layer still fading) or another took its place
@@ -237,24 +226,29 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
     const open = openOf(router.latestLocation.search as Record<string, unknown>)?.task;
     return !leaving.current && (open === String(t.number) || open === t.id);
   }, [router, t.id, t.number]);
-  // A video had a tab of its own before the pictures and videos led the task: an old link to it (`…/beach-cut-mp4?v=2`)
-  // opens that video over the page that opens, at the version it named. Its slug is the one it had then (layoutOf),
-  // never a picture's, never another file's that has its name.
-  const video = tab ? videos.get(tab) : undefined;
+  // A slug that is not a thing of the task (now). An old link to a video's own tab (`…/beach-cut-mp4?v=2`) opens that
+  // video over Comments at the version it named. A thing shown here that went (an email's OK answered, its preview
+  // with it) gives way to what waits on the person now, never a blank sheet; any other slug (a page since removed, a
+  // mistyped one) leaves the preview for Comments.
+  const video = preview ? videos.get(preview) : undefined;
+  const asks = tabs.find((x) => x.mark === 'ask')?.slug;
+  const had = useRef<string | null>(null);
   useEffect(() => {
-    if (known || chatCard || unresolved || first === null || leaving.current) return;
-    const open = openOf(router.latestLocation.search as Record<string, unknown>)?.task;
-    if (open !== String(t.number) && open !== t.id) return;
-    // The address's other words (a version, `v`) stay while the tab is named, in place: never read again as an old
-    // address, whose `v` with a file open was the file's. Only an old video link's `v` becomes the video's (`fv`).
-    const words = video ? ({ v, vs: _vs, ...rest }: TaskWords) => ({ ...rest, tab: opened, file: video.id, ...(v ? { fv: v } : {}) }) : (prev: TaskWords) => ({ ...prev, tab: opened });
+    if (current && preview) had.current = preview;
+  }, [current, preview]);
+  useEffect(() => {
+    if (!preview || current || !settled || !stillOpen()) return;
+    const next = had.current === preview && asks !== preview ? asks : undefined;
+    const words = video
+      ? ({ v, vs: _vs, tab: _t, ...rest }: TaskWords) => ({ ...rest, file: video.id, ...(v ? { fv: v } : {}) })
+      : ({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }: TaskWords) => (next ? { ...rest, tab: next } : rest);
     void navigate({ to: router.latestLocation.pathname, search: changeWords(words) as never, replace: true });
-  }, [known, chatCard, unresolved, first, opened, t, navigate, router, video]);
-  /* Answered: while another ask on this task waits on the person, its page opens; while only a question to them does,
-     the task stays as it is; once nothing does, a task opened from Needs you goes on: the task below it there opens (in
-     its place: one Back still closes it), and at the list's end it closes, back to the page under it. One opened from a
-     board, a search or a link stays open. An answer that lands once the task has closed or another is open does none
-     of this. */
+  }, [preview, current, settled, video, asks, navigate, router, stillOpen]);
+  /* Answered: while another ask on this task waits on the person, its thing opens in the preview; while only a
+     question to them does, the task stays as it is; once nothing does, a task opened from Needs you goes on: the task
+     below it there opens (in its place: one Back still closes it), and at the list's end it closes, back to the page
+     under it. One opened from a board, a search or a link stays open. An answer that lands once the task has closed or
+     another is open does none of this. */
   const client = useQueryClient();
   const list = search.list ?? NEEDS_YOU;
   const close = useCallback(() => {
@@ -281,11 +275,10 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
       }),
     [t, me, client, close, navigate, list, stillOpen, router],
   );
-  const asks = tabs.find((x) => x.mark === 'ask')?.slug;
   useEffect(() => {
     if (seek === sought.current || !stillOpen()) return;
-    // Opened for one ask (`?ask=`): once it is answered, the next one still waiting opens, its tab (the same one too):
-    // a page or a file for its own ask, at its own pinned version; an email on its Email tab. The thread beside it
+    // Opened for one ask (`?ask=`): once it is answered, the next one still waiting opens, its thing (the same one
+    // too): a page or a file for its own ask, at its own pinned version; an email by its slug. The thread beside it
     // stays in the address; the answered ask and the version the last page was opened at go.
     if (ask && named && askOf(t, ask)) return; // the answer to it is not read back yet
     const next = ask && named ? decisionOf(t) : null;
@@ -305,26 +298,17 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
     }
     if (!asks) return;
     sought.current = seek;
-    if (asks !== on) void navigate({ to: tabAddress(t, asks) as never });
-  }, [seek, asks, on, t, navigate, ask, named, files.data, tabs, stillOpen]);
+    if (asks !== preview) void navigate({ to: tabAddress(t, asks) as never });
+  }, [seek, asks, preview, t, navigate, ask, named, files.data, tabs, stillOpen]);
   const [adding, setAdding] = useState<Adding | null>(null);
 
-  const current = unresolved ? undefined : tabs.find((x) => x.slug === on);
   const versions = useVersions(current?.doc, search.v, search.vs, current?.version);
   // The change stepped to, from Changes' two arrows; a new page, version or comparison starts before the first.
   const [step, setStep] = useState({ key: '', at: -1 });
-  const key = `${on}:${versions?.shown ?? ''}:${versions?.on ? versions.before : ''}`;
+  const key = `${preview ?? ''}:${versions?.shown ?? ''}:${versions?.on ? versions.before : ''}`;
   const at = step.key === key ? step.at : -1;
   const onAt = (n: number) => setStep({ key, at: n });
-  const address = tabAddress(t, on);
-  const details = !unresolved && on === DETAILS;
-  // An approval's view (plan/approvals.html): the title, one quiet line and the thing's tabs; its facts are under ⋯.
-  // The email whose tab is open (not one filed apart): its own OK is the decision, never another ask; off email tabs,
-  // never an email's OK (reading its preview counts as showing it).
-  const pick = decisionFor(current);
-  const asked = pick && (decisionOf(t, pick.email) ?? changesAskedOf(t, me, pick.email));
-  const quiet = !details && !!asked;
-  const send = emailOf(asked);
+  const address = tabAddress(t, preview);
   const rename = async (title: string) => {
     const r = await run('task.rename', { task: t.id, title }, { via: 'click' });
     if (!r.ok) toast(failedToast(r));
@@ -334,107 +318,120 @@ function TaskView({ t, tab, file }: { t: TaskData; tab?: string; file?: string }
   // one read mark per task: kept as the page opens, then the task is marked read; its sessions and runs kept current
   useTaskReadMark(t, ownThread);
   useTaskLive(t, ownThread);
-  const moreMenu = <MoreMenu t={t} details={quiet} />;
 
-  const askTarget = targetOf(named);
-  const pageTabs: PageTab[] = tabs
-    .filter((x) => !x.chat && !(quiet && x.slug === DETAILS))
-    .map((x) => {
-      // The tab of the ask the address names keeps it (`?ask=`), so going back to it is still that ask.
-      const mine = !!askTarget && (x.doc?.file_id ?? x.file?.id ?? x.other) === askTarget.id;
-      // an agent's session open in the chat stays open from tab to tab
-      const kept = { ...(mine && ask && { ask }), ...(search.session && { session: search.session }) };
-      return { label: x.label, to: tabAddress(t, x.slug), ...(Object.keys(kept).length && { search: kept }), on: x.slug === on, mark: markOf(x), target: `task-tab:${x.slug}` };
-    });
-
-  const body =
-    unresolved ? (
-      files.isError ? (
-        <ReadFault what="This file" reads={[files]} />
-      ) : (
-        <PageBones />
-      )
-    ) : details ? (
-      <Details t={t} adding={adding} onAdding={setAdding} />
-    ) : versions ? (
-      <PageView task={t.id} vs={versions} at={at} />
-    ) : current?.other ? (
-      <div className="frame fv">
-        <FilePreview file={current.other} version={search.v ?? current.version} />
-      </div>
-    ) : current?.file ? (
-      <FileTab task={t.id} f={current.file} version={search.v ?? current.version} />
-    ) : current?.wait && current.email ? (
-      <EmailView
-        task={current.wait.id}
-        send={current.email}
-        part={search.part}
-        at={address}
-        lead={
-          <div className="tv-lead">
-            <Brief note={t.note} />
-            <MatterDates matter={t.matter} />
-            {!cards && <Decision t={current.wait} />}
-          </div>
-        }
-      />
-    ) : current?.email ? (
-      <EmailView task={t.id} send={current.email} part={search.part} at={address} lead={quiet ? <MatterBrief t={t} send={current.email} /> : <MatterDatesOf t={t} send={current.email} />} />
-    ) : null;
-
-  // a file from Details or the pictures at the top opens one layer up; Esc or its Close takes it away, back to the tab
-  const fileName = file ? files.data?.find((x) => x.id === file) : undefined;
-  const closeFile = () =>
-    void navigate({ to: '.', search: changeWords(({ file: _f, full: _p, fv: _v, fvs: _vs, ...rest }) => rest) as never, replace: true });
-  const layer = file && !unresolved && (
-    <Viewer open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
-      <div className="tv tv-layer">
-        <FileView t={t} file={file} full={search.full} back={current?.label ?? 'Details'} onClose={closeFile} />
+  // The preview sheet: a page, a file or an email of the task over Comments, its decision at the foot. Esc, its Close
+  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was.
+  const closePreview = () =>
+    void navigate({ to: router.latestLocation.pathname, search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => rest) as never, replace: true });
+  const thing = !current ? (
+    files.isError ? (
+      <ReadFault what="This file" reads={[files]} />
+    ) : (
+      <PageBones />
+    )
+  ) : versions ? (
+    <PageView task={t.id} vs={versions} at={at} />
+  ) : current.other ? (
+    <div className="frame fv">
+      <FilePreview file={current.other} version={search.v ?? current.version} />
+    </div>
+  ) : current.file ? (
+    <FileTab task={t.id} f={current.file} version={search.v ?? current.version} />
+  ) : current.wait && current.email ? (
+    <EmailView
+      task={current.wait.id}
+      send={current.email}
+      part={search.part}
+      at={address}
+      lead={
+        <div className="tv-lead">
+          <Brief note={t.note} />
+          <MatterDates matter={t.matter} />
+        </div>
+      }
+    />
+  ) : current.email ? (
+    <EmailView task={t.id} send={current.email} part={search.part} at={address} lead={decisionOf(t, current.email) || changesAskedOf(t, me, current.email) ? <MatterBrief t={t} send={current.email} /> : <MatterDatesOf t={t} send={current.email} />} />
+  ) : null;
+  // The footer decides what the thing is about. Once shown for a requirement it stays through the answer's send and
+  // settling (the answer clears `may` at once), so a refusal is said there and the answer's next step still runs.
+  const rid = current ? requirementFor(t, current, me, ask) : null;
+  const [kept, setKept] = useState<{ slug: string; rid: string } | null>(null);
+  if (current && rid && (kept?.slug !== current.slug || kept.rid !== rid)) setKept({ slug: current.slug, rid });
+  const footFor = rid ?? (current && kept?.slug === current.slug ? kept.rid : null);
+  const foot = !current ? null : current.wait ? (
+    <Decision t={current.wait} />
+  ) : current.email ? (
+    <Decision key={current.email} t={t} email={current.email} />
+  ) : footFor ? (
+    <Decision key={footFor} t={t} email={null} requirement={footFor} />
+  ) : null;
+  const sheet = preview && !video && (current || !settled) && (
+    <Viewer
+      open
+      onClose={closePreview}
+      title={current?.label ?? 'Preview'}
+      actions={
+        current && (
+          <>
+            {current.email && <EmailSource t={current.wait ?? t} send={current.email} />}
+            {versions && <VersionBar task={t.id} vs={versions} at={at} onAt={onAt} />}
+          </>
+        )
+      }
+    >
+      <div className="tv tv-layer tv-preview" data-target={current ? `task-tab:${current.slug}` : undefined}>
+        <div className="tv-view">{thing}</div>
+        {foot && <footer className="tv-preview-foot">{foot}</footer>}
       </div>
     </Viewer>
   );
 
+  // a file from Details opens one layer up; Esc or its Close takes it away, back to Details
+  const fileName = file ? files.data?.find((x) => x.id === file) : undefined;
+  const closeFile = () =>
+    void navigate({ to: '.', search: changeWords(({ file: _f, full: _p, fv: _v, fvs: _vs, ...rest }) => rest) as never, replace: true });
+  const layer = file && (
+    <Viewer open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
+      <div className="tv tv-layer">
+        <FileView t={t} file={file} full={search.full} back="Details" onClose={closeFile} />
+      </div>
+    </Viewer>
+  );
+  const things = tabs.filter((x) => !x.chat && x.slug !== DETAILS);
+
   return (
     <>
-    <Document
-      className={['tv', details && 'is-details', quiet && 'is-quiet'].filter(Boolean).join(' ')}
-      title={quiet ? (sendTitle(t.title)?.subject ?? t.title) : t.title}
-      path={address}
-      sub={
-        <>
-          {quiet ? <QuietLine t={t}>{send && <EmailSource t={t} send={send} />}</QuietLine> : <WhereLine t={t} />}
-          <BlockedOn t={t} />
-        </>
-      }
-      // An approval's title is read, not renamed (the mock draws it plain): Details, under ⋯, renames it.
-      onRename={quiet ? undefined : (title) => void rename(title)}
-      more={moreMenu}
-      onBack={close}
-      tabs={pageTabs}
-      tabsAfter={
-        <>
-          {details && !file ? <AddMenu onAdding={setAdding} /> : versions && <VersionBar task={t.id} vs={versions} at={at} onAt={onAt} />}
-          <ArchiveMenu t={t} />
-        </>
-      }
-      framed
-      body={
-        <div className="tv-view">
-          {/* What the task made comes first: its pictures and videos, over whichever tab is open. */}
-          {!unresolved && <TaskMedia files={files.data} />}
-          {/* An email's OK filed apart from the matter it answers waits on the person here too, at the top. */}
-          {!quiet && !current?.wait && <WaitingOnYou items={tabs.flatMap((x) => (x.wait && x.email ? [{ sub: x.wait, send: x.email, to: tabAddress(t, x.slug) }] : []))} />}
-          {/* An email's OK on the task itself waits on the person too: off its tab, a pointer to it, never Approve. */}
-          {!current?.email && <EmailPointers t={t} items={own.flatMap((x) => (x.email && x.mark === 'ask' ? [{ send: x.email, to: tabAddress(t, x.slug) }] : []))} />}
-          {body}
-          {/* Docked: a phone's dock at the bottom of the task, on either tab (its chat then has none); on a computer the
-              chat beside it holds the decision. An email's OK filed apart docks on a phone too, in place of its lead's. */}
-          {pick && <Decision key={pick.email ?? ''} t={t} dock email={pick.email} requirement={ask} />}
-          {cards && current?.wait && <Decision t={current.wait} dock />}
-        </div>
-      }
-    />
-    {layer}
+      <Document
+        className="tv is-details"
+        title={t.title}
+        path={tabAddress(t)}
+        sub={
+          bare ? undefined : (
+            <>
+              <StageCrumb t={t} />
+              <BlockedOn t={t} />
+            </>
+          )
+        }
+        onRename={bare ? undefined : (title) => void rename(title)}
+        more={bare ? undefined : <MoreMenu t={t} />}
+        onBack={close}
+        framed
+        body={
+          <div className="tv-view">
+            <div className="tv-tools">
+              {bare && <BlockedOn t={t} />}
+              <span className="grow" />
+              <AddMenu onAdding={setAdding} />
+              <ArchiveMenu t={t} />
+            </div>
+            <Details t={t} adding={adding} onAdding={setAdding} things={things} />
+          </div>
+        }
+      />
+      {sheet}
+      {layer}
     </>
   );
 }
@@ -460,9 +457,8 @@ export function TaskChat({ task }: TaskChatProps) {
   const owner = useActor(who);
   const me = useQuery(meQuery).data?.id;
   const [asking, setAsking] = useState(false);
-  // On a phone the task page docks the one decision above the bar, in reach with the chat up, so its chat has none.
-  const cards = useCards();
-  const decision = t && !cards && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
+  // What waits on the person sits over the box, on a phone too: Review › for a thing to read, else the decision.
+  const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
   // An email's OK hung on this task waits on the person: a card in its chat, pointing to the email.
   const approvals = useApprovalCards({ task: t });
   // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says which.
@@ -561,13 +557,41 @@ function Questions({ t, ids }: { t: TaskData; ids: string[] }) {
   );
 }
 
-/** The chat card beside the page: the decision for the tab the page has open, read from the same tab list
-    (`useTabs`, `decisionFor`). Which tab a slug is needs the files and the emails filed apart read: no card until then,
-    never the wrong one. */
+/** A Review › card's name: an email filed apart by whom it goes to, as its "Send:" task's title says (its preview is
+    not read before it is opened); anything else by its name. */
+function reviewName(x: Tab): string {
+  const to = x.wait ? sendTitle(x.wait.title)?.to : undefined;
+  return to ? `Email to ${personOf(to)}` : x.label;
+}
+
+/** In Comments, what waits on the person: a page, a file or an email is read before it is answered, so each shows
+    as "Review ›", opening it in the preview sheet with Approve · Request changes at its foot; an ask with nothing to
+    read (an OK on the stage, a rule's hold, a stopped agent) is answered here. Which thing an ask is about needs the
+    files and the emails filed apart read: no card until then, never the wrong one. */
 function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: boolean) => void }) {
-  const { ask, tab } = useTaskWords();
+  const { ask, session } = useTaskWords();
   const { tabs, settled } = useTabs(t, (ask && requirementOf(t, ask)) || undefined);
+  const navigate = useNavigate();
   if (!settled) return null;
-  const pick = decisionFor(tabs.find((x) => x.slug === resolveTab(tabs, tab)));
-  return pick && <Decision key={pick.email ?? ''} t={t} onAsking={onAsking} email={pick.email} requirement={ask} />;
+  // The ask the address names, else the first that is not an email's: one about a page or a file is answered only in
+  // its preview, never here unseen.
+  const named = ask ? requirementOf(t, ask) : null;
+  const first = named ?? decisionOf(t, null);
+  const previewed = !!first && (!!targetOf(first) || thingsOf(first).size > 0);
+  // One Review › an ask: what it is about, not the review page it also shows; each email's OK its own.
+  const target = first ? targetOf(first)?.id : undefined;
+  const review = tabs.filter((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && (x.email || !target || (x.doc?.file_id ?? x.file?.id ?? x.other) === target));
+  const open = (slug: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(ask && { ask }), ...(session && { session }) } as never });
+  return (
+    <>
+      {review.length > 0 && (
+        <div className="tv-waits">
+          {review.map((x) => (
+            <AskCard key={x.slug} name={reviewName(x)} label="Waits on you" target={`task-review:${x.slug}`} end={<Button onClick={() => open(x.slug)}>Review ›</Button>} />
+          ))}
+        </div>
+      )}
+      {!previewed && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
+    </>
+  );
 }
