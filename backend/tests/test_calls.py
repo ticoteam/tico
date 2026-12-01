@@ -430,6 +430,7 @@ def test_a_call_with_bots_or_voice_is_tico_meet_whatever_the_default_provider(me
     with_bot = start_call(meet, cid, bots=["ops"])
     assert with_bot["provider"] == "tico" and with_bot["bots"] == ["ops"] and with_bot["speak_replies"] is True
     assert with_bot["voice"]["bots"] == [{"slug": "ops", "state": "listening", "caption": None}]
+    assert meet.app.state.calls.settle(), "Call work still running at teardown"
 
 
 def test_the_call_list_pages_and_stays_under_its_byte_cap(meet, monkeypatch):
