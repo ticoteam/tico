@@ -325,21 +325,19 @@ function ProviderRow({
       {changing === 'replace' && manage && <KeyDialog kind={s.kind} label="API key" subscription={s} onClose={close} />}
       {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} onClose={close} />}
       {changing === 'rename' && manage && <RenameDialog s={s} onClose={close} />}
-      {changing === 'remove' && mayRemove && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && close()}
-          alert
-          title={`Remove ${s.name}?`}
-          description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
-          actions={
-            <>
-              <Button variant="quiet" onClick={close}>Cancel</Button>
-              <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={changing === 'remove' && mayRemove}
+        onOpenChange={(o) => !o && close()}
+        alert
+        title={`Remove ${s.name}?`}
+        description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
+        actions={
+          <>
+            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
+          </>
+        }
+      />
     </>
   );
 }

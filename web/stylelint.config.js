@@ -14,7 +14,11 @@ export default {
     'function-disallowed-list': ['rgb', 'rgba', 'hsl', 'hsla', 'oklch', 'lab', 'lch'],
     'property-disallowed-list': ['text-transform', 'font-variant-caps'],
     'selector-disallowed-list': ['/\\[data-theme/'],
-    'declaration-property-value-disallowed-list': { '/.*/': ['/var\\(--danger/'] },
+    'declaration-property-value-disallowed-list': {
+      '/.*/': ['/var\\(--danger/', '/\\b100vh\\b/'],
+      transition: ['/(^|[\\s,])(all|width|height|margin|padding)\\b/'],
+      'transition-property': ['/(^|[\\s,])(all|width|height|margin|padding)\\b/'],
+    },
     'declaration-property-value-allowed-list': {
       font: FONT,
       'font-weight': [WEIGHTS, 'inherit'],

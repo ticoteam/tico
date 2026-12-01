@@ -294,7 +294,7 @@ describe('Settings › People › Directory sync', () => {
 
 describe('Settings › Billing @s1081', () => {
   const BILL = {
-    state: 'active',
+    state: 'active' as const,
     month: '2026-11',
     months: ['2026-11', '2026-10'],
     balance_micros: 0,

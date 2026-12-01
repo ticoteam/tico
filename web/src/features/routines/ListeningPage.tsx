@@ -417,21 +417,19 @@ function AddSource({ watch, open, onOpenChange }: { watch: string; open: boolean
           {push && <Field label="Name" value={site} onValueChange={setSite} placeholder="Support form" autoFocus />}
         </div>
       </Dialog>
-      {address && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && setAddress(null)}
-          title="Push address"
-          description="Copy it now. It is not shown again."
-          actions={
-            <Button variant="primary" onClick={() => setAddress(null)}>
-              Done
-            </Button>
-          }
-        >
-          <p className="rr-secret">{address}</p>
-        </Dialog>
-      )}
+      <Dialog
+        open={Boolean(address)}
+        onOpenChange={(o) => !o && setAddress(null)}
+        title="Push address"
+        description="Copy it now. It is not shown again."
+        actions={
+          <Button variant="primary" onClick={() => setAddress(null)}>
+            Done
+          </Button>
+        }
+      >
+        {address && <p className="rr-secret">{address}</p>}
+      </Dialog>
     </>
   );
 }

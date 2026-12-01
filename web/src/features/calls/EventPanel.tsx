@@ -344,28 +344,26 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
           )}
         </>
       )}
-      {mm && (
-        <Dialog
-          open={deleting}
-          onOpenChange={setDeleting}
-          alert
-          title={`Delete ${mm.title}?`}
-          actions={
-            <>
-              <Button onClick={() => setDeleting(false)}>Cancel</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setDeleting(false);
-                  void press('calls.deleteMeeting', { meeting: id });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={Boolean(mm) && deleting}
+        onOpenChange={setDeleting}
+        alert
+        title={mm ? `Delete ${mm.title}?` : ''}
+        actions={
+          <>
+            <Button onClick={() => setDeleting(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setDeleting(false);
+                void press('calls.deleteMeeting', { meeting: id });
+              }}
+            >
+              Delete
+            </Button>
+          </>
+        }
+      />
     </SidePanel>
   );
 }
