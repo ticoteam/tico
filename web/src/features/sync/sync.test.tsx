@@ -167,7 +167,7 @@ describe('the banners on a synced task', () => {
       shown: 'needs_you',
       needs_owner: 1,
       line: 'Tico held the move from Jira: Not met: PR open',
-      hold: { code: 'held', line: 'Tico held the move from Jira: Not met: PR open', detail: { target: 'eng-review', missing: ['PR open'], remote: 's-3' } },
+      hold: { code: 'held', line: 'Tico held the move from Jira: Not met: PR open', detail: { target: 'eng-review', missing: ['PR open'], remote: 's-3' }, seen: 'k1' },
     },
   ]);
 
@@ -179,7 +179,7 @@ describe('the banners on a synced task', () => {
     reply = (url) => (url.endsWith('/sync/resolve') ? refused(409, 'task_not_met', 'Not met: PR open') : null);
     fireEvent.click(within(banner).getByRole('button', { name: 'Move it as me' }));
     const why = await within(banner).findByRole('textbox', { name: 'Why move it anyway' });
-    expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'move_as_me' });
+    expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'move_as_me', seen: 'k1' });
     fireEvent.change(why, { target: { value: 'Reviewed on a call' } });
     reply = (url) => {
       if (!url.endsWith('/sync/resolve')) return null;
@@ -187,7 +187,7 @@ describe('the banners on a synced task', () => {
       return { body: { pair } };
     };
     fireEvent.click(within(banner).getByRole('button', { name: 'Move it as me' }));
-    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'move_as_me', why: 'Reviewed on a call' }));
+    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'move_as_me', why: 'Reviewed on a call', seen: 'k1' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Held by Tico' })).toBeNull());
   });
 
@@ -199,6 +199,17 @@ describe('the banners on a synced task', () => {
     fireEvent.click(within(banner).getByRole('button', { name: 'Move it as me' }));
     expect(await within(banner).findByText('You cannot work this task')).toBeTruthy();
     expect(within(banner).queryByRole('textbox', { name: 'Why move it anyway' })).toBeNull();
+  });
+
+  it('an answer to a hold that changed since it was shown is refused, and the banner reads the hold again', async () => {
+    pair = held;
+    show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
+    const banner = await screen.findByRole('region', { name: 'Held by Tico' });
+    const reads = read.filter((u) => u.endsWith('/tasks/t1/sync')).length;
+    reply = (url) => (url.endsWith('/sync/resolve') ? refused(409, 'hold_changed', 'This changed since you looked. Read it again') : null);
+    fireEvent.click(within(banner).getByRole('button', { name: "Send Tico's status" }));
+    expect(await within(banner).findByText('This changed since you looked. Read it again')).toBeTruthy();
+    await waitFor(() => expect(read.filter((u) => u.endsWith('/tasks/t1/sync')).length).toBe(reads + 1));
   });
 
   it('a task whose only linked items cannot sync never reads a sync pair', async () => {
@@ -213,7 +224,7 @@ describe('the banners on a synced task', () => {
     show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
     const banner = await screen.findByRole('region', { name: 'Held by Tico' });
     fireEvent.click(within(banner).getByRole('button', { name: "Send Tico's status" }));
-    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'keep_tico' }));
+    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ field: 'status', choice: 'keep_tico', seen: 'k1' }));
   });
 
   it('Both changed shows each side and Stop syncing ends the sync on its link', async () => {
@@ -298,7 +309,7 @@ describe('the status mapping table', () => {
 describe('Settings > Issue sync', () => {
   it('starts the table from the saved map even when the maps are read after the connection', async () => {
     queryClient.setQueryData(['pipelines'], [
-      { id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }, { id: 'eng-review', name: 'Review' }] },
+      { id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }, { id: 'eng-review', name: 'Review' }, { id: 'eng-blocked', name: 'Blocked', side: true }] },
     ]);
     queryClient.setQueryData(['issue-sync', 'connections'], [{ provider: 'linear', label: 'Linear', connection_id: 'c1', name: 'Linear HQ', tenant: 'acme' }]);
     let arrive: (r: Reply) => void = () => {};
@@ -313,10 +324,13 @@ describe('Settings > Issue sync', () => {
     await waitFor(() => expect(read.some((u) => u.includes('/issue-sync/maps'))).toBe(true));
     const rows = [
       { stage_id: 'eng-build', status_id: 's-2', status_name: 'In Progress', category: 'started', inbound: true, outbound: true },
+      { stage_id: 'eng-blocked', status_id: 's-2', status_name: 'In Progress', category: 'started', inbound: false, outbound: true },
       { stage_id: '__done__', status_id: 's-3', status_name: 'Done', category: 'completed', inbound: true, outbound: true },
     ];
     arrive({ body: { maps: [{ id: 'm1', pipeline_id: 'eng', provider: 'linear', connection_id: 'c1', scope: '', rows }] } });
     expect(await screen.findByText('Not shown in Linear: Review')).toBeTruthy();
+    // a side stage is a stage like any other: its saved row stays in the table, so a save keeps it
+    expect(screen.getByRole('switch', { name: 'Blocked sends it to Linear' })).toBeTruthy();
   });
 
   it('a failed read of the saved maps shows no table to save over them', async () => {

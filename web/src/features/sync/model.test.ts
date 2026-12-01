@@ -64,7 +64,7 @@ describe('the banners on a synced task', () => {
     const got = banners(pair({ state: 'paused', paused_line: 'Who can see this task changed. Confirm sync again', fields: [held('title', 'conflict')] }));
     expect(got.map((b) => b.kind)).toEqual(['paused']);
     expect(got[0]?.line).toMatch(/Who can see/);
-    expect(choices(got[0]!)).toEqual(['confirm']);
+    expect(choices(got[0]!)).toEqual(['confirm', 'stop']);
   });
 
   it('a move Tico held names its unmet checks and offers Move it as me, Send Tico\'s status and Wait', () => {
@@ -90,6 +90,13 @@ describe('the banners on a synced task', () => {
     expect(b?.kind).toBe('conflict');
     expect(b?.actions.map((a) => a.label)).toEqual(["Keep Tico's", "Keep Linear's", 'Stop syncing']);
     expect(b?.sides).toEqual({ tico: 'A', remote: 'B' });
+  });
+
+  it('a status conflict shows the stage and the tracker status by name, and an id only where no name is known', () => {
+    const f = { ...held('status', 'conflict', { local: 'eng-review', remote: '10001' }), hold: { ...held('status', 'conflict', { local: 'eng-review', remote: '10001' }).hold, names: { local: 'Review', remote: 'In QA' } } };
+    expect(banners(pair({ fields: [f] }))[0]?.sides).toEqual({ tico: 'Review', remote: 'In QA' });
+    const unnamed = { ...f, hold: { ...f.hold, names: { local: 'Review' } } };
+    expect(banners(pair({ fields: [unnamed] }))[0]?.sides).toEqual({ tico: 'Review', remote: '10001' });
   });
 
   it('a starting difference is answered like a conflict', () => {

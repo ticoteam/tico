@@ -129,6 +129,10 @@ export interface SyncHold {
   detail: Record<string, unknown>;
   owner?: string;
   waited_at?: string | null;
+  /** A status hold's names (the server's pair view): the stage on Tico's side and its target, the tracker's status. */
+  names?: { local?: string; remote?: string; target?: string };
+  /** What the hold shows, as a key: an answer sent with it is refused (hold_changed) once the hold shows more. */
+  seen?: string;
 }
 
 export interface SyncField {
@@ -180,6 +184,8 @@ export interface Banner {
   reason?: string;
   /** Refused: where to open the issue in the tracker. */
   open?: string;
+  /** The hold's key as shown, sent with the answer. */
+  seen?: string;
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
@@ -191,7 +197,7 @@ function banner(f: SyncField, w: Words, url: string): Banner | null {
   const d = hold.detail ?? {};
   const keepTico: BannerAction = { choice: 'keep_tico', label: "Keep Tico's" };
   const keepThem: BannerAction = { choice: 'keep_external', label: `Keep ${w.label}'s` };
-  const base = { field: f.field, line: hold.line || f.line };
+  const base = { field: f.field, line: hold.line || f.line, seen: hold.seen };
   switch (hold.code) {
     case 'held': {
       // Moving it as you needs the stage the issue's status maps in to; one that maps nowhere leaves only Tico's side.
@@ -205,7 +211,7 @@ function banner(f: SyncField, w: Words, url: string): Banner | null {
         ...base,
         kind: 'conflict',
         title: hold.code === 'conflict' ? 'Both changed' : 'Different on each side',
-        sides: { tico: text(d.local), remote: text(d.remote) },
+        sides: { tico: hold.names?.local || text(d.local), remote: hold.names?.remote || text(d.remote) },
         actions: [keepTico, keepThem, { choice: 'stop', label: 'Stop syncing' }],
       };
     case 'unknown':
@@ -234,7 +240,7 @@ export function banners(pair: SyncPair | null | undefined, url = ''): Banner[] {
         field: null,
         title: 'Sync paused',
         line: pair.paused_line || `Tico stopped syncing with ${w.label}. Confirm to start again.`,
-        actions: [{ choice: 'confirm', label: 'Confirm sync', primary: true }],
+        actions: [{ choice: 'confirm', label: 'Confirm sync', primary: true }, { choice: 'stop', label: 'Stop syncing' }],
       },
     ];
   }
