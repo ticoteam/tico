@@ -153,14 +153,14 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     // the plan is connected already: its card is done; Gmail is next, and nothing after it yet
     await log().findByText(/Connect Gmail/);
     expect(within(cardUnder(/Connect Claude or ChatGPT/)).getByText('Claude')).toBeTruthy();
-    expect(within(cardUnder(/Connect Gmail/)).getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    expect(await within(cardUnder(/Connect Gmail/)).findByRole('button', { name: 'Connect Google' })).toBeTruthy();
     expect(log().queryByText(/your tools/)).toBeNull();
     skipIn(cardUnder(/Connect Gmail/));
 
     // one card at a time, Gmail not among them; a tool the catalog does not know opens Tools
     const tools = await log().findByText(/your tools/);
     expect(tools.textContent).not.toMatch(/Gmail/);
-    expect(within(cardUnder(/your tools/)).getByRole('button', { name: 'Open Tools' })).toBeTruthy();
+    expect(await within(cardUnder(/your tools/)).findByRole('button', { name: 'Open Tools' })).toBeTruthy();
     expect(within(cardUnder(/your tools/)).queryByText('Linear')).toBeNull();
     skipIn(cardUnder(/your tools/));
     // a vendor with an MCP server signs in there
