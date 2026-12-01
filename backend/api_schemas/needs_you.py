@@ -111,14 +111,23 @@ NEEDS_ITEM = obj(
         '`positions: "original"` (keep names places on the card as proposed: without it, a card with a row gone '
         "answers 409) and `seen` (`losses`, the loss preview shown: 409 when it moved)",
     ),
-    goal=described(
-        {
-            "kind": {"type": "string", "enum": ["proposal", "recovery", "why"]},
-            "ref": {"type": "string", "description": "The proposal's id; `goals` for the Why lines asked together"},
-        },
-        "A Goals decision (backend/goal_asks.py asked_of): a proposal or recovery is decided with POST "
-        "/api/v2/proposals/{ref}/decide; the Why lines on the Goals page",
-    ),
+    goal={
+        **obj(
+            {
+                "kind": {"type": "string", "enum": ["proposal", "recovery", "why"]},
+                "ref": {"type": "string", "description": "The proposal's id; `goals` for the Why lines asked together"},
+                "mark_id": {
+                    "type": ["string", "null"],
+                    "description": "The ❓ on its task it was filed with, which this row stands in place of",
+                },
+                "proposals": items("s"),
+            },
+            required=["kind", "ref", "mark_id"],
+        ),
+        "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal or recovery is decided with POST "
+        "/api/v2/proposals/{ref}/decide; the Why lines (`proposals`, the pending Why proposals of theirs it bundles) "
+        "on the Goals page",
+    },
     tico_ok=described(
         {
             "id": "s",

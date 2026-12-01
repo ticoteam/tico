@@ -1881,7 +1881,7 @@ async def needs(
 
 
 def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
-    from . import needs_order
+    from . import ask_snoozes, needs_order
 
     held = needs_cache.of(app)
     viewer = needs_cache.viewer(who)
@@ -1896,6 +1896,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                     needs_still_readable(c, auth, who, built.task_ids)
                     and needs_still_shown(c, auth, who, out["items"])
                     and needs_requests_still(c, auth, who, built.items)
+                    and needs_taskless_still(c, auth, who, built.items)
                 ):
                     return out
             held.drop(viewer, built)
@@ -1905,8 +1906,9 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
             # Both reads treat a snooze (or a Confirm card, or a notice) as active only until its deadline. Sample
             # before either read so a deadline reached during the count still leaves time to refresh it.
             at = H.parse_ts(H.now())
+            snooze_end = ask_snoozes.next_end(c, who)
             items = needs_items(c, auth, who, count_only=True)
-            end = H.parse_ts(needs_wake(c, who, items))
+            end = H.parse_ts(needs_wake(snooze_end, items))
             return {
                 "actor": who.actor,
                 "count": len(items),
@@ -1914,11 +1916,12 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                 "snooze_refresh_in_ms": max(1, ceil((end - at).total_seconds() * 1000)) if end and at else None,
             }
         order = needs_order.saved(c, who)
+        snooze_end = ask_snoozes.next_end(c, who)  # before the list: a snooze that ends while it is built still wakes
         items = needs_shown(c, auth, who, order=order)
         current = needs_marks(items)[1]
         # When an ask this person snoozed comes back (backend/ask_snoozes.py), a Confirm card of theirs expires or a
         # notice clears: the page reads the list again then.
-        woken: dict[str, Any] = {"snoozed_until": needs_wake(c, who, items), **needs_order.state(order)}
+        woken: dict[str, Any] = {"snoozed_until": needs_wake(snooze_end, items), **needs_order.state(order)}
     counts = {}  # the page counts, worked out by the first page, kept for the next ones
     held.keep(viewer, current, items, woken["snoozed_until"], began, counts)
     if version and version == current and not cursor:
@@ -2165,6 +2168,7 @@ from .views_needs import (
     tico_items as tico_items,
     notice_items as notice_items,
     needs_wake as needs_wake,
+    needs_taskless_still as needs_taskless_still,
     _asked_page as _asked_page,
     needs_lines as needs_lines,
     needs_shown as needs_shown,

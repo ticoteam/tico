@@ -83,10 +83,14 @@ def may_snooze(who: Any) -> bool:
 
 def occurrence(item: Item) -> tuple[str, str]:
     """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A goal's
-    decision is the one filed at its ask's `created_at` (the row's `since`); a Confirm card is its own card id; a
+    decision is the one filed at its ask's `created_at` (the row's `since`), and the Why lines the pending Why proposals
+    of theirs it bundles now (sorted ids); a Confirm card is its own card id; a
     request is its words (`line`), which name the level, key or rows it asks for."""
     since = str(item.get("since") or "")
     if item["kind"] == "goal":
+        goal = cast(Item, item.get("goal") or {})
+        if goal.get("kind") == "why":  # the bundle as it is now: a Why added or decided is another bundle
+            return since, ",".join(cast("list[str]", goal.get("proposals") or []))
         return since, since
     if item["kind"] == "tico_ok":
         return since, str(cast(Item, item.get("tico_ok") or {}).get("id") or item["id"])
@@ -254,5 +258,7 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
     with store.read_transaction() as c:
         items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
-        # nothing it held comes back.
-        return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}
+        # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.
+        ends = [(H.parse_ts(e), e) for i in items for e in (i["snoozed_until"], i.get("expires_at")) if e]
+        first = min((e for e in ends if e[0]), key=lambda e: e[0], default=(None, None))[1]
+        return {"items": items, "count": len(items), "next": first}

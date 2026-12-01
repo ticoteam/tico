@@ -635,6 +635,7 @@ def sync(conn, owner_id, at=None, reads=None):
                     bot=G.AUTO_ACTOR,
                     lane="company",
                     private=True if item.get("private") else None,
+                    refs={FILED_REF: ":".join(key[:2])},  # the ❓ this decision is filed with (asked_of)
                 )
             else:
                 made = H.task_create(
@@ -685,15 +686,18 @@ def for_person(conn, actor, items):
 
 
 # The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items), in place of the
-# ask on the Strategy Owner task filed for them, so one decision is listed once: a proposal or a recovery to decide, and
+# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal or a recovery to decide, and
 # the Why lines the Strategy Owner proposed.
 FOR_YOU = ("proposal", "recovery", "why")
+FILED_REF = "goal_ask"  # the message refs key naming the decision (`<kind>:<ref>`) a filed ❓ asks
 
 
-def asked_of(conn, person):
-    """[{kind, ref, task_id, title, created_at}] of the decisions filed for `person` (goal_asks) that still wait on them:
-    the task that asks it open, a proposal or recovery still pending, the Why ask while any Why waits. Only `person`'s
-    own: a decision asked of a teammate is theirs."""
+def asked_of(conn, person, owner_id=None, reads=None):
+    """[{kind, ref, task_id, title, created_at, mark_id, proposals}] of the decisions filed for `person` (goal_asks)
+    that still wait on them: the task that asks it open, a proposal or recovery still pending, the Why ask while a Why
+    of theirs waits (`proposals`, its pending Why proposals' ids, sorted: the bundle as it is now, which is what a
+    snooze of it holds). `mark_id` is the ❓ it was filed with (`_filed_marks`), the one row it stands in place of. Only
+    `person`'s own: a decision asked of a teammate is theirs. `owner_id` and `reads` as `wanted` takes them."""
     if not H.is_human(person):
         return []
     rows = conn.execute(
@@ -711,14 +715,54 @@ def asked_of(conn, person):
             "SELECT id FROM goal_proposals WHERE status='pending' AND id IN (%s)" % ",".join("?" * len(part)), part
         )
     }
-    whys = any(r["kind"] == "why" for r in rows) and bool(
-        conn.execute("SELECT 1 FROM goal_proposals WHERE status='pending' AND kind='goal_why' LIMIT 1").fetchone()
-    )
-    return [
-        {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
-        for r in rows
-        if (whys if r["kind"] == "why" else r["ref"] in pending)
-    ]
+    whys = _whys_for(conn, person, owner_id, reads) if any(r["kind"] == "why" for r in rows) else []
+    marks = _filed_marks(conn, person, rows)
+    out = []
+    for r in rows:
+        if r["kind"] == "why" and not whys:
+            continue  # nothing of theirs left to confirm: the bundle is empty
+        if r["kind"] != "why" and r["ref"] not in pending:
+            continue
+        item = {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
+        item["mark_id"] = marks.get(r["task_id"])
+        if r["kind"] == "why":
+            item["proposals"] = whys
+        out.append(item)
+    return out
+
+
+def _whys_for(conn, person, owner_id, reads):
+    """The ids of the pending Why proposals `person` decides now (as `wanted` asks them), sorted: a goal that serves a
+    bet has its why, and a bot's goal only for a person who may Read the bot."""
+    org, out = None, []
+    for p in G.proposals(conn, "pending"):
+        if p["kind"] != "goal_why" or not p["goal_id"]:
+            continue
+        goal = G.goal(conn, p["goal_id"])
+        if not goal or goal.get("bet_id") or not _may_read(reads, person, goal["owner_id"]):
+            continue
+        org = org or _org(conn)
+        if _person(conn, goal["owner_id"], owner_id, org) == person:
+            out.append(p["id"])
+    return sorted(out)
+
+
+def _filed_marks(conn, person, rows):
+    """{task id: the ❓ each decision was filed with}: the mark whose message names it (FILED_REF), else, for a task
+    filed before the refs named it, the first ❓ asked of `person` on that task."""
+    out = {}
+    for r in rows:
+        found = conn.execute(
+            "SELECT q.id, CASE WHEN json_valid(m.refs) THEN json_extract(m.refs, '$.' || ?) END FROM question_marks q "
+            "LEFT JOIN messages m ON m.id = q.message_id WHERE q.task_id=? AND q.person_id=? "
+            "ORDER BY q.created_at, q.rowid",
+            (FILED_REF, r["task_id"], person),
+        ).fetchall()
+        key = f"{r['kind']}:{r['ref']}"
+        tagged = next((f[0] for f in found if f[1] == key), None)
+        first = next((f[0] for f in found if f[1] is None), None)
+        out[r["task_id"]] = tagged or first
+    return out
 
 
 def decided(conn, proposal):

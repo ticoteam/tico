@@ -33,6 +33,7 @@ __all__ = [
     "tico_items",
     "notice_items",
     "needs_wake",
+    "needs_taskless_still",
     "_asked_page",
     "needs_lines",
     "needs_shown",
@@ -304,20 +305,14 @@ def needs_items(
     me = str(who.actor)
     snoozes = waiting_on.ask_snoozes(c, me)
     goals = V.goal_items(c, auth, who, count_only)
-    backing = {str(g["task_id"]) for g in goals}
-    items = [it for it in items if str(it.get("task_id") or "") not in backing]
-    # The asks on tasks waiting on them, snoozed or not: a card that only settles those is not listed beside them.
+    # Only the ❓ each decision was filed with: another ask or a later question on its task stays.
+    filed = {str(g["goal"]["mark_id"]) for g in goals if g["goal"].get("mark_id")}
+    items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
+    # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
     asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
-    asked_snoozed = {key.partition(":")[2] for (_who, key) in snoozes}
-    cards = [
-        card
-        for card in V.tico_items(c, who)
-        if not (
-            card["tico_ok"]["asks"] and all((t, r) in asked or r in asked_snoozed for t, r in card["tico_ok"]["asks"])
-        )
-    ]
+    cards = [card for card in V.tico_items(c, who) if not _settles_asks(c, auth, who, card, asked)]
     taskless: list[dict[str, Any]] = []
-    for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, who):
+    for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
         until = ask_snoozes.held(snoozes, me, it) if it["kind"] in ask_snoozes.TASKLESS else None
         if (snoozed == "hide" and until) or (snoozed == "only" and not until):
             continue
@@ -480,7 +475,10 @@ def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, A
     V = _V()
     from . import goal_asks, waiting_on
 
-    asked = cast("list[dict[str, Any]]", goal_asks.asked_of(c, who.actor))  # pyright: ignore[reportUnknownMemberType] - untyped goal_asks.asked_of
+    asked = cast(
+        "list[dict[str, Any]]",
+        goal_asks.asked_of(c, who.actor, auth.owner_id(c), goal_asks.readers(c, auth)),  # pyright: ignore[reportUnknownMemberType] - untyped goal_asks.asked_of, readers
+    )
     if not asked:
         return []
     visible = auth.task_sql(c, who)
@@ -496,7 +494,12 @@ def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, A
             "line": a["title"],
             "since": a["created_at"],
             "task": briefs.get(a["task_id"]),
-            "goal": {"kind": a["kind"], "ref": a["ref"]},
+            "goal": {
+                "kind": a["kind"],
+                "ref": a["ref"],
+                "mark_id": a["mark_id"],
+                **({"proposals": a["proposals"]} if a["kind"] == "why" else {}),
+            },
         }
         for a in asked
         if a["task_id"] in readable
@@ -515,49 +518,108 @@ def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
             "line": _clip(card["summary"], 200),
             "since": card["created_at"],
             "expires_at": card["expires_at"],
-            "conversation_id": card["conversation_id"],
+            **({"conversation_id": card["conversation_id"]} if card["conversation_id"] else {}),
             "tico_ok": card,
         }
         for card in cast("list[dict[str, Any]]", assistant.needs_cards(c, who.actor))  # pyright: ignore[reportUnknownMemberType] - untyped assistant.needs_cards
     ]
 
 
-def notice_items(c: Any, who: Any) -> list[dict[str, Any]]:
-    """The caller's bots held from new work by their own spending limit, while it holds (usage_limits.over, read now,
-    so it clears by itself when the period turns over or the limit is raised), as Needs-you rows (`kind` notice): the
-    person is the bot's operator (usage_limits.recipients), who raises the limit, and the bot has open work it holds.
-    Read only for a bot whose limit was reached at some time (`usage_alerts`), so a list with none reads no spending.
-    A pool's or a budget's limit is the company's, not one person's: not here."""
+NOTICE_TASKS = 20  # the open tasks of a held bot read for work that waits on it
+
+
+def _settles_asks(c: Any, auth: Any, who: Any, card: dict[str, Any], asked: set[tuple[str, str]]) -> bool:
+    """Whether a Confirm card only settles asks that wait on the caller now, listed or snoozed (their list in
+    snoozed="keep"): each step's task, by its canonical id, read by the caller, with an ask of that requirement waiting
+    on them as their Needs you lists it (waiting_on.listed). Such a card is those asks, listed once."""
+    from . import task_engine, waiting_on
+
+    steps = cast("list[list[str]] | None", card["tico_ok"].get("asks"))
+    if not steps:
+        return False
+    me = str(who.actor)
+    visible = auth.task_sql(c, who)
+    for task_ref, requirement_id in steps:
+        tid = str(task_ref)
+        if tid.lstrip("#").isdigit():  # a task named by its number: its canonical id
+            found = c.execute("SELECT id FROM tasks WHERE number=?", (int(tid.lstrip("#")),)).fetchone()
+            tid = str(found[0]) if found else tid
+        row = cast("dict[str, Any] | None", task_engine.task(c, tid))  # pyright: ignore[reportUnknownMemberType] - untyped task_engine.task
+        if row is None:
+            return False
+        tid = str(row["id"])
+        if (tid, str(requirement_id)) in asked:
+            continue
+        if not _V()._readable_task_ids(c, visible, [tid]) or row["status"] != "open":  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids
+            return False
+        waits = waiting_on.listed(waiting_on.of(c, row), row)
+        if not any(
+            w.state == waiting_on.PERSON and w.ask and w.who == me and str(w.requirement_id) == str(requirement_id)
+            for w in waits
+        ):
+            return False
+    return True
+
+
+def _waits_on(c: Any, task_id: str, actor: str) -> bool:
+    """Whether the open task's work waits on this bot now: its turn, or held because the bot cannot run."""
+    from . import task_engine, waiting_on
+
+    row = cast("dict[str, Any] | None", task_engine.task(c, task_id))  # pyright: ignore[reportUnknownMemberType] - untyped task_engine.task
+    if not row or row["status"] != "open":
+        return False
+    return any(w.state in (waiting_on.BOT, waiting_on.PAUSED) and w.who == actor for w in waiting_on.of(c, row))
+
+
+def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
+    """The caller's bots held from new work by a spending limit set on the bot itself, while it holds
+    (usage_limits.over, read at one moment, so it clears by itself when the period turns over or the limit is raised),
+    as Needs-you rows (`kind` notice): the person is the bot's operator (usage_limits.recipients), who raises the
+    limit, and a task the caller reads has work waiting on the bot now. Read for each operated bot with a cap of its
+    own, whether or not a notice was sent (a cap lowered below what is spent holds at once). A cap the bot inherits
+    from the company default, a pool's and a budget's are the company's, not one person's: not here."""
     from . import usage_limits
 
     me = H.actor_id(who.actor)  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
-    rows = c.execute(
-        "SELECT a.bot, MAX(a.sent) FROM usage_alerts a JOIN bot_config b ON b.bot = a.bot "
-        "WHERE b.owner_id=? AND a.level>=100 GROUP BY a.bot",
-        (me,),
-    ).fetchall()
+    bots = [str(r[0]) for r in c.execute("SELECT bot FROM bot_config WHERE owner_id=?", (me,)).fetchall()]
+    if not bots:
+        return []
+    own = cast("dict[str, dict[str, Any]]", usage_limits.own_many(c, bots))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.own_many
+    capped = [bot for bot in bots if any(own.get(bot, {}).values())]
+    if not capped:
+        return []
+    visible = auth.task_sql(c, who)
+    at = usage_limits.clock()  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.clock
     out: list[dict[str, Any]] = []
-    for bot, sent in rows:
+    for bot in capped:
         actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
         found: dict[str, Any] = H.bot(c, bot) or {}
-        if (
-            found.get("state") == "archived"
-            or not c.execute(
-                "SELECT 1 FROM tasks WHERE status='open' AND (owner_id=? OR assignee_id=?) LIMIT 1", (actor, actor)
-            ).fetchone()
-        ):
+        if found.get("state") == "archived":
             continue
-        met = cast("dict[str, Any] | None", usage_limits.over(c, bot))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
-        if not met or met.get("scope") != "bot":
+        tasks = [
+            str(r[0])
+            for r in c.execute(
+                f"SELECT id FROM tasks WHERE status='open' AND (owner_id=? OR assignee_id=?) AND ({visible}) "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (actor, actor, NOTICE_TASKS),
+            ).fetchall()
+        ]
+        if not tasks:
+            continue
+        met = cast("dict[str, Any] | None", usage_limits.over(c, bot, at))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
+        if not met or met.get("scope") != "bot" or met.get("cap_source") != "bot":
+            continue
+        if not any(_waits_on(c, tid, actor) for tid in tasks):
             continue
         name = found.get("display_name") or found.get("slug") or bot
+        began = usage_limits.bounds(at)[met["period"]][1] + "Z"  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.bounds
         out.append(
             {
                 "kind": "notice",
                 "id": f"notice:usage_limit:{bot}",
                 "from_id": actor,
                 "line": f"{name}: {usage_limits.why(met)}",  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.why
-                "since": sent,
+                "since": began,
                 "until": met["until"],
                 "notice": {
                     "cause": "usage_limit",
@@ -572,13 +634,11 @@ def notice_items(c: Any, who: Any) -> list[dict[str, Any]]:
     return out
 
 
-def needs_wake(c: Any, who: Any, items: Any) -> str | None:
-    """The next moment the caller's list changes by the clock alone, or None: a snooze of theirs ends
-    (ask_snoozes.next_end), a Confirm card of theirs expires, or a notice's limit resets. The page reads the list
-    again then (`snoozed_until`)."""
-    from . import ask_snoozes
-
-    ends = [ask_snoozes.next_end(c, who)]
+def needs_wake(snooze_end: Any, items: Any) -> str | None:
+    """The next moment the caller's list changes by the clock alone, or None: a snooze of theirs ends (`snooze_end`,
+    ask_snoozes.next_end read before the list was, so a snooze that ends while it is built still wakes the page), a
+    Confirm card of theirs expires, or a notice's limit resets. The page reads the list again then (`snoozed_until`)."""
+    ends = [snooze_end]
     ends += [it.get("expires_at") for it in items if it.get("kind") == "tico_ok"]
     ends += [it.get("until") for it in items if it.get("kind") == "notice"]
     stamped = [(H.parse_ts(e), e) for e in ends if e]  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
@@ -712,6 +772,39 @@ def needs_requests_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
         return True
     now: dict[str, list[Any]] = {str(item["id"]): V._rows_of(item) for item in V.request_items(c, auth, who)}  # pyright: ignore[reportPrivateUsage] - views' own _rows_of, read through V so a patch of views reaches it
     return all(key in now and now[key] == rows for key, rows in held.items())
+
+
+def _taskless_mark(item: Any) -> tuple[str, str, str]:
+    """What a goal decision, Confirm card or notice is as listed: its id, since, and its version or end."""
+    goal = cast("dict[str, Any]", item.get("goal") or {})
+    end = item.get("expires_at") or item.get("until") or ",".join(goal.get("proposals") or ())
+    return (str(item["id"]), str(item.get("since") or ""), str(end or ""))
+
+
+def needs_taskless_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
+    """Whether every goal decision, Confirm card and notice in a held build (all of it, the rows its counts name
+    beyond the page too) still waits on the caller as it was listed (`_taskless_mark`: a decision still theirs and
+    pending, a card still pending, a notice still holding) and its deadline has not come. Else the build is dropped
+    and the list starts again from the top."""
+    V = _V()
+    held = [item for item in items if item.get("kind") in ("goal", "tico_ok", "notice")]
+    if not held:
+        return True
+    now = H.parse_ts(H.now())  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
+    for item in held:
+        end = H.parse_ts(item.get("expires_at") or item.get("until"))  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
+        if end and now and end <= now:
+            return False
+    kinds = {item["kind"] for item in held}
+    current: list[dict[str, Any]] = []
+    if "goal" in kinds:
+        current += V.goal_items(c, auth, who, True)
+    if "tico_ok" in kinds:
+        current += V.tico_items(c, who)
+    if "notice" in kinds:
+        current += V.notice_items(c, auth, who)
+    now_marks = {_taskless_mark(item) for item in current}
+    return all(_taskless_mark(item) in now_marks for item in held)
 
 
 def _rows_of(item: Any) -> list[Any]:

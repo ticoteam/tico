@@ -599,14 +599,18 @@ def why(met):
 def over(c, bot, at=None, default=None):
     """The limit a bot is held by, for the pages and the hub tools: {period, spent, limit, until, scope, name}, else
     None. `scope` is `bot`, `company`, `group:<id>` or `budget` (a Finance budget at its cutoff, with no amounts);
-    `name` names a pool or budget; `until` is when the period turns over (UTC; "" for a one-time budget)."""
+    `name` names a pool or budget; `until` is when the period turns over (UTC; "" for a one-time budget). A bot's own
+    scope says where its cap came from (`cap_source`: `bot` when set on the bot, `company` when it is the default it
+    inherits). Read at one moment: a call across a period's turn reads its spend and its end in the same period."""
+    at = at or clock()
     found = state(c, bot, at, default)
     met = found["blocked_by"]
     if not met:
         return None
     if met["scope"] == "budget":
         return dict(met)
-    return {**met, "until": bounds(at)[met["period"]][2] + "Z"}
+    source = {"cap_source": found["source"].get(met["period"])} if met["scope"] == "bot" else {}
+    return {**met, **source, "until": bounds(at)[met["period"]][2] + "Z"}
 
 
 def resets(period, until):
