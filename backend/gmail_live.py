@@ -610,7 +610,7 @@ def labels_counted(c, mailbox):
                         }
                     )
                 if out:
-                    return sorted(out, key=lambda row: (row["type"] != "system", row["name"].lower()))
+                    return sorted(out, key=lambda row: (row["type"] != "system", str(row["name"]).lower()))
             raise google_mcp.McpFallback()
         except google_mcp.McpFallback:
             pass
