@@ -2498,6 +2498,9 @@ def _install_features(
     from . import ask_snoozes, needs_order, stage_order
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
+    from . import wake_retry
+
+    api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying
     api_routing.include(app, needs_order.router)  # the Needs you page's ask for Tico to sort it
     api_routing.include(app, stage_order.router)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines

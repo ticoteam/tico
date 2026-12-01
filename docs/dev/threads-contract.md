@@ -533,7 +533,7 @@ infers nothing. The reader's check of each message comes before anything is coun
 while it is capped, its job is live, the run that took it (its job's run, else the running turn it went into as an
 input, of the same bot) is going or ended in the last minute, or it is an outside agent's that it has not read yet;
 the read starts from those few rows (capped wakes, live jobs, runs going or just ended, an outside agent's unread
-carriers), never from the root's history. A bot has one row per run of its that took a wake here, naming the newest
+carriers, each bot's newest wake whose run stopped), never from the root's history. A bot has one row per run of its that took a wake here, naming the newest
 such message, and one for its wakes no run took yet, naming the newest. Someone who reads only a migrated Home's old
 history gets `[]` (REST, timeline and SSE). `version` is the seq of the root's newest `bot_status` change when read (`0`
 before any), read with the rows in one transaction: a client drops a read with a smaller version than the one it holds,
@@ -543,7 +543,8 @@ newest first, so a chat that draws a bot's first row says the latest:
 {"actor": "bot:legal", "name": "Legal", "state": "up_next|cant_reply|working|replied|no_reply|stopped",
  "detail": "...", "since": "<wait start>", "run_id": "<attempt id>|null",
  "fix": {"label": "Open Computers", "href": "#/settings/computers"}|null, "message_id": "<the person's message that woke it>",
- "code": "worktree_home|null", "until": "<a usage limit's reset>|null"}
+ "code": "worktree_home|null", "until": "<a usage limit's reset>|null", "wake_id": "<its wake>",
+ "retry_id": "<the stopped run, when retryable>|null", "retryable": false}
 ```
 - `cant_reply`: `detail` names the real cause in plain words, `fix` the one place a person fixes it (its label says
   what it does: Switch model, Open Computers...), and `code` the claim's own code (backend/wait_reasons.py), so an
@@ -566,6 +567,21 @@ newest first, so a chat that draws a bot's first row says the latest:
   that no run of this wake made, or another bot's post naming the run, changes nothing. A wake whose job is queued
   again is `up_next`, whatever an earlier run of it posted.
 - `no_reply` / `stopped`: its run ended (completed / failed, stopped or lost) with no such post: kept a minute.
+  `stopped` lasts past the minute while the wake stands (backend/wake_retry.py): it is the bot's newest wake by a person
+  in the root, its run's own job is still left `failed`, `canceled` or `uncertain` on that run, and its task (if any) is
+  open with no later completed turn of the bot on it. It clears when it is retried (its job is queued: `up_next`), a
+  person's newer message to that bot here or a later completed turn on the task supersedes it, or its task ends (done
+  or closed, which sends a `bot_status` change). Nobody dismisses it. `retryable` is true only when running it again
+  repeats nothing (it never started, or `retry_facts` finds it safe, the rule `auto_reconcile` resumes by) and its job
+  is `failed` or `canceled`, and the reader may wake the bot here (they may post, it is in the audience, and their
+  @mention of it would wake it); then `retry_id` is the stopped run's id, else null. An `uncertain` job stays with its
+  recovery review. `wake_id` (every row) is the wake of `message_id`.
+- Retry: `POST /api/v2/wakes/{wake_id}/retry {"retry_id"}` queues the stopped run's job again in one write
+  transaction, claimed once per stopped run (`wake_retries`, keyed by the run): a second click, whatever its
+  Idempotency-Key, answers the first's outcome (`replayed: true`) and queues nothing; a replacement run that stops too
+  has its own `retry_id`. 404 for a wake the caller cannot read, 403 when they may not wake the bot here, 409
+  `moved_on`, `superseded`, `ended`, `not_stopped` or `not_retryable`, and 409 `paused`, `quarantined` or
+  `out_of_budget` while its bot may take no work, which claims nothing, so it can be retried once that lifts.
 - `up_next`: it is running elsewhere; "Finishing <task title>" or "Finishing # <thread title>" only when the viewer
   reads that task or thread, else "Busy with other work".
 - `cant_reply`, `fix` set: paused or draining → "Paused" (bot Info); its computer offline or none → "Its computer is

@@ -393,6 +393,10 @@ def moved(
     if new in ("done", "closed"):
         deliveries: Any = delivery
         deliveries.task_closed(conn, before)
+        from . import thread_bot_status
+
+        statuses: Any = thread_bot_status
+        statuses.send_for_task(conn, after["id"])  # a wake its run left stopped stops saying so
         _tell_requester(conn, after, actor, why)
         _tell_people(conn, after, actor, why)
         _report_back(conn, after, by, why, revision)
