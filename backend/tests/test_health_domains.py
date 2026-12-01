@@ -32,6 +32,8 @@ MOVED = {
         "_rejected",
         "_needs_sign_in",
         "_plans_held",
+        "_subscription_runtimes",
+        "_has_working_subscription",
         "_rejected_summary",
         "_computer_login_fixes",
         "_rejected_fixes",
