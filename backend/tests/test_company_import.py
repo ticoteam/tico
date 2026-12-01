@@ -2284,8 +2284,8 @@ def test_a_card_asked_before_approve_still_releases_on_send_and_later_drops_it(e
     monkeypatch.setattr(setup_drafts, "plan_connected", lambda c: True)
     task = rows(api, "SELECT id, conversation_id FROM tasks WHERE title='Tools to connect'")[0]
     bot = rows(api, "SELECT bot_id FROM setup_drafts WHERE task_id='%s'" % task["id"])[0]["bot_id"]
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bots SET state='active' WHERE id=?", (bot,))  # its computer brought it up
+    with api.app.state.store.transaction() as c:  # its computer brought it up
+        c.execute("UPDATE bots SET state='active' WHERE id=?", (bot_ids(api)["agent-ops"],))
 
     def legacy_card():
         with api.app.state.store.transaction() as c:  # it replaces the agent's open card there
