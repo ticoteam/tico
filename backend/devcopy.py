@@ -32,8 +32,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import backup
-from .finance import actions as finance
+from . import backup, custody_hooks
 from .hubdb import now, shift
 
 # Emptied, never pruned: one surviving row is one thing the copy could do.
@@ -316,8 +315,8 @@ EMPTY = (
 # Emptied tables that hold one row from the start (baseline.sql seeds it) and whose readers expect it: the copy gets
 # that starting row back.
 RESEEDED = {"inbound_sync": "INSERT INTO inbound_sync(singleton) VALUES(1)"}
-# Finance's own tables are classified in finance/actions.py (DEV_COPY_KEPT, and DEV_COPY_EMPTIED which Finance empties
-# in its scrub), so no Finance table name is written here.
+# A module's own tables (Finance's) are classified by its custody (backend/custody_hooks.py: dev_copy_kept, and
+# dev_copy_emptied which the module empties in its scrub), registered whether or not it runs, so none is named here.
 # Definitions `--keep-automations` keeps (out of EMPTY, or unclassified): never their queues, deliveries or secrets.
 AUTOMATIONS = (
     "schedules",
@@ -716,7 +715,6 @@ KEEP = (
             "google_setup_generations",
         )
     )
-    | frozenset(finance.DEV_COPY_KEPT)
 )
 # Work still to do: a job or attempt in any other state is finished and kept as history.
 # Rows that belong to their attempt: they go with it and never hold an old attempt back.
@@ -746,10 +744,11 @@ def data_tables(c):
 
 def unclassified(c, keep_automations=False):
     kept = AUTOMATIONS if keep_automations else ()
+    modules = custody_hooks.dev_copy_kept() | custody_hooks.dev_copy_emptied()
     return sorted(
         t
         for t in data_tables(c)
-        if t not in KEEP and t not in HISTORY and t not in EMPTY and t not in kept and t not in finance.DEV_COPY_EMPTIED
+        if t not in KEEP and t not in HISTORY and t not in EMPTY and t not in kept and t not in modules
     )
 
 
@@ -893,8 +892,8 @@ def prune(c, days, keep_automations=False):
         revoke_automation_secrets(c)
     # A deleted task's snapshot holds copies of its own rows; an emptied table's copies (requesters' contacts and
     # token hashes, delivery bookkeeping) go too, so neither a read of the trash nor a restore brings them back.
-    # Finance's emptied tables are in this set too, though Finance deletes them (in its scrub, below).
-    gone_all = set(gone) | set(finance.DEV_COPY_EMPTIED) | {"slack_posts"}  # pre-cutover task trash
+    # A module's emptied tables are in this set too, though the module deletes them (in its scrub, below).
+    gone_all = set(gone) | custody_hooks.dev_copy_emptied() | {"slack_posts"}  # pre-cutover task trash
     if "task_trash" in present:
         for task_id, raw in c.execute("SELECT task_id,rows FROM task_trash").fetchall():
             snapshot = json.loads(raw or "{}")
@@ -905,13 +904,15 @@ def prune(c, days, keep_automations=False):
     if "registry_metadata" in present:
         # The Web Push key pair is the live install's; the copy makes its own on first need.
         c.execute("DELETE FROM registry_metadata WHERE key='web_push_vapid'")
-    # Finance makes its tables inert itself: pending actions, undrained events, links to emptied holds, and the rows that
-    # move money or call a provider (DEV_COPY_EMPTIED). Any Finance table present means the scrub runs: a copy missing one
-    # table still has the rest made inert (scrub_dev_copy skips the tables a copy does not have).
-    if present & (set(finance.DEV_COPY_KEPT) | set(finance.DEV_COPY_EMPTIED)):
-        for table, count in finance.scrub_dev_copy(c, now()).items():
-            if count:
-                removed[table] = removed.get(table, 0) + count
+    # Each module makes its tables inert itself (its custody, backend/custody_hooks.py), whether or not it runs: Finance's
+    # pending actions, undrained events, links to emptied holds, and the rows that move money or call a provider (its
+    # dev_copy_emptied). Any of a module's tables present means its scrub runs: a copy missing one table still has the
+    # rest made inert (the scrub skips the tables a copy does not have).
+    for custody in custody_hooks.registered():
+        if present & (set(custody.dev_copy_kept) | set(custody.dev_copy_emptied)):
+            for table, count in custody.scrub_dev_copy(c, now()).items():
+                if count:
+                    removed[table] = removed.get(table, 0) + count
     if "holds" in present:
         delete("holds", "holdable_type='automation'")  # the run guard's: the runs it held are emptied above
     if "jobs" in present:
@@ -1132,6 +1133,9 @@ def main(argv=None):
     parser.add_argument("--profile", help="AWS profile for an s3:// bundle")
     parser.add_argument("--region", default="us-west-2", help="AWS region for an s3:// bundle")
     args = parser.parse_args(argv)
+    from .api_routing import register_modules
+
+    register_modules()  # each module's custody classifies and scrubs its own tables (backend/custody_hooks.py)
     dest = args.dest.expanduser().resolve()
     if args.days < 0:
         parser.error("--days must be 0 or more")

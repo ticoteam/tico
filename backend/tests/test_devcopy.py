@@ -11,11 +11,10 @@ import pytest
 
 from backend.migrations import renames_data
 from backend import outbound_slack as OS
-from backend import devcopy, flight
+from backend import custody_hooks, devcopy, flight
 from backend.auth import Identity
 from backend.config import Settings
 from backend.execution import Execution
-from backend.finance import actions as finance
 from backend.enqueue import enqueue_stored
 from backend.store import H, Problem, Store
 
@@ -229,7 +228,8 @@ def test_every_table_is_classified(tmp_path, booted):
     for source in (Path(devcopy.__file__).parent / "migrations").glob("*.py"):  # and a migration file drops for good
         dropped |= set(re.findall(r"DROP TABLE IF EXISTS ([a-z_]+);", source.read_text()))
     names -= dropped | {old for old, _new, _wave in renames_data.TABLES}  # an old schema step's name, renamed since
-    groups = (devcopy.KEEP, set(devcopy.HISTORY), set(devcopy.EMPTY), set(finance.DEV_COPY_EMPTIED))
+    kept = devcopy.KEEP | custody_hooks.dev_copy_kept()  # a module's tables are classified by its custody
+    groups = (kept, set(devcopy.HISTORY), set(devcopy.EMPTY), set(custody_hooks.dev_copy_emptied()))
     assert {t: n for t in names if (n := sum(t in g for g in groups)) != 1} == {}
 
 

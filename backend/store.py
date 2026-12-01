@@ -1018,17 +1018,14 @@ class Store:
 
                 retire_assignments(c)
                 # Triggers made from lists in the code, so a start brings them in line with this release: the wake hold
-                # (backend/wake_presets.py), the change log live events are read from (backend/events.py) and Finance's
-                # org-chart triggers (backend/finance/store/tico.py watch_org).
+                # (backend/wake_presets.py) and the change log live events are read from (backend/events.py). A module's
+                # own (Finance's org-chart triggers) are its custody's start step, below.
                 from .wake_presets import ensure as ensure_wake_presets
 
                 ensure_wake_presets(c)
                 from .events import ensure as ensure_changes
 
                 ensure_changes(c)
-                from .finance.store import tico as _finance_tico
-
-                _finance_tico.watch_org(c)
                 # The channels' own start-up steps (backend/channel_hooks.py started): Calls finishes a meeting left
                 # waiting on audio or transcription with what it has. Idempotent, no migration number. Every process
                 # that initializes registers first, a standalone backup restore or `manage.py init` included, so the
@@ -1037,6 +1034,11 @@ class Store:
                 from .channel_hooks import started as channels_started
 
                 register_modules()
+                # Each module's schema compatibility step (backend/custody_hooks.py `on_init`), whether or not it runs
+                # for this company: Finance's org-chart triggers (backend/finance/store/tico.py watch_org).
+                from . import custody_hooks
+
+                custody_hooks.on_init(c)
                 channels_started(c)
                 retire_health_rows(c)
                 if seed_market and not self.settings.test_identities:

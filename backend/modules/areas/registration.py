@@ -5,12 +5,15 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
 
 - Finance: whether its books are set up and its events wait (Finance upkeep), the Finance Owner's
   checks, Watch and rules digest and building the Finance Owner (backend/bookkeeper.py), where a Finance Owner's
-  routine is filed (an automation's run step), a payee's bank-details digest (the vault rotation), and the bills
-  address's emailed bills and their drain (inbound mail, backend/bills_address.py); the CI budget and its holds
+  routine is filed (an automation's run step), and the bills address's emailed bills and their drain (inbound mail,
+  backend/bills_address.py); the CI budget and its holds
   (backend/ci_runs.py), the turn's Finance lines, the budget cutoffs, who edits Finance's triggers, what a reader sees
   of the book's contacts and what the books keep from an erase (the Directory), and the Finance Owner's state and slug;
   a run's hold and its settle (execution), the org chart's changes (backend/org_hooks.py) and a Finance action's OK
-  (task_asks.ON_OK "finance").
+  (task_asks.ON_OK "finance"). Also its webhook presets and what a call to its triggers or its system relay does
+  (backend/webhook_hooks.py), its three rule actions (backend/rules.py `register_event_action`), and its custody
+  (backend/custody_hooks.py, backend/finance/custody.py): the keys its connections read, its payees' fingerprints in a
+  vault rotation, its tables in a dev copy and its start step, kept whether Finance runs for a company or not.
 - Market: who may post the week's briefing, the post, the page monitors' daily read, the company file's market part
   (backend/modules/market/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
   write them (the Librarian's research requests); the market notes, the Librarian's market history, a claim readable
@@ -28,23 +31,22 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend import area_hooks, bills_address, bookkeeper, lenses, market, market_briefing, market_watch
-from backend import module_lifespans, org_hooks, task_asks
+from backend import custody_hooks, hubdb, module_lifespans, org_hooks, rules, task_asks, templating, webhook_hooks
 from backend.modules.market import market_company_file
 from backend.finance import actions as finance_actions
 from backend.finance import brief as finance_brief
 from backend.finance import ci as finance_ci
+from backend.finance import custody as finance_custody
 from backend.finance import context as finance_context
 from backend.finance import directory as finance_directory
 from backend.finance import reads as finance_reads
 from backend.finance import visible as finance_visible
-from backend.finance.core import feeds
 
 _bookkeeper: Any = bookkeeper  # untyped or loosely typed modules, used with the types they have
 _market: Any = market
 _market_briefing: Any = market_briefing
 _market_watch: Any = market_watch
 _finance_reads: Any = finance_reads
-_feeds: Any = feeds
 _bills_address: Any = bills_address
 _market_company_file: Any = market_company_file
 _finance_ci: Any = finance_ci
@@ -92,9 +94,6 @@ class Finance:
 
     def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
         return _bookkeeper.filing(c, owner)
-
-    def payee_details_hash(self, method: str, info: dict[str, Any]) -> str:
-        return _feeds.details_hash(method, info)
 
     def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
         _bills_address.emailed(c, item)
@@ -178,6 +177,86 @@ class Finance:
 def finance_ok(conn: Any, grant: dict[str, Any], ctx: Any) -> object:
     """A Finance action's OK, given from its preview (task_asks.ON_OK "finance"): Finance acts in that transaction."""
     return _finance_actions.ok_given(conn, grant, ctx)
+
+
+# Finance's webhook presets (backend/webhook_hooks.py): a trigger on one of these is Finance's (spec §3.4), its calls go
+# to Finance, and only a finance admin manages it. Tico HQ checks Intuit's and Xero's calls (it holds their signing keys,
+# the install never does): such a call counts only when it came over the install's own Gateway relay. HQ's envelopes for
+# them arrive on the system relay `_finance` (backend/hook_relay.py).
+FINANCE_WEBHOOKS = webhook_hooks.Owned(
+    consumer="finance",
+    label="Finance",
+    presets=("mercury", "stripe_finance", "intuit", "xero"),
+    hq_checked=("intuit", "xero"),
+    type_from={"mercury": "/resourceType", "stripe_finance": "/type"},
+    relay="_finance",
+)
+
+
+def _finance_result(ok: bool, detail: str) -> dict[str, Any]:
+    return {"outcome": "finance", "target": "finance", "ok": ok, "detail": detail}
+
+
+def finance_delivery(c: Any, preset: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """A call to one of Finance's triggers, kept once by its event id and never shown to rules: Stripe's balance events
+    (backend/finance/stripe_sync.py, a doorbell only), QuickBooks' and Xero's (spec §3.4, §10, for the books worker),
+    else its bank's (Mercury's, backend/finance/sync.py)."""
+    if preset == "stripe_finance":
+        status = str(_finance_actions.stripe_delivery(c, payload))
+        return _finance_result(status in ("kept", "seen"), status)
+    if preset in ("intuit", "xero"):
+        status = str(_finance_actions.books_delivery(c, preset, payload))
+        return _finance_result(status != "refused", status)
+    return _finance_result(True, "kept" if _finance_actions.receive(c, payload) else "seen")
+
+
+def finance_relayed(c: Any, body: bytes, **envelope: Any) -> object:
+    """HQ's envelope for a QuickBooks or Xero call, to the books connection it names (backend/finance/books_link.py)."""
+    return _finance_actions.books_relayed(c, body, **envelope)
+
+
+FINANCE_WEBHOOK_HANDLERS = webhook_hooks.Handlers(deliver=finance_delivery, relayed=finance_relayed)
+
+
+def finance_rule_action(action: str) -> Any:
+    """`finance_freeze_cards {budget_id?}`, `finance_pause_budget {budget_id?}`, `finance_act {kind, payload,
+    dry_run?}`: a Finance action as the rule's maker (backend/finance/actions.py `watch`), so its rights and gates
+    apply. The payload's templates read the event; `budget_id` defaults to the event's budget."""
+
+    def run(
+        conn: Any,
+        rule_id: str,
+        by: str,
+        params: dict[str, Any],
+        values: dict[str, Any],
+        *,
+        event: str,
+        subject: str,
+        revision: Any,
+        task: Any = None,
+        ctx: Any = None,
+    ) -> dict[str, Any]:
+        data: Any = values.get("data") if isinstance(values.get("data"), dict) else {}
+        params = {**params, "payload": templating.render_json(params.get("payload") or {}, values)}
+        done = _finance_actions.watch(
+            conn,
+            rule_id,
+            by or hubdb.TICO_ACTOR,
+            action,
+            params,
+            data,
+            f"rule-{rule_id}-{action}-{event}-{subject}"[:200],
+        )
+        ok = done.status in ("committed", "needs_approval")
+        detail = done.status if ok else f"{done.status}: {done.reason}"[:300]
+        return {
+            "outcome": action,
+            "target": str(params.get("budget_id") or data.get("budget_id") or params.get("kind") or ""),
+            "ok": ok,
+            "detail": detail,
+        }
+
+    return run
 
 
 def org_changed(c: Any) -> None:
@@ -291,7 +370,11 @@ def _finance_lifespan(run: module_lifespans.Run) -> None:
 
 
 def register() -> None:
+    custody_hooks.register("finance", finance_custody.CUSTODY)  # always, whether Finance runs for a company or not
     area_hooks.register_finance(FINANCE)
+    webhook_hooks.register(FINANCE_WEBHOOKS, FINANCE_WEBHOOK_HANDLERS)
+    for action in _finance_actions.WATCH_ACTIONS:
+        rules.register_event_action(action, finance_rule_action(action), label="Finance")
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
     module_lifespans.register("finance", _finance_lifespan)

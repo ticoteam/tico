@@ -558,6 +558,32 @@ def test_core_imports_app_reads_only_core_backend_code():
         assert "core-imports-app" not in hits(path, text), path
 
 
+# The Core files whose Finance calls moved onto registries Finance fills (A-3b): webhook presets and deliveries
+# (backend/webhook_hooks.py), rule actions (backend/rules.py register_event_action) and custody
+# (backend/custody_hooks.py). None imports any of Finance, its bridge (finance.actions) included.
+OFF_FINANCE = (
+    "backend/trigger_presets.py",
+    "backend/triggers.py",
+    "backend/hook_relay.py",
+    "backend/rules.py",
+    "backend/api_tools.py",
+    "backend/vault_rotate.py",
+    "backend/devcopy.py",
+    "backend/store.py",
+)
+
+
+@pytest.mark.parametrize("path", OFF_FINANCE)
+def test_core_files_on_finance_registries_import_nothing_of_finance(path):
+    text = (ROOT / path).read_text()
+    found = [
+        (number, target)
+        for _index, number, target in landmines.import_statements(text)
+        if landmines.resolve(path, target).split(".")[:2] == ["backend", "finance"]
+    ]
+    assert found == [], f"{path} imports Finance: {found}"
+
+
 def test_core_imports_module_counts_each_module_package_core_imports():
     text = (
         "from .modules.support import support, support_hq\n"

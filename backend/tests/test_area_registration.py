@@ -58,7 +58,6 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     monkeypatch.setattr(
         areas, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
     )
-    monkeypatch.setattr(areas, "_feeds", SimpleNamespace(details_hash=lambda method, info: f"{method}:{info['n']}"))
     monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
     monkeypatch.setattr(areas, "_market_briefing", briefing)
     monkeypatch.setattr(areas, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at))))
@@ -69,7 +68,6 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     assert finance.ensure_owner(None, None, None) == "owner"
     assert finance.filing(None, "bot:owner") == ("finance", "bot:owner")
     assert finance.is_set_up(None) is True and finance.events_waiting(None) is True
-    assert finance.payee_details_hash("ach", {"n": 1}) == "ach:1"
     market = area_hooks.market()
     assert market.writers() == ("bot:x",)
     assert market.post_briefing(None, "bot:x", "Title", "Body", {"run": "r"}) == "2026-W48"

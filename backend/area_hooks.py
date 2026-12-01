@@ -6,7 +6,7 @@ them (scripts/landmines.py `core-imports-app`). Each area registers here what Co
 import an area themselves.
 
 - Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): Finance upkeep's reads and the Finance
-  Owner's checks, an automation's routine filed in the Finance pipeline, a payee's fingerprint in the vault rotation,
+  Owner's checks, an automation's routine filed in the Finance pipeline,
   and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
   Also the CI budget and its holds (backend/ci_runs.py), the Finance lines a bot is handed at its turn start
   (execution), the budget cutoffs that hold a bot or refuse a video (usage_limits, providers_routes), who may edit a
@@ -32,7 +32,7 @@ Finance is per store (backend/store_hooks.py): the process registers its Finance
 Finance differently (Off) registers its own with `register_finance(area, store=...)`, for its database alone. Each call
 through `finance()` reaches the Finance of the store its connection is on, or the process's when that store registered
 none, so two apps in one process never turn off or overwrite each other's Finance. A hook that is handed no connection
-(a payee's digest, the Finance Owner's slug) reads the process's; the bills drain reads its store's."""
+(the Finance Owner's slug) reads the process's; the bills drain reads its store's."""
 
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
@@ -87,10 +87,6 @@ class Finance(Protocol):
     def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
         """Where a task for `owner` goes, as (pipeline, stage): the Finance pipeline for the Finance Owner, else
         (None, None)."""
-        ...
-
-    def payee_details_hash(self, method: str, info: dict[str, Any]) -> str:
-        """The unkeyed digest of where a payee's money goes (method and account, or the mailing address)."""
         ...
 
     def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
@@ -345,9 +341,6 @@ class _StoreFinance:
 
     def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
         return finance_of(c).filing(c, owner)
-
-    def payee_details_hash(self, method: str, info: dict[str, Any]) -> str:
-        return _found(None).payee_details_hash(method, info)
 
     def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
         finance_of(c).bill_emailed(c, item)

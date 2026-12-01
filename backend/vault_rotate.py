@@ -23,7 +23,7 @@ Run again after an interruption: with 'vault:rotated-at' set and the key row wra
 rotation is skipped and the step resumes at 5. Both markers set and no key file left: 'already_done'.
 
 Keys derived by HMAC from the data key change with it. Persisted ones are re-keyed here where their input can be read
-from sealed data (`_rekey_recipients`); the others are short-lived and simply stop matching, which is safe:
+from sealed data (`_rekey_modules`); the others are short-lived and simply stop matching, which is safe:
 - backend/tool_proxy.py `_signing_key`: proxy tokens of runs in flight (none while the server is stopped; a run's next
   token is minted with the new key).
 - backend/credentials.py `Vault.change` idempotency fingerprints: a retry of a request sent before the step, with the
@@ -31,7 +31,7 @@ from sealed data (`_rekey_recipients`); the others are short-lived and simply st
 - backend/webhooks.py `destination_change`: destination fingerprints shown on a held edit and kept in its audit event; an
   edit held across the step is shown again.
 - backend/finance/store/tico.py `fingerprint` in an action still waiting for approval (a recipient's `details_fp`, a
-  budget change's `raise_check`): the payload is what was approved, so it is not rewritten; see `_rekey_recipients`.
+  budget change's `raise_check`): the payload is what was approved, so it is not rewritten; see `_rekey_modules`.
 """
 
 import base64
@@ -442,7 +442,7 @@ class Pass:
             except Exception:  # noqa: BLE001 - a key that does not open: the next one is tried
                 continue
             if aad.startswith(b"tico-credential:v1:"):
-                self.plain[aad[len(b"tico-credential:v1:") :].decode()] = plain  # for `_rekey_recipients`
+                self.plain[aad[len(b"tico-credential:v1:") :].decode()] = plain  # for `_rekey_modules`
             return plain
         self.fail(kind)
         return None
@@ -511,42 +511,22 @@ def _sealed_in_json(text: str) -> int:
 
 
 # ----------------------------------------------------------------------------------------------- HMAC fingerprints
-def _finance_fingerprint(key: bytes, context: str, value: str) -> str:
-    """backend/finance/store/tico.py `fingerprint`, with a given key."""
-    return hmac.new(key, f"tico-finance:{context}:".encode() + value.encode(), hashlib.sha256).hexdigest()
-
-
-def _rekey_recipients(c: Conn, step: Pass, old: bytes | None) -> Counts:
-    """Finance keeps a keyed fingerprint of each payee's bank details (`fin_recipients.details_hash`, HMAC with the
-    vault's data key) to refuse a duplicate recipient. For a bank recipient the details are sealed in its `details_ref`
-    credential, so the fingerprint is computed again with the fresh key. A check recipient's fingerprint is of its
-    mailing address, which the row does not keep: it cannot be recomputed and is returned in `stale` (it only stops a
-    duplicate check recipient from being refused as one)."""
+def _rekey_modules(c: Conn, step: Pass, old: bytes | None) -> Counts:
+    """A module keeps keyed fingerprints made with the vault's data key (Finance: each payee's bank details,
+    `fin_recipients.details_hash`). Each module's custody (backend/custody_hooks.py), registered whether or not the
+    module runs for the company, computes them again with the fresh key from the values this step opened. What a module
+    could not recompute comes back as `stale`."""
     stale: Counts = {}
-    if old is None or not _has(c, "fin_recipients", "id", "method", "details_hash", "details_ref"):
+    if old is None:
         return stale
-    from . import area_hooks
+    from . import custody_hooks
 
-    # Finance's own digest (backend/modules/areas/registration.py)
-    details_hash = area_hooks.finance().payee_details_hash
-    for row in c.execute("SELECT id,method,details_hash,details_ref FROM fin_recipients").fetchall():
-        plain = step.plain.get(row["details_ref"] or "")
-        if row["method"] == "check" or plain is None:
-            stale["fin_recipients.details_hash"] = stale.get("fin_recipients.details_hash", 0) + 1
-            continue
-        try:
-            digest = details_hash(row["method"], json.loads(plain))
-        except Exception:  # noqa: BLE001 - details that do not read as bank details: counted as stale
-            stale["fin_recipients.details_hash"] = stale.get("fin_recipients.details_hash", 0) + 1
-            continue
-        if not hmac.compare_digest(str(row["details_hash"]), _finance_fingerprint(old, "payee", digest)):
-            stale["fin_recipients.details_hash"] = stale.get("fin_recipients.details_hash", 0) + 1
-            continue
-        c.execute(
-            "UPDATE fin_recipients SET details_hash=? WHERE id=?",
-            (_finance_fingerprint(cast("bytes", step.fresh), "payee", digest), row["id"]),
-        )
-        step.resealed("fin_recipients.details_hash")
+    for custody in custody_hooks.registered():
+        done = custody.rekey(c, step.plain, old, cast("bytes", step.fresh))
+        for kind, n in done.resealed.items():
+            step.done[kind] = step.done.get(kind, 0) + n
+        for kind, n in done.stale.items():
+            stale[kind] = stale.get(kind, 0) + n
     return stale
 
 
@@ -624,7 +604,7 @@ def _rotate(db: Path, cipher: _Cipher, folder: Path) -> tuple[Counts, Counts]:
     try:
         c.execute("BEGIN IMMEDIATE")
         step = Pass(old, legacy, fresh).walk(c)
-        stale = _rekey_recipients(c, step, old)
+        stale = _rekey_modules(c, step, old)
         missed = uncovered(c, step.cover)
         if step.failed or missed:
             c.execute("ROLLBACK")
