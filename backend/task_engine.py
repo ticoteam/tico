@@ -715,7 +715,9 @@ _CONSUMED_SQL = (
     "SELECT 1 FROM webhook_sends WHERE subject=:task AND created_at>=:at",
     "SELECT 1 FROM automation_runs WHERE trigger_ref LIKE '%:' || :task AND started_at>=:at",
     "SELECT 1 FROM outbound_actions WHERE task_id=:task AND created_at>=:at",
-    "SELECT 1 FROM links l JOIN messages m ON m.wake_key LIKE l.from_task_id || ':%:filed:%' "
+    # A filing task's `<id>:<visit>:filed:<task>` wake keys, as a range on messages_wake_key (a LIKE seeks no index).
+    "SELECT 1 FROM links l JOIN messages m ON m.wake_key>=l.from_task_id || ':' AND m.wake_key<l.from_task_id || ';' "
+    "AND instr(substr(m.wake_key, length(l.from_task_id) + 2), ':filed:')>0 "
     "WHERE l.to_task_id=:task AND m.created_at>=:at",
     "SELECT 1 FROM links l JOIN history_events h ON h.subject_type='task' AND h.subject_id=l.from_task_id "
     "AND h.kind='move' WHERE l.to_task_id=:task AND h.created_at>=:at",

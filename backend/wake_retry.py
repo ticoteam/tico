@@ -111,9 +111,15 @@ def newest(c: Any, root_id: str) -> dict[str, str]:
 
 def stopped_newest(c: Any, root_id: str) -> tuple[dict[str, str], dict[str, str]]:
     """(`newest` of the root, the part of it whose run stopped (`stopped_run`)): two statements, however many bots."""
+    found, wakes = stopped_wakes(c, root_id)
+    return found, {w["recipient"]: w["wake_id"] for w in wakes}
+
+
+def stopped_wakes(c: Any, root_id: str) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """(`newest` of the root, the WAKE_SQL rows of those wakes whose run stopped)."""
     found = newest(c, root_id)
     rows: list[Any] = c.execute(WAKE_SQL, (json.dumps(sorted(found.values())),)).fetchall() if found else []
-    return found, {r["recipient"]: r["wake_id"] for r in rows if stopped_run(dict(r))}
+    return found, [w for w in (dict(r) for r in rows) if stopped_run(w)]
 
 
 def stopped_run(wake: dict[str, Any]) -> bool:
@@ -145,9 +151,18 @@ def _task_of(c: Any, message_id: str) -> dict[str, Any] | None:
     return H.task(c, task_id) if task_id else None
 
 
-def moved_on(c: Any, wake: dict[str, Any], newest_ids: dict[str, str] | None = None) -> str | None:
+def moved_on(
+    c: Any,
+    wake: dict[str, Any],
+    newest_ids: dict[str, str] | None = None,
+    *,
+    ending: str | None = None,
+    turn: str | None = None,
+) -> str | None:
     """Why this stopped wake no longer stands (`not_stopped`, `superseded`, `answered`, `task_ended`), or None while it
-    does. `newest_ids` is `newest` of its root when the caller read it already; a bot it does not name is read alone."""
+    does. `newest_ids` is `newest` of its root when the caller read it already; a bot it does not name is read alone.
+    It asks as of just before one event already written: `ending` (a task's id) leaves out that task's end, and `turn`
+    (an attempt's id) that completed turn."""
     if wake.get("state") not in OPEN or not stopped_run(wake):
         return "not_stopped"
     found = (newest_ids or {}).get(wake["recipient"])
@@ -159,13 +174,14 @@ def moved_on(c: Any, wake: dict[str, Any], newest_ids: dict[str, str] | None = N
     if answered(c, wake):
         return "answered"
     task = _task_of(c, wake["message_id"])
-    if task and task.get("status") in ("done", "closed"):
+    if task and task.get("status") in ("done", "closed") and task["id"] != ending:
         return "task_ended"
     if (
         task
         and c.execute(
-            "SELECT 1 FROM attempts WHERE bot_id=? AND task_id=? AND state='completed' AND started_at>? LIMIT 1",
-            (H.actor_id(wake["recipient"]), task["id"], wake["finished_at"]),
+            "SELECT 1 FROM attempts WHERE task_id=? AND bot_id=? AND state='completed' AND started_at>? "
+            "AND id IS NOT ? LIMIT 1",
+            (task["id"], H.actor_id(wake["recipient"]), wake["finished_at"], turn),
         ).fetchone()
     ):
         return "superseded"  # a later turn of the bot on the task completed (execution_review._covered)

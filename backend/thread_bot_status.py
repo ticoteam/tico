@@ -179,31 +179,56 @@ def send_trailing(c, roots=None):
     return wrote
 
 
-# The roots of the wakes on task ?1 whose run stopped, of bot ?2's runs only when it is given: each run's own job's
-# message, and the messages steered into it (read from the task's runs, attempts_task), and with no bot the task's own
-# threads. A message on the task by its refs, in another chat, is found by its run, which carries the task.
+# A stopped run on the task (`a`) this event may clear: no earlier completed turn of its bot on the task superseded it
+# already (wake_retry.moved_on's own test, on attempts_task_bot_state_started), and when the event is the completed turn
+# ?3, that turn started after the run ended.
+_STILL_STOPPED = (
+    "j.state IN ('failed','canceled','uncertain') AND a.finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM attempts p "
+    "WHERE p.task_id=a.task_id AND p.bot_id=a.bot_id AND p.state='completed' AND p.started_at>a.finished_at "
+    "AND p.id IS NOT ?3) AND (?3 IS NULL OR EXISTS (SELECT 1 FROM attempts n WHERE n.id=?3 "
+    "AND n.started_at>a.finished_at))"
+)
+# The roots that may hold a stopped wake on task ?1 this event clears, of bot ?2's runs only when it is given: each such
+# run's own job's message, and the messages steered into it (read from the task's runs, attempts_task), and with no bot
+# the task's own threads. A message on the task by its refs, in another chat, is found by its run, which carries the
+# task.
 _STOPPED_ROOTS_SQL = (
     "SELECT COALESCE(t.root_id,t.id) AS r FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
     "AND j.attempt_id=a.id JOIN messages m ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id "
-    "WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND j.state IN ('failed','canceled','uncertain') "
+    f"WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND {_STILL_STOPPED} "
     "UNION SELECT COALESCE(t.root_id,t.id) FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
     "AND j.attempt_id=a.id JOIN attempt_inputs i ON i.attempt_id=a.id JOIN messages m ON m.id=i.message_id "
     "JOIN conversations t ON t.id=m.conversation_id "
-    "WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND j.state IN ('failed','canceled','uncertain') "
+    f"WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND {_STILL_STOPPED} "
     "UNION SELECT COALESCE(root_id,id) FROM conversations WHERE ?2 IS NULL AND task_id=?1"
 )
 
 
-def send_for_task(c, task_id, bot_id=None):
-    """One `bot_status` change for each root where the task's end (no `bot_id`) or a turn of `bot_id` on it that
-    completed clears a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says: the roots
-    of its stopped wakes (_STOPPED_ROOTS_SQL), and on its end its own threads. Returns how many it wrote."""
-    return c.execute(
-        "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
-        "SELECT DISTINCT 'threads','bot_status',r,r,strftime('%Y-%m-%dT%H:%M:%fZ','now') "
-        f"FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL",
-        (task_id, bot_id),
-    ).rowcount
+def send_for_task(c, task_id, bot_id=None, attempt_id=None):
+    """One `bot_status` change for each root where the task's end (no `bot_id`) or `bot_id`'s turn `attempt_id` on it,
+    just completed, cleared a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says. Only
+    a wake that stood until this event and no longer does counts: one an earlier turn, reply or newer wake already
+    cleared changes nothing, and a run an earlier turn superseded is not read again, so a task with old stopped runs
+    writes no change, and reads little, on each later turn. Returns how many it wrote."""
+    before = {"ending": task_id} if bot_id is None else {"turn": attempt_id}
+    bot = None if bot_id is None else f"bot:{bot_id}"
+    wrote = 0
+    roots = c.execute(f"SELECT r FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL", (task_id, bot_id, attempt_id))
+    for (root,) in roots.fetchall():
+        newest, wakes = wake_retry.stopped_wakes(c, root)
+        if not any(
+            (bot is None or w["recipient"] == bot)
+            and wake_retry.moved_on(c, w, newest) is not None
+            and wake_retry.moved_on(c, w, newest, **before) is None
+            for w in wakes
+        ):
+            continue
+        wrote += c.execute(
+            "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
+            "VALUES ('threads','bot_status',?1,?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            (root,),
+        ).rowcount
+    return wrote
 
 
 def _root(c, root):

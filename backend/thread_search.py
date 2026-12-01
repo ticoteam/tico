@@ -70,27 +70,34 @@ class Requests:
         self.loaded = True
         if not self.match or not ensure(self.c):
             return
-        keys = array.array(
-            "q",
-            (
-                r[0]
-                for r in self.c.execute(
-                    "SELECT rowid FROM message_search WHERE message_search MATCH ? ORDER BY rowid", (self.match,)
-                )
-            ),
+        # One run of the index: the first BROAD + 1 rows say which path, and a broad query reads on from the same cursor.
+        rows = self.c.execute(
+            "SELECT rowid FROM message_search WHERE message_search MATCH ? ORDER BY rowid", (self.match,)
         )
+        keys = array.array("q", (r[0] for r in rows.fetchmany(BROAD + 1)))
         if len(keys) > BROAD:
+            keys.extend(r[0] for r in rows)
             self.keys = keys
             return
+        rows.close()
+        if not keys:
+            return
         found = self.c.execute(
-            "SELECT json_extract(m.refs, '$.task'), m.id FROM message_search f "
-            "JOIN message_search_keys k ON k.id=f.rowid JOIN messages m ON m.id=k.message_id "
-            "WHERE message_search MATCH ? AND json_extract(m.refs, '$.request')=1 "
+            "SELECT json_extract(m.refs, '$.task'), m.id FROM json_each(?) j "
+            "JOIN message_search_keys k ON k.id=j.value JOIN messages m ON m.id=k.message_id "
+            "WHERE json_extract(m.refs, '$.request')=1 "
             "AND json_extract(m.refs, '$.task') IS NOT NULL AND m.deleted_at IS NULL ORDER BY m.created_at, m.rowid",
-            (self.match,),
+            (json.dumps(keys.tolist()),),
         )
         for task_id, message_id in found:
             self.found.setdefault(str(task_id), []).append(str(message_id))
+
+    def tasks(self):
+        """The ids of the tasks whose request matches, or None when the query is broad (each asked task is then read
+        alone, in `hits`)."""
+        if not self.loaded:
+            self._load()
+        return None if self.keys is not None else set(self.found)
 
     def hits(self, task_ids):
         """(task id, [its matching requests' ids, oldest first]) for each of `task_ids` whose request matches, in their
