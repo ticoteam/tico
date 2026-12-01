@@ -38,6 +38,8 @@ type Entry = {
   view: WebContentsView;
   needs: number;
   signedOut: boolean;
+  /** The page has reported a signed-in state since creation or last sign-out; drives one post-sign-in update recheck. */
+  signedInReported: boolean;
   filesOrigin: string | null;
   failed: boolean;
   /** The page reported it is in a call; it ends with the page (another document, a crash, sign-out). */
@@ -60,6 +62,7 @@ export type ShellOptions = {
   file: C.CompaniesFile;
   portalSignIn(): void;
   changed(): void;
+  onSignedIn?(): void;
 };
 
 const background = () => (nativeTheme.shouldUseDarkColors ? '#0B0B0B' : '#E9E9E9');
@@ -249,7 +252,7 @@ export class Shell {
     view.setBackgroundColor(background());
     const wc = view.webContents;
     hardenSession(wc.session, company.url, this.opts.userAgent);
-    const entry: Entry = { company, view, needs: 0, signedOut: false, filesOrigin: null, failed: false, callLive: false, loaded: load, shownAt: 0, crashes: [] };
+    const entry: Entry = { company, view, needs: 0, signedOut: false, signedInReported: false, filesOrigin: null, failed: false, callLive: false, loaded: load, shownAt: 0, crashes: [] };
     guardNavigation(wc, {
       context: () => ({ origin: company.url, others: this.others(company.id), filesOrigin: entry.filesOrigin }),
       switchTo: (id, url) => void this.switchTo(id, url),
@@ -538,7 +541,9 @@ export class Shell {
   reportSelf(id: string, info: { name: string; email: string; signedOut: boolean }): void {
     const entry = this.entries.get(id);
     if (!entry) return;
+    const becameSignedIn = !info.signedOut && (entry.signedOut || !entry.signedInReported);
     entry.signedOut = info.signedOut;
+    entry.signedInReported = !info.signedOut;
     const c = entry.company;
     if (c.name !== info.name || c.email !== info.email) {
       this.file = C.reportSelf(this.file, id, info);
@@ -546,6 +551,7 @@ export class Shell {
       this.persist();
     }
     this.changed();
+    if (becameSignedIn) this.opts.onSignedIn?.();
   }
 
   /** The page is signing out: its count goes, the small call window closes, and the company shows signed out. */
@@ -555,6 +561,7 @@ export class Shell {
     if (this.call.belongsTo(id)) this.call.destroy();
     entry.needs = 0;
     entry.signedOut = true;
+    entry.signedInReported = false;
     entry.callLive = false;
     log('info', `signing out of ${entry.company.url}`);
     this.changed();
