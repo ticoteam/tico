@@ -529,7 +529,21 @@ def test_someone_who_may_work_the_task_supersedes_an_unknown_write_they_were_not
     url = f"/api/v2/outbound-actions/{lost}/superseded"
     r = w.api.post(url, json={"winner": "tico"}, headers=headers("cara-test"))
     assert r.status_code == 200, r.text
-    assert w.api.post(url, json={"winner": "tico"}, headers=headers("ben-test")).status_code == 403
+    assert w.api.post(url, json={"winner": "tico"}, headers=headers("ben-test")).status_code == 404
+
+
+def test_a_sync_write_says_nothing_of_its_state_to_someone_who_may_not_work_its_task(world):
+    w = paired(world)
+    retitle(w, "Ours")
+    turn(w)
+    with w.store.read() as c:
+        done = c.execute("SELECT id FROM outbound_actions WHERE channel=?", (w.flavor.name,)).fetchone()[0]
+    r = w.api.post(f"/api/v2/outbound-actions/{done}/superseded", json={"winner": "tico"}, headers=headers("cara-test"))
+    assert r.status_code == 404 and "sent" not in r.text, r.text
+    missing = w.api.post(
+        "/api/v2/outbound-actions/nope/superseded", json={"winner": "tico"}, headers=headers("cara-test")
+    )
+    assert missing.status_code == 404 and missing.json()["error"] == r.json()["error"]
 
 
 def test_only_an_unknown_sync_write_is_superseded(world):
@@ -907,3 +921,80 @@ def test_a_restart_sweeps_from_the_first_pair_not_where_a_sweep_stopped(world):
         )
     S.step(w.store, clock=lambda: 1000.0)  # the first turn after a start
     assert task(w)["title"] == "Changed in the tracker"
+
+
+def test_a_held_move_whose_issue_moved_to_an_unmapped_status_has_nowhere_to_move(world):
+    w = paired(world)
+    move(w, "eng-review")
+    turn(w)
+    move(w, "eng-qa")
+    turn(w)
+    w.fake.issues["ENG-7"].status_id = "s-ship"  # held at Ana's OK
+    turn(w)
+    assert field(w, "status")["hold"]["detail"]["target"] == "eng-ship"
+    w.fake.issues["ENG-7"].status_id = "s-qa"  # a status the map has no stage for
+    turn(w)
+    assert field(w, "status")["hold"]["detail"]["target"] is None
+    r = resolve(w, "status", "move_as_me", why="Shipped in the tracker")
+    assert r.status_code == 409 and task(w)["stage_id"] == "eng-qa"
+
+
+def test_an_issue_moved_to_another_status_of_the_baseline_stage_is_no_conflict(world):
+    w = world
+    with w.store.transaction() as c:  # In review goes out as QA (sent only); In review comes back in as Review
+        c.execute("UPDATE issue_sync_map_rows SET outbound=0 WHERE map_id=? AND status_id='s-review'", (w.map_id,))
+        c.execute(
+            "INSERT INTO issue_sync_map_rows(map_id, stage_id, status_id, status_name, inbound, outbound) "
+            "VALUES (?,'eng-review','s-qa','QA',0,1)",
+            (w.map_id,),
+        )
+    paired(w)
+    move(w, "eng-review")
+    turn(w)
+    assert writes(w) == [("set_status", "ENG-7", "s-qa")]
+    w.fake.issues["ENG-7"].status_id = "s-review"  # the same stage, by another status
+    move(w, "eng-ship", why="Ready")
+    turn(w)
+    assert field(w, "status")["shown"] == "matching"
+    assert writes(w)[-1] == ("set_status", "ENG-7", "s-ship") and task(w)["stage_id"] == "eng-ship"
+
+
+def test_a_confirmed_title_write_never_lets_a_stale_status_read_move_the_task(world):
+    w = paired(world)
+    retitle(w, "Ours")
+    S.reconcile(w.store, [w.pair])
+    w.fake.issues["ENG-7"].status_id = "s-review"  # read now, before the write lands
+    stale = S.read(
+        w.store, [{"id": w.pair, "provider": w.flavor.name, "connection_id": w.tool, "external_id": "ENG-7"}]
+    )
+    F.deliver(w.api)
+    w.fake.issues["ENG-7"].status_id = "s-doing"  # moved back before the engine looked again
+    with w.store.read() as c:
+        generation = c.execute("SELECT generation FROM issue_sync_pairs WHERE id=?", (w.pair,)).fetchone()[0]
+    with w.store.transaction() as c:
+        assert S.settle_pair(c, w.store.settings, w.pair, generation, stale[w.pair]) == "again"
+    assert task(w)["stage_id"] == "eng-build"
+    with w.store.read() as c:
+        moves = c.execute(
+            "SELECT COUNT(*) FROM events WHERE target=? AND action LIKE 'task.mov%'", (w.tid,)
+        ).fetchone()[0]
+    assert moves == 0
+
+
+def test_an_audience_changed_and_back_before_the_first_wake_pauses_the_pair(world):
+    w = paired(world)  # no cursor yet: the engine has never read the log
+    with w.store.transaction() as c:
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (w.tid,))
+        c.execute("UPDATE tasks SET private=0 WHERE id=?", (w.tid,))
+    S.wake(w.store)
+    with w.store.read() as c:
+        view = S.pair_view(c, w.pair)
+    assert view["state"] == "paused" and view["paused_line"] == S.AUDIENCE_LINE
+
+
+def test_a_first_wake_leaves_a_pair_whose_audience_never_changed_active(world):
+    w = paired(world)
+    retitle(w, "Ours")
+    S.wake(w.store)
+    with w.store.read() as c:
+        assert S.pair_view(c, w.pair)["state"] == "active"

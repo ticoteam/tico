@@ -1428,8 +1428,8 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
         else:
             seen: Row = {"remote": far}
             target = _inbound(rows, far)
-            if hold.get("code") == "held" and target is not None:
-                seen["target"] = _engine().DONE if target == DONE else target
+            if hold.get("code") == "held":  # the move follows the issue; a status that maps nowhere leaves none
+                seen["target"] = None if target is None else _engine().DONE if target == DONE else target
             _observed(c, str(pair["id"]), "status", hold, seen)
             return False  # frozen, against both directions, until it agrees or the owner resolves it
     if _agrees(rows, task, stage, far):
@@ -1492,10 +1492,10 @@ def _moved_there(rows: list[Row], base: Row, far: str) -> bool:
     """Whether the issue's status moved since the baseline, by the stage each maps in to (many statuses may map to one
     stage, so a move between them is no change). A baseline with no status id (consented by status name) counts by
     its stage; an unmapped status on either side, by id."""
-    was = str(base.get("status") or "")
-    if not was:
-        return _inbound(rows, far) != base.get("stage")
-    then, now = _inbound(rows, was), _inbound(rows, far)
+    was, now = str(base.get("status") or ""), _inbound(rows, far)
+    if not was or (now is not None and now == base.get("stage")):
+        return now != base.get("stage")
+    then = _inbound(rows, was)
     if then is not None and now is not None:
         return then != now
     return far != was
@@ -1542,14 +1542,15 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
     if sync is None:
         return "unsynced"
     states = {str(r["field"]): r for r in _rows(c, "SELECT * FROM issue_sync_fields WHERE pair_id=?", (pair_id,))}
-    again = False
     if "title" in states and states["title"]["state"] != "off":
-        again = _title(c, settings, pair, sync, task, states["title"], remote)
+        if _title(c, settings, pair, sync, task, states["title"], remote):
+            return "again"  # the read may be older than the write just confirmed: decide the status on a fresh one
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair_id,)) or pair  # a send may raise its generation
     moved: Row = H.task(c, pair["task_id"]) or task
     if "status" in states and states["status"]["state"] != "off":
-        again = _status(c, settings, pair, moved, states["status"], remote) or again
-    return "again" if again else "settled"
+        if _status(c, settings, pair, moved, states["status"], remote):
+            return "again"
+    return "settled"
 
 
 # ----------------------------------------------------------------------------- reading: wake and sweep
@@ -1639,6 +1640,11 @@ def wake(store: Any) -> tuple[list[str], bool]:
             )
     if cursor is None or not live:
         with store.transaction() as c:
+            if cursor is None:  # what the log kept since each consent, before the cursor skips past it
+                for pair in _rows(c, "SELECT * FROM issue_sync_pairs WHERE state='active'", ()):
+                    found = H.task(c, pair["task_id"])
+                    if found and _audience_moved(c, pair, found):
+                        pause(c, str(pair["id"]), AUDIENCE_LINE)
             _set_cursor(c, "changes", int(high))
         return [], cursor is None
     seen = int(cursor["seq"])
@@ -1902,6 +1908,20 @@ def _keep_external(c: Any, pair: Row, task: Row, field: str, detail: Row) -> Non
     if target is None:
         raise Problem("not_mapped", "The issue's status maps to no stage: map it first", 409)
     _status_in(c, pair, task, str(far), target)
+
+
+def may_supersede(c: Any, who: Any, row: Row) -> None:
+    """Before anything about a sync write is told: the caller may answer for its task's sync, or it is not found to
+    them (404, as for an action they cannot see)."""
+    meta = cast("Row", json.loads(str(row.get("metadata") or "{}")))
+    pair = _one(c, "SELECT task_id FROM issue_sync_pairs WHERE id=?", (meta.get("pair") or "",))
+    task: Row | None = H.task(c, pair["task_id"]) if pair else None
+    try:
+        if not task:
+            raise Problem("not_found", "No such outbound action", 404)
+        _answerer(c, who, task)
+    except (Problem, H.Refused):
+        raise Problem("not_found", "No such outbound action", 404) from None
 
 
 def supersede(c: Any, who: Any, settings: Any, row: Row, winner: str) -> Row:

@@ -1635,6 +1635,7 @@ def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Inject
             # A sync write is Tico's own: whoever may work its task answers it (issue_sync.supersede checks that),
             # though no ask names them.
             row = found
+            _mod("issue_sync").may_supersede(c, who, row)
         else:
             row = _one(auth, c, who, oid)
         if not str(row["occurrence_key"]).startswith(SYNC):
