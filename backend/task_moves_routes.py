@@ -38,7 +38,7 @@ from .store import H as _H
 from .store import Problem
 from . import store as _store_module
 from .api_contract import QUESTION_REFUSED, api_v2
-from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoveResult, TaskResult
+from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoved, TaskMoveResult, TaskResult
 from .deps import Deps, Injected
 from .task_rule_gate import Row, TaskRules
 
@@ -435,9 +435,23 @@ def task_done(request: Request, tid: str, body: M.TaskDone, deps: Injected):
 
 
 def _move_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:
+    """The move, and its receipt: `moved` and the task's new `version` when it changed the task. A rule's hold never
+    reaches here (`_gated` answers `held`), so a client offers its Undo only on `moved`."""
+    before = _version(c, task_id)
+    _move(m, c, who, task_id, body, gate)
+    after = _version(c, task_id)
+    return {"moved": True, "version": after} if after != before else {"moved": False}
+
+
+def _version(c: Any, task_id: str) -> int:
+    row: Row = H.task(c, task_id) or {}
+    return int(row.get("version") or 0)
+
+
+def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> None:
     mover = m.services.mover
     if body.undo and (body.to_pipeline or body.let_see or str(body.to or "").strip().lower() != "reopen"):
-        raise Problem("bad_request", "Undo takes back a close: to is reopen, alone", 422)
+        raise Problem("bad_request", "Undo takes back a close or a Done: to is reopen, alone", 422)
     if body.to_pipeline:
         if body.let_see:
             raise Problem("bad_request", "Letting someone see a task moves it to the next stage: no to_pipeline", 422)
@@ -472,8 +486,8 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
     **api_v2(
         "Tasks",
         "moveTask",
-        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task lands in that pipeline's Done or Closed. A refusal is 409 with error, detail, missing, next and version (task_turn_running while a bot's turn on it runs)",
-        TaskResult,
+        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task lands in that pipeline's Done or Closed. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running while a bot's turn on it runs)",
+        TaskMoved,
         description="Within a pipeline, moves between a side stage and another work stage or Done need no why and count no requirements as skipped. Next from a side stage goes to the next main stage, or to Done when there is none.",
     ),
 )

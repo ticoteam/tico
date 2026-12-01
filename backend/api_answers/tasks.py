@@ -512,6 +512,19 @@ class TaskRuleWarning(TypedDict):
 
 
 @answer
+class TaskMoved(TypedDict):
+    """A single move (POST /api/v2/tasks/{tid}/move): the task as it is after. `moved` and the new `version` say the
+    move was saved, the receipt a client's Undo needs; a company rule's hold answers `held` instead and changed
+    nothing."""
+
+    task: Task
+    moved: NotRequired[bool]
+    version: NotRequired[int]
+    held: NotRequired[TaskRuleHold]
+    rule_warning: NotRequired[TaskRuleWarning]
+
+
+@answer
 class TaskMoveResult(TypedDict):
     batch_id: str
     moved: list[str]

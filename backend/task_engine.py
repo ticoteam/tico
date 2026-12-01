@@ -43,8 +43,9 @@ CUSTOMER_WAIT_DAYS = 30
 # Seconds after a change before the never-stuck check looks at the task, and its gap before retrying a run that was cut
 # off. A run that finished is not woken this soon (never_stuck._ladder).
 FIRST_TRY_S = 120
-# How long after a close its Undo gives back the visit it ended (the toast's five seconds, its hover and a slow line
-# included). Later, or by anyone else, the Undo is an ordinary reopen (`_undoes_close`).
+# How long after a close or a Done its Undo gives back the visit it ended (the toast's five seconds, its hover and a
+# slow line included). Later, or by anyone else, the Undo of a close is an ordinary reopen (`_undoes_close`) and the
+# Undo of a Done is refused (`_undoes_done`).
 UNDO_CLOSE_S = 120
 GUARDED = ("status", "stage_id", "owner_id", "pipeline_id")
 
@@ -630,6 +631,63 @@ def _undoes_close(conn: "sqlite3.Connection", row: Row, target: Row, by: str) ->
     return left if closing.get("move") == CLOSED else None
 
 
+def _undoes_done(conn: "sqlite3.Connection", row: Row, target: Row, by: str, seen_version: int | str | None) -> Row:
+    """The visit an Undo of a Done gives back: `by` made the task Done less than UNDO_CLOSE_S ago, at the version
+    the Undo names, and that Done is still its newest move. What the visit had comes back with it and nobody is woken;
+    the "Done:" line its requesters were told stays where it is. Unlike a close's, anything else is refused, never a
+    plain reopen: a Done that reached past its own task (`_reached`: a parent moved on or was woken, a dependent
+    released, an outside write queued), a stage that acts on a source when entered, or a Jira close-out its release
+    owed are not taken back by putting the task back in its stage."""
+    H = _h()
+    here: Row = row.get("visit") or {}
+
+    def no(detail: str) -> NoReturn:
+        _refuse(conn, by, "task_no_undo", detail, row["id"], row=row, then=("show",), version=row.get("version"))
+
+    if seen_version is None:
+        no("Say which version of the task the Undo is for")
+    if not here.get("entered_at") or H.shift(here["entered_at"], seconds=UNDO_CLOSE_S) < H.shift(H.now()):
+        no("Too late to undo. Reopen it with a reason.")
+    left = H._one(
+        conn,
+        "SELECT * FROM visits WHERE task_id=? AND left_at=? AND by_id=? AND how IN ('met','pushed_past','side') "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"], here["entered_at"], str(by)),
+    )
+    done = _last_move(conn, row["id"])
+    if not left or done.get("move") not in ("done", "pushed_past", "side"):
+        no("Only whoever made it Done undoes it, while that is its newest move. Reopen it with a reason.")
+    from . import release_closeout, source_actions
+    from .item_sources import github_release
+
+    if left["stage_id"] != target["id"] or source_actions.act_of(target):
+        no(f"It can't go back into {target['name']} as it was. Reopen it with a reason.")
+    if done.get("reached") or (
+        release_closeout.primaries(conn, row["id"]) and github_release.released_in(conn, row["id"], visit_id=left["id"])
+    ):
+        no("Its Done already reached past this task. Reopen it with a reason.")
+    decided = conn.execute(
+        "SELECT 1 FROM answers WHERE visit_id=? AND by_id=? AND answer<>'pushed_past' AND created_at>=? "
+        "AND undone_at IS NULL",
+        (left["id"], str(by), left["left_at"]),
+    ).fetchone()
+    if decided:
+        no("Its Done was also your OK. Take the OK back instead.")
+    return left
+
+
+def _reached(conn: "sqlite3.Connection", task_id: str, mark: int, outbound: int) -> bool:
+    """Whether a move reached past its own task since the marks: another task's history (a parent moved on, a
+    dependent released) or an outside write queued (a Jira close-out, a Help ticket's reply). Kept on a Done's history
+    row as `reached`, so its Undo is refused (`_undoes_done`)."""
+    other = conn.execute(
+        "SELECT 1 FROM history_events WHERE rowid>? AND NOT (subject_type='task' AND subject_id=?) LIMIT 1",
+        (mark, task_id),
+    ).fetchone()
+    queued = conn.execute("SELECT 1 FROM outbound_actions WHERE rowid>? LIMIT 1", (outbound,)).fetchone()
+    return bool(other or queued)
+
+
 def _last_move(conn: "sqlite3.Connection", task_id: str) -> Row:
     """The data of the task's newest move in its history, with its row's `id` as `event`; {} when it has none."""
     found = conn.execute(
@@ -1139,57 +1197,62 @@ def _may_push_past(
 ) -> None:
     """Hold a forward move to what is missing. With a reason, anyone pushes past, except a requirement whose switch is
     off, or a people-only OK when anyone but a person tries. Refuses, or returns. Writes nothing. The words are said
-    to `by`, and kept on record naming no private sub-task."""
+    to `by`, and kept on record naming no private sub-task. Without a reason, `push` is offered only when every
+    missing requirement may be pushed past by `by`: one whose switch is off anywhere in the list refuses as
+    `task_no_push_past`, so a "Move anyway" is never offered only to fail."""
     from . import task_calls
 
     said = _said(conn, None if by == SYSTEM else by, row, missing)
     on_record = _said(conn, task_calls.ON_RECORD, row, missing)
     lines, kept_lines = _lines(missing, said), _lines(missing, on_record)
     version = row.get("version")
-    for at, standing in enumerate(missing):
-        requirement = standing.requirement
-        if not (why or "").strip():
-            _refuse(
-                conn,
-                by,
-                "task_not_met",
-                f"Not met: {standing.name}. {said[at]}".strip(),
-                row["id"],
-                missing=lines,
-                row=row,
-                then=("push", "ask", "file", "snooze", "close"),
-                version=version,
-                kept=(f"Not met: {standing.name}. {on_record[at]}".strip(), kept_lines),
-                to=to,
-            )
-        if not R.can_push_past(requirement):
-            _refuse(
-                conn,
-                by,
-                "task_no_push_past",
-                f"{standing.name} can't be pushed past. Move back or close.",
-                row["id"],
-                missing=lines,
-                row=row,
-                then=("back", "ask", "snooze", "close"),
-                version=version,
-                kept=(f"{standing.name} can't be pushed past. Move back or close.", kept_lines),
-                to=to,
-            )
-        if R.people_only(requirement) and not is_human(by):
-            _refuse(
-                conn,
-                by,
-                "task_needs_person",
-                f"{standing.name} needs a person",
-                row["id"],
-                missing=lines,
-                row=row,
-                then=("ask", "snooze", "close"),
-                version=version,
-                kept=(f"{standing.name} needs a person", kept_lines),
-                to=to,
-            )
+    if not missing:
+        return
+    fixed = next((s for s in missing if not R.can_push_past(s.requirement)), None)
+    if fixed is not None:
+        _refuse(
+            conn,
+            by,
+            "task_no_push_past",
+            f"{fixed.name} can't be pushed past. Move back or close.",
+            row["id"],
+            missing=lines,
+            row=row,
+            then=("back", "ask", "snooze", "close"),
+            version=version,
+            kept=(f"{fixed.name} can't be pushed past. Move back or close.", kept_lines),
+            to=to,
+        )
+    person = next((s for s in missing if R.people_only(s.requirement)), None) if not is_human(by) else None
+    if not (why or "").strip():
+        first = missing[0]
+        _refuse(
+            conn,
+            by,
+            "task_not_met",
+            f"Not met: {first.name}. {said[0]}".strip(),
+            row["id"],
+            missing=lines,
+            row=row,
+            then=("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close"),
+            version=version,
+            kept=(f"Not met: {first.name}. {on_record[0]}".strip(), kept_lines),
+            to=to,
+        )
+    if person is not None:
+        _refuse(
+            conn,
+            by,
+            "task_needs_person",
+            f"{person.name} needs a person",
+            row["id"],
+            missing=lines,
+            row=row,
+            then=("ask", "snooze", "close"),
+            version=version,
+            kept=(f"{person.name} needs a person", kept_lines),
+            to=to,
+        )
 
 
 def _push_past(
@@ -1351,14 +1414,19 @@ def move(
             then=("snooze", "close"),
             version=row.get("version"),
         )
+    undoes_done = kind == "reopen" and undo_close and row["status"] == "done"
+    restored: Row | None = None
+    if undoes_done:
+        restored = _undoes_done(conn, row, target, by, seen_version)
+    elif kind == "reopen" and undo_close:
+        restored = _undoes_close(conn, row, target, by)
     if kind in ("forward", "done") and not side:
         _decide(conn, by, row, why, decided)
         pushed = _push_past(conn, by, row, why, missing, ts)
-    elif kind == "reopen":
+    elif kind == "reopen" and not restored:
         _need_why(conn, by, why, "reopen it", task_id, everyone=True)
     elif kind in ("back", "closed"):
         _need_why(conn, by, why, "close it" if kind == "closed" else "move it back", task_id)
-    restored = _undoes_close(conn, row, target, by) if kind == "reopen" and undo_close else None
     give_back = list(_last_move(conn, task_id).get("closed_with") or ()) if restored else []
     if kind == "back" or (kind == "side" and row["stage"].get("side") and is_main_work(target)):
         _may_go_back_to(conn, by, row, target)
@@ -1378,6 +1446,10 @@ def move(
     # and a task with an open visit would be moved on from inside this move, opening a second visit (HotMic #95).
     _close_visit(conn, visit, how, by, why, ts)
     mark = int(conn.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0])
+    ends_done = target["kind"] == "done" and not cascade
+    outbound = (
+        int(conn.execute("SELECT coalesce(max(rowid), 0) FROM outbound_actions").fetchone()[0]) if ends_done else 0
+    )
     if kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"])):
         stage_effects.undo(conn, row, by, closed_with)
     if kind == "closed":
@@ -1417,6 +1489,13 @@ def move(
         **extra,
     )
     entered_visit = _restore_visit(conn, restored) if restored else _open_visit(conn, task_id, target["id"], how, ts)
+    if restored and undoes_done:
+        # What the Done pushed past is asked again: the push was that move, and the Undo takes it back.
+        conn.execute(
+            "UPDATE answers SET undone_at=? WHERE visit_id=? AND answer='pushed_past' AND created_at=? "
+            "AND undone_at IS NULL",
+            (ts, restored["id"], restored["left_at"]),
+        )
     if picked:
         _picked(conn, task_id, entered_visit, target, picked[0])
     if target["kind"] == "work" and not restored:
@@ -1436,7 +1515,7 @@ def move(
             **({"pushed_past": pushed} if pushed else {}),
             **({"stage_rule": ruled["id"]} if ruled else {}),
             **({"undone_answer": undone} if undone else {}),
-            **({"undone_close": entered_visit} if restored else {}),
+            **({("undone_done" if undoes_done else "undone_close"): entered_visit} if restored else {}),
             **({"closed_with": cascaded} if cascaded else {}),  # the Undo of a close: the same visit, nobody told
             **({"consequence": "cascade"} if cascade else {}),  # closed with what filed it: no decision of its own
         },
@@ -1449,6 +1528,7 @@ def move(
         stage_rules.record(conn, task_id, ruled, unable, SYSTEM, data={"owner": wanted or ""})
     _owned(conn, row, _task(conn, task_id), by)
     moved = _task(conn, task_id)
+    reached = False
     if restored:
         _sync_wait(conn, task_id)  # the visit did what it does on entering once, and its turn was told then
     elif target["kind"] == "work":
@@ -1456,7 +1536,7 @@ def move(
     else:
         _sync_wait(conn, task_id)  # it ended: its span closes
         if not cascade:
-            _ended(conn, moved, by)
+            reached = _ended(conn, moved, by)
     if pushed:
         _tell_manager(conn, moved, f"Pushed past {', '.join(p['name'] for p in pushed)}: {why}", "pushed_past")
     if moved["status"] != "open" or kind == "forward":
@@ -1470,6 +1550,11 @@ def move(
     # What a move causes beyond the task's own row: the events, a routine's day, stopping work on a closed task
     # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out.
     task_effects.moved(conn, row, moved, "side" if side else kind, by, why, revision)
+    if ends_done and (reached or _reached(conn, task_id, mark, outbound)):
+        conn.execute(
+            "UPDATE history_events SET data=json_set(coalesce(data,'{}'),'$.reached',json('true')) WHERE id=?",
+            (revision,),
+        )
     if give_back:
         _undo_cascade(conn, give_back, by, why)
     return _task(conn, task_id)
@@ -1712,28 +1797,33 @@ def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -
             _close_under(conn, child, by, note)
 
 
-def _ended(conn: "sqlite3.Connection", row: Row, by: str) -> None:
+def _ended(conn: "sqlite3.Connection", row: Row, by: str) -> bool:
     """A task ended. If a task filed it and that was the last one open from that visit, the filing task's owner is woken
     once with how each ended, and the filing task moves on if that was all it needed. When the turn is a person's (the
     stage's OK, held while the review ran: waiting_on.of), its owner bot is still woken: it has the review's findings
     to fold in before the person is asked (task_wakes.FILED). A filed task the woken bot may not be told of (task_wakes.told) is
-    "A sub-task": that it ended, never its title. A parent nobody is woken on is logged with why."""
+    "A sub-task": that it ended, never its title. A parent nobody is woken on is logged with why. Returns whether the
+    filing task moved on or was woken (what an Undo of a Done can't take back: `_undoes_done`)."""
     link = _h()._one(conn, "SELECT * FROM links WHERE to_task_id=?", (row["id"],))
     if not link:
-        return
+        return False
     if not link.get("visit_id"):
-        return _no_parent_wake("filed_in_no_visit", link["from_task_id"], row["id"])
+        _no_parent_wake("filed_in_no_visit", link["from_task_id"], row["id"])
+        return False
     above = task(conn, link["from_task_id"])
     if not above or above["status"] != "open":
-        return _no_parent_wake("parent_ended", link["from_task_id"], row["id"])
+        _no_parent_wake("parent_ended", link["from_task_id"], row["id"])
+        return False
     if _part(above, "visit").get("id") != link["visit_id"]:
-        return _no_parent_wake("parent_left_stage", above["id"], row["id"])
+        _no_parent_wake("parent_left_stage", above["id"], row["id"])
+        return False
     if stage_effects.filed_open(conn, link["visit_id"]):
-        return _no_parent_wake("filed_still_open", above["id"], row["id"])
+        _no_parent_wake("filed_still_open", above["id"], row["id"])
+        return False
     # A bot that snoozed while it waited on what it filed is woken now, not on the snooze's date (Initech, Nov 11).
     above = task_effects.filed_ended(conn, above, by)
     if advance(conn, above["id"]):
-        return
+        return True
     filed = conn.execute(
         "SELECT t.id, t.title, t.status FROM links l JOIN tasks t ON t.id = l.to_task_id WHERE l.visit_id=? "
         "ORDER BY l.created_at, l.id",
@@ -1764,6 +1854,8 @@ def _ended(conn: "sqlite3.Connection", row: Row, by: str) -> None:
             task_wakes.body(conn, above, lead, to=target),
             wake_key=f"{above['id']}:{above['visit']['id']}:{task_wakes.FILED}:{row['id']}",
         )
+        return True
+    return False
 
 
 def _may_wake_owner(row: Row) -> bool:
