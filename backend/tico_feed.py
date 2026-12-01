@@ -15,10 +15,9 @@ Only what the caller may read: tasks through auth.task_sql, and notices addresse
 check (thread_api.readable_messages, require_message_read for many: the thread, and any private task or page the
 notice names). Every list is capped (ITEMS_PER_GROUP); a task count is the whole day, a notice count the readable among
 its newest NOTICE_SCAN.
-Both reads seek a partial index by date (migration 20261201023205_tico_feed_indexes), once for the whole window,
-whose rows are put into the caller's days here."""
+Both reads seek a partial index by date (migration 20261201023205_tico_feed_indexes), a bounded seek a day, every day
+in the same statement: a few statements for the window, and never more rows than a day draws or checks."""
 
-from bisect import bisect_right
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -129,10 +128,9 @@ def _refs(raw: Any) -> dict[str, Any]:
     return cast("dict[str, Any]", found) if isinstance(found, dict) else {}
 
 
-def _day_of(at: str, starts: list[str]) -> int:
-    """Which day of the window (an index into `starts`, each day's first moment, oldest first) the moment falls on,
-    compared as the database compares them: as written."""
-    return bisect_right(starts, at) - 1
+def _spans(starts: list[str], end: str) -> list[tuple[int, str, str]]:
+    """Each day of the window as (its index in `starts`, its first moment, the next day's first moment)."""
+    return [(n, begin, starts[n + 1] if n + 1 < len(starts) else end) for n, begin in enumerate(starts)]
 
 
 def _done(
@@ -140,25 +138,46 @@ def _done(
 ) -> dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], int]]:
     """Each day's finished tasks, by its index in `starts`: its first MINE_PER_DAY (their own lines, which never fold
     away as more finish after them), the newest ITEMS_PER_GROUP of the rest, oldest first, and how many the rest are.
-    The whole window is one seek on the index, two columns a task, and the tasks drawn one more read."""
-    finished = c.execute(
-        f"SELECT id, done_at FROM tasks WHERE {_DONE} AND ({visible}) ORDER BY done_at, id",
-        (me, me, DREAM, starts[0], end),
-    ).fetchall()
-    by_day: dict[int, list[str]] = {}
-    for r in finished:
-        by_day.setdefault(_day_of(str(r["done_at"]), starts), []).append(str(r["id"]))
-    picked = {n: (ids[:MINE_PER_DAY], ids[MINE_PER_DAY:][-ITEMS_PER_GROUP:], ids) for n, ids in by_day.items()}
-    wanted = [i for mine, rest, _ in picked.values() for i in (*mine, *rest)]
-    rows: dict[str, dict[str, Any]] = {}
-    for part in H.chunks(wanted):
-        marks = ",".join("?" * len(part))
-        for r in c.execute(f"SELECT id, number, title, done_at FROM tasks WHERE id IN ({marks})", part):
-            rows[str(r["id"])] = _task(r)
-    return {
-        n: ([rows[i] for i in mine], [rows[i] for i in rest], len(ids) - len(mine))
-        for n, (mine, rest, ids) in picked.items()
-    }
+    Two statements for the whole window: every day's count, then the rows drawn, each day's a bounded seek on the
+    index, so only those rows are read however many tasks a day finished."""
+    spans = _spans(starts, end)
+    day = f"FROM tasks WHERE {_DONE} AND ({visible})"
+
+    def args(begin: str, until: str) -> tuple[str, ...]:
+        return (me, me, DREAM, begin, until)
+
+    counted = c.execute(
+        "SELECT " + ", ".join(f"(SELECT count(*) {day})" for _ in spans),
+        [a for _, begin, until in spans for a in args(begin, until)],
+    ).fetchone()
+    parts: list[str] = []
+    bound: list[Any] = []
+    cols = "id, number, title, done_at"
+    for n, begin, until in spans:
+        if not counted[n]:
+            continue
+        parts.append(f"SELECT * FROM (SELECT {n} AS n, 0 AS newest, {cols} {day} ORDER BY done_at, id LIMIT ?)")
+        bound += (*args(begin, until), MINE_PER_DAY)
+        if counted[n] > MINE_PER_DAY:
+            # the rest's newest, with room for the first few should the day hold no more than they and the group
+            parts.append(
+                f"SELECT * FROM (SELECT {n} AS n, 1 AS newest, {cols} {day} ORDER BY done_at DESC, id DESC LIMIT ?)"
+            )
+            bound += (*args(begin, until), MINE_PER_DAY + ITEMS_PER_GROUP)
+    rows: list[Any] = c.execute(" UNION ALL ".join(parts), bound).fetchall() if parts else []
+
+    def order(r: Any) -> tuple[str, str]:
+        return (str(r["done_at"]), str(r["id"]))
+
+    out: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], int]] = {}
+    for n, _, _ in spans:
+        if not counted[n]:
+            continue
+        first = sorted((r for r in rows if r["n"] == n and not r["newest"]), key=order)
+        own = {str(r["id"]) for r in first}
+        rest = sorted((r for r in rows if r["n"] == n and r["newest"] and str(r["id"]) not in own), key=order)
+        out[n] = ([_task(r) for r in first], [_task(r) for r in rest[-ITEMS_PER_GROUP:]], counted[n] - len(first))
+    return out
 
 
 def _notices(
@@ -166,28 +185,30 @@ def _notices(
 ) -> dict[int, tuple[list[dict[str, Any]], int]]:
     """Each day's notices to the person that they read, by its index in `starts`: the newest ITEMS_PER_GROUP oldest
     first, and how many: all but the alert that stands for a blocker now (drawn as the blocker), among the day's newest
-    NOTICE_SCAN. The window is one seek on the index; the notices kept are read, and checked, together."""
+    NOTICE_SCAN. Each day's newest are a bounded seek on the index, all days' in one statement; they are read, and
+    checked, together."""
     from . import thread_api
 
     route: Any = thread_api
+    spans = _spans(starts, end)
     found = c.execute(
-        f"SELECT m.id, m.created_at {_NOTICES} ORDER BY m.created_at DESC, m.id DESC",
-        (str(who.actor), starts[0], end),
+        " UNION ALL ".join(
+            f"SELECT * FROM (SELECT {n} AS n, m.id, m.created_at {_NOTICES} "
+            "ORDER BY m.created_at DESC, m.id DESC LIMIT ?)"
+            for n, _, _ in spans
+        ),
+        [a for _, begin, until in spans for a in (str(who.actor), begin, until, NOTICE_SCAN)],
     ).fetchall()
-    by_day: dict[int, list[str]] = {}
-    for r in found:
-        day = by_day.setdefault(_day_of(str(r["created_at"]), starts), [])
-        if len(day) < NOTICE_SCAN:
-            day.append(str(r["id"]))
+    newest = sorted(found, key=lambda r: (str(r["created_at"]), str(r["id"])), reverse=True)
     stored: dict[str, Any] = {}
-    for part in H.chunks([i for ids in by_day.values() for i in ids]):
+    for part in H.chunks([str(r["id"]) for r in newest]):
         marks = ",".join("?" * len(part))
         stored.update((str(r["id"]), r) for r in c.execute(f"SELECT * FROM messages WHERE id IN ({marks})", part))
     shown = [r for r in stored.values() if not _held_notice(_refs(r["refs"]), holds)]
     readable = cast("set[str]", route.readable_messages(c, auth, who, shown))
     out: dict[int, tuple[list[dict[str, Any]], int]] = {}
-    for n, ids in by_day.items():
-        kept = [stored[i] for i in ids if i in readable]
+    for n, _, _ in spans:
+        kept = [stored[str(r["id"])] for r in newest if r["n"] == n and str(r["id"]) in readable]
         if not kept:
             continue
         notes = [

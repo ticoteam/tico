@@ -163,16 +163,12 @@ const PAGING = new Set(['limit', 'per_stage_limit', 'sort', 'brief', 'offset', '
     changes no filter's answer a list read, so a row held is replaced in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
 export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
-/** The kinds of task change that may put a task on a shelf or take it off one (besides a move of what `was` names). */
-const SHELF_KINDS = new Set(['insert', 'delete', 'snooze', 'tags']);
-/** Whether a task event may change how many tasks a shelf on `pipeline` holds: the task new, gone, snoozed or woken,
-    labelled, or its status, owner, pipeline or readers moved (`was`, sent only then; its old pipeline unknown, so on
-    any pipeline). A stage move within its status, a title, a comment or an ask leaves every shelf's count as it was. */
-const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean => {
-  if (statusOnly(e)) return false;
-  if (e.gone || !e.task || e.was) return true;
-  return e.task.pipeline_id === pipeline && (e.kinds?.length ? e.kinds : [e.kind ?? '']).some((k) => SHELF_KINDS.has(k));
-};
+/** Whether a task event may change how many tasks a shelf on `pipeline` holds: any change but its status line, as a
+    shelf's count takes the list's filters (a search on its title, its labels, Waiting on through its relations and asks,
+    Late through a visit) and a task shared with the reader arrives without `was`. One whose status, owner, pipeline or
+    readers moved (`was`) counts on any pipeline: the one it left is not sent. */
+const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean =>
+  !statusOnly(e) && (e.gone || !e.task || !!e.was || e.task.pipeline_id === pipeline);
 const isActor = (v: unknown) => typeof v === 'string' && /^(human|bot):/.test(v);
 
 /**
@@ -795,13 +791,14 @@ export function installPatchers(): void {
     e.area === 'availability' ? [keys.tasks.flow({ claimable: true })] : [], true);
   // A letter out changed: Tools' mailing address reads its list again.
   onRefetch('letters', () => [['letters']]);
+  // An ask that left Needs you (`removed`) leaves the Agent bar now, before the read below: first, as a write after
+  // the mark to read again would clear it.
+  onTopic<{ removed?: string[] | null }>('needs', (batch) => asksGone(batch.flatMap((e) => e.removed ?? [])));
   // What waits on the person changed: Flow's list and the start page's read again. A company rule's hold decided (its
   // reviewer's call, its author's withdraw, its expiry) moves the Needs you of each person it names
   // (backend/events_triggers.py changes_org_rule_holds_update): the holds on screen read again, so a held reply's card
   // follows its decision without polling (features/task/QuestionCard.tsx).
   onRefetch('needs', () => [['flow'], ['needs'], ['rules', 'holds']], true);
-  // An ask that left it (`removed`) leaves the Agent bar now, before that read.
-  onTopic<{ removed?: string[] | null }>('needs', (batch) => asksGone(batch.flatMap((e) => e.removed ?? [])));
   onTopic<BotEvent>('bots', patchDirectory);
   // A task left the reader (who may read it changed, or it went): a page pinned to an agent's sidebar may have gone
   // with it, so the sidebars and their pins read again (backend/bot_task_tabs.py, cards.py place_view). A task's file

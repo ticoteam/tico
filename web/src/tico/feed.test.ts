@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { QueryObserver } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { dispatch, resetPatchState } from '@/live/patch';
 import { ticoFeedQuery, type TicoFeed } from './feed';
@@ -17,6 +18,7 @@ beforeEach(() => {
 afterEach(() => {
   resetPatchState();
   queryClient.clear();
+  vi.unstubAllGlobals();
 });
 
 /** Whether `events` of `topic` marked the feed for a read again; each case starts from a fresh read. */
@@ -37,6 +39,11 @@ it('a task read again only when it finishes, opens again from done, or goes: nev
   expect(reads('tasks', { seq: 1, id: 't1', kind: 'update', kinds: ['update'], task: t('open'), was: { owner: 'bot:a', status: 'done' } }), 'opened again').toBe(true);
   expect(reads('tasks', { seq: 1, id: 't1', kind: 'delete', kinds: ['delete'], gone: true }), 'deleted').toBe(true);
   expect(reads('tasks', { seq: 1, kind: 'bulk', bulk: true }), 'many at once').toBe(true);
+  // one already done: only a change to what its line draws, or to whether it is drawn
+  expect(reads('tasks', { seq: 1, id: 't1', kind: 'update', kinds: ['update'], task: { ...t('done'), title: 'Renamed' } }), 'renamed while done').toBe(true);
+  expect(reads('tasks', { seq: 1, id: 't1', kind: 'tags', kinds: ['tags'], task: t('done') }), 'labelled while done').toBe(true);
+  expect(reads('tasks', { seq: 1, id: 't1', kind: 'relation', kinds: ['relation'], task: t('done') }), 'a relation while done').toBe(false);
+  expect(reads('tasks', { seq: 1, id: 't1', kind: 'link', kinds: ['link', 'files'], task: t('done') }), 'a link and a file while done').toBe(false);
 });
 
 it('a notice coming or going is read from its notice room, not from any other room', () => {
@@ -54,4 +61,22 @@ it('Needs you moving reads the feed only when its holds may have: their count, o
   expect(reads('needs', { by_kind: { task: 2 }, changed: [], removed: [HOLD.id] }), 'the hold cleared').toBe(true);
   expect(reads('needs', { by_kind: { notice: 1 }, changed: [HOLD.id], removed: [] }), 'the hold moved (a new end)').toBe(true);
   expect(reads('needs', { count: 1, items: [{ id: HOLD.id, kind: 'notice' }] }), 'the whole list, the same hold').toBe(false);
+});
+
+it('a notice that comes while the first read is out is read after it: that read may have begun before it', async () => {
+  queryClient.removeQueries({ queryKey: ticoFeedQuery.queryKey });
+  const answers: ((r: Response) => void)[] = [];
+  vi.stubGlobal('fetch', () => new Promise<Response>((done) => answers.push(done)));
+  const answer = (feed: TicoFeed) => answers.shift()!(new Response(JSON.stringify(feed), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  const shown = new QueryObserver(queryClient, ticoFeedQuery).subscribe(() => {});
+  try {
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    dispatch('threads', [{ thread_id: 'c1', kind: 'activity', thread: { id: 'c1', kind: 'notice' } }]);
+    answer(EMPTY);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answer({ ...EMPTY, blockers: [HOLD] });
+    await vi.waitFor(() => expect(queryClient.getQueryData<TicoFeed>(ticoFeedQuery.queryKey)?.blockers).toEqual([HOLD]));
+  } finally {
+    shown();
+  }
 });

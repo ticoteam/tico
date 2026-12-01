@@ -40,8 +40,12 @@ export async function needsYouRead(signal?: AbortSignal): Promise<{ items: Needs
 }
 
 /** Needs-you items gone (`ids`): a reply sent in a chat, or the live `needs` event's `removed` (answered in another tab,
-    taken back by its agent). Their asks leave the Agent bar now (Flow's list, under ['flow']), before it is read again. */
+    taken back by its agent). Their asks leave the Agent bar now (Flow's list, under ['flow']), before it is read again.
+    Only a list holding one is written: any write, the same object too, clears a mark to read it again, and the list
+    (read only on such marks, never for age) would then keep its old rows and snooze timer when next shown. */
 export function asksGone(ids: readonly string[]): void {
   if (!ids.length) return;
-  queryClient.setQueryData<{ asks?: { id: string }[] }>(['flow'], (f) => (f?.asks?.some((a) => ids.includes(a.id)) ? { ...f, asks: f.asks.filter((a) => !ids.includes(a.id)) } : f));
+  const f = queryClient.getQueryData<{ asks?: { id: string }[] }>(['flow']);
+  if (!f?.asks?.some((a) => ids.includes(a.id))) return;
+  queryClient.setQueryData(['flow'], { ...f, asks: f.asks.filter((a) => !ids.includes(a.id)) });
 }

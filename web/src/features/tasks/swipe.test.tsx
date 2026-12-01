@@ -285,6 +285,19 @@ describe('a pipeline’s Snoozed pill', () => {
     await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/tasks/t7/snooze', body: { until: later, version: 5 } }));
   });
 
+  it('an Unsnooze tapped while the press’s read of the task is still out waits for it, and its Undo puts the snooze back', async () => {
+    answer(UNSNOOZE, { body: { task: task('s2', 5) } });
+    let land: (detail: unknown) => void = () => {};
+    // the row's press began the read (Archived), which has not answered yet
+    void queryClient.prefetchQuery({ queryKey: keys.tasks.detail('t7'), queryFn: () => new Promise((done) => (land = done)) });
+    snoozedRow(task('s2', 4));
+    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
+    await act(async () => land({ id: 't7', version: 4, snooze: { until: later } }));
+    const toast = await bar('Unsnoozed');
+    fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/tasks/t7/snooze', body: { until: later, version: 5 } }));
+  });
+
   it.each([
     ['on ice (no end)', { version: 4, snooze: { until: null } }],
     ['waiting on a reply', { version: 4, snooze: { until: later, waiting_for_reply: true } }],

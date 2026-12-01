@@ -1365,6 +1365,25 @@ describe('Needs you @s5 @s112', () => {
     }
   });
 
+  it('a Needs you change heard while the list is off screen reads it when next shown, its snooze end the new one', async () => {
+    let reads = 0;
+    serve((url) => {
+      if (url.includes('/needs-you?limit=')) {
+        reads++;
+        return { status: 200, body: { items: [], snoozed_until: null, snooze_refresh_in_ms: reads === 1 ? 600_000 : 5_000 } };
+      }
+      return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { items: [] } };
+    });
+    show(<NeedsYouPage />, '/needs-you');
+    await waitFor(() => expect(queryClient.getQueryData(flowQuery.queryKey)).toBeTruthy());
+    cleanup();
+    // a snooze ended in another tab: its ask is not in this list's Agent bar, so nothing here is taken out of it
+    act(() => dispatch('needs', [{ count: 1, version: 2, base: 1, changed: ['ask:pay'], removed: ['ask:elsewhere'] }]));
+    show(<NeedsYouPage />, '/needs-you');
+    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() => expect(queryClient.getQueryData<{ nextWake: number }>(flowQuery.queryKey)!.nextWake - performance.now()).toBeLessThanOrEqual(5_000));
+  });
+
   it('refreshes the count on All at expiry and on the five-minute backstop', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {

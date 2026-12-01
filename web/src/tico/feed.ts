@@ -30,13 +30,19 @@ export const ticoFeedQuery = queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/assistant/feed', { query: { days: DAYS, tz: zone() } }, { signal }),
 });
 
-/** A task change that may move a day's lines: one finishing, opening again from done, or edited while done (its line
-    and title), and one gone or many changed at once (`bulk`). Never one only its status line moved (a run), nor one
-    that stays open (a stage move, an edit, a comment): the feed draws finished tasks only. */
+/** The kinds of change to a finished task that may move its line: its row (title, requester, owner, readers, done
+    time), its labels (a Dream tag keeps it out) or its routine. Never a link, relation, file, meeting, visit or ask:
+    the feed draws none of them. */
+const DONE_LINE_KINDS = new Set(['insert', 'update', 'tags', 'routine']);
+
+/** A task change that may move a day's lines: one finishing or opening again from done (`was`), one changed while done
+    in what its line draws (DONE_LINE_KINDS), and one gone or many changed at once (`bulk`). Never one only its status
+    line moved (a run), nor one that stays open (a stage move, an edit, a comment): the feed draws finished tasks only. */
 export function taskMovesFeed(e: TaskEvent): boolean {
   if (e.bulk || e.gone || e.kind === 'delete' || e.kinds?.includes('delete')) return true;
   if (!e.task || statusOnly(e)) return false;
-  return e.task.status === 'done' || e.was?.status === 'done';
+  if (e.was && (e.was.status === 'done') !== (e.task.status === 'done')) return true;
+  return e.task.status === 'done' && (e.kinds?.length ? e.kinds : [e.kind ?? '']).some((k) => DONE_LINE_KINDS.has(k));
 }
 
 /** A `threads` event as far as the feed reads it: an `activity` event carries the room (backend/thread_views.py brief). */
@@ -72,10 +78,11 @@ export function holdsMoved(e: NeedsEvent, feed: TicoFeed | undefined): boolean {
   return [...e.changed, ...e.removed].some((id) => held.has(id));
 }
 
-// Each reads the feed again (refetchSoon gathers a burst into one read).
-onRefetch<TaskEvent>('tasks', (e) => (taskMovesFeed(e) ? [ticoFeedQuery.queryKey] : []));
-onRefetch<RoomEvent>('threads', (e) => (noticeMovesFeed(e) ? [ticoFeedQuery.queryKey] : []));
-onRefetch<NeedsEvent>('needs', (e) => (holdsMoved(e, queryClient.getQueryData<TicoFeed>(ticoFeedQuery.queryKey)) ? [ticoFeedQuery.queryKey] : []));
+// Each reads the feed again (refetchSoon gathers a burst into one read), after any read already out (`afterRead`): one
+// begun before the change, the first one included, would else answer for it and the change never show.
+onRefetch<TaskEvent>('tasks', (e) => (taskMovesFeed(e) ? [ticoFeedQuery.queryKey] : []), true);
+onRefetch<RoomEvent>('threads', (e) => (noticeMovesFeed(e) ? [ticoFeedQuery.queryKey] : []), true);
+onRefetch<NeedsEvent>('needs', (e) => (holdsMoved(e, queryClient.getQueryData<TicoFeed>(ticoFeedQuery.queryKey)) ? [ticoFeedQuery.queryKey] : []), true);
 
 /** The local date of `at`, YYYY-MM-DD, as the server names its days. */
 const localDay = (at: Date): string => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;

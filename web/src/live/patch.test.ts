@@ -27,7 +27,7 @@ afterEach(() => {
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 const done = ['tasks', 'list', { status: 'done', pipeline: 'p1' }];
 
-it('a shelf’s count reads again only for a change that may move a task onto or off a shelf, never a stage move or an edit', () => {
+it('a shelf’s count reads again for any change on its pipeline but a status line, and for a move off another', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
   let seq = 900;
   const reads = (kind: string, t: ReturnType<typeof task> | null, extra: Record<string, unknown> = {}) => {
@@ -39,12 +39,12 @@ it('a shelf’s count reads again only for a change that may move a task onto or
     return !!queryClient.getQueryState(shelf)?.isInvalidated;
   };
   const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', ...over });
-  expect(reads('update', on({ stage_id: 's2' })), 'a stage move within open').toBe(false);
-  expect(reads('update', on({ title: 'Renamed' })), 'a title').toBe(false);
   expect(reads('run', on()), 'its status line').toBe(false);
-  expect(reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } }), 'done').toBe(true);
+  // a title may leave a search, a relation may make it wait on someone, a task shared with the reader has no `was`
+  expect(reads('update', on({ title: 'Renamed' })), 'a title').toBe(true);
+  expect(reads('relation', on()), 'a dependency').toBe(true);
+  expect(reads('update', on({ status: 'done' })), 'shared with the reader').toBe(true);
   expect(reads('snooze', on()), 'snoozed or woken').toBe(true);
-  expect(reads('insert', on()), 'new').toBe(true);
   expect(reads('delete', null, { gone: true }), 'gone').toBe(true);
   expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toBe(false);
   expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done' } }), 'moved to another pipeline: its old one may be this').toBe(true);

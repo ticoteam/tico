@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react';
 import { refusalFor } from '@/actions';
+import { keys, queryClient } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
@@ -213,6 +214,21 @@ export function unsnoozeAskSide(id: string, until: string): SwipeSide {
   };
 }
 
+/** How long Unsnooze waits on the task's read its row's press began before it sends. */
+const PRESS_READ_MS = 1500;
+
+/** The task's read its row's press began (Archived reads it on a press or focus, never on hover), awaited before an
+    unsnooze so its Undo knows the snooze it ends; at most PRESS_READ_MS, so a slow read never holds the unsnooze back.
+    None begins here: a row never pressed (a key on a hovered row) has none, and so no Undo. */
+async function pressRead(id: string): Promise<void> {
+  const read = queryClient.getQueryCache().find({ queryKey: keys.tasks.detail(id), exact: true });
+  const pending = read?.state.fetchStatus === 'fetching' ? read.promise : undefined;
+  if (!pending) return;
+  let bound: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([pending.then(() => undefined, () => undefined), new Promise<void>((done) => (bound = setTimeout(done, PRESS_READ_MS)))]);
+  clearTimeout(bound);
+}
+
 /** A pipeline's Snoozed pill's right: the whole task back on its stage now. Its Undo snoozes it again until the snooze
     the row showed would have ended, only when that was a plain timed snooze (timedSnoozeShown, read as the press
     starts): an on-ice snooze or one that waits on a reply is never put back as a timed one, so it has none. */
@@ -222,6 +238,7 @@ export function unsnoozeTaskSide(t: TaskItem, p: Pipeline): SwipeSide {
     name: 'Unsnooze',
     icon: 'arrow',
     run: async () => {
+      await pressRead(t.id);
       const until = timedSnoozeShown(t.id, t.version);
       let version: number;
       try {

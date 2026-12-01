@@ -168,19 +168,56 @@ def test_a_notice_naming_a_task_the_person_may_not_read_is_neither_shown_nor_cou
     assert get(api, "assistant/feed", "ana-test")["days"][0]["notices"]["count"] == 1
 
 
-def test_the_windows_reads_seek_their_partial_index_without_a_sort(api):
-    with api.app.state.store.read() as c:
-        done = c.execute(
-            f"EXPLAIN QUERY PLAN SELECT id, done_at FROM tasks WHERE {tico_feed._DONE} ORDER BY done_at, id",
-            (ANA, ANA, "dream", "a", "b"),
-        ).fetchall()
-        notices = c.execute(
-            f"EXPLAIN QUERY PLAN SELECT m.id, m.created_at {tico_feed._NOTICES} ORDER BY m.created_at DESC, m.id DESC",
-            (ANA, "a", "b"),
-        ).fetchall()
-    plan = lambda rows: " | ".join(str(r["detail"]) for r in rows)  # noqa: E731
-    assert "tasks_requested_done" in plan(done) and "TEMP B-TREE" not in plan(done), plan(done)
-    assert "messages_live_notices" in plan(notices) and "TEMP B-TREE" not in plan(notices), plan(notices)
+def test_a_busy_day_past_every_cap_keeps_its_first_lines_its_newest_rows_and_counts_only_what_it_scans(
+    api, monkeypatch
+):
+    monkeypatch.setattr(tico_feed, "ITEMS_PER_GROUP", 2)
+    monkeypatch.setattr(tico_feed, "NOTICE_SCAN", 3)
+    midnight = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    done = [asked(api, f"Report {i}", stamp(midnight + timedelta(minutes=i + 1))) for i in range(7)]
+    with api.app.state.store.transaction() as c:
+        for i in range(5):
+            note = H.notice(c, H.TICO_ACTOR, ANA, f"GitHub disconnected {i}")
+            c.execute(
+                "UPDATE messages SET created_at=? WHERE id=?",
+                (stamp(midnight + timedelta(hours=1, minutes=i)), note["id"]),
+            )
+    [today] = feed_of(api, ANA, days=1)["days"]
+    assert [t["id"] for t in today["mine"]] == done[:3], "the day's first three, however many came after"
+    assert [t["id"] for t in today["done"]["tasks"]] == done[-2:] and today["done"]["count"] == 4
+    assert [n["line"] for n in today["notices"]["items"]] == ["GitHub disconnected 3", "GitHub disconnected 4"]
+    assert today["notices"]["count"] == 3, "the readable among the day's newest NOTICE_SCAN"
+
+
+def test_each_days_read_is_a_bounded_seek_on_its_partial_index_without_a_sort(api):
+    """However many tasks finish or notices come on a day, the window's reads go no further than a day draws: every day a
+    seek on its partial index, ordered by it and cut by its LIMIT, never the whole window read and sorted."""
+    with api.app.state.store.transaction() as c:
+        for i in range(3):
+            note = H.notice(c, H.TICO_ACTOR, ANA, f"GitHub disconnected {i}")
+            c.execute(
+                "UPDATE messages SET created_at=? WHERE id=?", (stamp(NOW - timedelta(hours=1, minutes=i)), note["id"])
+            )
+    for i in range(5):
+        asked(api, f"Report {i}", stamp(NOW - timedelta(hours=1, minutes=i)))
+    ran: list[str] = []
+    with api.app.state.store.read_transaction() as c:
+        c.set_trace_callback(ran.append)
+        try:
+            tico_feed.feed(c, api.app.state.auth, Identity(ANA, "human"), 3, "UTC", now=NOW)
+        finally:
+            c.set_trace_callback(None)
+        windows = [sql for sql in ran if " UNION ALL " in sql or "count(*)" in sql]
+        plans = {sql: " | ".join(str(r["detail"]) for r in c.execute("EXPLAIN QUERY PLAN " + sql)) for sql in windows}
+    done = {sql: plan for sql, plan in plans.items() if "requester_id=" in sql}
+    notices = {sql: plan for sql, plan in plans.items() if "FROM messages m" in sql}
+    assert len(done) == 2 and len(notices) == 1, list(plans)
+    for sql, plan in done.items():  # each day's subquery, whether it counts or reads rows
+        assert plan.count("USING INDEX tasks_requested_done") == sql.count("requester_id=") > 0, plan
+        assert "SCAN tasks" not in plan and "TEMP B-TREE" not in plan, plan
+    for sql, plan in notices.items():
+        assert plan.count("USING INDEX messages_live_notices") == sql.count("LIMIT") == 3, plan
+        assert "SCAN m " not in plan and "TEMP B-TREE" not in plan, plan
 
 
 @pytest.mark.usefixtures("inside_one_half_hour")
