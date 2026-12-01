@@ -2,19 +2,28 @@
 the network seam: its issues live in memory, every call is recorded, and a write can be made to fail or to leave its
 outcome unknown. It registers what a real provider registers, by name: a `Provider` (backend/issue_sync_providers.py),
 its item source's `SYNC` (`item_sources.source(name).SYNC`) and its outbound adapter (`outbound_actions.ADAPTERS`),
-which hands `set_title` and `set_status` to `issue_sync.deliver` and `issue_sync.look_up` as a real one would."""
+which hands `set_title` and `set_status` to `issue_sync.deliver` and `issue_sync.look_up` as a real one would.
 
+The `jira` flavor is no fake of the engine's side at all: Jira's own Provider, item source `SYNC` and outbound sender
+run, and only Jira's network is fake (backend/tests/helpers/jira_sync_fake.py at item_sources/jira.py `TRANSPORT`)."""
+
+import ipaddress
 import re
 import types
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
+from backend import egress
 from backend import issue_sync as S
 from backend import issue_sync_providers as P
 from backend import item_sources
 from backend import outbound_actions as OA
 from backend.auth import Identity
 from backend.tests.helpers.api import headers, post
+from backend.item_sources import jira as JS
+from backend.tests.helpers import jira_sync_fake as J
 from backend.tests.helpers.credentials import setup
 
 SITE = "tracker.acme.example"
@@ -32,9 +41,11 @@ class Flavor:
     squeeze: bool  # whitespace runs become one space and the ends are trimmed
 
 
+JIRA = Flavor("jira", "Jira", 255, False)  # the real Jira adapter, at its network seam
 FLAVORS = (
     Flavor("acme_tracker", "Acme Tracker", 255, False),
     Flavor("globex_tracker", "Globex Tracker", 40, True),
+    JIRA,
 )
 
 
@@ -63,7 +74,17 @@ class FakeTracker(S.Sync):
 
     def resolve(self, conn, ref):
         found = re.search(r"([A-Z]+-\d+)$", ref)
-        return found.group(1) if found else None
+        issue = self.issues.get(found.group(1)) if found else None
+        if found is None or issue is None:
+            return None
+        key = found.group(1)
+        return {
+            "external_id": key,
+            "key": key,
+            "title": issue.title,
+            "status_id": issue.status_id,
+            "scope": issue.scope,
+        }
 
     def normalize_title(self, text):
         return " ".join(text.split()) if self.flavor.squeeze else text
@@ -118,8 +139,11 @@ def _prepare(c, settings, actor, destination, payload, *, operation, connection_
     return "external", destination
 
 
-def register(monkeypatch, flavor: Flavor, allowed: set[str]) -> FakeTracker:
-    """Register the fake under `flavor.name` everywhere the engine looks a provider up, for this test only."""
+def register(monkeypatch, flavor: Flavor, allowed: set[str]) -> Any:
+    """Register the fake under `flavor.name` everywhere the engine looks a provider up, for this test only. Jira is
+    registered already: only its network is replaced."""
+    if flavor.name == JIRA.name:
+        return jira_site(monkeypatch)
     fake = FakeTracker(flavor)
     provider = P.Provider(
         name=flavor.name,
@@ -154,11 +178,22 @@ def store(api):
     return api.app.state.store
 
 
-def connection(api):
-    """A record integration with a shared read and write key that Ben may write through."""
+def jira_site(monkeypatch) -> Any:
+    """A fake Jira Cloud site behind item_sources/jira.py's TRANSPORT, its host resolving to a public address."""
+    site = J.FakeJiraSite()
+    monkeypatch.setattr(egress, "resolve", lambda host: [ipaddress.ip_address("93.184.215.14")])
+    monkeypatch.setattr(JS, "TRANSPORT", httpx.MockTransport(site))
+    return site
+
+
+def connection(api, flavor: Flavor | None = None):
+    """A record integration with a shared read and write key that Ben may write through: on a Jira Cloud site for the
+    Jira flavor."""
+    jira = flavor is not None and flavor.name == JIRA.name
+    site, token = (J.HOST, J.TOKEN) if jira else (SITE, TOKEN)
     setup(api)
-    made = post(api, "api-tools", {"name": "Tracker", "base_url": f"https://{SITE}", "auth_scheme": "basic_password"})
-    key = {"name": "Tracker key", "value": TOKEN, "username": "ops@acme.example", "access_level": "read_write"}
+    made = post(api, "api-tools", {"name": "Tracker", "base_url": f"https://{site}", "auth_scheme": "basic_password"})
+    key = {"name": "Tracker key", "value": token, "username": "ops@acme.example", "access_level": "read_write"}
     post(api, f"api-tools/{made['id']}/keys", key)
     r = api.patch(f"/api/v2/api-tools/{made['id']}", json={"record_owner": "outside"}, headers=headers("ana-test"))
     assert r.status_code == 200, r.text
@@ -178,7 +213,7 @@ def grant(api, tool, subject, level="read_write"):
 
 
 def linked_task(api, flavor: Flavor, tool: str, key="ENG-7", title="Fix the login page", **more):
-    url = f"https://tracker.acme.example/{WORKSPACE}/issue/{key}"
+    url = f"https://{J.HOST}/browse/{key}" if flavor.name == JIRA.name else f"https://{SITE}/{WORKSPACE}/issue/{key}"
     task = post(api, "tasks", {"owner": "ops", "title": title, "body": "Login fails.", **more}, token="ben-test")
     links = post(api, f"tasks/{task['id']}/links", {"url": url}, token="ben-test")["links"]
     lid = next(link["id"] for link in links if link["url"] == url)

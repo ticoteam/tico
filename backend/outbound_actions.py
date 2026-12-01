@@ -123,7 +123,7 @@ class SafeRejection(NamedTuple):
 class DispatchStopped(NamedTuple):
     """The adapter's final policy check stopped the send and handled the row."""
 
-    state: Literal["blocked", "waiting_approval", "lost"]
+    state: Literal["blocked", "waiting_approval", "lost", "canceled"]
 
 
 class Settled(NamedTuple):

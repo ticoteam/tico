@@ -144,6 +144,13 @@ but a record write is bookkeeping, not a message to people, so `jira` goes On it
 |---|---|---|
 | `transition` | `{"to": "Done"}` | the transition Jira offers from the issue's status whose target status is `to`; none offered is a certain refusal |
 | `comment` | `{"body": "text"}` (at most 30,000 characters) | a comment, blank lines making paragraphs, ending with the action's marker `[tico:<10 hex of sha256(occurrence_key)>]` as its own last paragraph |
+| `set_title` | `{"title": "text"}` | two-way sync only (Tico itself, `sync:` keys): the issue's summary, one line of at most 255 characters, never cut short (longer is blocked) |
+| `set_status` | `{"status_id": "10001"}` | two-way sync only: the transition Jira offers to exactly that status id (never matched by name); none, or only one whose screen requires a field with no default, blocks the row with the reason and writes nothing, as does Jira's 400 to the transition |
+
+`set_title` and `set_status` are dispatched by backend/issue_sync.py `deliver` (the value already there: done with no
+write) and reconciled by its `look_up`, through item_sources/jira.py `SYNC`. Release close-out owns the status of an
+issue any task was filed for (a primary link to it on the same site): every sync pair on that issue, through whichever
+task's link, syncs its title only, and a status write queued before the claim is canceled at its final permit.
 
 Before the write it asks whether the effect is already there (the issue already in the status; a comment among the
 newest 100, read 20 at a time (up to 2 MiB a page) and in halves when a page is too long, whose last paragraph is one text node that is

@@ -10,7 +10,9 @@ keeps it (a second task filed for the new key shows as a duplicate to merge).
 
 Metadata (docs/dev/pipelines-v3.md "Outside items"): one `item_metadata` row per issue and connection. `fields` hold
 `state` (open, or closed when Jira's status category is done), `status` (its name), `category` (Jira's status category
-key: new, indeterminate or done), `updated` (Jira's own stamp) and `connection_id`. The issue's summary is the row's
+key: new, indeterminate or done), `updated` (Jira's own stamp) and `connection_id`, and when Jira names them
+`issue_id` (the issue's numeric id, which never changes when it moves to another project and gets a new key),
+`scope` (its project's id) and `scope_key` (its project's key): what two-way sync knows one issue by under two keys. The issue's summary is the row's
 `title` (`title_of`): what two-way sync (backend/issue_sync.py) compares with the task's title. An issue can always be
 reopened, so it is never final.
 
@@ -41,6 +43,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlsplit
 
+import httpx
+
 from ..tool_services import RECORD_INTEGRATION, SHARED_KEY
 from . import Condition, Item, hosts
 from . import http
@@ -66,7 +70,7 @@ RETRY_S = 300  # a read Jira refused, or that could not be made, is tried again 
 PER_CONNECTION = 10  # reads of one connection's issues in one pass
 PASS_BUDGET_S = 30.0  # no read starts after a pass has spent this long reading
 HTTP = http.Pool(NAME)
-FIELDS = "summary,status,updated"
+FIELDS = "summary,status,updated,project"
 CATEGORIES = ("new", "indeterminate", "done")  # Jira's status categories
 TRANSPORT: Any = None  # tests: an httpx.MockTransport at the network edge
 LOG = logging.getLogger("tico.jira_source")
@@ -284,7 +288,8 @@ def _call(
 
 def fields_of(answer: object, connection_id: str) -> Row | None:
     """The metadata fields of Jira's answer to an issue read, or None when it is not one: `fields.status` an object with
-    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text; `status_id` when Jira names it."""
+    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text; `status_id`, `issue_id` (Jira's
+    numeric id), `scope` (the project's id) and `scope_key` (its key) when Jira names them."""
     got = cast("dict[str, object]", answer).get("fields") if isinstance(answer, dict) else None
     status = cast("dict[str, object]", got).get("status") if isinstance(got, dict) else None
     category = cast("dict[str, object]", status).get("statusCategory") if isinstance(status, dict) else None
@@ -292,6 +297,11 @@ def fields_of(answer: object, connection_id: str) -> Row | None:
     name = cast("dict[str, object]", status).get("name") if isinstance(status, dict) else None
     updated = cast("dict[str, object]", got).get("updated") if isinstance(got, dict) else None
     status_id = cast("dict[str, object]", status).get("id") if isinstance(status, dict) else None
+    issue_id = cast("dict[str, object]", answer).get("id") if isinstance(answer, dict) else None
+    project = cast("dict[str, object]", got).get("project") if isinstance(got, dict) else None
+    scope = cast("dict[str, object]", project).get("id") if isinstance(project, dict) else None
+    scope_key = cast("dict[str, object]", project).get("key") if isinstance(project, dict) else None
+    named = {"status_id": status_id, "issue_id": issue_id, "scope": scope, "scope_key": scope_key}
     if key not in CATEGORIES or not isinstance(name, str) or not isinstance(updated, str):
         return None
     return {
@@ -300,7 +310,7 @@ def fields_of(answer: object, connection_id: str) -> Row | None:
         "category": key,
         "updated": updated,
         "connection_id": connection_id,
-        **({"status_id": status_id} if isinstance(status_id, str) and status_id else {}),
+        **{k: v for k, v in named.items() if isinstance(v, str) and v},
     }
 
 
@@ -398,3 +408,237 @@ def refresh(
                 changed += 1
                 RC.watch(conn, key, connection_id)
     return changed
+
+
+# ----------------------------------------------------------------------------- two-way sync (backend/issue_sync.py)
+
+MAX_TITLE = 255  # Jira's longest summary: a longer title is never cut short, it waits on the pair's owner
+SEARCH = "/rest/api/3/search/jql"
+SEARCH_PAGE = 100  # issue ids in one JQL `id in (...)`, and issues asked of one page
+SYNC_FIELDS = FIELDS
+SYNC_AGENT = "Tico-sync"
+NUMERIC_ID = re.compile(r"^[1-9][0-9]*$")  # Jira's own issue id, which never changes when the issue moves
+LINE_BREAKS = re.compile(r"[\r\n\t\v\f\x85  ]+")
+
+
+class _Stop(Exception):
+    """Jira answered a sync read with something other than 2xx (or not at all): nothing more is asked this pass."""
+
+
+def session(store: Any, connection_id: str, *, write: bool = False) -> tuple[str, dict[str, str], dict[str, str]]:
+    """(API address, headers, query) of a sync call through the connection's shared key (`connect`, its read and write
+    key for a write), in a transaction of its own and outside every other: Unreadable when it has none now."""
+    from .. import outbound_actions as _outbound_actions
+
+    OA: Any = _outbound_actions
+    vault = OA.vault()
+    if vault is None or getattr(vault, "store", store) is not store:
+        from ..credentials import Vault
+
+        vault = Vault(store)
+    with store.transaction() as conn:
+        return connect(conn, vault, connection_id, write=write, agent=SYNC_AGENT)
+
+
+def _issue_of(answer: object) -> Row | None:
+    """One issue of a sync read (a search page's entry or an issue read): its immutable id, its key, summary, status id
+    and name, project key and id, and Jira's `updated` stamp. None when any of them is missing or misshapen."""
+    got = cast("Row", answer) if isinstance(answer, dict) else {}
+    fields = cast("Row", got.get("fields")) if isinstance(got.get("fields"), dict) else {}
+    status = cast("Row", fields.get("status")) if isinstance(fields.get("status"), dict) else {}
+    project = cast("Row", fields.get("project")) if isinstance(fields.get("project"), dict) else {}
+    found: Row = {
+        "external_id": got.get("id"),
+        "key": got.get("key"),
+        "title": fields.get("summary"),
+        "status_id": status.get("id"),
+        "status_name": status.get("name"),
+        "revision": fields.get("updated"),
+    }
+    if not all(isinstance(v, str) and v for v in found.values()) or not NUMERIC_ID.match(found["external_id"]):
+        return None
+    key = match_key(ISSUE, str(found["key"]))
+    if key is None:
+        return None
+    # The scope is the project's immutable id; a status map saved under the project's key still names it (`scope_key`).
+    scope_key = project.get("key") if isinstance(project.get("key"), str) else key.rpartition("-")[0]
+    return {**found, "key": key, "scope": str(project.get("id") or ""), "scope_key": scope_key}
+
+
+class JiraSync:
+    """Jira's `SYNC`, the contract backend/issue_sync.py `Sync` documents: an issue's summary and status read and written
+    through a record integration with a shared key (`session`), and each call bounded like the background reads.
+
+    - Its tenant is the connection's Jira site (`integrations`). An issue is named by its key (`PROJ-12`, what a pair
+      and a link keep) or by Jira's numeric id; `resolve` answers both, the id being the one that never changes.
+    - A title is one line: line breaks become one space and the ends are trimmed, as Jira keeps a summary. At most
+      MAX_TITLE characters, never cut short.
+    - `read_many` asks JQL `id in (...)` SEARCH_PAGE ids at a time, with no status in the query: an issue in Done or
+      Closed is read like any other, so a reopen outside is seen. No page starts after PASS_BUDGET_S; a page Jira
+      refuses as a whole (an id it no longer knows) is read issue by issue, and an issue answered under another key
+      (moved to another project) is read on its own, so it is matched to the key it was asked by.
+    - The writes and the read-back for an unknown write are the outbound sender's (backend/outbound_jira.py)."""
+
+    max_title = MAX_TITLE
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+
+    def tenant(self, conn: Any) -> str:
+        with conn.store.read() as c:
+            return integrations(c, str(conn.connection_id)).get(str(conn.connection_id)) or ""
+
+    def normalize_title(self, text: str) -> str:
+        return LINE_BREAKS.sub(" ", text).strip()
+
+    def resolve(self, conn: Any, ref: str) -> Row | None:
+        """The issue a key, an id or a link names, read now: its immutable `external_id`, `key`, `url`, `title`,
+        `status_id`, `status_name`, `scope` (the project's id), `scope_key` (its key) and `revision` (Jira's
+        `updated`). None for anything else, a link on another site than the connection's, or an issue Jira does not
+        show (404). Unreadable when Jira refuses or cannot be read."""
+        link = match_link(ref)
+        if link and site(ref) != self.tenant(conn):
+            return None
+        ident = link[1] if link else match_key(ISSUE, ref) or (ref.strip() if NUMERIC_ID.match(ref.strip()) else None)
+        if ident is None:
+            return None
+        on = session(conn.store, str(conn.connection_id))
+        try:
+            found = self._one(on, ident, TIMEOUT_S)
+        except _Stop as exc:
+            raise Unreadable(str(exc)) from None
+        if found is None:
+            return None
+        return {**found, "url": f"https://{self.tenant(conn)}/browse/{found['key']}"}
+
+    def read_many(self, conn: Any, ids: list[str]) -> dict[str, Any]:
+        """{id or key as asked: issue_sync.Remote} for each issue read this pass; one not read is left out."""
+        from .. import issue_sync as _issue_sync
+
+        S: Any = _issue_sync
+        started = self.clock()
+        asked = [
+            i for i in dict.fromkeys(str(x).strip() for x in ids) if match_key(ISSUE, i) == i or NUMERIC_ID.match(i)
+        ]
+        out: dict[str, Any] = {}
+        if not asked:
+            return out
+        on = session(conn.store, str(conn.connection_id))
+
+        def left() -> float:
+            return PASS_BUDGET_S - (self.clock() - started)
+
+        try:
+            for start in range(0, len(asked), SEARCH_PAGE):
+                chunk = asked[start : start + SEARCH_PAGE]
+                if left() <= 0:
+                    break
+                found, stopped = self._search(on, chunk, left)
+                out.update(found or {})
+                if stopped:  # Jira stopped answering part way: the pages it answered stand
+                    break
+                alone = chunk if found is None else [i for i in chunk if i not in found]
+                for ident in alone:  # a page Jira refused, or an issue answered under its new key
+                    if left() <= 0:
+                        break
+                    one = self._one(on, ident, left())
+                    if one is not None:
+                        out[ident] = one
+        except (_Stop, Busy, TimeoutError, OSError, httpx.HTTPError):
+            pass  # what was read stands, earlier chunks included; the rest is read on the next wake or sweep
+        return {
+            i: S.Remote(
+                str(f["title"]),
+                str(f["status_id"]),
+                str(f["status_name"]),
+                str(f["scope"]),
+                str(f["revision"]),
+                scope_key=str(f["scope_key"]),
+                aliases=(str(f["external_id"]), str(f["key"])),
+            )
+            for i, f in out.items()
+        }
+
+    def _search(
+        self, on: tuple[str, dict[str, str], dict[str, str]], chunk: list[str], left: Callable[[], float]
+    ) -> tuple[dict[str, Row] | None, bool]:
+        """({asked id or key: issue} of one JQL `id in (...)`, every page of it, and whether Jira stopped answering
+        part way). Pages follow Jira's `nextPageToken` until it says `isLast` (some answers leave it out) or gives no
+        token. None when Jira refuses the query as a whole (400: an id or key it no longer knows or the key cannot
+        see); _Stop for any other answer to its first page. A later page that fails keeps the pages before it."""
+        base, headers, params = on
+        body: Row = {"jql": f"id in ({', '.join(chunk)})", "fields": SYNC_FIELDS.split(","), "maxResults": SEARCH_PAGE}
+        issues: list[Row] = []
+        stopped = False
+        while True:
+            try:
+                reply = call("POST", f"{base}{SEARCH}", headers, params, max(min(left(), TIMEOUT_S), 0.001), body)
+                if reply.status == 400 and "nextPageToken" not in body:
+                    return None, False
+                if not 200 <= reply.status < 300 or reply.cut or not isinstance(reply.body, dict):
+                    raise _Stop(f"Jira answered {reply.status} to a search")
+                page = cast("Row", reply.body)
+                got = page.get("issues")
+                if not isinstance(got, list):
+                    raise _Stop("Jira's search answer has no issues")
+            except Exception:
+                if "nextPageToken" not in body:
+                    raise
+                stopped = True  # a later page Jira did not answer: the pages before it stand
+                break
+            issues += [x for x in (_issue_of(i) for i in cast("list[object]", got)) if x is not None]
+            token = page.get("nextPageToken")
+            if page.get("isLast") is True or not isinstance(token, str) or not token or left() <= 0:
+                break
+            body = {**body, "nextPageToken": token}
+        by_id = {str(i["external_id"]): i for i in issues}
+        by_key = {str(i["key"]): i for i in issues}
+        matched = {a: (by_id if NUMERIC_ID.match(a) else by_key).get(a) for a in chunk}
+        return {a: i for a, i in matched.items() if i is not None}, stopped
+
+    def _one(self, on: tuple[str, dict[str, str], dict[str, str]], ident: str, seconds: float) -> Row | None:
+        """One issue read by its key or id; None when Jira does not show it (404) or answers misshapen, _Stop else."""
+        base, headers, params = on
+        url = f"{base}/rest/api/3/issue/{quote(ident)}"
+        reply = call("GET", url, headers, {**params, "fields": SYNC_FIELDS}, max(min(seconds, TIMEOUT_S), 0.001))
+        if reply.status == 404:
+            return None
+        if not 200 <= reply.status < 300 or reply.cut:
+            raise _Stop(_refused(reply.status) if reply.status >= 300 else "Jira's answer was too long to read")
+        return _issue_of(reply.body)
+
+    def statuses(self, conn: Any, scope: str) -> list[Row]:
+        """The statuses of the project `scope` names (its key or id), each once: [{id, name, category}] with Jira's own
+        immutable status id. Unreadable when Jira refuses or answers misshapen."""
+        base, headers, params = session(conn.store, str(conn.connection_id))
+        reply = call("GET", f"{base}/rest/api/3/project/{quote(scope)}/statuses", headers, params, TIMEOUT_S)
+        if not 200 <= reply.status < 300 or reply.cut or not isinstance(reply.body, list):
+            raise Unreadable(_refused(reply.status) if reply.status >= 300 else "Jira's statuses could not be read")
+        seen: dict[str, Row] = {}
+        for kind in cast("list[object]", reply.body):
+            listed = cast("Row", kind).get("statuses") if isinstance(kind, dict) else None
+            for s in cast("list[object]", listed) if isinstance(listed, list) else []:
+                got = cast("Row", s) if isinstance(s, dict) else {}
+                category = got.get("statusCategory")
+                key = cast("Row", category).get("key") if isinstance(category, dict) else None
+                if isinstance(got.get("id"), str) and isinstance(got.get("name"), str) and key in CATEGORIES:
+                    seen.setdefault(str(got["id"]), {"id": got["id"], "name": got["name"], "category": key})
+        return list(seen.values())
+
+    def set_title(self, conn: Any, id: str, title: str) -> Row:
+        from .. import outbound_jira
+
+        return outbound_jira.set_title(conn, id, title)
+
+    def set_status(self, conn: Any, id: str, status_id: str) -> Row:
+        from .. import outbound_jira
+
+        return outbound_jira.set_status(conn, id, status_id)
+
+    def reconcile(self, conn: Any, id: str, field: str) -> str | None:
+        from .. import outbound_jira
+
+        return outbound_jira.read_back(conn, id, field)
+
+
+SYNC = JiraSync()
