@@ -357,6 +357,21 @@ def test_the_palette_narrows_done_tasks_in_sql_and_reads_none_once_open_ones_fil
     assert len(asked) == 1, "the done group is never read"
 
 
+def test_the_palette_reads_the_request_index_only_when_a_task_is_left_past_the_title_hits(api, monkeypatch):
+    """A search whose filters leave no task but its title hits never reads the messages' index."""
+    from backend import thread_search
+
+    product(api)
+    post(api, "tasks", {"title": "Deploy", "owner": "ben", "pipeline": "product"})
+    loads = []
+    load = thread_search.Requests._load
+    monkeypatch.setattr(thread_search.Requests, "_load", lambda self: loads.append(1) or load(self))
+    assert palette(api, "deploy") == ["Deploy"] and loads == []
+    assert read(api, PALETTE + "deploy&number=424242")["tasks"] == [] and loads == []
+    post(api, "tasks", {"title": "Other", "body": "Deploy notes", "owner": "ben", "pipeline": "product"})
+    assert palette(api, "deploy") == ["Deploy", "Other"] and loads == [1]
+
+
 def test_the_board_search_keeps_its_queue_order_and_pages_without_rank(api):
     """Without rank the search is the board's: title, number and labels only, snoozed hidden by default, queue order
     and keyset pages unchanged."""
@@ -405,7 +420,16 @@ def test_a_task_counts_once_any_matching_request_is_readable_oldest_first(api):
         def hits(self, task_ids):
             return ((tid, self.found[tid]) for tid in task_ids if tid in self.found)
 
-    candidates = [("t1", "One", 1, "open"), ("t2", "Two", 2, "open"), ("t3", "Three", 3, "done")]
+    class Groups:
+        rows = [("t1", "One", 1, "open"), ("t2", "Two", 2, "open"), ("t3", "Three", 3, "done")]
+
+        def texts(self, done):
+            return [row for row in self.rows if (row[3] != "open") == done]
+
+        def rest(self, done, taken):
+            return [row for row in self.texts(done) if row[0] not in taken]
+
+    candidates = Groups()
     found = {"t1": ["m-old", "m-new"], "t2": ["m-hidden"], "t3": ["m-done"]}
     asked = []
 

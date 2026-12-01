@@ -152,12 +152,17 @@ def _task_of(c: Any, message_id: str) -> dict[str, Any] | None:
 
 
 def moved_on(
-    c: Any, wake: dict[str, Any], newest_ids: dict[str, str] | None = None, *, before: str | None = None
+    c: Any,
+    wake: dict[str, Any],
+    newest_ids: dict[str, str] | None = None,
+    *,
+    ending: str | None = None,
+    turn: str | None = None,
 ) -> str | None:
     """Why this stopped wake no longer stands (`not_stopped`, `superseded`, `answered`, `task_ended`), or None while it
     does. `newest_ids` is `newest` of its root when the caller read it already; a bot it does not name is read alone.
-    `before` asks as of just before one event already written: `task_ended` leaves the task's end out, and an attempt's
-    id leaves out that completed turn."""
+    It asks as of just before one event already written: `ending` (a task's id) leaves out that task's end, and `turn`
+    (an attempt's id) that completed turn."""
     if wake.get("state") not in OPEN or not stopped_run(wake):
         return "not_stopped"
     found = (newest_ids or {}).get(wake["recipient"])
@@ -169,14 +174,14 @@ def moved_on(
     if answered(c, wake):
         return "answered"
     task = _task_of(c, wake["message_id"])
-    if task and task.get("status") in ("done", "closed") and before != "task_ended":
+    if task and task.get("status") in ("done", "closed") and task["id"] != ending:
         return "task_ended"
     if (
         task
         and c.execute(
             "SELECT 1 FROM attempts WHERE task_id=? AND bot_id=? AND state='completed' AND started_at>? "
             "AND id IS NOT ? LIMIT 1",
-            (task["id"], H.actor_id(wake["recipient"]), wake["finished_at"], before),
+            (task["id"], H.actor_id(wake["recipient"]), wake["finished_at"], turn),
         ).fetchone()
     ):
         return "superseded"  # a later turn of the bot on the task completed (execution_review._covered)

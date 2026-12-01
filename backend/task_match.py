@@ -100,36 +100,24 @@ class Candidates(Protocol):
         keeps (`text_sql`)."""
         ...
 
-    def rest(self, done: bool) -> Sequence[Row]:
-        """The group's rows whose request may match: at least each one `requests` finds."""
+    def rest(self, done: bool, taken: Collection[str]) -> Sequence[Row]:
+        """The group's rows but `taken` (its title, number and label hits) whose request may match: at least each one
+        `requests` finds."""
         ...
-
-
-@dataclass
-class Listed:
-    """Candidates from one list of rows already read."""
-
-    rows: Sequence[Row]
-
-    def texts(self, done: bool) -> Sequence[Row]:
-        return self.rows
-
-    def rest(self, done: bool) -> Sequence[Row]:
-        return self.rows
 
 
 def ranked(
     c: sqlite3.Connection,
     m: "Match",
     search: str,
-    candidates: Sequence[Row] | Candidates,
+    candidates: Candidates,
     limit: int,
     *,
     requests: Requests,
     readable: Callable[[str], bool],
 ) -> list[str]:
-    """The palette's page of `candidates` ([(id, title, number, status)] in the list's order, the rows the reader's
-    visibility and the other filters leave, or a Candidates that reads them a group at a time): up to `limit` ids, Open
+    """The palette's page of `candidates` (the rows the reader's visibility and the other filters leave, a group at a
+    time, as [(id, title, number, status)] in the list's order): up to `limit` ids, Open
     tasks (snoozed ones too) before Done and Closed, within each by tier (exact #number, exact title, title prefix,
     word match, request only), then the list's order. Ranked before the page is cut, so the best match is never on a
     page not read.
@@ -139,13 +127,12 @@ def ranked(
     `readable(message_id)` admits one of its matching requests, oldest first, so a later unreadable request never
     hides a readable one."""
     found, phrase = m.words, _phrase(search)
-    groups: Candidates = Listed(candidates) if isinstance(candidates, Sequence) else candidates
     labels = _labels_with(c, found)
     out: list[str] = []
     for done in (False, True):
         # Done and Closed tasks are not read at all once the open ones fill the page.
         hits: list[tuple[int, int, str]] = []
-        for place, row in enumerate(groups.texts(done)):
+        for place, row in enumerate(candidates.texts(done)):
             if (row[3] != "open") != done:
                 continue
             tid = str(row[0])
@@ -155,7 +142,11 @@ def ranked(
         out += [tid for _, _, tid in heapq.nsmallest(limit - len(out), hits)]
         if len(out) < limit:
             taken = {tid for _, _, tid in hits}
-            rest = [str(row[0]) for row in groups.rest(done) if (row[3] != "open") == done and str(row[0]) not in taken]
+            rest = [
+                str(row[0])
+                for row in candidates.rest(done, taken)
+                if (row[3] != "open") == done and str(row[0]) not in taken
+            ]
             for tid, message_ids in requests.hits(rest) if rest else ():
                 if any(readable(mid) for mid in message_ids):
                     out.append(tid)

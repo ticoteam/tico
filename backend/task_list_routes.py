@@ -416,9 +416,9 @@ def tasks(
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
 
-        def candidates_of(restrict=None, more=()):
+        def candidates_of(restrict=None, more=(), first=None):
             """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
-            and the WHERE fragments `more` too: [(id, title, number, status)] in the list's order."""
+            and the WHERE fragments `more` too: [(id, title, number, status)] in the list's order (the `first` ones)."""
             kw = {k: v for k, v in filters.items() if k not in ("visible_sql", "narrow", "order", "after")}
             if more:
                 kw["match"] = [*kw.get("match", ()), *more]
@@ -429,7 +429,7 @@ def tasks(
                 c,
                 owner=owner,
                 requester=requester,
-                limit=None,
+                limit=first,
                 order=order,
                 visible=f"({visible_sql}) AND ({narrow})" if narrow else visible_sql,
                 keys_only=True,
@@ -450,14 +450,14 @@ def tasks(
 
             requests = thread_search.Requests(c, search)
 
-            def group(done, *more):
+            def group(done, *more, first=None):
                 # Waiting on keeps open tasks alone (its `status='open'` is in match.sql).
                 if done and match.turn is not None:
                     return []
                 rows = candidates_of(
-                    more=(("tasks.status IS NOT 'open'" if done else "tasks.status='open'", []), *more)
+                    more=(("tasks.status IS NOT 'open'" if done else "tasks.status='open'", []), *more), first=first
                 )
-                if match.turn is not None:
+                if match.turn is not None and first is None:
                     waited = set(task_match.kept(c, replace(match, words=[]), rows, visible_sql))
                     rows = [row for row in rows if str(row[0]) in waited]
                 return rows
@@ -470,7 +470,12 @@ def tasks(
                 def texts(self, done):
                     return group(done, task_match.text_sql(c, match.words))
 
-                def rest(self, done):
+                def rest(self, done, taken):
+                    # The index is read only when the group holds a row past its title hits (one row, read before
+                    # Waiting on, which only narrows).
+                    others = ("tasks.id NOT IN (SELECT value FROM json_each(?))", [json.dumps(sorted(taken))])
+                    if not group(done, others, first=1):
+                        return []
                     found = requests.tasks()
                     if found is None:
                         return group(done)

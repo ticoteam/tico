@@ -66,6 +66,8 @@ CUTOVER_PREREQUISITES = {
     "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
     # Relationship core adds the earlier tasks columns before the routine flag is appended.
     "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
+    # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
+    "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

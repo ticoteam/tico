@@ -370,15 +370,51 @@ def test_a_stopped_wake_already_cleared_writes_no_status_change_on_later_turns_o
         run = claim(api, machine)
         post(api, f"attempts/{run['id']}/started", {"thread_id": "t-" + run["id"]}, token=machine["token"])
         post(api, f"attempts/{run['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=machine["token"])
+        return run
 
     before = changes(chat["id"])
     turn()
     assert changes(chat["id"]) == before + 1  # the turn that superseded it
-    turn()
+    later = turn()
     assert changes(chat["id"]) == before + 1, "a later turn clears nothing"
+    with api.app.state.store.transaction() as c:  # nor reads the superseded run's chat again
+        ran = []
+        c.set_trace_callback(ran.append)
+        assert thread_bot_status.send_for_task(c, task["id"], "ops", later["id"]) == 0
+        c.set_trace_callback(None)
+        assert len(ran) == 1, ran
     room = changes(task["conversation_id"])
     post(api, f"tasks/{task['id']}/done", {"version": get(api, f"tasks/{task['id']}")["task"]["version"]})
     assert (changes(chat["id"]), changes(task["conversation_id"])) == (before + 1, room)
+
+
+def test_one_tasks_end_does_not_clear_a_wake_another_tasks_end_cleared(api):
+    """A chat's newest stopped wake is on task B, which ended; an older stopped run there is on task A. A's end changes
+    nothing that chat shows, so it writes no `bot_status` change for it."""
+    machine = machine_for(api)
+    a = post(api, "tasks", {"owner": "ops", "title": "Close the month", "body": "Reconcile May."})
+    b = post(api, "tasks", {"owner": "ops", "title": "Pay the vendors", "body": "June run."})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
+    chat = new_thread(api)
+    for task, text in ((a, "@ops can you check May?"), (b, "@ops and the vendors?")):
+        asked, attempt = stopped_wake(api, machine, chat["id"], text)
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE messages SET refs=json_set(COALESCE(refs,'{}'),'$.task',?) WHERE id=?",
+                (task["id"], asked["id"]),
+            )
+            c.execute("UPDATE attempts SET task_id=? WHERE id=?", (task["id"], attempt["id"]))
+
+    def changes():
+        return one(api, "SELECT count(*) FROM changes WHERE kind='bot_status' AND subject_id=?", chat["id"])[0][0]
+
+    assert [r["state"] for r in bot_status(api, chat["id"])] == ["stopped"]
+    before = changes()
+    post(api, f"tasks/{b['id']}/done", {"version": b["version"]})
+    assert changes() == before + 1 and bot_status(api, chat["id"]) == []
+    post(api, f"tasks/{a['id']}/done", {"version": a["version"]})
+    assert changes() == before + 1
 
 
 def test_a_newer_wake_dropped_as_moot_does_not_supersede(api):
