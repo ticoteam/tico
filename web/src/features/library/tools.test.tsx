@@ -1281,7 +1281,7 @@ describe('Google', () => {
     queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
     at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
     expect(await screen.findByText('Not connected · needs a Google OAuth app')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Set up Google OAuth' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
     await pick('Google settings', 'Google OAuth app');
     const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });
     expect(within(dialog).getByRole('group', { name: 'Redirect address' }).textContent).toContain(app.redirect_uri);
@@ -1319,7 +1319,7 @@ describe('Google', () => {
     queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
     at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
     expect(await screen.findByText('Ask an admin to connect Workspace or Google OAuth')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Set up Google OAuth' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull();
   });
 
   it('says a mailbox a waiting key will cover is covered once Workspace connects', async () => {

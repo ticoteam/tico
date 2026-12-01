@@ -160,7 +160,7 @@ export function useGoogle() {
                 {me.status === 'failed' ? 'Try again' : 'Connect Google'}
               </Button>
             ) : !meOn && !covered && !me?.configured && !(key && ownDomain === key.domain) && oauthEditable ? (
-              <Button variant="plain" onClick={() => setDialog('oauth')}>Set up Google OAuth</Button>
+              <Button variant="plain" onClick={() => setDialog('oauth')}>Set up</Button>
             ) : undefined
           }
         >
