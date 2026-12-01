@@ -1017,9 +1017,9 @@ def onboard(c, who, onboarding, row, card, slug, *, name, description, instructi
         BS.update(c, slug, {"session": "task"})
     if row["team"]:
         c.execute("UPDATE bot_config SET team=? WHERE bot=?", (row["team"], slug))
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # the seat's team is part of the org chart Finance's grants follow (spec 7.5)
+        org_hooks.changed(c)  # the seat's team is part of the org chart Finance's grants follow (spec 7.5)
     declared = onboarding._declared(c, slug)
     # The line the bot was created on (its hire or add placed it there): a bot hired under this seat while it was open
     # follows the bot that fills it only while it still reports there (_follow_filled).
