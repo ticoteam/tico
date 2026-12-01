@@ -3,6 +3,7 @@ with choices", AC-10): a task the Strategy Owner holds with its ❓ to the owner
 saved by the Strategy Owner in their words, said on the task, and the task closes; anything else leaves it open."""
 
 from backend import goal_asks as GA
+from backend import question_marks as Q
 from backend import strategy as S
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -28,8 +29,9 @@ def open_asks(api, task_id):
         ]
 
 
-def say(api, task_id, text, who="human:ana"):
-    with api.app.state.store.transaction() as c:
+def say(api, task_id, text, who="human:ana", answering=""):
+    """`who`'s comment on the task; `answering`: the ❓ it answers by name, as the ❓'s card sends it."""
+    with api.app.state.store.transaction() as c, Q.answering(answering):
         H.task_comment(c, who, task_id, text)
 
 
@@ -94,9 +96,9 @@ def test_a_question_back_leaves_the_task_open_and_nothing_is_saved(api):
     sync(api)
     task = vision_row(api)
     as_bot(api, "strategy-owner")
-    assert open_asks(api, task["id"])
-    say(api, task["id"], "What do you mean by a vision?")
-    # Her reply clears the ❓ (any reply does) and reaches the Strategy Owner; the task stays open for its answer back.
+    [ask] = open_asks(api, task["id"])
+    say(api, task["id"], "What do you mean by a vision?", answering=ask["id"])
+    # Her answer to the ❓ clears it and reaches the Strategy Owner; the task stays open for its answer back.
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "open" and not S.vision(c, editor=True)
     assert not open_asks(api, task["id"])
