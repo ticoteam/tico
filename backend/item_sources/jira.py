@@ -284,13 +284,14 @@ def _call(
 
 def fields_of(answer: object, connection_id: str) -> Row | None:
     """The metadata fields of Jira's answer to an issue read, or None when it is not one: `fields.status` an object with
-    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text."""
+    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text; `status_id` when Jira names it."""
     got = cast("dict[str, object]", answer).get("fields") if isinstance(answer, dict) else None
     status = cast("dict[str, object]", got).get("status") if isinstance(got, dict) else None
     category = cast("dict[str, object]", status).get("statusCategory") if isinstance(status, dict) else None
     key = cast("dict[str, object]", category).get("key") if isinstance(category, dict) else None
     name = cast("dict[str, object]", status).get("name") if isinstance(status, dict) else None
     updated = cast("dict[str, object]", got).get("updated") if isinstance(got, dict) else None
+    status_id = cast("dict[str, object]", status).get("id") if isinstance(status, dict) else None
     if key not in CATEGORIES or not isinstance(name, str) or not isinstance(updated, str):
         return None
     return {
@@ -299,6 +300,7 @@ def fields_of(answer: object, connection_id: str) -> Row | None:
         "category": key,
         "updated": updated,
         "connection_id": connection_id,
+        **({"status_id": status_id} if isinstance(status_id, str) and status_id else {}),
     }
 
 

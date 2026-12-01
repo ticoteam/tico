@@ -195,6 +195,21 @@ def test_with_a_status_map_both_fields_sync_and_a_starting_difference_waits_on_t
     assert fields["status"]["state"] == "synced" and fields["status"]["base"] == "To Do"
 
 
+def test_a_status_mapped_by_id_alone_starts_the_same_as_jira_s_status_with_that_id(api, jira):
+    _map(api, jira, rows=[{"stage_id": "eng-build", "status_id": "1", "inbound": True, "outbound": True}])
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):
+        status = {"id": "1", "name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {"fields": {"summary": "Fix the login page", "status": status, "updated": "2026-11-30T10:00:00Z"}}
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    assert _sync(api, tid, lid, dry_run=True).json()["preview"]["start"]["status"]["differs"] is False
+    fields = {f["field"]: f for f in _consent(api, tid, lid)["fields"]}
+    assert fields["status"]["state"] == "synced" and fields["status"]["needs_owner"] == 0
+
+
 def test_consent_is_to_the_preview_shown(api, jira):
     tid, lid = _task(api, connection=jira)
     shown = _sync(api, tid, lid, dry_run=True).json()["preview"]["consent_hash"]
@@ -612,6 +627,14 @@ def test_status_maps_are_for_who_may_change_the_pipeline_and_keep_its_stages(api
     assert _sync(api, tid, lid, dry_run=True).json()["error"]["code"] == "already_paired"
     used = api.delete(f"/api/v2/issue-sync/maps/{mid}", headers=headers("ana-test"))
     assert used.status_code == 409 and used.json()["error"]["code"] == "map_in_use"
+    changed = api.put(f"/api/v2/issue-sync/maps/{mid}", json={"rows": rows[:1]}, headers=headers("ana-test"))
+    assert changed.status_code == 409 and changed.json()["error"]["code"] == "map_in_use"
+    assert [
+        r["status_id"]
+        for r in api.get("/api/v2/issue-sync/maps?pipeline_id=eng", headers=headers("ben-test")).json()["maps"][0][
+            "rows"
+        ]
+    ] == ["2", "3"]
     api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test"))
     assert api.delete(f"/api/v2/issue-sync/maps/{mid}", headers=headers("ana-test")).json() == {"deleted": mid}
 

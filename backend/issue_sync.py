@@ -261,14 +261,14 @@ def _map_for(c: Any, task: Row, provider: str, connection_id: str, scope: str) -
 
 
 def _remote(c: Any, link: Row) -> Row:
-    """The issue as Tico last read it (item_metadata): its title and status name, None where not read."""
+    """The issue as Tico last read it (item_metadata): its title, status name and status id, None where not read."""
     found = _one(
         c,
         "SELECT title, fields FROM item_metadata WHERE source=? AND item_type=? AND item_key=? AND connection_id=?",
         (link["source"], link["item_type"], link["item_key"], link["connection_id"]),
     )
     fields: Row = json.loads(found["fields"] or "{}") if found else {}
-    return {"title": (found or {}).get("title"), "status": fields.get("status")}
+    return {"title": (found or {}).get("title"), "status": fields.get("status"), "status_id": fields.get("status_id")}
 
 
 def _start(c: Any, task: Row, link: Row, map_row: Row | None) -> Row:
@@ -297,11 +297,21 @@ def _start(c: Any, task: Row, link: Row, map_row: Row | None) -> Row:
         "tico": (stage or {}).get("name"),
         "maps_to": (wanted or {}).get("status_name"),
         "remote": remote["status"],
-        "differs": None
-        if remote["status"] is None or wanted is None
-        else str(wanted["status_name"]).lower() != str(remote["status"]).lower(),
+        "differs": _status_differs(wanted, remote),
     }
     return start
+
+
+def _status_differs(wanted: Row | None, remote: Row) -> bool | None:
+    """Whether the outside status is not the one the task's stage maps to: by status id where the read names one, by
+    name where the rule names one, else None (unknown until a read with an id)."""
+    if wanted is None or remote["status"] is None:
+        return None
+    if remote.get("status_id"):
+        return str(wanted["status_id"]) != str(remote["status_id"])
+    if not wanted.get("status_name"):
+        return None
+    return str(wanted["status_name"]).lower() != str(remote["status"]).lower()
 
 
 def _stage(c: Any, stage_id: str) -> Row | None:
@@ -538,7 +548,7 @@ def _may_map(c: Any, actor: str, pipeline_id: str) -> Row:
 
 
 def save_map(c: Any, who: Any, body: Row, map_id: str | None = None) -> Row:
-    """Create a status map, or replace an existing one's rows. Every stage is the pipeline's own."""
+    """Create a status map, or replace the rows of one no live pair uses. Every stage is the pipeline's own."""
     from . import task_engine
 
     actor = person(who)
@@ -581,6 +591,7 @@ def save_map(c: Any, who: Any, body: Row, map_id: str | None = None) -> Row:
             ) from None
     else:
         mid = map_id
+        _not_in_use(c, mid)
         c.execute("UPDATE issue_sync_maps SET updated_at=? WHERE id=?", (now, mid))
         c.execute("DELETE FROM issue_sync_map_rows WHERE map_id=?", (mid,))
     c.executemany(
@@ -599,11 +610,16 @@ def delete_map(c: Any, who: Any, map_id: str) -> Row:
     if not found:
         raise Problem("not_found", "No such status map", 404)
     _may_map(c, actor, str(found["pipeline_id"]))
-    if c.execute(f"SELECT 1 FROM issue_sync_pairs WHERE map_id=? AND {LIVE}", (map_id,)).fetchone():
-        raise Problem("map_in_use", "A task syncs its status through this map: stop that first", 409)
+    _not_in_use(c, map_id)
     c.execute("DELETE FROM issue_sync_maps WHERE id=?", (map_id,))
     H.event(c, actor, "issue_sync.map_deleted", map_id, {"pipeline": found["pipeline_id"]})
     return {"deleted": map_id}
+
+
+def _not_in_use(c: Any, map_id: str) -> None:
+    """A live pair keeps the rules it was consented to: its map is neither replaced nor deleted under it."""
+    if c.execute(f"SELECT 1 FROM issue_sync_pairs WHERE map_id=? AND {LIVE}", (map_id,)).fetchone():
+        raise Problem("map_in_use", "A task syncs its status through this map: stop that first", 409)
 
 
 def map_view(c: Any, map_id: str) -> Row:
