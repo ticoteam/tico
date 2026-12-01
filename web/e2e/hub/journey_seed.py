@@ -56,7 +56,7 @@ def _route(world, path, fn, methods):
 
 def mail(world):
     """The fake Gmail behind Dana's inbox, her letters, the lead's write access and a held email from the lead."""
-    from backend import gmail_live, gmail_watch, google_tokens
+    from backend import gmail_live, gmail_watch, google_tokens, hubdb
     from backend.modules.channels.mail import email_sending as S, mailbox_access as MA
     from backend.auth import Identity
     from backend.tests.helpers.fake_gmail import FakeGmail, forget_caches
@@ -114,6 +114,10 @@ def mail(world):
         if row["state"] != "waiting_approval":
             raise RuntimeError(f"{what} email is not held for an OK: {row['state']}")
 
+    with world.store.read() as c:
+        first_number = hubdb.task(c, held["approval_task_id"])["number"]
+        next_number = hubdb.task(c, later["approval_task_id"])["number"]
+
     store, auth = world.store, world.app.state.auth
 
     def drain():
@@ -130,8 +134,9 @@ def mail(world):
         "send": held["id"],
         "approval": held["approval_id"],
         "subject": SUBJECT,
+        "number": first_number,
         "mailbox": BOX,
-        "next": {"send": later["id"], "approval": later["approval_id"], "subject": SUBJECT_2},
+        "next": {"send": later["id"], "approval": later["approval_id"], "subject": SUBJECT_2, "number": next_number},
     }
 
 

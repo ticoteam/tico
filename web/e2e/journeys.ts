@@ -48,6 +48,9 @@ async function open(browser: Browser, hub: Seeded, at: string, options: BrowserC
   return page;
 }
 
+const forYouTasks = (page: Page) => page.locator('.tasks-home .ny-list a.row.task');
+const taskLink = (number: number) => `/task/${number}`;
+
 function clean(page: Watched) {
   expect(page.problems, 'no page errors, console errors or refused calls').toEqual([]);
 }
@@ -134,16 +137,13 @@ test('sign in; an old link and a /next link land on their page; a head title nev
   clean(page);
 });
 
-test('Needs you: open the first case over Tasks and approve it; the next case opens, and after the last the task closes', async ({ browser, hub }) => {
+test('For you: open the first case over Tasks and approve it; the next case opens, and after the last the task closes', async ({ browser, hub }) => {
   const { mail } = hub.facts;
-  const cases = [mail, mail.next];
   const page = await open(browser, hub, '/tasks');
-  // Needs you, on top of Tasks: both held emails, in Tico's order
-  const needs = page.locator('section[aria-label="Needs you"]');
-  const rows = needs.locator('a.row.task');
+  const rows = forYouTasks(page);
   await expect(rows).toHaveCount(2);
-  const top = (await rows.first().getAttribute('title')) ?? '';
-  const [first, second] = top.includes(mail.next.subject) ? [mail.next, mail] : cases;
+  const top = await rows.first().getAttribute('href');
+  const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
   await rows.first().click();
   // the task opens over Tasks: its list (Needs you), its agent's chat and the task, Tasks still under it
   const over = modal(page);
@@ -190,13 +190,13 @@ test('Needs you: open the first case over Tasks and approve it; the next case op
   clean(page);
 });
 
-test('Needs you: Undo on the sent case, with the next one open over Tasks, takes the OK back', async ({ browser, hub }) => {
+test('For you: Undo on the sent case, with the next one open over Tasks, takes the OK back', async ({ browser, hub }) => {
   const { mail } = hub.facts;
   const page = await open(browser, hub, '/tasks');
-  const rows = page.locator('section[aria-label="Needs you"] a.row.task');
+  const rows = forYouTasks(page);
   await expect(rows).toHaveCount(2);
-  const top = (await rows.first().getAttribute('title')) ?? '';
-  const [first, second] = top.includes(mail.next.subject) ? [mail.next, mail] : [mail, mail.next];
+  const top = await rows.first().getAttribute('href');
+  const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
   await rows.first().click();
   const over = modal(page);
   await expect(over.locator('.ap-subj')).toHaveText(first!.subject);
@@ -357,17 +357,15 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   clean(page);
 });
 
-test('Needs you: answer a ❓ by tapping an answer on its card, on Tasks, without opening the task (desktop and phone)', async ({ browser, hub }) => {
+test('For you: answer a ❓ by tapping an answer on its card, on Tasks, without opening the task (desktop and phone)', async ({ browser, hub }) => {
   const YES = 'Yes, ship it on Friday morning as planned';
   const ask = (title: string) => call<{ id: string; number: number; title: string; mark: string }>(hub, `/_e2e/ask?title=${encodeURIComponent(title)}`, 'POST');
   const asks = [await ask('Launch note timing'), await ask('Launch note on the phone')];
   for (const [i, options] of [DESKTOP, PHONE].entries()) {
     const it = asks[i]!;
     const page = await open(browser, hub, '/tasks', options);
-    const needs = page.locator('section[aria-label="Needs you"]');
-    const row = needs.locator(`a.row.task[title="${it.title}"]`);
-    // the row's title still opens the task; the ❓ is a card under it, whole, with the agent's answers and a reply box
-    await expect(row).toHaveAttribute('href', new RegExp(`/task/${it.number}$`));
+    const row = forYouTasks(page).and(page.locator(`[href="${taskLink(it.number)}"]`));
+    await expect(row).toBeVisible();
     const card = row.locator('xpath=ancestor::div[contains(@class,"flow-item")]').getByRole('region', { name: 'Question' });
     await expect(card).toContainText('Ship the launch note on Friday?');
     await expect(card).toContainText('2. Should the beta list get it too?');
@@ -378,7 +376,7 @@ test('Needs you: answer a ❓ by tapping an answer on its card, on Tasks, withou
     const answer = card.getByRole('button', { name: YES });
     if (options === PHONE) expect((await answer.boundingBox())!.width).toBeGreaterThan(200);
     await answer.click();
-    // answered: the row leaves Needs you, and the page never left Tasks
+    // answered: the row leaves For you, and the page never left Tasks
     await expect(row).toHaveCount(0);
     expect(page.url()).toBe(opened);
     await page.screenshot({ path: test.info().outputPath(`needs-you-answered-${options.viewport!.width}.png`), fullPage: true });
@@ -721,9 +719,9 @@ test("a read that failed says why in the page's one line; a restart has no Try a
 });
 
 test("phone: a case opening shows its page while it loads; its chat's card for the email raises the email with its Approve", async ({ browser, hub }) => {
-  const { subject } = hub.facts.mail;
+  const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);
-  const row = page.locator('section[aria-label="Needs you"] a.row.task', { hasText: subject });
+  const row = forYouTasks(page).and(page.locator(`[href="${taskLink(number)}"]`));
   const href = (await row.getAttribute('href'))!;
   // the task's reads held until it is seen loading: its page's column shows, never a blank sheet
   let release = () => {};
