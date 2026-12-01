@@ -88,7 +88,7 @@ export function PageIntro() {
   // first visit: once the page and Tico are quiet and Tico's chat is in view
   const fresh = !!key && quiet && inView && !!seen.data && !seen.data[key] && !played.has(key);
   useEffect(() => {
-    if (!fresh || !key) return;
+    if (!fresh || !key || played.has(key)) return;
     played.add(key);
     play(key);
     void markIntroSeen(key).catch(() => undefined);
