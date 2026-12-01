@@ -38,8 +38,11 @@ class World:
         return F.store(self.api)
 
 
-def paired(w: World, title="Fix the login page", remote_title=None, status="s-doing", key="ENG-7") -> World:
-    """A task in Build linked to the issue, which Tico has read once, and the pair its owner Ben consented to."""
+def paired(
+    w: World, title="Fix the login page", remote_title=None, status="s-doing", key="ENG-7", read: Any = None
+) -> World:
+    """A task in Build linked to the issue, which Tico has read once (with `read`'s fields beside its status), and the
+    pair its owner Ben consented to."""
     remote_title = title if remote_title is None else remote_title
     w.fake.issues[key] = F.Issue(remote_title, status)
     w.tid, w.lid = F.linked_task(w.api, w.flavor, w.tool, key=key, title=title, pipeline="eng")
@@ -54,7 +57,7 @@ def paired(w: World, title="Fix the login page", remote_title=None, status="s-do
                 key,
                 w.tool,
                 remote_title,
-                json.dumps({"status": status, "status_id": status}),
+                json.dumps({"status": status, "status_id": status, **(read or {})}),
                 now,
                 now,
                 now,

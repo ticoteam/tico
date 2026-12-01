@@ -38,6 +38,7 @@ owner, else its requester, else the company owner or an Admin, whoever is still 
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from typing import Any, cast
 
 from . import issue_sync_providers as P
@@ -100,16 +101,68 @@ def detach_connection(c: Any, connection_id: str, reason: str, actor: str | None
     return _detach(c, actor or H.TICO_ACTOR, "connection_id=?", (connection_id,), reason)
 
 
-def closeout_owned(c: Any, provider: P.Provider, tenant: str, external_id: str) -> bool:
-    """Whether release close-out owns the status of the issue (provider, tenant, external id): some task, open or done,
-    holds a primary link to it (it was filed for that issue), through any connection on that tenant. Then every pair
-    on the issue syncs its title only, whichever link (primary or not, on whichever task) it goes through."""
+def _marks(ids: set[str]) -> str:
+    return ",".join("?" * len(ids))
+
+
+def known_ids(c: Any, provider: P.Provider, connection_id: str, ids: Any) -> set[str]:
+    """Every id Tico knows one issue by: the ids and keys given, and the immutable id Tico last read for any of them
+    through this connection (item_metadata `issue_id`). An issue moved to another project gets a new key; its id stays,
+    so a link saved under either key is the same issue."""
+    out = {str(i) for i in ([ids] if isinstance(ids, str) else ids) if i}
+    if not out:
+        return out
+    for row in _rows(
+        c,
+        "SELECT json_extract(fields, '$.issue_id') AS issue_id FROM item_metadata WHERE source=? AND item_type=? "
+        f"AND connection_id=? AND item_key IN ({_marks(out)})",
+        (provider.name, provider.item_type, connection_id, *out),
+    ):
+        if row["issue_id"]:
+            out.add(str(row["issue_id"]))
+    return out
+
+
+def _pair_ids(c: Any, provider: P.Provider, pair: Row, more: Any = ()) -> set[str]:
+    """Every id the pair's issue is known by: its saved id and key, the id last read for them, and `more` (what a read
+    of the issue just now named it)."""
+    return known_ids(c, provider, str(pair["connection_id"]), [pair["external_id"], pair.get("external_key"), *more])
+
+
+def _pairs_on(c: Any, provider: P.Provider, tenant: str, connection_id: str, ids: set[str], but: str = "") -> list[Row]:
+    """The live pairs (but `but`) on the issue `ids` name on this tenant: saved under one of them, or through a link
+    whose issue Tico last read with one of them as its id."""
+    if not ids:
+        return []
+    m = _marks(ids)
+    return _rows(
+        c,
+        "SELECT p.* FROM issue_sync_pairs p WHERE p.provider=? AND p.tenant_id=? AND p.state <> 'detached' AND p.id<>? "
+        f"AND (p.external_id IN ({m}) OR p.external_key IN ({m}) OR EXISTS (SELECT 1 FROM task_links l "
+        "JOIN item_metadata im ON im.source=l.source AND im.item_type=l.item_type AND im.item_key=l.item_key "
+        f"AND im.connection_id=p.connection_id WHERE l.id=p.link_id AND json_extract(im.fields, '$.issue_id') IN ({m})))",
+        (provider.name, tenant, but, *ids, *ids, *ids),
+    )
+
+
+def closeout_owned(c: Any, provider: P.Provider, tenant: str, ids: Any) -> bool:
+    """Whether release close-out owns the status of the issue `ids` name (its id, its keys, one or several) on this
+    tenant: some task, open or done, holds a primary link to it (it was filed for that issue), through any connection
+    on that tenant, under any key the issue had or its id. Then every pair on the issue syncs its title only, whichever
+    link (primary or not, on whichever task) it goes through."""
     if not provider.closeout:
         return False
+    wanted = {str(i) for i in ([ids] if isinstance(ids, str) else ids) if i}
+    if not wanted:
+        return False
+    m = _marks(wanted)
     links = _rows(
         c,
-        "SELECT url FROM task_links WHERE is_primary=1 AND source=? AND item_type=? AND item_key=?",
-        (provider.name, provider.item_type, external_id),
+        "SELECT l.url FROM task_links l WHERE l.is_primary=1 AND l.source=? AND l.item_type=? "
+        f"AND (l.item_key IN ({m}) OR EXISTS (SELECT 1 FROM item_metadata im WHERE im.source=l.source "
+        "AND im.item_type=l.item_type AND im.item_key=l.item_key AND im.connection_id=l.connection_id "
+        f"AND json_extract(im.fields, '$.issue_id') IN ({m})))",
+        (provider.name, provider.item_type, *wanted, *wanted),
     )
     return any(provider.tenant_of(link) == tenant for link in links)
 
@@ -139,11 +192,8 @@ def primary_claimed(c: Any, task_id: str, actor: str | None = None) -> bool:
         if provider is None or not provider.closeout or link.get("item_type") != provider.item_type:
             continue
         tenant = provider.tenant_of(link)
-        for pair in _rows(
-            c,
-            f"SELECT * FROM issue_sync_pairs WHERE provider=? AND tenant_id=? AND external_id=? AND {LIVE}",
-            (provider.name, tenant, link["item_key"]),
-        ):
+        ids = known_ids(c, provider, str(link.get("connection_id") or ""), [link["item_key"]])
+        for pair in _pairs_on(c, provider, tenant, str(link.get("connection_id") or ""), ids):
             turned = _closeout_off(c, pair, actor or H.TICO_ACTOR) or turned
     return turned
 
@@ -269,16 +319,32 @@ def _tico_readers(c: Any, task: Row) -> Row:
     return {"private": True, "who": "its owner, requester, their managers and named readers", "readers": readers}
 
 
-def _map_for(c: Any, task: Row, provider: str, connection_id: str, scope: str) -> Row | None:
-    """The status map for the task's pipeline on this connection: the issue's own scope first, else the whole
-    connection's. Only a map with at least one row counts."""
-    return _one(
+def _map_for(c: Any, task: Row, provider: str, connection_id: str, scopes: list[str]) -> Row | None:
+    """The status map for the task's pipeline on this connection: one saved for the issue's own scope, under any name
+    `scopes` give it (first first: Jira's project id, then its key), else the whole connection's. Only a map with at
+    least one row counts."""
+    names = [s for s in dict.fromkeys(scopes) if s]
+    found = _rows(
         c,
         "SELECT m.* FROM issue_sync_maps m WHERE m.pipeline_id=? AND m.provider=? AND m.connection_id=? "
-        "AND m.scope IN (?, '') AND EXISTS (SELECT 1 FROM issue_sync_map_rows r WHERE r.map_id=m.id) "
-        "ORDER BY m.scope = '' LIMIT 1",
-        (task.get("pipeline_id") or "", provider, connection_id, scope),
+        f"AND m.scope IN ({','.join('?' * (len(names) + 1))}) "
+        "AND EXISTS (SELECT 1 FROM issue_sync_map_rows r WHERE r.map_id=m.id)",
+        (task.get("pipeline_id") or "", provider, connection_id, *names, ""),
     )
+    order = [*names, ""]
+    return min(found, key=lambda m: order.index(str(m["scope"])), default=None)
+
+
+def _scopes(c: Any, provider: P.Provider, link: Row) -> list[str]:
+    """The names of the issue's scope, as Tico last read it (Jira: the project's id, then its key) and as its key
+    spells it."""
+    found = _one(
+        c,
+        "SELECT fields FROM item_metadata WHERE source=? AND item_type=? AND item_key=? AND connection_id=?",
+        (link["source"], link["item_type"], link["item_key"], link["connection_id"]),
+    )
+    fields: Row = json.loads(found["fields"] or "{}") if found else {}
+    return [str(fields.get("scope") or ""), str(fields.get("scope_key") or ""), provider.scope(str(link["item_key"]))]
 
 
 def _remote(c: Any, link: Row) -> Row:
@@ -396,10 +462,8 @@ def _check(c: Any, who: Any, task: Row, link: Row) -> Row:
     again = live if live and live["state"] == "paused" and live["link_id"] == link["id"] else None
     if live and not again:
         raise Problem("already_paired", "This task already syncs with an outside issue", 409)
-    if _one(
-        c,
-        f"SELECT 1 FROM issue_sync_pairs WHERE provider=? AND tenant_id=? AND external_id=? AND {LIVE} AND id<>?",
-        (provider.name, tenant, key, (again or {}).get("id") or ""),
+    if _pairs_on(
+        c, provider, tenant, connection_id, known_ids(c, provider, connection_id, [key]), (again or {}).get("id") or ""
     ):
         raise Problem("issue_already_paired", "Another task already syncs with this issue", 409)
     return {"provider": provider.name, "connection_id": connection_id, "tenant_id": tenant, "external_id": key}
@@ -433,11 +497,13 @@ def _preview(c: Any, who: Any, task: Row, link: Row, ident: Row, title_only: boo
     start at, the fields chosen and the map's rules: a stop, a changed map or another choice needs a new preview."""
     provider = P.get(str(ident["provider"]))
     assert provider is not None  # _check found it
-    scope = provider.scope(str(ident["external_id"]))
-    map_row = _map_for(c, task, ident["provider"], ident["connection_id"], scope)
+    scopes = _scopes(c, provider, link)
+    scope = next((s for s in scopes if s), "")
+    map_row = _map_for(c, task, ident["provider"], ident["connection_id"], scopes)
+    ids = known_ids(c, provider, str(ident["connection_id"]), [ident["external_id"]])
     locked = (
         "release_closeout"
-        if closeout_owned(c, provider, str(ident["tenant_id"]), str(ident["external_id"]))
+        if closeout_owned(c, provider, str(ident["tenant_id"]), ids)
         else "no_status_map"
         if map_row is None
         else "title_only"
@@ -756,17 +822,34 @@ WAKE_PAGE = 500  # change rows read per wake
 WAKE_S = 2.0  # how often the worker looks at the change log when nothing rings it
 
 
+class Stale(Exception):
+    """A sync write stopped at its last moment (`Connection.check`): `reason` starts with STALE. Nothing was sent."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class Connection:
     """The provider connection a `Sync` call goes through: the store (for its key) and the connection id. Never a
-    database connection: a provider call is made outside every transaction."""
+    database connection: a provider call is made outside every transaction. `check(ids)`, which a provider's write
+    calls just before it sends (with every id the issue answers by now), raises Stale when the write may no longer go;
+    `deliver` sets what it checks."""
 
-    def __init__(self, store: Any, connection_id: str):
-        self.store, self.connection_id = store, connection_id
+    def __init__(self, store: Any, connection_id: str, guard: Callable[[list[str]], str] | None = None):
+        self.store, self.connection_id, self.guard = store, connection_id, guard
+
+    def check(self, ids: list[str]) -> None:
+        reason = self.guard(ids) if self.guard is not None else ""
+        if reason:
+            raise Stale(reason)
 
 
 class Remote:
     """An issue as one read found it. `status_id` is the provider's own id for its status; `scope` the issue's scope
-    (a project or team), compared with its status map's."""
+    (a project or team), compared with its status map's, and `scope_key` another name the provider gives that same
+    scope (Jira: the project's key beside its id). `aliases` are every id the provider knows the issue by now (Jira:
+    its numeric id and its current key), so a link saved under an older key is still found as the same issue."""
 
     def __init__(
         self,
@@ -775,9 +858,12 @@ class Remote:
         status_name: str = "",
         scope: str = "",
         revision: str = "",
+        scope_key: str = "",
+        aliases: tuple[str, ...] = (),
     ):
         self.title, self.status_id, self.status_name = title, status_id, status_name
-        self.scope, self.revision = scope, revision
+        self.scope, self.revision, self.scope_key = scope, revision, scope_key
+        self.aliases = tuple(a for a in aliases if a)
 
 
 class Sync:
@@ -785,10 +871,12 @@ class Sync:
 
     - `tenant(conn)`: the site or workspace the connection serves, '' for none.
     - `resolve(conn, ref)`: the issue a key, id or URL names, read now: its immutable `external_id`, its display `key`,
-      `url`, `title`, `status_id`, `scope` and `revision`; None for none.
+      `url`, `title`, `status_id`, `scope` (and `scope_key`, another name for it) and `revision`; None for none.
     - `normalize_title(text)`: a title as the provider stores it (what both sides are compared as).
     - `max_title`: the longest title the provider takes. A longer one is never cut short: the field waits on its owner.
-    - `read_many(conn, ids)`: {id: Remote} for the issues it could read; one missing is not read this time.
+    - `read_many(conn, ids)`: {id: Remote} for the issues it could read; one missing is not read this time. Each
+      Remote's `aliases` name every id the issue answers to now, its `scope_key` its scope's other name.
+    - A write calls `conn.check(ids)` just before it sends, with the ids the issue answers to then.
     - `statuses(conn, scope)`: the statuses a status map can name, [{id, name, category}].
     - `set_title(conn, id, title)`, `set_status(conn, id, status_id)`: the one write; a receipt dict, or raise.
     - `reconcile(conn, id, field)`: the field's value now (a normalized title, a status id), for an unknown write.
@@ -1132,7 +1220,7 @@ def permit_stale(c: Any, row: Row) -> str:
     if provider is None or not provider.writable(c, str(pair["connection_id"])):
         return STALE + "the connection is no longer a record integration"
     field = str(meta.get("field") or "")
-    if field == "status" and closeout_owned(c, provider, str(pair["tenant_id"]), str(pair["external_id"])):
+    if field == "status" and closeout_owned(c, provider, str(pair["tenant_id"]), _pair_ids(c, provider, pair)):
         return STALE + "release close-out owns this issue's status"
     if _write_level(c, provider, str(pair["connection_id"]), str(pair["owner"])) != "read_write":
         return STALE + "the sync's owner no longer holds Read and write on the connection"
@@ -1159,7 +1247,7 @@ def deliver(store: Any, row: Row) -> Row:
     sync = sync_of(str(row["channel"]))
     if sync is None:
         raise _oa().Refused(f"{_label(str(row['channel']))} has no sync")
-    conn = Connection(store, str(row["connection_id"]))
+    conn = Connection(store, str(row["connection_id"]), lambda ids: _last_permit(store, row, ids))
     field, value = str(row["operation"]).removeprefix("set_"), _intended(row)
     if sync.reconcile(conn, str(row["destination"]), field) == value:
         return {"already": True, field: value}
@@ -1167,6 +1255,27 @@ def deliver(store: Any, row: Row) -> Row:
         payload = json.loads(str(row.get("payload") or "{}"))
         return dict(sync.set_title(conn, str(row["destination"]), str(cast("Row", payload).get("title") or value)))
     return dict(sync.set_status(conn, str(row["destination"]), value))
+
+
+def _last_permit(store: Any, row: Row, live: list[str]) -> str:
+    """The final permit again, just before the provider call that writes (a task may have been filed for the issue,
+    or the issue moved, since the gate's permit): `permit_stale`, and for a status write release close-out's claim on
+    any id the issue answers by now. '' when the write may go."""
+    with store.transaction() as c:
+        why = permit_stale(c, row)
+        if why or not str(row["operation"]).endswith("status"):
+            return why
+        pair = _one(
+            c, "SELECT * FROM issue_sync_pairs WHERE id=?", (json.loads(str(row.get("metadata") or "{}")).get("pair"),)
+        )
+        provider = P.get(str(row["channel"]))
+        if (
+            pair
+            and provider is not None
+            and closeout_owned(c, provider, str(pair["tenant_id"]), _pair_ids(c, provider, pair, live))
+        ):
+            return STALE + "release close-out owns this issue's status"
+        return ""
 
 
 def look_up(store: Any, row: Row) -> Any:
@@ -1406,7 +1515,7 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
     lock = (
         not maps
         or maps["pipeline_id"] != (task.get("pipeline_id") or "")
-        or bool(maps["scope"] and remote.scope and remote.scope != maps["scope"])
+        or bool(maps["scope"] and remote.scope and maps["scope"] not in (remote.scope, remote.scope_key))
     )
     if lock:  # its pipeline, or the issue's project or team, changed: nothing maps the status now
         if state["action_id"]:  # a write queued under the old map no longer goes
@@ -1569,7 +1678,9 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
     moved: Row = H.task(c, pair["task_id"]) or task
     if "status" in states and states["status"]["state"] != "off":
         provider = P.get(str(pair["provider"]))
-        if provider is not None and closeout_owned(c, provider, str(pair["tenant_id"]), str(pair["external_id"])):
+        if provider is not None and closeout_owned(
+            c, provider, str(pair["tenant_id"]), _pair_ids(c, provider, pair, remote.aliases)
+        ):
             # A task was filed for this issue since consent: its status is release close-out's, never sync's.
             _closeout_off(c, pair, H.TICO_ACTOR)
         elif _status(c, settings, pair, moved, states["status"], remote):

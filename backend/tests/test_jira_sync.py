@@ -3,6 +3,8 @@ fake Jira at its network seam (backend/tests/helpers/jira_sync_fake.py), and rel
 an issue any task was filed for (issue_sync.py `closeout_owned`). The engine's own behaviour, Jira included, is
 backend/tests/test_issue_sync_conformance.py's: these are what only Jira, or only the canonical-issue lock, does."""
 
+import json
+
 import httpx
 import pytest
 
@@ -11,6 +13,7 @@ from backend import item_sources
 from backend import outbound_actions as OA
 from backend import outbound_jira as OJ
 from backend.item_sources import jira as JS
+from backend.store import H
 from backend.tests.helpers import issue_sync_fake as F
 from backend.tests.helpers import jira_sync_fake as J
 from backend.tests.helpers.api import headers
@@ -180,7 +183,8 @@ def test_read_many_asks_100_ids_a_page(world):
     assert sorted(found) == sorted(keys)
     assert [len(s["jql"].split(",")) for s in w.fake.searches] == [100, 50]
     one = found["ENG-9"]
-    assert (one.title, one.status_id, one.scope, one.revision) == ("Issue ENG-9", "s-doing", "ENG", J.UPDATED)
+    assert (one.title, one.status_id, one.revision) == ("Issue ENG-9", "s-doing", J.UPDATED)
+    assert (one.scope, one.scope_key, one.aliases) == (J.project_id("ENG"), "ENG", (w.fake.id_of("ENG-9"), "ENG-9"))
 
 
 def test_read_many_follows_jira_s_pages_and_stops_at_the_pass_budget(world, monkeypatch):
@@ -212,7 +216,29 @@ def test_an_issue_moved_to_another_project_is_matched_to_the_key_it_was_asked_by
     w.fake.issues["OPS-3"] = F.Issue("Moved", "s-doing", scope="OPS")
     w.fake.moved["ENG-7"] = "OPS-3"
     found = JS.SYNC.read_many(on(w), ["ENG-7"])
-    assert list(found) == ["ENG-7"] and found["ENG-7"].scope == "OPS"
+    assert list(found) == ["ENG-7"] and (found["ENG-7"].scope, found["ENG-7"].scope_key) == (J.project_id("OPS"), "OPS")
+    assert found["ENG-7"].aliases == (w.fake.id_of("OPS-3"), "OPS-3")
+
+
+def test_read_many_follows_a_page_token_when_jira_leaves_is_last_out(world):
+    w = world
+    keys = [f"ENG-{n}" for n in range(1, 101)]
+    for k in keys:
+        w.fake.issues[k] = F.Issue(f"Issue {k}", "s-doing")
+    w.fake.search_pages, w.fake.omit_last = 60, True  # a token, and no isLast: the token alone says there is more
+    assert len(JS.SYNC.read_many(on(w), keys)) == 100
+    assert [s.get("nextPageToken") for s in w.fake.searches] == [None, "60"]
+
+
+def test_a_later_search_page_jira_does_not_answer_keeps_the_pages_before_it(world):
+    w = world
+    keys = [f"ENG-{n}" for n in range(1, 101)]
+    for k in keys:
+        w.fake.issues[k] = F.Issue(f"Issue {k}", "s-doing")
+    w.fake.search_pages, w.fake.fail_page = 60, 1  # the second page answers 503
+    found = JS.SYNC.read_many(on(w), keys)
+    assert sorted(found) == sorted(keys[:60])
+    assert len(w.fake.searches) == 2 and [c for c in w.fake.calls if c[0] == "read" and len(c[1]) == 1] == []
 
 
 def test_resolve_answers_the_issue_s_immutable_id_and_what_sync_compares(world):
@@ -227,12 +253,14 @@ def test_resolve_answers_the_issue_s_immutable_id_and_what_sync_compares(world):
         "title": "Fix it",
         "status_id": "s-review",
         "status_name": "In review",
-        "scope": "ENG",
-        "project_id": str(10000 + sum(map(ord, "ENG"))),
+        "scope": J.project_id("ENG"),
+        "scope_key": "ENG",
         "revision": J.UPDATED,
     }
     assert JS.SYNC.resolve(on(w), "ENG-12") == by_url == JS.SYNC.resolve(on(w), numeric)
     assert JS.SYNC.resolve(on(w), "ENG-99") is None and JS.SYNC.resolve(on(w), "not an issue") is None
+    # A link on another Jira site than the connection's is not this connection's issue, whatever its key.
+    assert JS.SYNC.resolve(on(w), "https://other.atlassian.net/browse/ENG-12") is None
     assert JS.SYNC.tenant(on(w)) == J.HOST
 
 
@@ -344,3 +372,111 @@ def test_a_primary_link_on_another_jira_site_does_not_lock_the_status(world):
     move(w, "eng-review")
     turn(w)
     assert posted(w) == ["s-review"] and field(w, "status")["state"] != "off"
+
+
+def test_a_status_write_stops_when_the_issue_is_claimed_as_it_takes_its_last_look(world):
+    w = paired(world)
+    turn(w)
+    move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    queued = field(w, "status")["action_id"]
+    # The gate's permit has passed; a task is filed for the issue while the write reads the transitions.
+    w.fake.before_write = lambda: filed_for(w, claim=False)
+    assert F.deliver(w.api) == ["canceled"]
+    with w.store.read() as c:
+        row = OA.get(c, queued)
+    assert row["last_error"] == S.STALE + "release close-out owns this issue's status" and posted(w) == []
+
+
+def moved_to(w: World, old: str, new: str, scope: str) -> None:
+    """Jira moves the issue to another project: a new key, the same id, the old key still answering."""
+    w.fake.ids[new] = w.fake.id_of(old)
+    w.fake.issues[new] = w.fake.issues.pop(old)
+    w.fake.issues[new].scope = scope
+    w.fake.moved[old] = new
+
+
+def test_a_task_filed_for_the_issue_under_its_new_key_locks_a_pair_saved_under_the_old(world):
+    w = paired(world)
+    turn(w)
+    move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    moved_to(w, "ENG-7", "OPS-3", "OPS")
+    filed_for(w, key="OPS-3", claim=False)
+    # Its last look finds the issue answering as OPS-3: the write queued under ENG-7 does not go.
+    assert F.deliver(w.api) == ["canceled"] and posted(w) == []
+    S.reconcile(w.store, [w.pair])  # the read names it OPS-3 too: its status is close-out's from now on
+    status = field(w, "status")
+    assert (status["state"], status["reason"]) == ("off", "release_closeout")
+    w.fake.issues["OPS-3"].title = "Renamed in Jira"  # the title still syncs
+    turn(w)
+    assert task(w)["title"] == "Renamed in Jira"
+
+
+def remember(w: World, key: str, **fields) -> None:
+    """What the item source keeps of an issue it read (item_sources/jira.py `fields_of`)."""
+    with w.store.transaction() as c:
+        c.execute(
+            "INSERT INTO item_metadata(id, source, item_type, item_key, connection_id, title, fields, "
+            "metadata_version, read_at, created_at, updated_at) VALUES (?,?,'issue',?,?,'',?,1,?,?,?) "
+            "ON CONFLICT DO UPDATE SET fields=excluded.fields",
+            (H.new_id(), "jira", key, w.tool, json.dumps(fields), H.now(), H.now(), H.now()),
+        )
+
+
+def test_a_link_under_the_issue_s_old_key_is_the_issue_another_task_was_filed_for(world):
+    w = world
+    w.fake.issues["OPS-3"] = F.Issue("Fix the login page", "s-doing", scope="OPS")
+    filed_for(w, key="OPS-3", claim=False)
+    remember(w, "OPS-3", issue_id="10777", status="Doing")
+    remember(w, "ENG-7", issue_id="10777", status="Doing")  # the same issue, read before it moved
+    w.tid, w.lid = F.linked_task(w.api, w.flavor, w.tool, key="ENG-7", title="Fix the login page", pipeline="eng")
+    r = w.api.post(f"/api/v2/tasks/{w.tid}/links/{w.lid}/sync", json={"dry_run": True}, headers=headers("ben-test"))
+    assert r.status_code == 200, r.text
+    assert r.json()["preview"]["status_locked"] == "release_closeout"
+
+
+def test_one_issue_under_two_keys_syncs_with_one_task(world):
+    w = paired(world, read={"issue_id": "10777"})
+    remember(w, "OPS-3", issue_id="10777", status="Doing")
+    tid, lid = F.linked_task(w.api, w.flavor, w.tool, key="OPS-3", title="The login page again", pipeline="eng")
+    r = w.api.post(f"/api/v2/tasks/{tid}/links/{lid}/sync", json={"dry_run": True}, headers=headers("ben-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "issue_already_paired", r.text
+
+
+def scoped_map(w: World, scope: str) -> str:
+    """A status map for one project: Review shows as QA there (the connection's map shows it as In review)."""
+    review = {**MAP[2], "status_id": "s-qa", "status_name": "QA"}
+    rows = [*MAP[:2], review, MAP[4]]
+    body = {"pipeline_id": "eng", "provider": "jira", "connection_id": w.tool, "rows": rows, "scope": scope}
+    made = w.api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert made.status_code == 200, made.text
+    return made.json()["map"]["id"]
+
+
+def map_of(w: World) -> str:
+    with w.store.read() as c:
+        return c.execute("SELECT map_id FROM issue_sync_pairs WHERE id=?", (w.pair,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("by_id", [True, False], ids=["project id", "project key"])
+def test_a_status_map_saved_for_the_project_by_its_id_or_its_key_applies(world, by_id):
+    w = world
+    mapped = scoped_map(w, J.project_id("ENG") if by_id else "ENG")
+    paired(w, read={"scope": J.project_id("ENG"), "scope_key": "ENG"})
+    assert map_of(w) == mapped
+    turn(w)
+    move(w, "eng-review")
+    turn(w)
+    assert posted(w) == ["s-qa"]
+
+
+def test_an_issue_moved_to_another_project_stops_its_project_s_status_map(world):
+    w = world
+    scoped_map(w, J.project_id("ENG"))
+    paired(w, read={"scope": J.project_id("ENG"), "scope_key": "ENG"})
+    turn(w)
+    moved_to(w, "ENG-7", "OPS-3", "OPS")
+    move(w, "eng-review")
+    turn(w)
+    assert posted(w) == []

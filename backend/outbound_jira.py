@@ -491,6 +491,10 @@ def _sync_dispatch(store: Any, row: Any) -> Any:
         return OA.DispatchStopped("blocked" if saved else "lost")
     except _Safe as exc:
         return OA.SafeRejection(exc.wait, exc.error)
+    except issue_sync.Stale as exc:  # stopped at its last permit: nothing was sent
+        with store.transaction() as c:
+            saved = OA.settle(c, row, "canceled", error=exc.reason[:300], token=row["claim_token"])
+        return OA.DispatchStopped("canceled" if saved else "lost")
 
 
 def _sync_on(conn: Any, *, write: bool) -> Connection:
@@ -563,8 +567,17 @@ def set_title(conn: Any, id: str, title: str) -> dict[str, Any]:
     if len(text) > JS.MAX_TITLE:
         raise Blocked(f"Too long for Jira by {len(text) - JS.MAX_TITLE} characters: Tico never cuts a title short")
     on = _sync_on(conn, write=True)
+    _last_check(conn, [])
     _sync_write(on, "PUT", f"/rest/api/3/issue/{quote(id)}", {"fields": {"summary": text}}, "title")
     return {"title": text}
+
+
+def _last_check(conn: Any, ids: list[str]) -> None:
+    """The engine's last permit, just before the write goes (issue_sync `Connection.check`): raises issue_sync.Stale
+    when the write may no longer go."""
+    check = getattr(conn, "check", None)
+    if check is not None:
+        check(ids)
 
 
 def _required(transition: dict[str, Any]) -> list[str]:
@@ -609,6 +622,13 @@ def set_status(conn: Any, id: str, status_id: str) -> dict[str, Any]:
             f"The transition to {target(reaching[0]).get('name') or status_id} needs fields Tico never fills in: {asks}"
         )
     chosen = free[0]
+    try:  # the ids Jira answers to now (it moved: a new key), for close-out's claim on any of them
+        now = _sync_get(on, f"/rest/api/3/issue/{quote(id)}", {"fields": "status"})
+    except _Answer:
+        raise _oa().Refused("Jira answered 404 before the write") from None
+    except _Unreadable as exc:
+        raise _Safe(RETRY_S, str(exc)) from None
+    _last_check(conn, [str(now.get(k)) for k in ("id", "key") if now.get(k)])
     _sync_write(on, "POST", path, {"transition": {"id": str(chosen["id"])}}, "transition", blocked=True)
     return {"transition_id": str(chosen["id"]), "status_id": status_id, "status": str(target(chosen).get("name") or "")}
 

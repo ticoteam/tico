@@ -21,6 +21,11 @@ STATUSES = ("s-todo", "s-doing", "s-review", "s-qa", "s-ship", "s-done")
 UPDATED = "2026-12-01T10:00:00.000+0000"
 
 
+def project_id(key: str) -> str:
+    """The immutable id the fake Jira gives the project `key` names."""
+    return str(10000 + sum(map(ord, key)))
+
+
 @dataclass
 class FakeJiraSite:
     """Issues by key (each an issue_sync_fake.Issue: title, status_id, status_name, scope), every call recorded as the
@@ -29,7 +34,8 @@ class FakeJiraSite:
         answer, nothing written); `lost` lets the next write land and loses its answer. `transitions`, when set for a
         status id, is exactly what Jira offers from it: [{"id", "to": {"id", "name"}, "fields": {...}}]; else every other
         status is offered, with no fields. `search_pages` caps a search page below what was asked; `moved` names the issue
-    an old key now answers for (an issue moved to another project)."""
+    an old key now answers for (an issue moved to another project); `before_write`, once, runs as a status write takes
+    its last look (what changes in Tico in that moment). `fail_page` answers that search page (1 the second) 503."""
 
     issues: dict[str, Any] = field(default_factory=dict)
     calls: list[tuple[Any, ...]] = field(default_factory=list)
@@ -38,8 +44,11 @@ class FakeJiraSite:
     transitions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     searches: list[dict[str, Any]] = field(default_factory=list)
     search_pages: int = 0
+    fail_page: int = 0
+    omit_last: bool = False
     ids: dict[str, str] = field(default_factory=dict)
     moved: dict[str, str] = field(default_factory=dict)  # an old key Jira still answers for: the issue's key now
+    before_write: Any = None  # run once as a status write takes its last look, just before it sends
 
     def writes(self):
         return [c for c in self.calls if c[0] in ("set_title", "set_status")]
@@ -67,7 +76,7 @@ class FakeJiraSite:
                 "summary": found.title,
                 "status": self._status(found.status_id),
                 "updated": UPDATED,
-                "project": {"id": str(10000 + sum(map(ord, found.scope))), "key": found.scope},
+                "project": {"id": project_id(found.scope), "key": found.scope},
             },
         }
 
@@ -137,6 +146,11 @@ class FakeJiraSite:
         fields = request.url.params.get("fields", "")
         if fields == "summary,status":
             self.calls.append(("look", key, fields))
+        elif fields == "status":  # a status write's last look at the ids the issue answers to
+            self.calls.append(("ids", key))
+            if self.before_write is not None:
+                hook, self.before_write = self.before_write, None
+                hook()
         else:
             self.calls.append(("read", (parts[5],)))
         return httpx.Response(200, json=self.issue(key))
@@ -155,10 +169,14 @@ class FakeJiraSite:
                 )
             keys.append(key)
         start = int(body.get("nextPageToken") or 0)
+        if self.fail_page and start and start // max(self.search_pages, 1) == self.fail_page:
+            return httpx.Response(503, json={"errorMessages": ["synthetic: unavailable"]})
         size = min(int(body.get("maxResults") or 50), self.search_pages or 5000)
         page = keys[start : start + size]
         last = start + size >= len(keys)
-        answer: dict[str, Any] = {"issues": [self.issue(k) for k in page], "isLast": last}
+        answer: dict[str, Any] = {"issues": [self.issue(k) for k in page]}
+        if not self.omit_last:
+            answer["isLast"] = last
         if not last:
             answer["nextPageToken"] = str(start + size)
         return httpx.Response(200, json=answer)
