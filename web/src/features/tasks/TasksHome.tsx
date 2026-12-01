@@ -30,7 +30,7 @@ export function TasksHome() {
   const sorting = useNeedsYouSorting(true);
   const rows = flow.data ? forYouCount(flow.data) : 0;
   // an ask with no task opens its sheet over For you (`?ask=`), from its row or from a link
-  const asking = useAskSheet(pill === 'for-you' ? flow.data : undefined);
+  const asking = useAskSheet(pill === 'for-you');
   const tabs: PageTab[] = [
     { label: 'For you', to: '/tasks', count: rows || undefined, target: 'tasks:for-you' },
     // while it is the open pill it stays, so the last Unsnooze does not take the page out from under the person

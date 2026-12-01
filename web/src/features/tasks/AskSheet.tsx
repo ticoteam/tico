@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { useActor } from '@/data';
@@ -7,7 +8,7 @@ import { Dialog } from '@/kit/Dialog';
 import { FlowMark } from '@/kit/FlowMark';
 import { TaskRow } from '@/kit/Row';
 import { Face } from './parts';
-import type { Flow, FlowRequest } from './queries';
+import { flowQuery, type FlowRequest } from './queries';
 
 /* An ask with no task to open (an access request, a key, a key proposal, a paused agent: FlowRequest) is one For you
    row that opens a small sheet over For you, never a page (paradigms P5). The sheet is the address's `?ask=<item id>`,
@@ -30,18 +31,24 @@ function useAskAddress() {
   );
 }
 
-/** The ask the address names (`?ask=`) while For you holds it, and the way to close its sheet. Once For you is read,
-    an ask it does not hold (answered here or elsewhere, or a link to one no longer waiting) lets the address go, so
-    the sheet closes and no later read opens it again. */
-export function useAskSheet(flow: Pick<Flow, 'requests'> | undefined) {
+/** The ask the address names (`?ask=`) while For you holds it, and the way to close its sheet; `on` while For you
+    shows. An ask the list does not hold lets the address go only once a read of Needs you made since this page opened
+    has landed, nothing is being read and it is still missing (answered here or elsewhere, or a link to one no longer
+    waiting): a read kept from before, or one still on its way, may simply not have it yet. A kept read is read again
+    for it. */
+export function useAskSheet(on: boolean) {
+  const read = useQuery({ ...flowQuery, enabled: on });
   const named = useLocation({ select: (l) => (l.search as { ask?: unknown }).ask });
-  const id = typeof named === 'string' && named ? named : undefined;
-  const it = id ? flow?.requests?.find((r) => r.id === id) : undefined;
+  const id = on && typeof named === 'string' && named ? named : undefined;
+  const it = id ? read.data?.requests?.find((r) => r.id === id) : undefined;
   const go = useAskAddress();
-  const gone = !!id && !!flow && !it;
+  const missing = !!id && !it && read.isSuccess && !read.isFetching && !read.isStale;
+  const gone = missing && read.isFetchedAfterMount;
+  const { refetch } = read;
   useEffect(() => {
     if (gone) void go(undefined);
-  }, [gone, go]);
+    else if (missing) void refetch();
+  }, [gone, missing, go, refetch]);
   return { it, close: () => void go(undefined) };
 }
 

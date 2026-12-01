@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
+import { flowQuery } from '@/features/tasks/routing';
 import { Route as tasksRoute } from '@/routes/tasks.index';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -35,6 +36,8 @@ const KEY = {
 };
 const PAUSED = { kind: 'paused', id: 'paused:abc', line: 'Reviewer 1 is paused', since: SINCE, bots: ['bot:rev1'], task_ids: ['t8', 't9'], task: { ...TASK, id: 't8', number: 8, title: 'Review the copy' } };
 const NO_COMPUTER = { ...PAUSED, id: 'paused:def', line: 'Reviewer 1 has no computer', href: '#/settings/computers' };
+// the company's own pause: one row for every agent it stops, and no page that fixes it
+const COMPANY = { kind: 'paused', id: 'paused:co', line: 'The company is paused', since: SINCE, bots: ['bot:rev1', 'bot:ads'], task_ids: ['t8', 't9', 't10'], task: PAUSED.task };
 const ACTORS = [
   { id: 'bot:infra', kind: 'agent', name: 'Infrastructure Owner', slug: 'infra' },
   { id: 'bot:ads', kind: 'agent', name: 'Ad Owner', slug: 'ads' },
@@ -43,6 +46,7 @@ const ACTORS = [
 
 let needs: unknown[] = [];
 let pauseState = 'paused';
+let company = { paused: true, can_control: true };
 let posts: { url: string; body: unknown }[] = [];
 // a POST held until the test lets it answer: the server has not taken it yet
 let held: { url: string; let: () => void }[] = [];
@@ -79,6 +83,7 @@ beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDef
 beforeEach(() => {
   needs = [ACCESS, KEY, PAUSED, ASK];
   pauseState = 'paused';
+  company = { paused: true, can_control: true };
   posts = [];
   held = [];
   holdPosts = false;
@@ -102,6 +107,11 @@ beforeEach(() => {
         needs = needs.filter((n) => n !== KEY);
         return reply({ ok: true });
       }
+      if (u.pathname === '/api/v2/company/resume') {
+        needs = needs.filter((n) => n !== COMPANY);
+        company = { ...company, paused: false };
+        return reply({ paused: false });
+      }
       if (u.pathname === '/api/v2/bots/rev1/control') {
         needs = needs.filter((n) => n !== PAUSED);
         pauseState = 'active';
@@ -113,6 +123,7 @@ beforeEach(() => {
     if (u.pathname === '/api/v2/needs-you/snoozed') return reply({ items: [] });
     if (u.pathname === '/api/v2/pipelines') return reply({ pipelines: [{ id: 'eng', name: 'Engineering', stages: [{ id: 's1', name: 'Inbox' }] }] });
     if (u.pathname === '/api/v2/bots/rev1/pause-state') return reply({ state: pauseState, revision: 3, can_control: true });
+    if (u.pathname === '/api/v2/company/pause') return reply(company);
     return reply({});
   });
 });
@@ -162,12 +173,16 @@ describe('For you: an ask with no task opens its sheet', () => {
     const field = within(dialog).getByLabelText('Key') as HTMLInputElement;
     expect(field.type).toBe('password');
     fireEvent.change(field, { target: { value: ' EAAB-secret ' } });
+    // the key is the browser's alone: never written back as the field's value attribute
+    expect(field.getAttribute('value')).toBeNull();
+    expect(save.disabled).toBe(false);
 
     holdPosts = true;
     fireEvent.click(save);
     await waitFor(() => expect(posts).toEqual([{ url: '/api/v2/credential-requests/k1/save', body: { value: 'EAAB-secret' } }]));
     expect(save.getAttribute('aria-busy')).toBe('true');
     expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(field.value).toBe(''); // emptied as it was sent
 
     await letHeld();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -185,7 +200,11 @@ describe('For you: an ask with no task opens its sheet', () => {
     fireEvent.click(resume);
     await waitFor(() => expect(posts.map((p) => p.url)).toEqual(['/api/v2/bots/rev1/control']));
     expect(posts[0]?.body).toMatchObject({ action: 'resume', expected_revision: 3 });
-    expect(resume.getAttribute('aria-busy')).toBe('true');
+    // the agent's pause read flips at once, yet Resume stays in the sheet, busy, until the server answers
+    await waitFor(() => expect(queryClient.getQueryData<{ state: string }>(['team', 'pause', 'rev1'])?.state).toBe('active'));
+    const still = within(dialog).getByRole('button', { name: 'Resume' });
+    expect(still.getAttribute('aria-busy')).toBe('true');
+    expect(within(dialog).queryByRole('link')).toBeNull();
 
     await letHeld();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -226,6 +245,47 @@ describe('For you: an ask with no task opens its sheet', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(screen.queryByRole('dialog')).toBeNull();
     scrolled.mockRestore();
+  });
+
+  it("the company's own pause: Resume lifts it for an owner or admin, busy until the server takes it", async () => {
+    needs = [COMPANY, ASK];
+    show('/tasks');
+    fireEvent.click(await screen.findByTitle('The company is paused'));
+    const dialog = await sheet();
+    expect(within(dialog).getByText('3 tasks wait on it')).toBeTruthy();
+    const resume = await within(dialog).findByRole('button', { name: 'Resume' });
+
+    holdPosts = true;
+    fireEvent.click(resume);
+    await waitFor(() => expect(posts.map((p) => p.url)).toEqual(['/api/v2/company/resume']));
+    expect(within(dialog).getByRole('button', { name: 'Resume' }).getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    await letHeld();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByTitle('The company is paused')).toBeNull());
+  });
+
+  it("the company's own pause offers no Resume to someone who may not lift it, and no agent's own Resume", async () => {
+    needs = [COMPANY, ASK];
+    company = { paused: true, can_control: false };
+    show('/tasks');
+    fireEvent.click(await screen.findByTitle('The company is paused'));
+    const dialog = await sheet();
+    expect(await within(dialog).findByText('The owner or an admin can resume the company')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Resume' })).toBeNull();
+    expect(queryClient.getQueryData(['team', 'pause', 'rev1'])).toBeUndefined();
+  });
+
+  it('a link to an ask a kept read does not have yet waits for a fresh read, which opens it', async () => {
+    // For you was read before the key was asked for, and that read is still kept
+    needs = [ACCESS, ASK];
+    await queryClient.fetchQuery(flowQuery);
+    needs = [ACCESS, KEY, ASK];
+    const router = show('/tasks?ask=key%3Ak1');
+    const dialog = await sheet();
+    expect(within(dialog).getByRole('heading', { name: 'Ad Owner needs a Meta Page token' })).toBeTruthy();
+    expect(askOf(router)).toBe('key:k1');
   });
 
   it('a link to an ask opens its sheet over For you; a link to one no longer waiting opens For you alone', async () => {

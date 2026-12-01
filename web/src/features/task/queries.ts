@@ -901,6 +901,28 @@ function answerRequest<T>(item: string, send: (idem: string) => Promise<T>, take
   }).finally(again);
 }
 
+/** The company-wide pause (GET /api/v2/company/pause, people only): whether it is on, and whether the reader may resume
+    it (the owner and admins). Not in the v2 spec, so read by hand. */
+export interface CompanyPause {
+  paused: boolean;
+  can_control: boolean;
+}
+export const companyPauseQuery = queryOptions({
+  queryKey: ['company-pause'] as const,
+  queryFn: ({ signal }) => api.get<CompanyPause>('/api/v2/company/pause', { signal }),
+});
+
+/** Lift the company pause (POST /api/v2/company/resume): every agent paused by it runs again; one paused on its own
+    stays paused. Shown once the server has taken it. */
+export const resumeCompany = () =>
+  write({
+    key: companyPauseQuery.queryKey,
+    wait: true,
+    optimistic: (cur: CompanyPause | undefined) => cur,
+    settle: (cur: CompanyPause | undefined) => cur && { ...cur, paused: false },
+    send: (idem) => api.post<unknown>('/api/v2/company/resume', {}, { idempotencyKey: idem }),
+  });
+
 /** An access request as its route answers: where it stands now, whoever settled it, and the level it is for. */
 export interface AccessAnswer {
   state: string;
