@@ -324,6 +324,8 @@ class TestProbe:
         assert google_mcp.probe("gmail", "tok") == "disabled"
 
     def test_unknown(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+
         def crash(*a, **kw):
             raise Problem("network", "boom", 502)
 
