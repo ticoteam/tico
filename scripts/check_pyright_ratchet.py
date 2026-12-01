@@ -178,10 +178,13 @@ def growth(ref, config, legacy):
         old_config = json.loads(old_config_text)
         for pattern in sorted(set(config.get("exclude", [])) - set(old_config.get("exclude", []))):
             problems.append(f"pyrightconfig.json exclude added: {pattern} (excluded code is not checked)")
+        checked = set(modules(config))
         for path in sorted(set(old_config.get("strict", [])) - set(config.get("strict", []))):
             covered = [p for p in git_files(ref, path) if p.endswith(".py")]
-            if covered and all(is_strict_path(renames.get(p, ""), config) for p in covered):
-                continue  # the path moved: every module it covered is strict by path where it is now
+            if covered and all(
+                renames.get(p) in checked and is_strict_path(renames.get(p, ""), config) for p in covered
+            ):
+                continue  # the path moved: every module it covered is checked, and strict by path, where it is now
             problems.append(f"pyrightconfig.json strict path removed: {path}")
         old_mode = old_config.get("typeCheckingMode", "standard")
         if MODE_RANK.get(config.get("typeCheckingMode"), -1) < MODE_RANK.get(old_mode, -1):

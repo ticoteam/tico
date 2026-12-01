@@ -122,7 +122,7 @@ ROUTES = "".join(
 )
 
 
-def _moved_repo(tmp_path, monkeypatch, *, strict):
+def _moved_repo(tmp_path, monkeypatch, *, strict, include=("backend",)):
     """A base with a legacy module and a strict package at the top of backend/, then both moved under
     backend/modules/x/: the module's install closure made module-level (every line re-indented), the package as is."""
     git(tmp_path, "init", "-q", "-b", "main")
@@ -144,7 +144,7 @@ def _moved_repo(tmp_path, monkeypatch, *, strict):
     write_text(tmp_path / "backend" / "modules" / "x" / "routes.py", dedented.replace("@app.", "@router."))
     write_text(tmp_path / "scripts" / "pyright-legacy-modules.txt", "# legacy\nbackend/modules/x/routes.py\n")
     config = {
-        "include": ["backend"],
+        "include": list(include),
         "strict": ["backend/modules/x/books" if strict else "backend/records"],
         "typeCheckingMode": "standard",
     }
@@ -165,6 +165,15 @@ def test_a_module_moved_and_reindented_and_a_strict_package_moved_whole_are_not_
 
 def test_a_strict_path_whose_modules_are_no_longer_strict_is_still_a_removal(tmp_path, monkeypatch):
     config = _moved_repo(tmp_path, monkeypatch, strict=False)
+    assert check_pyright_ratchet.growth("HEAD", config, ["backend/modules/x/routes.py"]) == [
+        "pyrightconfig.json strict path removed: backend/books"
+    ]
+
+
+def test_a_strict_package_moved_outside_what_pyright_checks_is_still_a_removal(tmp_path, monkeypatch):
+    """The new strict path names the moved package, but `include` no longer reaches it: pyright checks none of it."""
+    include = ("backend/other.py", "backend/modules/x/routes.py")
+    config = _moved_repo(tmp_path, monkeypatch, strict=True, include=include)
     assert check_pyright_ratchet.growth("HEAD", config, ["backend/modules/x/routes.py"]) == [
         "pyrightconfig.json strict path removed: backend/books"
     ]

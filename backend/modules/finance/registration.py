@@ -290,8 +290,9 @@ def register() -> None:
 
 def mount(app: FastAPI) -> None:
     """Add Finance's routes to `app`, in the order create_app added them before A-4: finance_routes.py's, then
-    finance_ads_routes.py's, then the bills address's. Their paths are all under /api/v2/finance/, so no route of another
-    module answers one of them, wherever create_app calls this."""
+    finance_ads_routes.py's, then the bills address's. create_app calls it where it installed finance_routes, so the
+    ad spend and bills address routes now come before Contacts' and Products'; their paths are all under
+    /api/v2/finance/, so neither answers a request the other did."""
     from . import finance_ads_routes, finance_routes
 
     for made in (finance_routes.router, finance_ads_routes.router, bills_address.router):
