@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { ApiError } from '@/api/client';
 import { Button } from '@/kit/Button';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
 import { ConsentDialog } from './LinkSync';
-import { banners, wordsFor, type Banner, type BannerAction, type SyncPair } from './model';
+import { banners, isSyncable, wordsFor, type Banner, type BannerAction, type SyncPair } from './model';
 import { resolveSync, stopSync, taskSyncQuery, type Resolution } from './queries';
 import './sync.css';
 
@@ -20,7 +21,7 @@ export interface SyncBannersProps {
 }
 
 export function SyncBanners({ task, pipeline, links }: SyncBannersProps) {
-  const syncable = links.some((l) => l.source && l.connection_id);
+  const syncable = links.some(isSyncable);
   const sync = useQuery({ ...taskSyncQuery(task), enabled: syncable });
   const pair = sync.data;
   if (!pair) return null;
@@ -56,8 +57,9 @@ function SyncBanner({ banner: b, pair, task, pipeline, link }: { banner: Banner;
       }
     } catch (e) {
       setSaid(e instanceof Error ? e.message : "Couldn't do that");
-      // A move the stage's checks refused can still go with a reason, as any person's move can.
-      if (a.choice === 'move_as_me' && why === null) setWhy('');
+      // A move the stage's checks refused (task_not_met) can still go with a reason, as any person's move can; no
+      // reason helps any other refusal.
+      if (a.choice === 'move_as_me' && why === null && e instanceof ApiError && e.code === 'task_not_met') setWhy('');
     } finally {
       setBusy(null);
     }

@@ -242,6 +242,17 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
 
+  it('read a task’s sync pair again when the sync engine holds, pauses or settles it: the row leaves the pair out @live', () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const sync = [...detail, 'sync'];
+    queryClient.setQueryData(detail, task('t1'));
+    queryClient.setQueryData(sync, { id: 'p1', state: 'active', fields: [] });
+    FakeEventSource.last.feed(taskFrame(901, task('t1'), 'sync'));
+    flushFrame();
+    expect(queryClient.getQueryState(sync)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+  });
+
   it('a ❓ event that carries the task’s row lands the row, and leaves the task owed its read: a closed task reopens fresh @live', () => {
     const detail = ['tasks', 'detail', 't1'];
     // a task read before and closed since: nothing observes it, so its read waits for the next open

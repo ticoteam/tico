@@ -74,6 +74,12 @@ describe('the banners on a synced task', () => {
     expect(choices(b!)).toEqual(['move_as_me', 'keep_tico', 'wait']);
   });
 
+  it('a held status whose issue moved to a status that maps nowhere still sends Tico\'s status, with no move to make', () => {
+    const [b] = banners(pair({ fields: [held('status', 'held', { target: null, missing: ['PR open'], remote: 's-9' })] }));
+    expect(choices(b!)).toEqual(['keep_tico', 'wait']);
+    expect(b?.actions[0]?.label).toBe("Send Tico's status");
+  });
+
   it('a held title has no move to make as you', () => {
     const [b] = banners(pair({ fields: [held('title', 'held', { remote: 'New title' })] }));
     expect(choices(b!)).toEqual(['keep_tico', 'wait']);
@@ -141,6 +147,12 @@ describe('the status mapping table', () => {
     expect(got.ok).toBe(true);
     expect(got.rows[0]?.note).toMatch(/Review also sends In Progress/);
     expect(got.rows[1]?.note).toMatch(/Build also sends In Progress/);
+  });
+
+  it('one stage taking the same status in twice is refused, as the server refuses it', () => {
+    const got = checkMap([row('eng-build', 's-2', true, true), row('eng-build', 's-2', true, false)], stages, names, wordsFor('jira'));
+    expect(got.ok).toBe(false);
+    expect(got.rows[1]?.error).toMatch(/In Progress already moves a task to Build/);
   });
 
   it('a stage that sends two statuses is refused', () => {

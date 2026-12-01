@@ -43,6 +43,8 @@
 .sync-map-row.is-head{font-size:var(--t-xs);color:var(--muted)}
 .sync-map-row.is-done{border-top:1px solid var(--line)}
 .sync-map-stage{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.sync-map-switch{display:inline-flex;align-items:center;gap:var(--s-1)}
+.sync-map-dir{display:none;font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .sync-map-check{grid-column:1 / -1;margin:0 0 var(--s-1);font-size:var(--t-sm);line-height:var(--lh);color:var(--muted)}
 .sync-map-check.is-error{color:var(--ink);font-weight:var(--w-strong)}
 .sync-map-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-top:var(--s-3)}
@@ -52,5 +54,6 @@
 @media (width <= 560px){
   .sync-map-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .sync-map-row.is-head{display:none}
+  .sync-map-dir{display:inline}
   .sync-sides{grid-template-columns:minmax(0,1fr)}
 }

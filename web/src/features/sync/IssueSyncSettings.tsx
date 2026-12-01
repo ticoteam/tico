@@ -68,7 +68,13 @@ export function IssueSyncSettings({ open }: { open?: string }) {
           Mapped: {saved.map((m) => `${(connections.data ?? []).find((c) => c.connection_id === m.connection_id)?.name ?? m.connection_id}${m.scope ? ` ${m.scope}` : ''}`).join(', ')}
         </p>
       )}
-      {connection && (
+      {connection && maps.isError && (
+        <p className="sync-note" role="alert">
+          Couldn't read this pipeline's mappings: {maps.error.message}
+        </p>
+      )}
+      {/* The draft starts from the saved map, so the table waits for the maps: a blank draft saved over them drops rows. */}
+      {connection && maps.isSuccess && (
         <MapTable
           key={`${pipeline.id}|${provider}|${connection.connection_id}|${scope}`}
           pipelineId={pipeline.id}
@@ -179,10 +185,17 @@ export function MapTable({ pipelineId, stages, mayChange, provider, connectionId
                 <span role="cell">
                   <Select label={`${w.status} for ${name}`} labelHidden value={r.status_id} options={options} onValueChange={(v) => set(i, { status_id: v })} disabled={!mayChange} error={!!c.error} />
                 </span>
-                <span role="cell">
+                {/* on a phone the column heads are gone: each switch carries its direction beside it */}
+                <span role="cell" className="sync-map-switch">
+                  <span className="sync-map-dir" aria-hidden="true">
+                    To {w.label}
+                  </span>
                   <Switch label={`${name} sends it to ${w.label}`} labelHidden checked={r.outbound} onCheckedChange={(on) => set(i, { outbound: on })} disabled={!mayChange} />
                 </span>
-                <span role="cell">
+                <span role="cell" className="sync-map-switch">
+                  <span className="sync-map-dir" aria-hidden="true">
+                    From {w.label}
+                  </span>
                   <Switch label={`It moves a task to ${name}`} labelHidden checked={r.inbound} onCheckedChange={(on) => set(i, { inbound: on })} disabled={!mayChange} />
                 </span>
                 <span role="cell">

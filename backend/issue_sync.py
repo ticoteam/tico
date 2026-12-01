@@ -68,6 +68,12 @@ def live_pair(c: Any, task_id: str) -> Row | None:
     return _one(c, f"SELECT * FROM issue_sync_pairs WHERE task_id=? AND {LIVE}", (task_id,))
 
 
+def _shown(c: Any, task_id: str) -> None:
+    """A `sync` change on the task's stream: what its open view shows of the pair (a hold put or lifted, a wait, a
+    pause, a stop) moved, and the task's row leaves the pair out (web/src/live/patch.ts reads it again)."""
+    c.execute("INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('tasks','sync',?,?)", (task_id, H.now()))
+
+
 # ----------------------------------------------------------------------------- ending a pair
 
 
@@ -82,6 +88,7 @@ def _detach(c: Any, actor: str, where: str, args: tuple[Any, ...], reason: str) 
             (now, reason, pair["id"]),
         )
         H.event(c, actor, "issue_sync.detached", pair["task_id"], {"pair": pair["id"], "reason": reason})
+        _shown(c, str(pair["task_id"]))
         cancel_open(c, str(pair["id"]), f"The sync ended ({reason})")
     return [str(p["id"]) for p in found]
 
@@ -177,6 +184,7 @@ def _closeout_off(c: Any, pair: Row, actor: str) -> bool:
     c.execute("UPDATE issue_sync_pairs SET map_id=NULL WHERE id=?", (pair["id"],))
     if off:
         H.event(c, actor, "issue_sync.status_off", pair["task_id"], {"pair": pair["id"], "reason": "release_closeout"})
+        _shown(c, str(pair["task_id"]))
     return bool(off)
 
 
@@ -1112,6 +1120,8 @@ def pause(c: Any, pair_id: str, line: str) -> bool:
     )
     pair = _one(c, "SELECT task_id, owner FROM issue_sync_pairs WHERE id=?", (pair_id,)) or {}
     H.event(c, H.TICO_ACTOR, "issue_sync.paused", pair.get("task_id"), {"pair": pair_id, "line": line})
+    if pair:
+        _shown(c, str(pair["task_id"]))
     cancel_open(c, pair_id, line)
     return True
 
@@ -1159,6 +1169,7 @@ def _hold(c: Any, pair: Row, field: str, code: str, line: str, detail: Row) -> b
         pair["task_id"],
         {"pair": pair["id"], "field": field, "code": code, "owner": pair["owner"], "line": line},
     )
+    _shown(c, str(pair["task_id"]))
     return True
 
 
@@ -1170,7 +1181,7 @@ def _settle(c: Any, pair: Row, field: str, base: str, local: str, far: str, reas
         "needs_owner=0, action_id=NULL, updated_at=? WHERE pair_id=? AND field=?",
         (base, now, local, far, reason, now, pair["id"], field),
     )
-    c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair["id"], field))
+    _lift(c, str(pair["id"]), field)
 
 
 def _clear(c: Any, pair_id: str, field: str) -> None:
@@ -1180,7 +1191,15 @@ def _clear(c: Any, pair_id: str, field: str) -> None:
         "WHERE pair_id=? AND field=?",
         (H.now(), pair_id, field),
     )
-    c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair_id, field))
+    _lift(c, pair_id, field)
+
+
+def _lift(c: Any, pair_id: str, field: str) -> None:
+    """Let the field's hold go; a hold there was is a change its task's open view shows."""
+    if c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair_id, field)).rowcount:
+        task = _one(c, "SELECT task_id FROM issue_sync_pairs WHERE id=?", (pair_id,))
+        if task:
+            _shown(c, str(task["task_id"]))
 
 
 def _status_base(stage: str, status: str) -> str:
@@ -1235,7 +1254,7 @@ def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row
         "WHERE pair_id=? AND field=?",
         (row["id"], H.now(), pair["id"], field),
     )
-    c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair["id"], field))
+    _lift(c, str(pair["id"]), field)
     return row
 
 
@@ -2069,6 +2088,7 @@ def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str,
     if choice == "wait":
         c.execute("UPDATE issue_sync_holds SET waited_at=? WHERE pair_id=? AND field=?", (H.now(), pair["id"], field))
         c.execute("UPDATE issue_sync_fields SET needs_owner=0 WHERE pair_id=? AND field=?", (pair["id"], field))
+        _shown(c, str(task["id"]))
     elif choice == "retry":
         if hold["code"] == "failed":
             pair = _fresh(c, pair)  # the failed write's key would answer the failed row
