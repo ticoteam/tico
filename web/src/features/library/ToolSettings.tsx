@@ -140,7 +140,7 @@ export function useGoogle() {
           : key && ownDomain === key.domain
             ? 'Covered once Workspace connects'
             : oauthEditable
-              ? 'Not connected · needs a Google OAuth app'
+              ? 'Needs Google OAuth'
               : !admin
                 ? 'Ask an admin to connect Workspace or Google OAuth'
                 : 'Not set up';
@@ -428,7 +428,8 @@ export function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose:
           <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noreferrer">
             Google Cloud
           </a>{' '}
-          and enable <strong>Gmail API</strong> and <strong>Google Calendar API</strong>.
+          and enable <strong>Gmail API</strong>, <strong>Gmail MCP API</strong>, <strong>Google Calendar API</strong>, and{' '}
+          <strong>Calendar MCP API</strong>.
         </li>
         <li>
           Under{' '}
@@ -442,7 +443,9 @@ export function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose:
           <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">
             Clients
           </a>{' '}
-          create a <strong>Web application</strong>, add the redirect address below, then paste the client ID and secret here.
+          create a <strong>Web application</strong>, check{' '}
+          <strong>&ldquo;Use this client for an AI-powered agent&rdquo;</strong>, add the redirect address below, then
+          paste the client ID and secret here.
         </li>
       </ol>
       <Copyable label="Redirect address" value={app.redirect_uri} shown />
