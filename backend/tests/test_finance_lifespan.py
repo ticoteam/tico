@@ -133,12 +133,15 @@ class _Workers:
     def __init__(self) -> None:
         self.stops: list[str] = []
         self.exits: list[str] = []
+        self.calls: list[Any] = []  # each stop and cleanup, in the order the way out runs them
 
-    def on_stop(self, name: str, _stop: Any) -> None:
+    def on_stop(self, name: str, stop: Any) -> None:
         self.stops.append(name)
+        self.calls.append(stop)
 
-    def on_exit_thread(self, name: str, _cleanup: Any, *_: Any) -> None:
+    def on_exit_thread(self, name: str, cleanup: Any, *_: Any) -> None:
         self.exits.append(name)
+        self.calls.append(cleanup)
 
 
 def demo_run(store: Any, vault: Any) -> module_lifespans.Run:
@@ -164,6 +167,13 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
     ((loop,),) = (run.loops.started,)
     assert (loop.name, loop.interval()) == ("finance_demo", lifespan.DEMO_SECONDS)
     assert run.workers.stops == run.workers.exits == ["finance"], "no background stop in a demo: Finance's own"
+    stopped: list[tuple[list[Any], float]] = []
+    monkeypatch.setattr(background, "stop_loops", lambda loops, timeout=0.0: stopped.append((list(loops), timeout)))
+    for call in run.workers.calls:
+        call()
+    assert stopped == [([sync._worker], 0), ([sync._worker], background.STOP_WAIT)], (
+        "the demo stops only the bank worker it started, never another run's Gateway, books or ad import workers"
+    )
     ran: list[str] = []
     for name in ("drain_events", "watch_documents"):
         monkeypatch.setattr(FA, name, lambda c, *a, _name=name: ran.append(_name))

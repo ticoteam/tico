@@ -16,7 +16,7 @@ start, restart or sweep any of it.
   run of "finance_upkeep" is recorded per pass for Settings > Routines.
 - A demo (no scheduler) runs the bank worker and the short demo jobs (waiting events, documents) every DEMO_SECONDS,
   only when a developer's local Mercury (TICO_MERCURY_BASE, scripts/finance_e2e.sh) stands in for the real one. With
-  no background stop in such a run, Finance stops that worker itself.
+  no background stop in such a run, Finance stops that worker (and only that one) itself.
 
 The vault each worker uses is the one this run's app was built with; what Finance seals reads the vault bound to the
 store that handed out the connection (store/tico.py `_cipher`), never one another app left behind."""
@@ -73,15 +73,16 @@ def start(run: Run) -> None:
             Periodic("finance_demo", lambda: demo_tick(run.store), every=DEMO_SECONDS, on_error=_logged("finance_demo"))
         )
         if not (run.timers or run.rehearsal):
-            # No background stop in a demo's run: Finance stops its own workers, signalled with the other stops, then
-            # joined after the workers end.
-            run.workers.on_stop("finance", lambda: stop(0))
-            run.workers.on_exit_thread("finance", stop)
+            # No background stop in a demo's run: Finance stops the bank worker it started (never the other workers,
+            # which another run in the process may own), signalled with the other stops, then joined after the workers.
+            run.workers.on_stop("finance", lambda: stop_demo(0))
+            run.workers.on_exit_thread("finance", stop_demo)
 
 
-def stop(timeout: float = background.STOP_WAIT) -> None:
-    """Stop Finance's workers: every stop event set and doorbell rung first, then one `timeout` for all their joins."""
-    background.stop_loops([module._worker for module in _workers()], timeout)  # pyright: ignore[reportPrivateUsage] - each worker module's own Loop
+def stop_demo(timeout: float = background.STOP_WAIT) -> None:
+    """Stop the bank worker a demo started: its stop event set and doorbell rung, then up to `timeout` for its join."""
+    _gateway, sync, _books, _ads = _workers()
+    background.stop_loops([sync._worker], timeout)  # pyright: ignore[reportPrivateUsage] - the bank worker module's own Loop
 
 
 def _local_mercury() -> bool:
