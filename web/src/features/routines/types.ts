@@ -171,7 +171,7 @@ export interface Hook {
 export interface Delivery {
   delivery: string;
   received_at: string;
-  outcome: 'accepted' | 'refused' | 'rate_limited' | 'replayed' | 'duplicate' | string;
+  outcome: 'accepted' | 'refused' | 'rate_limited' | 'replayed' | 'duplicate' | 'module_off' | string;
   reason?: string | null;
   type?: string | null;
   tasks?: number;

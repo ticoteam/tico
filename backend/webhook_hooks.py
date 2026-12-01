@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .store_hooks import OFF, Off, StoreHooks
+from .store_hooks import OFF, NotRegistered, Off, StoreHooks
 
 Deliver = Callable[[Any, str, dict[str, Any]], dict[str, Any]]
 Relayed = Callable[..., object]
@@ -100,7 +100,7 @@ def off_words(consumer: str) -> str:
 
 def handlers(c: Any, consumer: str) -> Handlers | None:
     """The handlers a delivery to `consumer`'s trigger reaches in `c`'s store: its own, else the process's; None when
-    that store turned them off. A LookupError when the process registered none for `consumer`."""
+    that store turned them off. NotRegistered (a LookupError) when the process registered none for `consumer`."""
     own = _stores.find(c, consumer)
     if isinstance(own, Off):
         return None
@@ -108,16 +108,16 @@ def handlers(c: Any, consumer: str) -> Handlers | None:
         return own
     found = _handlers.get(consumer)
     if found is None:
-        raise LookupError(f"No webhook handlers for {consumer}: call backend.api_routing.register_modules() first")
+        raise NotRegistered(f"No webhook handlers for {consumer}: call backend.api_routing.register_modules() first")
     return found
 
 
 def relay_handlers(c: Any, trigger_id: str) -> tuple[str, Handlers | None]:
     """(the consumer whose system relay trigger this is, its handlers in `c`'s store or None when off there). A
-    LookupError when no module registered this relay."""
+    NotRegistered when no module registered this relay."""
     consumer = relay_owner(trigger_id)
     if consumer is None:
-        raise LookupError(
+        raise NotRegistered(
             f"No module registered the relay {trigger_id}: call backend.api_routing.register_modules() first"
         )
     return consumer, handlers(c, consumer)

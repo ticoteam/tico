@@ -33,6 +33,12 @@ class Off:
 OFF = Off()
 
 
+class NotRegistered(LookupError):
+    """The process never registered the module a call needs (backend/api_routing.py `register_modules` did not run for
+    it). Unlike a module a store turned Off, nothing is done or recorded and the caller tries again later: a sender's
+    call is not acked, and the webhook relay keeps HQ's envelope where it is instead of skipping it as poison."""
+
+
 def database(c: Any) -> str | None:
     """The file `c` has open as its main database, by its real path; None for a database in memory or no connection."""
     execute = getattr(c, "execute", None)

@@ -53,7 +53,7 @@ from fastapi import Request
 
 from . import api_routing
 from . import event_catalog as CAT, hubdb as H, templating, tico_notices, task_trigger_rules as TTR
-from .store_hooks import OFF, Off, StoreHooks
+from .store_hooks import OFF, NotRegistered, Off, StoreHooks
 from .migrations import renames
 from .api_contract import api_v2
 from .deps import Injected
@@ -1498,8 +1498,9 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
     wake for that bot; likewise one send per endpoint and one ask per maker. An `ignore` that names no bot ends the
     rows after it for every target. The same (event, ctx.trigger, ctx.delivery) twice does nothing the second time.
 
-    Returns what was done, one `{rule_id, outcome, target, ok, detail}` per row that fired. Never raises: an error
-    does nothing at all, is logged, and leaves a `rule.event_error` event."""
+    Returns what was done, one `{rule_id, outcome, target, ok, detail}` per row that fired. An error does nothing at
+    all, is logged, and leaves a `rule.event_error` event; only NotRegistered (a process that registered no module's
+    rule actions) is raised as well, so the call fails and is tried again rather than judged without them."""
     ctx = ctx if isinstance(ctx, dict) else {}
     try:
         conn.execute("SAVEPOINT rule_event")
@@ -1511,6 +1512,8 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
             conn.execute("ROLLBACK TO rule_event")
             conn.execute("RELEASE rule_event")
             raise
+    except NotRegistered:
+        raise
     except Exception as exc:  # noqa: BLE001 - nothing happens on an error: no fail-open for an outsider's event
         log.warning("Rules could not judge %s: %s", event, exc)
         try:
@@ -1529,6 +1532,17 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
         except Exception:  # noqa: BLE001
             pass
         return []
+
+
+def _no_runner(action):
+    """NotRegistered for a matching action row whose action has no runner because this process registered no module's
+    rule actions at all (a module action: not one of Core's). Raised inside judge_event's savepoint, so the event's
+    seen marker goes with it and the event is judged again once the module is registered, never recorded as "this rule
+    needs a task". A store that runs the module Off has its explicit off runner, and a process with modules registered
+    still records an unknown action as before."""
+    if _MODULE_ACTIONS or action in TASK_ACTIONS:
+        return
+    raise NotRegistered(f"No runner for the rule action {action!r}: call backend.api_routing.register_modules() first")
 
 
 def _judge_event(conn, event, ctx, actor):
@@ -1595,6 +1609,8 @@ def _judge_event(conn, event, ctx, actor):
             )
             continue
         else:
+            if outcome == ACTION:
+                _no_runner(params.get("action"))
             ok, detail = False, "this rule needs a task"
         done.append({"rule_id": row["id"], "outcome": outcome, "target": key[1], "ok": ok, "detail": detail})
     for item in done:
