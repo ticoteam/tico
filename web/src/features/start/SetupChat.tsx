@@ -99,10 +99,10 @@ export const liveOf = (approved: number) => (approved > 0 ? `You’re live. Your
 
 /** The connection a named tool has, once it works or waits to be checked (not one that needs a key or a sign-in). */
 function connectionOf(rows: readonly ToolRow[] | undefined, id: string): ToolRow | undefined {
-  // an agent's declaration is not a connection, a sign-in still owed is not one yet, and a built-in (always listed) is
-  // one only when on
+  // an agent's declaration is not a connection, and a sign-in still owed is not one yet; a key or a website waiting
+  // to be checked is, and any other row (Slack, GitHub: always listed, Off as idle) only when on
   const ours = (r: ToolRow) => (id === 'slack' ? r.kind === 'slack' : r.kind !== 'declared' && (r.service === id || r.vendor === id));
-  const works = (r: ToolRow) => (r.kind === 'slack' || r.kind === 'github' ? r.status.tone === 'ok' : r.status.tone !== 'fail' && r.status.tone !== 'wait');
+  const works = (r: ToolRow) => (r.kind === 'api' || r.kind === 'website' ? r.status.tone !== 'fail' && r.status.tone !== 'wait' : r.status.tone === 'ok');
   return rows?.find((r) => ours(r) && works(r) && !r.requestable);
 }
 
@@ -143,7 +143,8 @@ function Chat({ record, me }: { record: SetupRecord; me: Me }) {
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
   const file = record.company_import;
-  const index = useQuery({ ...toolsQuery, enabled: !!file?.tools?.length });
+  const tools = (file?.tools ?? []).filter((t) => !MAIL.has(t.id));
+  const index = useQuery({ ...toolsQuery, enabled: tools.length > 0 });
   const [skipped, skip] = useSkips(`tico.setup.skipped.${file?.fingerprint || 'here'}`);
   const [failed, setFailed] = useState(false);
   const finish = useAction('setup.finish');
@@ -152,7 +153,6 @@ function Chat({ record, me }: { record: SetupRecord; me: Me }) {
   const plan = (subs.data?.subscriptions ?? []).find(providerReady);
   const company = config?.company_name || record.names.company_name;
   const mailbox = mine.data?.status === 'connected' ? mine.data.mailbox || 'Connected' : google.data?.me?.covered_by_workspace ? google.data.me.mailbox : '';
-  const tools = (file?.tools ?? []).filter((t) => !MAIL.has(t.id));
   const people = (file?.people ?? []).filter((p) => !!p.email?.trim());
 
   // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
