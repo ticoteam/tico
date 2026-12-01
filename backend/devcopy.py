@@ -91,6 +91,10 @@ EMPTY = (
     # A task paired with an outside issue (backend/issue_sync.py) and each field's baseline: a copy syncs nothing.
     "issue_sync_pairs",
     "issue_sync_fields",
+    # The sync engine's place in the change log, each pair's consented audience and what waits on its owner.
+    "issue_sync_cursor",
+    "issue_sync_audience",
+    "issue_sync_holds",
     "schedules",
     "schedule_config",
     "schedule_occurrences",

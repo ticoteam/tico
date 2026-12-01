@@ -2305,6 +2305,13 @@ def task_update(
     from . import task_calls
 
     mine = H._task_party(conn, actor, row) or H.general_manager_acts(conn, actor, row)
+    if H.actor_kind(actor) == "integration":
+        # Two-way issue sync's integration (backend/issue_sync.py) renames the task it syncs, nothing else.
+        others = (status, note, owner, due, lane, labels, rank, goal_id, number, private, roles, visibility)
+        more = (public_title, public_summary, approval_id, size, human_role, entity_id)
+        if any(v is not None for v in others + more) or clear_size:
+            H.refuse(conn, actor, "identity", "Sync changes only a task's title and stage")
+        mine = True
     if actor == H.GENERAL_MANAGER and actor not in (row["owner_id"], row["requester_id"]):
         # Its grant is narrow (general_manager_acts): notes, a move and a reassignment, nothing else.
         beyond = [
@@ -2581,6 +2588,10 @@ def actor_name(conn: Any, actor: Any) -> Any:
     H = _H()
     if actor == H.TICO_ACTOR:
         return "Tico"  # Tico itself (hubdb_core.TICO_ACTOR): never shown as the id it is stored under
+    if H.actor_kind(actor) == "integration":
+        from . import issue_sync
+
+        return issue_sync.actor_label(conn, actor)  # "Jira (via sync)": never the connection's id
     key = H.actor_id(actor)
     if not str(actor).startswith("human:"):
         row = H.bot(conn, key)

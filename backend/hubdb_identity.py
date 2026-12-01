@@ -67,6 +67,10 @@ def _actor_exists(conn: Any, actor: Any):
         return H.bot(conn, actor_id(actor)) is not None
     if kind == "human":
         return H.human(conn, actor_id(actor)) is not None
+    if kind == "integration":
+        from . import issue_sync
+
+        return issue_sync.integration_exists(conn, actor)
     return False
 
 

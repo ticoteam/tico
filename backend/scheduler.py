@@ -588,6 +588,12 @@ class Scheduler:
             outbound_actions.ensure()  # the outbound gate's worker, if it died
         except Exception as exc:  # noqa: BLE001 - one step's fault goes on this pass's health row
             failures.append({"outbound_actions": type(exc).__name__})
+        try:
+            from . import issue_sync
+
+            issue_sync.ensure()  # two-way issue sync's engine, if it died
+        except Exception as exc:  # noqa: BLE001 - one step's fault goes on this pass's health row
+            failures.append({"issue_sync": type(exc).__name__})
         if self.swept is None or at - self.swept >= timedelta(hours=1):
             # Deadline work that cannot wait for Clean up (backend/maintenance_steps/clean_up.py holds the pruning). Marked
             # first, so a failing sweep retries hourly, not every tick.

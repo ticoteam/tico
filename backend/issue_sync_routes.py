@@ -8,9 +8,11 @@ its links names, its end, and the status maps between a pipeline's stages and a 
     POST   /api/v2/issue-sync/maps                {pipeline_id, provider, connection_id, scope, rows}
     PUT    /api/v2/issue-sync/maps/{mid}          {rows}
     DELETE /api/v2/issue-sync/maps/{mid}
+    GET    /api/v2/tasks/{tid}/sync                                              the task's pair and each field
+    POST   /api/v2/tasks/{tid}/sync/resolve       {field, choice, why?}          the owner's answer to a field
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Request
 from pydantic import Field
@@ -55,6 +57,14 @@ class StatusMap(Contract):
 
 class StatusMapRows(Contract):
     rows: list[MapRow] = Field(max_length=500)
+
+
+class SyncResolve(Contract):
+    field: Literal["title", "status"]
+    # move_as_me: the held move, as you, under every gate you meet. keep_tico / keep_external: that side wins.
+    # wait: stop asking; the field stays as it is. retry: decide again now.
+    choice: Literal["move_as_me", "keep_tico", "keep_external", "wait", "retry"]
+    why: str = Field(default="", max_length=2000)  # a reason, where the move needs one (a reopen, a push past)
 
 
 def _task_link(c: Any, auth: Any, who: Any, tid: str, lid: str) -> tuple[Row, Row]:
@@ -176,3 +186,45 @@ def delete_map(request: Request, mid: str, deps: Injected) -> Any:
         return S.delete_map(c, who, mid)
 
     return deps.mutate(request, M.Empty(), work)
+
+
+@router.get(
+    "/api/v2/tasks/{tid}/sync",
+    **api_v2(
+        "Tasks",
+        "getTaskSync",
+        "The task's sync with an outside issue: each field matching, sending, needs_you or off, the words a person reads, and why it is paused",
+    ),
+)
+def task_sync(request: Request, tid: str, deps: Injected) -> Any:
+    """The task's live pair, or none."""
+    auth: Any = deps.auth
+    store: Any = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        task_id = auth.resolve_task(c, who, tid)
+        auth.task(c, who, task_id)
+        pair = S.live_pair(c, task_id)
+        return {"pair": S.pair_view(c, str(pair["id"])) if pair else None}
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/sync/resolve",
+    **api_v2(
+        "Tasks",
+        "resolveTaskSync",
+        "Answer a synced field that waits on you: move_as_me (the held move, as you, under every gate), keep_tico, keep_external, wait or retry. The sync's owner, or anyone who may edit and move the task; people only",
+    ),
+)
+def resolve_sync(request: Request, tid: str, body: SyncResolve, deps: Injected) -> Any:
+    """The owner's answer to a field that waits on them."""
+    auth: Any = deps.auth
+    who = request.state.identity
+    S.person(who)
+
+    def work(c: Any) -> Any:
+        task_id = auth.resolve_task(c, who, tid)
+        task: Row = dict(auth.task(c, who, task_id))
+        return S.resolve(c, who, auth.settings, task, body.field, body.choice, body.why)
+
+    return deps.mutate(request, body, work)
