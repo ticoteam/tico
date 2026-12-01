@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/github.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 28,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 12,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 12,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ]
+  }
+}

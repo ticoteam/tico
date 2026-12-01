@@ -1,0 +1,5 @@
+{
+  "bench/load_gate/sender.py": {
+    "S301": 1
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/docs_import.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 11,
+        "endColumn": 23,
+        "lineCount": 1
+      }
+    ]
+  }
+}

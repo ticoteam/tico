@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/agent_ops_act.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 33,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

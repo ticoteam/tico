@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/hubdb_task_access.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 59,
+        "endColumn": 72,
+        "lineCount": 1
+      }
+    ]
+  }
+}

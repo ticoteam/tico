@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/finance/bookkeeper.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 53,
+        "endColumn": 66,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 34,
+        "endColumn": 57,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 42,
+        "endColumn": 60,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/reach.py": [
+      {
+        "rule": "not-iterable",
+        "startColumn": 23,
+        "endColumn": 26,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 15,
+        "endColumn": 30,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 40,
+        "endColumn": 55,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "runner_support/importers/zoom.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 45,
+        "endColumn": 59,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 19,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}

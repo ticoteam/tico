@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "backend/worktrees.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 46,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 46,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 37,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 26,
+        "endColumn": 44,
+        "lineCount": 1
+      }
+    ]
+  }
+}

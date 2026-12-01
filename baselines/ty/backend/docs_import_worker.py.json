@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/docs_import_worker.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 15,
+        "endColumn": 26,
+        "lineCount": 1
+      }
+    ]
+  }
+}

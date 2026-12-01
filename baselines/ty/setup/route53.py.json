@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "setup/route53.py": [
+      {
+        "rule": "invalid-parameter-default",
+        "startColumn": 4,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/landmines.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 19,
+        "endColumn": 96,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 38,
+        "endColumn": 54,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 35,
+        "endColumn": 51,
+        "lineCount": 1
+      }
+    ]
+  }
+}

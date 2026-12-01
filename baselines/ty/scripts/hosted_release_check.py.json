@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/hosted_release_check.py": [
+      {
+        "rule": "not-iterable",
+        "startColumn": 24,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ]
+  }
+}

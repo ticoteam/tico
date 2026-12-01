@@ -1,0 +1,37 @@
+{
+  "version": 0,
+  "files": {
+    "docker/updater.py": [
+      {
+        "rule": "invalid-context-manager",
+        "startColumn": 17,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 8,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "index-out-of-bounds",
+        "startColumn": 11,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 80,
+        "endColumn": 94,
+        "lineCount": 1
+      },
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ]
+  }
+}
