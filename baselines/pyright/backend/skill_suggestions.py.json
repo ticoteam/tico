@@ -84,6 +84,14 @@
             {
                 "code": "reportUnknownMemberType",
                 "range": {
+                    "startColumn": 8,
+                    "endColumn": 15,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnknownMemberType",
+                "range": {
                     "startColumn": 37,
                     "endColumn": 47,
                     "lineCount": 1
@@ -94,6 +102,14 @@
                 "range": {
                     "startColumn": 36,
                     "endColumn": 46,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnknownMemberType",
+                "range": {
+                    "startColumn": 4,
+                    "endColumn": 11,
                     "lineCount": 1
                 }
             },

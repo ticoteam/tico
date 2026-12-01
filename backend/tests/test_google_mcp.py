@@ -542,7 +542,21 @@ class TestGmailMcpDraftCreate:
         raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
         result = G.draft_create(None, BOX, raw)
         assert result["id"] == "r-new"
-        assert any(c["tool"] == "create_draft" for c in mcp_gmail)
+        create_call = next(c for c in mcp_gmail if c["tool"] == "create_draft")
+        assert "replyThreadId" not in create_call["args"]
+
+    def test_draft_create_with_thread_id_skips_mcp(self, mcp_gmail):
+        """create_draft has no replyThreadId param, so draft_create with thread_id must skip MCP entirely."""
+        import email.mime.text
+        import base64
+
+        msg = email.mime.text.MIMEText("Reply draft")
+        msg["To"] = "bob@acme.example"
+        msg["Subject"] = "Re: Thread"
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+        with pytest.raises(Exception):
+            G.draft_create(None, BOX, raw, thread_id="t1")
+        assert not any(c["tool"] == "create_draft" for c in mcp_gmail)
 
 
 class TestGmailMcpDraftUpdate:

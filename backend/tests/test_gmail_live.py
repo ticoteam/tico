@@ -183,6 +183,8 @@ def test_modify_failures_are_refusals(gmail_http, minted, status, expected):
 
 
 def test_batch_modify_http_sends_json_and_accepts_an_empty_success(monkeypatch, minted):
+    monkeypatch.setenv("TICO_GOOGLE_MCP", "off")
+
     def answer(request):
         assert request.method == "POST" and request.headers["Content-Type"] == "application/json"
         assert json.loads(request.content) == {"ids": ["m1"], "addLabelIds": [], "removeLabelIds": ["INBOX"]}

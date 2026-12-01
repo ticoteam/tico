@@ -1133,11 +1133,9 @@ def draft_update(c, mailbox, draft_id, raw, thread_id=""):
 def draft_create(c, mailbox, raw, thread_id=""):
     """A new Gmail draft of this MIME (base64url), in `thread_id` when it answers one: {id, message, thread}. A draft
     over INLINE_RAW_MAX (an email with files) goes up as a multipart upload, as a large send does."""
-    if _use_mcp_send():
+    if _use_mcp_send() and not thread_id:
         try:
             args = _parse_mime_for_mcp(raw, mailbox=mailbox)
-            if thread_id:
-                args["replyThreadId"] = thread_id
             token = _token(c, mailbox, write=True)
             result = google_mcp.gmail("create_draft", args, token=token, identity=mailbox)
             if isinstance(result, dict) and result.get("id"):

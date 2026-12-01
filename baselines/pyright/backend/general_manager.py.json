@@ -1,0 +1,14 @@
+{
+    "files": {
+        "./backend/general_manager.py": [
+            {
+                "code": "reportOptionalSubscript",
+                "range": {
+                    "startColumn": 42,
+                    "endColumn": 56,
+                    "lineCount": 1
+                }
+            }
+        ]
+    }
+}

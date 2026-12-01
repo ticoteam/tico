@@ -60,6 +60,22 @@
             {
                 "code": "reportOptionalSubscript",
                 "range": {
+                    "startColumn": 35,
+                    "endColumn": 29,
+                    "lineCount": 3
+                }
+            },
+            {
+                "code": "reportOptionalSubscript",
+                "range": {
+                    "startColumn": 57,
+                    "endColumn": 71,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportOptionalSubscript",
+                "range": {
                     "startColumn": 41,
                     "endColumn": 45,
                     "lineCount": 1
@@ -70,6 +86,14 @@
                 "range": {
                     "startColumn": 32,
                     "endColumn": 67,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportOptionalSubscript",
+                "range": {
+                    "startColumn": 42,
+                    "endColumn": 46,
                     "lineCount": 1
                 }
             }
