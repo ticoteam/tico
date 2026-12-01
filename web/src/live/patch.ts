@@ -336,12 +336,15 @@ function patchTasks(batch: TaskEvent[]): void {
   // A matter's key date changed or was marked done (an `obligations` change), or a ❓ was put or cleared (`question`: who
   // it waits on is in the task's waits, which the row leaves out), on any event of the batch, likewise.
   const dated = new Set<string>();
+  // Its two-way issue sync was held, paused or settled (a `sync` change): the row leaves out the pair, read under its own key.
+  const synced = new Set<string>();
   for (const e of batch) {
     const id = e.id ?? e.task_id;
     if (id) last.set(id, e);
     // A paid shot to reconcile came or went (backend/paid_renders.py): the row carries no waits, so the task reads them again.
     if (id && (e.kinds?.includes('relation') || e.kinds?.includes('shots'))) related.add(id);
     if (id && (e.kinds?.includes('obligations') || e.kinds?.includes('question'))) dated.add(id);
+    if (id && e.kinds?.includes('sync')) synced.add(id);
   }
   for (const [id, e] of last) {
     const detail = ['tasks', 'detail', id];
@@ -365,6 +368,8 @@ function patchTasks(batch: TaskEvent[]): void {
     // A matter's key date changed or was marked done (an `obligations` change on its task): the stream's row leaves out
     // the matter, so the task's read, with its dates, starts again.
     if (dated.has(id)) void queryClient.invalidateQueries({ queryKey: detail, exact: true }, { cancelRefetch: true });
+    // A first read in flight may be from before the change (a pause): it reads again once that read lands.
+    if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
     if (!task) continue;
     // A file or a linked page changed: whatever the task view reads under its detail key (not the detail itself).
     if (e.kinds?.includes('files'))

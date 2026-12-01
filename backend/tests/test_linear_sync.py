@@ -187,6 +187,53 @@ def test_a_link_in_another_workspace_than_its_connection_s_is_refused_at_consent
     assert r.status_code == 409 and r.json()["error"]["code"] == "tenant_mismatch", r.text
 
 
+@pytest.mark.parametrize("typed", ["eng", " Eng "])
+def test_a_status_map_saved_for_a_team_key_in_any_case_is_the_one_its_issues_sync_through(api, bound, typed):
+    from backend.tests.helpers.engine import pipeline
+    from backend.tests.helpers.issue_sync_fake import grant
+
+    grant(api, bound, "human:ana")
+    with store(api).transaction() as c:
+        pipeline(c, "eng", "Eng", stages=({"name": "Build", "owner": "assignee"},))
+    rows = [
+        {"stage_id": "eng-build", "status_id": "s-doing", "status_name": "Doing", "inbound": True, "outbound": True}
+    ]
+    body = {"pipeline_id": "eng", "provider": "linear", "connection_id": bound, "scope": typed, "rows": rows}
+    made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert made.status_code == 200, made.text
+    assert made.json()["map"]["scope"] == "ENG"
+    task = post(api, "tasks", {"owner": "ops", "title": "Fix it", "pipeline": "eng"}, token="ana-test")
+    url = "https://linear.app/acme-hq/issue/ENG-3"
+    links = post(api, f"tasks/{task['id']}/links", {"url": url, "connection_id": bound}, token="ana-test")["links"]
+    lid = next(link["id"] for link in links if link["url"] == url)
+    r = api.post(f"/api/v2/tasks/{task['id']}/links/{lid}/sync", json={"dry_run": True}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    assert r.json()["preview"]["map_id"] == made.json()["map"]["id"]
+
+
+def test_a_status_map_saved_for_a_team_s_uuid_saves_it_as_linear_spells_it(api, bound):
+    from backend.tests.helpers.engine import pipeline
+
+    with store(api).transaction() as c:
+        pipeline(c, "eng", "Eng", stages=({"name": "Build", "owner": "assignee"},))
+    rows = [
+        {"stage_id": "eng-build", "status_id": "s-doing", "status_name": "Doing", "inbound": True, "outbound": True}
+    ]
+    team = LF.TEAM_ID.lower()  # Linear answers its UUIDs in lower case, so one typed in capitals is saved that way
+    body = {
+        "pipeline_id": "eng",
+        "provider": "linear",
+        "connection_id": bound,
+        "scope": f" {team.upper()} ",
+        "rows": rows,
+    }
+    made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert made.status_code == 200, made.text
+    assert made.json()["map"]["scope"] == team
+    again = api.post("/api/v2/issue-sync/maps", json={**body, "scope": team}, headers=headers("ana-test"))
+    assert again.status_code == 409 and again.json()["error"]["code"] == "map_exists", again.text
+
+
 # ----------------------------------------------------------------------------- strict GraphQL answers
 
 

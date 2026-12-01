@@ -19,6 +19,14 @@ from typing import Any
 Row = dict[str, Any]
 
 
+def _as_typed(scope: str) -> str:
+    return scope.strip()
+
+
+def _no_connections(conn: Any) -> dict[str, str]:
+    return {}
+
+
 @dataclass(frozen=True)
 class Provider:
     name: str  # the pair's and the status map's `provider`, and the typed link's `source`
@@ -33,6 +41,11 @@ class Provider:
     # Release close-out (backend/release_closeout.py) owns the status of the issue a task was filed for (its primary
     # link): such a pair syncs the title only.
     closeout: bool = False
+    # (conn): {connection id: tenant} of every connection that could be one sync goes through (each still checked with
+    # `writable`): what the status map screen offers. A provider that lists none is mapped by its id alone.
+    connections: Callable[[Any], dict[str, str]] = _no_connections
+    # (scope as a person typed it): the scope as a status map is saved and matched, so `eng` finds team ENG's issues.
+    scope_name: Callable[[str], str] = _as_typed
 
 
 _REGISTRY: dict[str, Provider] = {}
@@ -74,5 +87,7 @@ JIRA = register(
         scope=lambda key: key.rpartition("-")[0],  # PROJ-123: PROJ
         audience="everyone who can see this issue's project on its site",
         closeout=True,
+        connections=lambda conn: dict(_jira().integrations(conn)),
+        scope_name=lambda scope: scope.strip().upper(),  # a project key is upper case; an id is digits
     )
 )

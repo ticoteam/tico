@@ -198,6 +198,167 @@ def test_with_a_status_map_both_fields_sync_and_a_starting_difference_waits_on_t
     assert json.loads(fields["status"]["base"]) == {"stage": "eng-build", "status": ""}
 
 
+def test_an_open_task_hears_when_its_sync_waits_on_its_owner_pauses_or_stops(api, jira):
+    # The task view reads its pair under its own key, which the task's row leaves out: each change to what that view
+    # shows (a hold put or answered, a pause, a stop) is a `sync` change on the task's stream.
+    assert _map(api, jira)[0].status_code == 200
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {
+            "fields": {"summary": "Login is broken", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+
+    def heard():
+        with _store(api).read() as c:
+            sql = "SELECT COUNT(*) FROM changes WHERE topic='tasks' AND kind='sync' AND subject_id=?"
+            return c.execute(sql, (tid,)).fetchone()[0]
+
+    assert heard() == 0
+    pair = _consent(api, tid, lid)  # on, and the titles differ: the title waits on Ben
+    assert heard() == 2
+    waited = api.post(
+        f"/api/v2/tasks/{tid}/sync/resolve", json={"field": "title", "choice": "wait"}, headers=headers("ben-test")
+    )
+    assert waited.status_code == 200, waited.text
+    assert heard() == 3
+    with _store(api).transaction() as c:
+        assert S.pause(c, pair["id"], "The connection was lost")
+    assert heard() == 4
+    assert api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test")).status_code == 200
+    assert heard() == 5
+
+
+def test_a_sent_value_that_lands_is_heard_and_a_turn_that_changes_nothing_is_quiet(api, jira):
+    tid, lid = _task(api, connection=jira)
+    pair = _consent(api, tid, lid)
+
+    def heard():
+        with _store(api).read() as c:
+            sql = "SELECT COUNT(*) FROM changes WHERE topic='tasks' AND kind='sync' AND subject_id=?"
+            return c.execute(sql, (tid,)).fetchone()[0]
+
+    with _store(api).transaction() as c:
+        row = dict(c.execute("SELECT * FROM issue_sync_pairs WHERE id=?", (pair["id"],)).fetchone())
+        c.execute("UPDATE issue_sync_fields SET state='pending' WHERE pair_id=? AND field='title'", (pair["id"],))
+    before = heard()
+    with _store(api).transaction() as c:  # the write landed: the task stops showing "sending"
+        S._settle(c, row, "title", "Fix the login page", "Fix the login page", "Fix the login page")
+    assert heard() == before + 1
+    with _store(api).transaction() as c:  # both sides agree again on a later turn: nothing to tell
+        S._settle(c, row, "title", "Fix the login page", "Fix the login page", "Fix the login page")
+    assert heard() == before + 1
+
+
+def test_a_status_hold_names_the_stage_and_the_tracker_s_status_a_person_picks_between(api, jira):
+    assert _map(api, jira)[0].status_code == 200
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    pair = _consent(api, tid, lid)
+    with _store(api).transaction() as c:
+        row = c.execute("SELECT * FROM issue_sync_pairs WHERE id=?", (pair["id"],)).fetchone()
+        detail = {"local": "eng-review", "remote": "1", "target": S.DONE}
+        S._hold(c, dict(row), "status", "conflict", "The status changed on both sides", detail)
+        S._hold(c, dict(row), "title", "conflict", "The title changed on both sides", {"local": "a", "remote": "b"})
+        view = S.pair_view(c, pair["id"])
+    fields = {f["field"]: f for f in view["fields"]}
+    assert fields["status"]["hold"]["names"] == {"local": "Review", "remote": "To Do", "target": "Finish task"}
+    assert "names" not in fields["title"]["hold"]  # a title is its own name
+    with _store(
+        api
+    ).transaction() as c:  # a status the map does not name, a stage gone: no name, the screen says the id
+        S._hold(
+            c, dict(row), "status", "conflict", "The status changed on both sides", {"local": "gone", "remote": "77"}
+        )
+        view = S.pair_view(c, pair["id"])
+    assert {f["field"]: f for f in view["fields"]}["status"]["hold"]["names"] == {}
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):  # the issue's own status as Jira gives it, which the map does not name
+        status = {"id": "77", "name": "In Review", "statusCategory": {"key": "indeterminate"}}
+        return 200, {
+            "fields": {"summary": "Fix the login page", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    with _store(api).read() as c:
+        view = S.pair_view(c, pair["id"])
+    assert {f["field"]: f for f in view["fields"]}["status"]["hold"]["names"] == {"remote": "In Review"}
+
+
+def test_an_answer_is_to_the_hold_shown_and_a_newer_one_is_shown_before_it_is_answered(api, jira):
+    tid, lid = _task(api, connection=jira)
+    from backend.item_sources import jira as JS
+
+    said = {"title": "Login is broken"}
+
+    def read(url, headers, params, seconds):
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {"fields": {"summary": said["title"], "status": status, "updated": "2026-11-30T10:00:00.000+0000"}}
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    pair = _consent(api, tid, lid)  # the titles differ: Ben picks one
+    shown = {f["field"]: f for f in pair["fields"]}["title"]["hold"]
+    assert shown["detail"]["remote"] == "Login is broken" and shown["seen"]
+
+    def heard():
+        with _store(api).read() as c:
+            sql = "SELECT COUNT(*) FROM changes WHERE topic='tasks' AND kind='sync' AND subject_id=?"
+            return c.execute(sql, (tid,)).fetchone()[0]
+
+    before = heard()
+    with _store(api).transaction() as c:  # the issue's title changes again while Ben looks at the first one
+        hold = dict(
+            c.execute("SELECT * FROM issue_sync_holds WHERE pair_id=? AND field='title'", (pair["id"],)).fetchone()
+        )
+        S._observed(c, pair["id"], "title", hold, {"remote": "Login is broken on Safari"})
+    assert heard() == before + 1  # the open task reads the hold again
+    answer = {"field": "title", "choice": "keep_external", "seen": shown["seen"]}
+    stale = api.post(f"/api/v2/tasks/{tid}/sync/resolve", json=answer, headers=headers("ben-test"))
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "hold_changed", stale.text
+    with _store(api).read() as c:
+        task = c.execute("SELECT title FROM tasks WHERE id=?", (tid,)).fetchone()
+    assert task["title"] == "Fix the login page"  # nothing was applied
+    now = {f["field"]: f for f in S_view(api, pair["id"])["fields"]}["title"]["hold"]
+    assert now["detail"]["remote"] == "Login is broken on Safari" and now["seen"] != shown["seen"]
+    fresh = api.post(
+        f"/api/v2/tasks/{tid}/sync/resolve", json={**answer, "seen": now["seen"]}, headers=headers("ben-test")
+    )
+    assert fresh.status_code == 200, fresh.text
+
+
+def test_an_answer_to_a_stopped_pair_s_hold_does_not_act_on_a_new_pair_with_the_same_hold(api, jira):
+    tid, lid = _task(api, connection=jira)
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {
+            "fields": {"summary": "Login is broken", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    old = _consent(api, tid, lid)  # the titles differ: Ben sees the hold, then the sync stops and starts again
+    seen = {f["field"]: f for f in old["fields"]}["title"]["hold"]["seen"]
+    assert api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test")).status_code == 200
+    new = _consent(api, tid, lid)
+    assert new["id"] != old["id"]
+    shown = {f["field"]: f for f in new["fields"]}["title"]["hold"]
+    assert shown["detail"]["remote"] == "Login is broken"  # the same hold, word for word, on the new pair
+    answer = {"field": "title", "choice": "keep_tico", "seen": seen}
+    stale = api.post(f"/api/v2/tasks/{tid}/sync/resolve", json=answer, headers=headers("ben-test"))
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "hold_changed", stale.text
+    assert shown["seen"] != seen
+
+
+def S_view(api, pair_id):
+    with _store(api).read() as c:
+        return S.pair_view(c, pair_id)
+
+
 def test_a_status_mapped_by_id_alone_starts_the_same_as_jira_s_status_with_that_id(api, jira):
     _map(api, jira, rows=[{"stage_id": "eng-build", "status_id": "1", "inbound": True, "outbound": True}])
     tid, lid = _task(api, connection=jira, pipeline="eng")
