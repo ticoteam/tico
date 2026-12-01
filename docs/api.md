@@ -249,9 +249,10 @@ is left out unless asked for by id, by number or with `snoozed`.
 
 ## Task comments
 
-`POST /api/v2/tasks/{tid}/comments` writes one. A plain comment wakes and notifies nobody, except that it answers the
-writer's open ❓s on the task, which reaches each agent that asked. An @mention, a Reply (`in_reply_to`), a session
-message (`to`) or a ❓'s answer by name (`ask`) reaches someone, as
+`POST /api/v2/tasks/{tid}/comments` writes one. A plain comment wakes and notifies nobody, and answers no ❓: a ❓ is
+answered by name (`ask`), or by a Reply to its own message (`in_reply_to`, which pins that `ask`; `ask` with a Reply to
+another message is a 422, and `no_answer: true` makes a Reply answer nothing). An @mention, a Reply, a session
+message (`to`) or a ❓'s answer reaches someone, as
 [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows. To offer whom to @mention as
 someone types, `GET /api/v2/mentions` ([Build an @ picker](connect-an-agent.md#build-an--picker)).
 

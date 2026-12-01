@@ -623,6 +623,17 @@ class TaskComment(Contract):
     in_reply_to: ID | None = None
     # An agent on the task: the comment is a message in that agent's session (its session view), and wakes it.
     to: ID | None = None
+    # A Reply that answers no ❓: a Reply to a ❓'s own message otherwise answers it (`ask` is pinned from it), so a
+    # comment sent again after that ❓ was answered elsewhere says so. Not with `ask`.
+    no_answer: bool = False
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        """As the request's idempotency hash reads it: `no_answer` left out when not set, so a comment retried across
+        the upgrade that added it hashes as it did."""
+        out = super().model_dump(**kwargs)
+        if not out.get("no_answer"):
+            out.pop("no_answer", None)
+        return out
 
 
 class Question(Contract):

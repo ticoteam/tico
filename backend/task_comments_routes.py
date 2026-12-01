@@ -117,14 +117,18 @@ router = api_routing.router()
 
 def _replying_to(c, who, task_id, body, session=None):
     """A reply to a bot's question (`ask`): the bot that asked it, and whether the question waits on the writer.
-    A person's plain comment on a task where a bot's ❓ waits on them is their reply to it (writing it clears the ❓,
-    hubdb). (None, False) for any other plain comment. 422 when `ask` is not a bot's open ❓ on this task.
+    A person's plain comment answers a ❓ waiting on them only where the write clears it (question_marks.plain_answers):
+    from Slack or from their Assistant. (None, False) for any other plain comment, a message in an agent's session
+    included: several ❓s can wait on a task, so one in their own hand answers only the ❓ it names (`ask`, or a Reply
+    to its message, `_pinned`). 422 when `ask` is not a bot's open ❓ on this task.
     The person a ❓ waits on answering it by name (its card) answers it in this same write, so only while it is
     open (409 `answered` after: a second tap sends nothing, and Send anyway of a held answer checks again), only in
     their own hand (`question_marks.by_hand`: never Agent Ops or an automation writing as them), and it clears
     that ❓ alone (`answer_of`)."""
     if not body.ask:
         if who.role == "bot" or body.public or body.delivery == "goal":
+            return None, False
+        if not question_marks.plain_answers(H.VIA.get()):
             return None, False
         # A message in one agent's session answers only that agent's ❓ (question_marks.replied).
         only = " AND bot_id=?" if session else ""
@@ -151,8 +155,9 @@ def _replying_to(c, who, task_id, body, session=None):
 
 def _askers(c, who, task_id, body, session=None):
     """Every agent whose ❓ this comment settles, as the write clears them (question_marks.replied) and delivers to
-    each (threads.deliver): the one `ask` names; else, for a person's plain comment, each agent's open ❓ to them on
-    the task (only `session`'s in a session message). The org rules read the same list."""
+    each (threads.deliver): the one `ask` names; else, for a person's plain comment where one answers (`_replying_to`:
+    from Slack or their Assistant), each agent's open ❓ to them on the task (only `session`'s in a session message).
+    The org rules read the same list."""
     asker, _ = _replying_to(c, who, task_id, body, session)
     if body.ask or not asker:
         return [asker] if asker else []
@@ -165,6 +170,27 @@ def _askers(c, who, task_id, body, session=None):
             (task_id, who.actor, *((session,) if session else ())),
         )
     ]
+
+
+def _pinned(auth, c, who, tid, body):
+    """The comment as it is checked and written: a person's Reply (`in_reply_to`) to a ❓'s own message that waits on
+    them answers that ❓ by name, so its `ask` is pinned here, before the company rules read it, and kept in a held
+    comment's replay. `ask` with a Reply to another message is refused (422), as is `ask` with `no_answer`: a Reply
+    sent with `no_answer` answers no ❓ (sent again after its ❓ was answered elsewhere, `answered`)."""
+    if body.no_answer and body.ask:
+        raise Problem("validation", "A comment that answers no ❓ is sent without ask", 422)
+    plain = not (body.public or body.to or body.delivery == "goal")
+    if not body.in_reply_to or body.no_answer or who.role == "bot" or not plain or not question_marks.by_hand():
+        return body
+    row = auth.task(c, who, auth.resolve_task(c, who, tid))
+    replied = (_reply_target(c, who, row, body) or {}).get("id")  # set: an unreadable one is refused (422)
+    if body.ask:
+        named = question_marks.get(c, question_marks.mark_id(body.ask) or body.ask)
+        if not named or named["message_id"] != replied:
+            raise Problem("validation", "That Reply is not to the ❓ it answers: send the ❓'s message or no ask", 422)
+        return body
+    found = question_marks.pinned_by_reply(c, who.actor, replied, row["id"])
+    return body.model_copy(update={"ask": question_marks.PREFIX + found}) if found else body
 
 
 def _reply_target(c, who, row, body):
@@ -344,7 +370,8 @@ def _comment_write(app, auth, s, c, who, tid, body, ingest=None, rc=None, reader
     named = (question_marks.mark_id(body.ask) or body.ask) if body.ask and asked_me else ""
     if body.needs_action or (who.role == "bot" and body.delivery in ("steer", "queue")):
         more["needs_action"] = True
-    with question_marks.answering(named) if named else nullcontext():
+    pin = named or (question_marks.NO_ANSWER if body.no_answer else "")
+    with question_marks.answering(pin) if pin else nullcontext():
         msg = H.task_comment(
             c,
             who.actor,
@@ -504,18 +531,24 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         raise Problem("delivery", wrong, 422)
     if body.delivery == "goal" and (body.attachments or body.public):
         raise Problem("delivery", "A goal is the comment's text: send it without files or as a public comment", 422)
+    with store.read() as c:
+        # A retry of a saved comment is answered from its receipt (`mutate`): what it quoted may be gone since.
+        saved = store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
+        sent = body if saved else _pinned(auth, c, who, tid, body)
     rc = s.rule_check(
         who,
         "comment",
-        body.text,
-        lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, body),
+        sent.text,
+        lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, sent),
         place=s.task_place(who, tid),
         late=True,
     )
+    # Keyed on the client's body, not the pinned one: a retry after its ❓ was answered pins nothing, and is still the
+    # same request.
     result = mutate(
         request,
         body,
-        lambda c: _comment_write(request.app, auth, s, c, who, tid, body, None, rc, request.state.identity),
+        lambda c: _comment_write(request.app, auth, s, c, who, tid, sent, None, rc, request.state.identity),
     )
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a chat file shared here is a new task copy: preview it now

@@ -369,8 +369,13 @@ export const dreamAnswer = defineAction({
   id: 'agents.answerDream',
   title: "Answer a dreaming agent's questions",
   kind: 'change',
-  input: z.strictObject({ slug, task: dreamTask, text: z.string().check(z.minLength(1), z.maxLength(8000)) }),
-  run: (_ctx, { slug, task, text }) => said("Couldn't send the answers", () => answerDream(slug, task, text)),
+  input: z.strictObject({
+    slug,
+    task: dreamTask,
+    text: z.string().check(z.minLength(1), z.maxLength(8000)),
+    ask: z.optional(z.string().check(z.maxLength(100), z.describe("the dream's ❓ the answers are to (qmark:<id>)"))),
+  }),
+  run: (_ctx, { slug, task, text, ask }) => said("Couldn't send the answers", () => answerDream(slug, task, text, ask)),
   did: () => 'Sent the answers',
   target: ({ slug }) => onDream(slug),
 });

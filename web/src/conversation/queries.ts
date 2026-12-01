@@ -202,6 +202,9 @@ export interface Send {
 export interface TaskSend {
   id: string;
   to?: string;
+  /** The newest ❓ on the task waiting on the person (`qmark:<id>`): a plain comment answers it (`ask`), since a comment
+      answers only the ❓ it names. Interim, until the box shows which ❓ it answers. */
+  ask?: string;
 }
 
 type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown };
@@ -216,6 +219,24 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
   refs: from ? { from_page: from } : {},
   ...(toDm && { to_dm: toDm }),
 });
+
+/** The ❓ a comment answered by name was answered already, elsewhere or by an earlier send (409). */
+const answered = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === 'answered';
+
+/** A task comment. A plain one answers the task's ❓ to the person (`ask`, TaskSend); that ❓ answered meanwhile, the
+    words go once more as a plain comment that answers nothing, under a key of their own that a retry sends again. */
+function comment(s: Send & { task: TaskSend }, body: Record<string, unknown>, idempotencyKey: string): Promise<Sent> {
+  const url = `/api/v2/tasks/${enc(s.task.id)}/comments` as const;
+  const ask = !body.to && !body.in_reply_to ? s.task.ask : undefined;
+  if (!ask) return api.post<Sent>(url, body, { idempotencyKey });
+  return api.post<Sent>(url, { ...body, ask }, { idempotencyKey }).then(
+    (r) => {
+      void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(s.task.id) }); // the ❓ it answered no longer waits
+      return r;
+    },
+    (e: unknown) => (answered(e) ? api.post<Sent>(url, body, { idempotencyKey: `${idempotencyKey}:plain` }) : Promise.reject(e)),
+  );
+}
 
 /** The server looked up the DM a `to_dm` message meant, and it was not the same one by the time it wrote (409). */
 const dmChanged = (e: unknown) => e instanceof ApiError && e.code === 'dm_changed';
@@ -235,8 +256,7 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const reply = s.replyTo ? { in_reply_to: s.replyTo } : {};
   // a session message goes to its agent; a reply goes to whom it answers, never both (the server refuses both)
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
-  if (s.task && !s.under && !files.length)
-    return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, { text: s.text, ...(to && { to }), ...reply }, opts);
+  if (s.task && !s.under && !files.length) return comment({ ...s, task: s.task }, { text: s.text, ...(to && { to }), ...reply }, idempotencyKey);
   const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
   if (!files.length) return api.post<Sent>(`/api/v2/threads/${where}/messages`, { ...messageBody(s.text, s.from, s.toDm), ...reply }, opts);
   const f = new FormData();

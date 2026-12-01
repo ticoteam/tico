@@ -157,7 +157,7 @@ describe('Dream @s623', () => {
     expect(within(section).getByLabelText('Your answer')).toBeTruthy();
   });
 
-  it('answers its questions as one numbered reply on the dream task', async () => {
+  it('answers its questions as one numbered reply to its ❓ on the dream task, by name', async () => {
     let state = dreaming({ state: 'asking', questions: { mine: true, requirement_id: 'r1', task_id: 't9', text: '1. Keep the old notes?\n2. Merge the duplicates?' } });
     serve((url, method) => {
       if (url.includes('/bots/ana/dream')) return { status: 200, body: { dream: state } };
@@ -170,7 +170,7 @@ describe('Dream @s623', () => {
     show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.change(await screen.findByLabelText('Answer 1'), { target: { value: 'Yes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/tasks/t9/comments'))?.body).toEqual({ text: '1. Yes\n2. No answer' }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/tasks/t9/comments'))?.body).toEqual({ text: '1. Yes\n2. No answer', ask: 'r1' }));
     expect(screen.queryByLabelText('Answer 1')).toBeNull();
   });
 

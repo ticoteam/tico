@@ -247,6 +247,32 @@ describe("a task's comments", () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([{ url: '/api/v2/tasks/t1/comments', method: 'POST', body: { text: 'To you', to: 'bot:qa' } }]);
   });
 
+  it('names the task’s ❓ to the person on a plain comment, never on a Reply or a message to an agent', async () => {
+    const task = { id: 't1', ask: 'qmark:q2' };
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task });
+    await sendMessage({ id: T, variant: 'task', text: 'On this one', me: ME, task, replyTo: 'm1' });
+    await sendMessage({ id: T, variant: 'task', text: 'To you', me: ME, task: { ...task, to: 'bot:qa' }, view: { session: 'bot:qa' } });
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
+      { text: 'Friday', ask: 'qmark:q2' },
+      { text: 'On this one', in_reply_to: 'm1' },
+      { text: 'To you', to: 'bot:qa' },
+    ]);
+  });
+
+  it('sends the words once more as a plain comment, under a key of their own, when its ❓ was answered meanwhile', async () => {
+    const sent: { body: Record<string, unknown>; key: string | null }[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push({ body, key: new Headers(init?.headers).get('Idempotency-Key') });
+      if (body.ask) return new Response(JSON.stringify({ error: { code: 'answered', detail: 'Already answered' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+      return json({ comment: msg(90, ME, String(body.text)) });
+    });
+    const posted = await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' } });
+    expect(posted?.body).toBe('Friday');
+    expect(sent.map((s) => s.body)).toEqual([{ text: 'Friday', ask: 'qmark:q2' }, { text: 'Friday' }]);
+    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
+  });
+
   it('shows a deleted reply as a reload would: no longer under what it answered, its own replies under it', async () => {
     const quote = { id: 'm4', author: 'bot:qa', author_name: 'QA agent', excerpt: 'Checked, it passes' };
     pages.comments = pages.comments.map((m) =>

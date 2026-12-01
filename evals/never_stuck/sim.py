@@ -709,11 +709,19 @@ class Sim:
                 self.act(person, "says done", lambda c: A.answer(c, task, rid, person, "done"), task)
             self.act(person, "moves it on", lambda c: E.move(c, task, E.NEXT, person, None, version), task)
             return
-        if kind == "question":  # a ❓ on the task: their reply clears it
+        if kind == "question":  # a ❓ on the task: their answer to it, from its card, clears it
             choice = rng.choice(("reply", "reply", SILENT))
             self.stats.add(self.stats.people, f"question: {choice}")
             if choice != SILENT:
-                self.act(person, "replies", lambda c: _h().task_comment(c, person, task, "Yes, that plan."), task)
+                from backend import question_marks as Q
+
+                mark = str(Q.mark_id(item["id"]) or "")
+
+                def reply(c: sqlite3.Connection) -> Any:
+                    with Q.answering(mark):
+                        return _h().task_comment(c, person, task, "Yes, that plan.")
+
+                self.act(person, "replies", reply, task)
             return
         if kind == "ask":
             rid = str(item["requirement_id"])

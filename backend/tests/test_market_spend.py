@@ -449,7 +449,7 @@ def test_the_librarians_question_mark_shows_on_the_spend_view_and_a_comment_answ
     shown = get(api, "market/spend")["sizing"]
     assert shown["turn"] == "person" and shown["ask"]["kind"] == "question" and shown["ask"]["mark_id"] == mark["id"]
     assert shown["ask"]["line"] == "Which country should we size first?" and shown["ask"]["requirement_id"] is None
-    post(api, f"tasks/{task_id}/comments", {"text": "The US"})
+    post(api, f"tasks/{task_id}/comments", {"text": "The US", "ask": Q.wait_id(mark)})  # her answer to it by name
     after = get(api, "market/spend")["sizing"]
     assert after["ask"] is None and after["turn"] == "working"
 

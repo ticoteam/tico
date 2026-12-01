@@ -342,37 +342,39 @@ def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_
     assert is_error and "needs a value" in json.dumps(blank), "an empty `to` is refused, not a plain comment"
 
 
-def test_a_plain_comment_that_clears_two_agents_asks_reaches_both(api):
+def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
+    """Two ❓s wait on Ana: a comment that names neither (no `ask`, no Reply to one) answers neither."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed for both.")["comment"]
-    assert open_asks(api, row["id"]) == set()
-    assert len(jobs(api, "ops")) == 1 and len(jobs(api, "finance")) == 1, "each asker hears the answer"
+    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
+    assert jobs(api, "ops") == [] and jobs(api, "finance") == []
     reached = rows(
         api, "SELECT recipient FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%'", sent["id"]
     )
-    assert {r["recipient"] for r in reached} == {"bot:ops", "bot:finance"}
+    assert reached == []
 
 
 @pytest.mark.parametrize("way", ["defer", "queue"])
-def test_a_plain_comment_that_clears_asks_reaches_each_asker_by_its_way(api, way):
+def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
     row = ticket(api)
-    asks(api, row["id"], "bot:ops", "bot:finance")
+    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
     more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
-    sent = comment(api, row["id"], "Use the Chase feed for both.", **more)["comment"]
+    sent = comment(api, row["id"], "Use the Chase feed.", ask="qmark:" + mark, **more)["comment"]
     reached = rows(
         api,
         "SELECT recipient, mode FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%' ORDER BY recipient",
         sent["id"],
     )
-    assert reached == [{"recipient": "bot:finance", "mode": way}, {"recipient": "bot:ops", "mode": way}]
+    assert reached == [{"recipient": "bot:ops", "mode": way}]
 
 
-def test_a_message_in_one_agents_session_clears_only_that_agents_ask(api):
+def test_a_message_in_one_agents_session_reaches_that_agent_and_answers_no_ask(api):
+    """A session message is how it reaches the agent, not an answer: its ❓ waits for one by name (its card)."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed.", to="finance")["comment"]
-    assert open_asks(api, row["id"]) == {"bot:ops"}
+    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "finance") == [sent["id"]] and jobs(api, "ops") == []
 
 

@@ -128,7 +128,12 @@ def test_asking_answering_and_the_dreams_own_commit(api):
 
     # The person replies on the dream's chat, as the Learnings panel does: the bot is woken on the dream.
     asked = seen["questions"]
-    post(api, f"tasks/{asked['task_id']}/comments", {"text": "The team"}, token="ben-test")
+    post(
+        api,
+        f"tasks/{asked['task_id']}/comments",
+        {"text": "The team", "ask": asked["requirement_id"]},
+        token="ben-test",
+    )
     assert current(api)["state"] == "dreaming"
     second = claim(api, machine, "ops")
     assert second and second["id"] != first["id"]
@@ -172,7 +177,8 @@ def test_the_dream_asks_its_questions_in_one_message_and_a_reply_clears_it(api):
         Q.ask(c, "bot:ops", tid, "human:ben", QUESTIONS)
     shown = current(api)["questions"]
     assert shown["text"] == QUESTIONS and shown["mine"]
-    post(api, f"tasks/{tid}/comments", {"text": "1. The team\n2. Yes"}, token="ben-test")
+    answer = {"text": "1. The team\n2. Yes", "ask": shown["requirement_id"]}
+    post(api, f"tasks/{tid}/comments", answer, token="ben-test")
     assert current(api)["questions"] is None
 
 

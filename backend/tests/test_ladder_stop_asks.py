@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import never_stuck as NS
+from backend import question_marks as Q
 from backend import task_engine as E
 from backend import waiting_on as W
 from backend.store import H
@@ -82,8 +83,9 @@ def test_an_answer_starts_the_ladder_again(c, time_machine):
     X.pipeline(c)
     task_id = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")["id"]
     _stop(c, time_machine, task_id, "bot:builder")
-    assert _asked(c, ANA, task_id)
-    H.task_comment(c, ANA, task_id, "Try once more, smaller")  # her reply on the task's chat clears the ❓
+    [ask] = _asked(c, ANA, task_id)
+    with Q.answering(ask["mark_id"]):  # her answer to the ❓ by name, from its card, clears it
+        H.task_comment(c, ANA, task_id, "Try once more, smaller")
     assert E.task(c, task_id)["visit"]["level"] == "owner" and not _asked(c, ANA, task_id)
 
 

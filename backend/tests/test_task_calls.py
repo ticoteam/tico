@@ -182,9 +182,10 @@ def test_a_bots_open_ask_counts_as_waiting_on_a_person_until_it_is_answered(c):
     assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
     H.task_answer(c, ANA, row["id"], asked["requirement_id"], "ok")
     assert H.status_counts(c, BUILDER) == before
-    Q.ask(c, BUILDER, row["id"], ANA, "Ship it on Monday or Friday?")
+    mark = Q.ask(c, BUILDER, row["id"], ANA, "Ship it on Monday or Friday?")
     assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
-    H.task_comment(c, ANA, row["id"], "Friday.")
+    with Q.answering(mark["id"]):  # her answer to the ❓ by name
+        H.task_comment(c, ANA, row["id"], "Friday.")
     assert H.status_counts(c, BUILDER) == before
 
 
