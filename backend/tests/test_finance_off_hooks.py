@@ -204,3 +204,45 @@ def test_a_relayed_books_call_in_a_process_with_no_finance_registered_is_kept_an
     relay = get(api, "relay")["relay"]
     assert (relay["cursor"], relay["last_error"]) == (0, "not_registered")
     assert _count(api, "SELECT count(*) FROM events WHERE action='trigger.relay_skipped'") == 0
+
+
+def test_a_resent_call_where_finance_is_off_keeps_the_accepted_call_of_that_id(api, finance_off, monkeypatch):
+    url = _mercury_trigger(api)
+    body = json.dumps(MERCURY["event_txn_updated"]).encode()
+    took = hook(api, url, body, {"Mercury-Signature": F.sign(body, SECRET, int(time.time()))})
+    assert took.status_code == 202, took.text
+    kept = took.json()["delivery"]
+    before = get(api, "triggers/mercury")["trigger"]
+    finance_off()
+    monkeypatch.setattr(FA, "receive", lambda *a, **k: pytest.fail("Finance read a call while it is off"))
+    again = hook(api, url, body, {"Mercury-Signature": F.sign(body, SECRET, int(time.time()))})
+    assert again.status_code == 202, again.text
+    with api.app.state.store.read() as c:
+        logged = {
+            r["delivery"]: r["outcome"]
+            for r in c.execute("SELECT delivery, outcome FROM trigger_deliveries WHERE trigger_id='mercury'")
+        }
+    assert logged[kept] == "accepted"
+    assert sorted(logged.values()) == ["accepted", "module_off"]
+    shown = get(api, "triggers/mercury")["trigger"]
+    assert (shown["received_24h"], shown["last_received"]) == (1, before["last_received"])
+
+
+@pytest.mark.parametrize("seen_before", [False, True])
+def test_a_finance_rule_that_would_not_run_never_holds_a_call_in_a_process_with_no_finance(
+    api, monkeypatch, seen_before
+):
+    """Only a rule that would act needs its runner: one scoped to another webhook, or an event already judged, passes."""
+    made = post(api, "triggers", {"name": "Orders"})["trigger"]
+    other = post(api, "triggers", {"name": "Refunds"})["trigger"]
+    when = None if seen_before else {"trigger": other["id"]}
+    rule_row(api, {"action": "finance_freeze_cards", "budget_id": "b1"}, event="webhook.received", when=when)
+    _no_finance_rule_actions(monkeypatch)
+    ctx = {"trigger": made["id"], "delivery": "d-1"}
+    with api.app.state.store.transaction() as c:
+        if seen_before:
+            c.execute(
+                "INSERT INTO rule_events_seen(event,trigger,delivery,seen_at) VALUES(?,?,?,?)",
+                ("webhook.received", made["id"], "d-1", H.now()),
+            )
+        assert rules.judge_event(c, "webhook.received", ctx) == []

@@ -226,9 +226,9 @@ def _module_of(trigger):
     return trigger["consumer"] if trigger["consumer"] != AUTOMATIONS else None
 
 
-MODULE_OFF = (
-    "module_off"  # a delivery log row's outcome: acked unchecked while its module is Off here, never "accepted"
-)
+# A delivery log row's outcome: acked unchecked while its module is Off here, never "accepted".
+MODULE_OFF = "module_off"
+OFF_SUFFIX = ":off"  # the log id of a module_off call whose own id is already logged with another outcome
 
 
 def _module_off(module):
@@ -798,9 +798,15 @@ def receive(
         # The company runs this trigger's module Off: the call is acked and recorded as `module_off`, before its
         # signature, HQ gating, dedupe or hourly cap are checked, so it never counts as an accepted call. Neither its
         # body, its headers, its type nor its id in the dedupe ledger is kept, so nothing of it waits for the module to
-        # come back. The logged delivery id is the one the call carried: a sender header, else the body's own id.
+        # come back. The logged delivery id is the one the call carried: a sender header, else the body's own id. An id
+        # already logged with another outcome (a call accepted before Finance went off, sent again) keeps its row: this
+        # call is logged beside it as `<id>:off`, unchecked as it is.
         off = [_module_off(module)]
-        _log(c, trigger_id, delivery, sender, body, 0, MODULE_OFF, WH.off_words(module), via=via, results=off, at=at)
+        logged = c.execute(
+            "SELECT outcome FROM trigger_deliveries WHERE trigger_id=? AND delivery=?", (trigger_id, delivery)
+        ).fetchone()
+        key = delivery if logged is None or logged["outcome"] == MODULE_OFF else delivery + OFF_SUFFIX
+        _log(c, trigger_id, key, sender, body, 0, MODULE_OFF, WH.off_words(module), via=via, results=off, at=at)
         return Received("accepted", 202, delivery, None, rules=off)
     if WH.hq_checked(preset):
         # Tico HQ checked this call with the provider's key (spec §3.4), so the install takes it only over its own relay.

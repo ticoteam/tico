@@ -1534,22 +1534,15 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
         return []
 
 
-def _unregistered_actions(conn, rows):
-    """NotRegistered when a row's action has no runner because this process registered no module's rule actions at all
-    (a module action: not one of Core's). Such a row is never recorded as "this rule needs a task" or its event marked
-    seen: the caller fails and the event is judged again once the module is registered. A store that runs the module
-    Off has its explicit off runner, and a process with modules registered still records an unknown action as before."""
-    if _MODULE_ACTIONS:
+def _no_runner(action):
+    """NotRegistered for a matching action row whose action has no runner because this process registered no module's
+    rule actions at all (a module action: not one of Core's). Raised inside judge_event's savepoint, so the event's
+    seen marker goes with it and the event is judged again once the module is registered, never recorded as "this rule
+    needs a task". A store that runs the module Off has its explicit off runner, and a process with modules registered
+    still records an unknown action as before."""
+    if _MODULE_ACTIONS or action in TASK_ACTIONS:
         return
-    for row in rows:
-        if row["then_outcome"] != ACTION:
-            continue
-        action = (H._json(row["params"], {}) or {}).get("action")
-        if action in TASK_ACTIONS or event_runner(conn, action) is not None:
-            continue
-        raise NotRegistered(
-            f"No runner for the rule action {action!r}: call backend.api_routing.register_modules() first"
-        )
+    raise NotRegistered(f"No runner for the rule action {action!r}: call backend.api_routing.register_modules() first")
 
 
 def _judge_event(conn, event, ctx, actor):
@@ -1559,7 +1552,6 @@ def _judge_event(conn, event, ctx, actor):
     rows = _event_rows(conn, name)
     if not rows:
         return []
-    _unregistered_actions(conn, rows)  # before the seen marker: a later try still judges this event
     trigger, delivery = str(ctx.get("trigger") or ""), str(ctx.get("delivery") or ctx.get("subject") or "")
     if trigger or delivery:
         if not conn.execute(
@@ -1617,6 +1609,8 @@ def _judge_event(conn, event, ctx, actor):
             )
             continue
         else:
+            if outcome == ACTION:
+                _no_runner(params.get("action"))
             ok, detail = False, "this rule needs a task"
         done.append({"rule_id": row["id"], "outcome": outcome, "target": key[1], "ok": ok, "detail": detail})
     for item in done:
