@@ -536,7 +536,7 @@ def from_document(doc):
             goal["bet"] = _str(g["bet"])
         draft["goals"].append(goal)
     rules = doc.get("rules") if isinstance(doc.get("rules"), dict) else {}
-    tools = t if isinstance(t := doc.get("tools"), dict) else {}
+    tools = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
     draft["rules"] = {
         "mode": rules.get("mode"),
         "never": rules.get("never_without_a_person") or [],
@@ -546,10 +546,9 @@ def from_document(doc):
         "mode": tools.get("mode"),
         "connect": (tools.get("connect") or []) if tools.get("mode") == "custom" else [],
     }
-    if version == NAMED_FORMAT and tools.get("named") is not None:
-        draft["tools"]["named"] = [
-            {"id": _str(t.get("id")), "name": _str(t.get("name"))} for t in _rows(tools, "named")
-        ]
+    named = _rows(tools, "named") if version == NAMED_FORMAT else []
+    if named:
+        draft["tools"]["named"] = [{"id": _str(t.get("id")), "name": _str(t.get("name"))} for t in named]
     draft["seq"] = len(draft["people"]) + len(draft["bots"]) + len(draft["goals"]) + 1
     if isinstance(doc.get("strategy"), dict):
         draft["strategy"] = _strategy(doc["strategy"])
