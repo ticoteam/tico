@@ -286,15 +286,7 @@ def _start(c: Any, task: Row, link: Row, map_row: Row | None) -> Row:
         }
     }
     stage = _stage(c, str(task.get("stage_id") or ""))
-    wanted = (
-        _one(
-            c,
-            "SELECT status_id, status_name FROM issue_sync_map_rows WHERE map_id=? AND stage_id=? AND outbound=1",
-            (map_row["id"], task.get("stage_id") or ""),
-        )
-        if map_row
-        else None
-    )
+    wanted = _outbound(_map_table(c, {"map_id": map_row["id"]}), task, stage) if map_row else None
     inbound = (
         _one(
             c,
@@ -573,7 +565,7 @@ def pair_view(c: Any, pair_id: str) -> Row:
         "SELECT field, base, state, reason, needs_owner, action_id FROM issue_sync_fields WHERE pair_id=? ORDER BY field",
         (pair_id,),
     ):
-        hold = holds.get(str(f["field"]))
+        hold = holds.get(str(f["field"])) if f["state"] != "off" else None
         f["shown"] = SHOWN.get(str(f["state"]), str(f["state"]))
         f["line"] = (
             str(hold["line"]) if hold else NOT_SHOWN.format(provider=label) if f["reason"] == "not_shown" else ""
@@ -913,6 +905,31 @@ def _audience(c: Any, pair_id: str, task: Row) -> str:
     return now
 
 
+def _audience_moved(c: Any, pair: Row, task: Row) -> bool:
+    """Whether who can see the task differs from what was consented to, now or in any change-log party snapshot the
+    engine has not read yet (a change made and undone between two reads counts)."""
+    consented = _audience(c, str(pair["id"]), task)
+    if audience_of(task) != consented:
+        return True
+    at = _cursor(c, "changes")
+    if at is not None:
+        rows = c.execute(
+            "SELECT ref, created_at FROM changes WHERE topic='tasks' AND seq>? AND subject_id=? AND ref IS NOT NULL",
+            (int(at["seq"]), pair["task_id"]),
+        ).fetchall()
+    else:
+        rows = c.execute(
+            "SELECT ref, created_at FROM changes WHERE created_at>=? AND topic='tasks' AND subject_id=? "
+            "AND ref IS NOT NULL",
+            (pair["consented_at"], pair["task_id"]),
+        ).fetchall()
+    for ref, created_at in rows:
+        was = _snapshot_audience(ref)
+        if str(created_at) >= str(pair["consented_at"]) and was is not None and was != consented:
+            return True
+    return False
+
+
 def pause(c: Any, pair_id: str, line: str) -> bool:
     """Pause an active pair (fencing what it queued: its generation rises), with the words its owner reads. Consent
     again starts a new generation. Whether it paused."""
@@ -1022,7 +1039,7 @@ def occurrence_key(pair: Row, field: str, value: str) -> str:
     return f"{_oa().SYNC}{pair['id']}:{pair['generation']}:{field}:{digest}"
 
 
-def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row) -> Row:
+def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row, stage: str = "") -> Row:
     """Queue the field's write to the issue in the outbound gate, under the pair's generation; the field is pending on
     it. The same value queued before in this generation and already ended takes a new generation (the key would
     answer the old row)."""
@@ -1038,7 +1055,7 @@ def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row
             destination=p["external_id"],
             occurrence_key=occurrence_key(p, field, value),
             payload=payload,
-            metadata={"pair": p["id"], "generation": p["generation"], "field": field, "value": value},
+            metadata={"pair": p["id"], "generation": p["generation"], "field": field, "value": value, "stage": stage},
             connection_id=p["connection_id"],
             task_id=p["task_id"],
         )
@@ -1055,6 +1072,12 @@ def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row
     )
     c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair["id"], field))
     return row
+
+
+def _sent_for(row: Row) -> str:
+    """The stage a status write was queued for: the receipt's baseline, whatever stage the task is in by then."""
+    meta = json.loads(str(row.get("metadata") or "{}"))
+    return str(cast("Row", meta).get("stage") or "")
 
 
 def _intended(row: Row) -> str:
@@ -1081,6 +1104,10 @@ def permit_stale(c: Any, row: Row) -> str:
         return STALE + "the link it syncs through is gone"
     if counsel.page_copies(c).get(pair["task_id"]):
         return STALE + "the task is a Counsel page copy"
+    task: Row = H.task(c, pair["task_id"]) or {}
+    if _audience_moved(c, pair, task):  # before the engine's own wake sees it: paused here, nothing goes
+        pause(c, str(pair["id"]), AUDIENCE_LINE)
+        return STALE + "who can see the task changed since its sync was confirmed"
     provider = P.get(str(pair["provider"]))
     if provider is None or not provider.writable(c, str(pair["connection_id"])):
         return STALE + "the connection is no longer a record integration"
@@ -1092,7 +1119,6 @@ def permit_stale(c: Any, row: Row) -> str:
     state = _one(c, "SELECT * FROM issue_sync_fields WHERE pair_id=? AND field=?", (pair["id"], field))
     if not state or state["action_id"] != row["id"]:
         return STALE + "the field no longer waits on this write"
-    task: Row = H.task(c, pair["task_id"]) or {}
     if field == "title":
         sync = sync_of(str(pair["provider"]))
         now = sync.normalize_title(str(task.get("title") or "")) if sync is not None else str(task.get("title"))
@@ -1251,19 +1277,21 @@ def _pending(c: Any, pair: Row, field: str, state: Row, far: str, raw: str) -> s
     return "waiting"
 
 
-def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, remote: Remote) -> None:
+def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, remote: Remote) -> bool:
+    """Decide the title. True when a write was just confirmed: the read in hand may predate it, so nothing else is
+    decided from it and the issue is read again."""
     if remote.title is None:
-        return
+        return False
     raw_local, raw_far = str(task.get("title") or ""), str(remote.title)
     local, far = str(sync.normalize_title(raw_local)), str(sync.normalize_title(raw_far))
     if state["action_id"]:
         went = _pending(c, pair, "title", state, far, raw_far)
         if went in ("held", "waiting"):
-            return
+            return False
         if went == "confirmed":
             value = _intended(_oa().get(c, str(state["action_id"])) or {})
-            _settle(c, pair, "title", value, value, far)
-            state = {**state, "state": "synced", "base": value, "action_id": None}
+            _settle(c, pair, "title", value, value, value)
+            return True
         else:
             _clear(c, str(pair["id"]), "title")
             state = {**state, "state": "synced", "action_id": None}
@@ -1271,16 +1299,17 @@ def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, r
     if state["state"] == "conflict":
         if local == far:
             _settle(c, pair, "title", local, local, far)
-            return
+            return False
         hold = _one(c, "SELECT * FROM issue_sync_holds WHERE pair_id=? AND field='title'", (pair["id"],)) or {}
         detail = cast("Row", json.loads(str(hold.get("detail") or "{}")))
         if hold.get("code") == "too_long" and detail.get("local") != local:
             _clear(c, str(pair["id"]), "title")  # the title was shortened (or changed): decide again
         else:
-            return  # frozen until it agrees or the owner resolves it
+            _observed(c, str(pair["id"]), "title", hold, {"remote": raw_far})
+            return False  # frozen until it agrees or the owner resolves it
     if local == far:
         _settle(c, pair, "title", local, local, far)
-        return
+        return False
     if base is None:
         _hold(
             c,
@@ -1290,7 +1319,7 @@ def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, r
             "The title differs on each side: pick the one that wins",
             {"local": local, "remote": raw_far},
         )
-        return
+        return False
     moved_here, moved_there = local != base, far != base
     if moved_here and moved_there:
         _hold(
@@ -1302,7 +1331,7 @@ def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, r
             {"local": local, "remote": raw_far, "base": base},
         )
     elif moved_here:
-        _send_title(c, settings, pair, sync, local)
+        _send_title(c, settings, pair, sync, local, raw_far)
     elif moved_there:
         held = _apply(c, pair, "title", raw_far)
         if held:
@@ -1311,9 +1340,24 @@ def _title(c: Any, settings: Any, pair: Row, sync: Any, task: Row, state: Row, r
             )
         else:
             _settle(c, pair, "title", far, far, far)
+    return False
 
 
-def _send_title(c: Any, settings: Any, pair: Row, sync: Any, local: str) -> None:
+def _observed(c: Any, pair_id: str, field: str, hold: Row, seen: Row) -> None:
+    """Keep a frozen hold's view of the issue current, without telling anyone again: the owner's answer acts on what
+    the issue shows now."""
+    if not hold:
+        return
+    detail = cast("Row", json.loads(str(hold.get("detail") or "{}")))
+    if all(detail.get(k) == v for k, v in seen.items()):
+        return
+    c.execute(
+        "UPDATE issue_sync_holds SET detail=? WHERE pair_id=? AND field=?",
+        (json.dumps({**detail, **seen}, sort_keys=True, default=str), pair_id, field),
+    )
+
+
+def _send_title(c: Any, settings: Any, pair: Row, sync: Any, local: str, remote: str | None = None) -> None:
     over = len(local) - int(sync.max_title)
     if over > 0:  # never cut short: its owner shortens it, or keeps the issue's
         _hold(
@@ -1322,16 +1366,18 @@ def _send_title(c: Any, settings: Any, pair: Row, sync: Any, local: str) -> None
             "title",
             "too_long",
             TOO_LONG.format(provider=_label(str(pair["provider"])), over=over),
-            {"local": local, "over": over},
+            {"local": local, "over": over, "remote": remote},
         )
         return
     _send(c, settings, pair, "title", local, {"title": local})
 
 
-def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Remote) -> None:
+def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Remote) -> bool:
+    """Decide the status. True when a write was just confirmed: the read in hand may predate it, so the issue is read
+    again before anything else is decided."""
     far = remote.status_id
     if far is None:
-        return
+        return False
     stage = _stage(c, str(task.get("stage_id") or ""))
     here = str(task.get("stage_id") or "")
     maps = _one(c, "SELECT * FROM issue_sync_maps WHERE id=?", (pair.get("map_id") or "",))
@@ -1343,6 +1389,12 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
         or bool(maps["scope"] and remote.scope and remote.scope != maps["scope"])
     )
     if lock:  # its pipeline, or the issue's project or team, changed: nothing maps the status now
+        if state["action_id"]:  # a write queued under the old map no longer goes
+            OA = _oa()
+            queued = OA.get(c, str(state["action_id"]))
+            if queued and queued["state"] in OA.OPEN:
+                OA.settle(c, queued, "canceled", error=STALE + "the issue left the project its status map is for")
+            c.execute("UPDATE issue_sync_fields SET action_id=NULL WHERE pair_id=? AND field='status'", (pair["id"],))
         pipeline = str(task.get("pipeline_id") or "")
         _hold(
             c,
@@ -1352,31 +1404,37 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
             f"The status stopped syncing: map this task's stages to {label} again",
             {"remap": f"/tasks/{pipeline}/edit", "pipeline": pipeline, "scope": remote.scope},
         )
-        return
+        return False
     if state["action_id"]:
         went = _pending(c, pair, "status", state, str(far), str(far))
         if went in ("held", "waiting"):
-            return
+            return False
         if went == "confirmed":
-            value = _intended(_oa().get(c, str(state["action_id"])) or {})
-            _settle(c, pair, "status", _status_base(here, value), here, value)
-            state = {**state, "state": "synced", "base": _status_base(here, value), "action_id": None}
-        else:
-            _clear(c, str(pair["id"]), "status")
-            state = {**state, "state": "synced", "action_id": None}
+            row: Row = _oa().get(c, str(state["action_id"])) or {}
+            value, sent_for = _intended(row), _sent_for(row) or here
+            # The baseline is the stage the write was sent for: a move since then is decided on the next read.
+            _settle(c, pair, "status", _status_base(sent_for, value), sent_for, value)
+            return True
+        _clear(c, str(pair["id"]), "status")
+        state = {**state, "state": "synced", "action_id": None}
     if state["state"] == "conflict":
         if _agrees(rows, task, stage, far):
             _settle(c, pair, "status", _status_base(here, far), here, far)
-            return
+            return False
         hold = _one(c, "SELECT * FROM issue_sync_holds WHERE pair_id=? AND field='status'", (pair["id"],)) or {}
         detail = cast("Row", json.loads(str(hold.get("detail") or "{}")))
         if hold.get("code") == "remap" or (hold.get("code") == "unmapped_status" and detail.get("remote") != far):
             _clear(c, str(pair["id"]), "status")  # the lock lifted, or the issue moved on: decide again
         else:
-            return  # frozen, against both directions, until it agrees or the owner resolves it
+            seen: Row = {"remote": far}
+            target = _inbound(rows, far)
+            if hold.get("code") == "held" and target is not None:
+                seen["target"] = _engine().DONE if target == DONE else target
+            _observed(c, str(pair["id"]), "status", hold, seen)
+            return False  # frozen, against both directions, until it agrees or the owner resolves it
     if _agrees(rows, task, stage, far):
         _settle(c, pair, "status", _status_base(here, far), here, far)
-        return
+        return False
     base = _parse_status_base(state["base"])
     if base is None:
         _hold(
@@ -1387,8 +1445,8 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
             "The status differs on each side: pick the one that wins",
             {"local": here, "remote": far},
         )
-        return
-    moved_here, moved_there = here != base.get("stage"), far != base.get("status")
+        return False
+    moved_here, moved_there = here != base.get("stage"), _moved_there(rows, base, str(far))
     if moved_here and moved_there:
         _hold(
             c,
@@ -1402,7 +1460,7 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
         want = _outbound(rows, task, stage)
         if want is None:  # this stage is not shown in the provider: nothing goes, and the baseline follows the task
             _settle(c, pair, "status", _status_base(here, str(base.get("status") or "")), here, far, "not_shown")
-            return
+            return False
         _send(
             c,
             settings,
@@ -1410,6 +1468,7 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
             "status",
             str(want["status_id"]),
             {"status_id": str(want["status_id"]), "status_name": str(want["status_name"] or "")},
+            here,
         )
     elif moved_there:
         target = _inbound(rows, far)
@@ -1422,8 +1481,24 @@ def _status(c: Any, settings: Any, pair: Row, task: Row, state: Row, remote: Rem
                 f"{label}'s status {remote.status_name or far} maps to no stage: map it",
                 {"remote": far, "remap": f"/tasks/{task.get('pipeline_id') or ''}/edit"},
             )
-            return
+            return False
         _status_in(c, pair, task, str(far), target)
+    elif str(far) != str(base.get("status") or ""):  # an equivalent status: the baseline takes it, nothing moves
+        _settle(c, pair, "status", _status_base(here, str(far)), here, str(far), state.get("reason"))
+    return False
+
+
+def _moved_there(rows: list[Row], base: Row, far: str) -> bool:
+    """Whether the issue's status moved since the baseline, by the stage each maps in to (many statuses may map to one
+    stage, so a move between them is no change). A baseline with no status id (consented by status name) counts by
+    its stage; an unmapped status on either side, by id."""
+    was = str(base.get("status") or "")
+    if not was:
+        return _inbound(rows, far) != base.get("stage")
+    then, now = _inbound(rows, was), _inbound(rows, far)
+    if then is not None and now is not None:
+        return then != now
+    return far != was
 
 
 def _status_in(
@@ -1452,27 +1527,29 @@ def _status_in(
 def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Remote) -> str:
     """Settle the pair against the issue as `remote` read it, in the caller's transaction: pause it when its task's
     audience changed, then each field on its own. What happened: 'gone' (not active, or another generation now),
-    'paused', 'unsynced' (no SYNC) or 'settled'."""
+    'paused', 'unsynced' (no SYNC), 'again' (a write was confirmed: read the issue again before deciding from it) or
+    'settled'."""
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair_id,))
     if not pair or pair["state"] != "active" or int(pair["generation"]) != generation:
         return "gone"
     task: Row | None = H.task(c, pair["task_id"])
     if not task:
         return "gone"
-    if audience_of(task) != _audience(c, str(pair["id"]), task):
+    if _audience_moved(c, pair, task):
         pause(c, str(pair["id"]), AUDIENCE_LINE)
         return "paused"
     sync = sync_of(str(pair["provider"]))
     if sync is None:
         return "unsynced"
     states = {str(r["field"]): r for r in _rows(c, "SELECT * FROM issue_sync_fields WHERE pair_id=?", (pair_id,))}
+    again = False
     if "title" in states and states["title"]["state"] != "off":
-        _title(c, settings, pair, sync, task, states["title"], remote)
+        again = _title(c, settings, pair, sync, task, states["title"], remote)
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair_id,)) or pair  # a send may raise its generation
     moved: Row = H.task(c, pair["task_id"]) or task
     if "status" in states and states["status"]["state"] != "off":
-        _status(c, settings, pair, moved, states["status"], remote)
-    return "settled"
+        again = _status(c, settings, pair, moved, states["status"], remote) or again
+    return "again" if again else "settled"
 
 
 # ----------------------------------------------------------------------------- reading: wake and sweep
@@ -1502,8 +1579,10 @@ def read(store: Any, pairs: list[Row]) -> dict[str, Remote]:
     return out
 
 
-def reconcile(store: Any, pair_ids: list[str]) -> int:
-    """Read and settle these pairs: one provider read per connection, then one transaction per pair. How many settled."""
+def reconcile(store: Any, pair_ids: list[str], again: bool = True) -> int:
+    """Read and settle these pairs: one provider read per connection, then one transaction per pair. A pair whose
+    write was just confirmed is read once more, so what is decided next comes from a read taken after the write.
+    How many settled."""
     if not pair_ids:
         return 0
     with store.read() as c:
@@ -1514,15 +1593,18 @@ def reconcile(store: Any, pair_ids: list[str]) -> int:
         )
     found = read(store, pairs)
     done = 0
+    reread: list[str] = []
     for pair in pairs:
         if str(pair["id"]) not in found:
             continue
         with store.transaction() as c:
-            if (
-                settle_pair(c, store.settings, str(pair["id"]), int(pair["generation"]), found[str(pair["id"])])
-                == "settled"
-            ):
-                done += 1
+            went = settle_pair(c, store.settings, str(pair["id"]), int(pair["generation"]), found[str(pair["id"])])
+        if went in ("settled", "again"):
+            done += 1
+        if went == "again":
+            reread.append(str(pair["id"]))
+    if again and reread:
+        reconcile(store, reread, again=False)
     return done
 
 
@@ -1634,8 +1716,12 @@ def step(store: Any, clock: Any = None) -> int:
     now = float(clock() if clock is not None else time.monotonic())
     woke, due = wake(store)
     done = reconcile(store, sorted(set(woke) | set(settled(store))))
-    if due or _state["swept"] is None or _state["sweeping"] or now - float(_state["swept"]) >= SWEEP_S:
-        if not _state["sweeping"]:
+    fresh = due or _state["swept"] is None  # after a restart or a gap: from the first pair, not where a sweep stopped
+    if fresh or _state["sweeping"] or now - float(_state["swept"] or 0.0) >= SWEEP_S:
+        if fresh:
+            with store.transaction() as c:
+                _set_cursor(c, "sweep", 0, "")
+        if fresh or not _state["sweeping"]:
             _state["swept"] = now
         swept, _state["sweeping"] = sweep(store)
         done += swept
@@ -1689,14 +1775,18 @@ CHOICES = ("move_as_me", "keep_tico", "keep_external", "wait", "retry")
 
 
 def _answerer(c: Any, who: Any, task: Row) -> tuple[str, Row]:
-    """The person answering for the task's active pair: its owner, or anyone who may edit and move the task."""
+    """The person answering for the task's active pair: whoever may work the task as Tico's own task commands judge it
+    (the sync's owner too: owning the sync gives no rights over a task they may no longer work)."""
+    from . import task_calls as _task_calls
+
+    calls: Any = _task_calls
     actor = person(who)
     H._task_private_writer(c, actor, task)
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE task_id=? AND state='active'", (task["id"],))
     if not pair:
         raise Problem("not_found", "This task does not sync now", 404)
-    if actor != pair["owner"] and not _may_edit_and_move(c, actor, task):
-        raise Problem("forbidden", "Only the sync's owner or someone who may edit and move this task answers it", 403)
+    if not calls.can_work(c, actor, task):
+        raise Problem("forbidden", "Only someone who may work this task answers its sync", 403)
     return actor, pair
 
 
@@ -1729,12 +1819,18 @@ def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str,
         if hold["code"] == "failed":
             pair = _fresh(c, pair)  # the failed write's key would answer the failed row
         _clear(c, str(pair["id"]), field)
+        if hold["code"] == "failed" and detail.get("value") is not None:
+            _resend(c, settings, pair, field, str(detail["value"]), str(detail.get("action") or ""))
         _oa().after_commit(c, ring)
     elif choice == "move_as_me":
         if field != "status" or not detail.get("target"):
             raise Problem("state", "Only a held move is moved as you", 409)
-        # As them, under every gate they meet: a refusal is theirs to read, and nothing is written.
-        _engine().move(c, task["id"], str(detail["target"]), actor, why or None)
+        # Through the task command a person's own move takes: every check it makes (who may work the task, its gates,
+        # room, a reason to push past) is theirs to meet, and a refusal writes nothing.
+        from . import task_calls as _task_calls
+
+        calls: Any = _task_calls
+        calls.task_move(c, actor, task["id"], str(detail["target"]), why or None)
         moved: Row = H.task(c, task["id"]) or {}
         here = str(moved.get("stage_id") or "")
         _settle(
@@ -1750,6 +1846,18 @@ def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str,
     else:
         _keep_external(c, pair, task, field, detail)
     return {"pair": pair_view(c, str(pair["id"]))}
+
+
+def _resend(c: Any, settings: Any, pair: Row, field: str, value: str, action_id: str) -> None:
+    """The failed write again, under the pair's new generation: what the field chose is kept (its final permit still
+    cancels it when the task has moved on since)."""
+    if field == "title":
+        _send(c, settings, pair, "title", value, {"title": value})
+        return
+    failed: Row = _oa().get(c, action_id) or {}
+    rule = next((r for r in _map_table(c, pair) if str(r["status_id"]) == value), None) or {}
+    payload: Row = {"status_id": value, "status_name": str(rule.get("status_name") or "")}
+    _send(c, settings, pair, "status", value, payload, _sent_for(failed))
 
 
 def _keep_tico(c: Any, settings: Any, pair: Row, task: Row, field: str) -> None:
@@ -1773,6 +1881,7 @@ def _keep_tico(c: Any, settings: Any, pair: Row, task: Row, field: str) -> None:
         "status",
         str(want["status_id"]),
         {"status_id": str(want["status_id"]), "status_name": str(want["status_name"] or "")},
+        str(task.get("stage_id") or ""),
     )
 
 

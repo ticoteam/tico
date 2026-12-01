@@ -342,9 +342,12 @@ def test_a_move_a_gate_holds_freezes_the_status_until_its_owner_moves_it_as_them
     turn(w)
     assert task(w)["stage_id"] == "eng-qa" and writes(w) == [("set_status", "ENG-7", "s-review")]
     assert field(w, "status")["hold"]["code"] == "held"
+    assert field(w, "status")["hold"]["detail"]["target"] == "eng-review"  # the hold follows what the issue shows now
     w.fake.issues["ENG-7"].status_id = "s-ship"
+    turn(w)
+    assert field(w, "status")["hold"]["detail"]["target"] == "eng-ship"
     refused = resolve(w, "status", "move_as_me")  # as Ben, under the gate he meets: past Ana's OK only with a why
-    assert refused.status_code >= 400 and task(w)["stage_id"] == "eng-qa"
+    assert refused.status_code >= 400 and task(w)["stage_id"] == "eng-qa", refused.text
     r = resolve(w, "status", "move_as_me", why="Shipped in the tracker; Ana OKs it in the release")
     assert r.status_code == 200, r.text
     assert task(w)["stage_id"] == "eng-ship" and field(w, "status")["shown"] == "matching"
@@ -513,6 +516,22 @@ def test_an_unknown_write_is_superseded_by_the_side_its_owner_picks(world, winne
     assert again.status_code == 409
 
 
+def test_someone_who_may_work_the_task_supersedes_an_unknown_write_they_were_not_asked_about(world):
+    w = paired(world)
+    w.fake.fail = TimeoutError("no answer")
+    retitle(w, "Ours")
+    S.reconcile(w.store, [w.pair])
+    assert F.deliver(w.api) == ["unknown"]
+    S.reconcile(w.store, [w.pair])
+    lost = field(w, "title")["action_id"]
+    with w.store.transaction() as c:  # Cara now asked for the task; the outcome question went to Ben
+        c.execute("UPDATE tasks SET requester_id='human:cara' WHERE id=?", (w.tid,))
+    url = f"/api/v2/outbound-actions/{lost}/superseded"
+    r = w.api.post(url, json={"winner": "tico"}, headers=headers("cara-test"))
+    assert r.status_code == 200, r.text
+    assert w.api.post(url, json={"winner": "tico"}, headers=headers("ben-test")).status_code == 403
+
+
 def test_only_an_unknown_sync_write_is_superseded(world):
     w = paired(world)
     retitle(w, "Ours")
@@ -559,9 +578,9 @@ def test_a_sweep_is_due_every_five_minutes(world):
     w = paired(world)
     S.step(w.store, clock=lambda: 1000.0)
     w.fake.issues["ENG-7"].title = "Changed in the tracker"
-    S.step(w.store, clock=lambda: 1000.0 + S.SWEEP_S - 1)
+    S.step(w.store, clock=lambda: 1299.0)
     assert task(w)["title"] == "Fix the login page"
-    S.step(w.store, clock=lambda: 1000.0 + S.SWEEP_S)
+    S.step(w.store, clock=lambda: 1300.0)
     assert task(w)["title"] == "Changed in the tracker"
 
 
@@ -575,8 +594,9 @@ def test_the_integration_writes_only_the_title_and_only_of_a_paired_task(world):
     with w.store.transaction() as c:
         with pytest.raises(H.Refused):
             H.task_update(c, actor, w.tid, private=True)
-        with pytest.raises((H.Refused, Exception)):
+        with pytest.raises(H.Refused) as refused:
             H.task_update(c, actor, other, title="Not mine")
+        assert "not found" in str(refused.value).lower()
     with w.store.transaction() as c:
         assert S.integration_exists(c, actor) and not S.integration_exists(c, S.integration_actor("nowhere"))
 
@@ -646,7 +666,8 @@ def test_a_failed_write_waits_on_the_owner_until_they_retry_it(world):
     r = resolve(w, "title", "retry")
     assert r.status_code == 200, r.text
     turn(w)
-    assert writes(w)[-1] == ("set_title", "ENG-7", "Ours") and field(w, "title")["shown"] == "matching"
+    assert writes(w) == [("set_title", "ENG-7", "Ours")] * 2  # the refused attempt, then the retry
+    assert w.fake.issues["ENG-7"].title == "Ours" and field(w, "title")["shown"] == "matching"
 
 
 def test_an_answer_to_a_field_that_waits_on_no_one_is_refused(world):
@@ -706,16 +727,183 @@ def test_a_status_write_whose_stage_moved_on_is_canceled_and_a_stopped_connectio
 def test_the_worker_starts_once_comes_back_and_rings(api, monkeypatch):
     import threading
 
+    from backend import background
+
     turned = threading.Event()
+    die = {"once": False}
+
+    def step(store, clock=None):
+        turned.set()
+        if die["once"]:
+            die["once"] = False
+            raise SystemExit  # the worker's thread ends, as when it dies
+        return 0
+
     monkeypatch.setattr(S, "_state", {"store": None, "swept": None, "sweeping": False})
-    monkeypatch.setattr(S, "step", lambda store, clock=None: turned.set() or 0)
+    monkeypatch.setattr(S, "step", step)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)  # the death below is on purpose
     S.ensure()  # nothing before the first start
     assert "loop" not in S._state
     S.start(F.store(api))
     try:
         assert turned.wait(10)
+        turned.clear()
+        S.ring()  # a ring is a turn now, not after the worker's wait
+        assert turned.wait(10)
+        turned.clear()
+        die["once"] = True
         S.ring()
-        S.ensure()
-        assert not S._state["loop"].stopped()
+        assert turned.wait(10)
+        background.join(list(S._state["loop"].threads), 10)  # it has died
+        assert not any(t.is_alive() for t in S._state["loop"].threads)
+        turned.clear()
+        S.ensure()  # the scheduler's tick brings a dead worker back
+        S.ring()
+        assert turned.wait(10)
     finally:
         S._state["loop"].stop()
+
+
+# ----------------------------------------------------------------------------- orderings the review found
+
+
+@pytest.mark.parametrize("changed_back", [False, True])
+def test_an_audience_change_the_engine_has_not_read_yet_stops_the_write_at_its_permit(world, changed_back):
+    w = paired(world)
+    S.wake(w.store)  # the engine has read the log up to here
+    retitle(w, "Fix the login page on Safari")
+    S.reconcile(w.store, [w.pair])
+    with w.store.transaction() as c:  # the outbound worker gets its permit before the engine reads the log again
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (w.tid,))
+        if changed_back:
+            c.execute("UPDATE tasks SET private=0 WHERE id=?", (w.tid,))
+    assert F.deliver(w.api) == ["canceled"] and writes(w) == []
+    with w.store.read() as c:
+        view = S.pair_view(c, w.pair)
+    assert view["state"] == "paused" and view["paused_line"] == S.AUDIENCE_LINE
+
+
+def test_a_stage_moved_after_its_status_went_out_is_sent_next(world):
+    w = paired(world)
+    move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    F.deliver(w.api)  # In review lands; before the engine reads it, the task goes back to Build
+    move(w, "eng-build", why="Not ready")
+    turn(w)
+    assert writes(w) == [("set_status", "ENG-7", "s-review"), ("set_status", "ENG-7", "s-doing")]
+    assert task(w)["stage_id"] == "eng-build" and field(w, "status")["shown"] == "matching"
+
+
+def test_a_read_taken_before_a_title_write_landed_never_takes_the_old_title_back(world):
+    w = paired(world)
+    retitle(w, "Ours")
+    S.reconcile(w.store, [w.pair])
+    stale = S.read(
+        w.store, [{"id": w.pair, "provider": w.flavor.name, "connection_id": w.tool, "external_id": "ENG-7"}]
+    )
+    F.deliver(w.api)  # the write lands after that read
+    with w.store.read() as c:
+        generation = c.execute("SELECT generation FROM issue_sync_pairs WHERE id=?", (w.pair,)).fetchone()[0]
+    with w.store.transaction() as c:
+        assert S.settle_pair(c, w.store.settings, w.pair, generation, stale[w.pair]) == "again"
+    assert task(w)["title"] == "Ours" and field(w, "title")["base"] == "Ours"
+    turn(w)
+    assert task(w)["title"] == "Ours" and len(writes(w)) == 1
+
+
+def test_a_read_taken_before_a_status_write_landed_never_moves_the_task_back(world):
+    w = paired(world)
+    move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    stale = S.read(
+        w.store, [{"id": w.pair, "provider": w.flavor.name, "connection_id": w.tool, "external_id": "ENG-7"}]
+    )
+    F.deliver(w.api)
+    with w.store.read() as c:
+        generation = c.execute("SELECT generation FROM issue_sync_pairs WHERE id=?", (w.pair,)).fetchone()[0]
+    with w.store.transaction() as c:
+        S.settle_pair(c, w.store.settings, w.pair, generation, stale[w.pair])
+    assert task(w)["stage_id"] == "eng-review"
+    turn(w)
+    assert task(w)["stage_id"] == "eng-review" and len(writes(w)) == 1
+
+
+def test_an_equivalent_status_on_the_issue_while_the_task_moves_is_no_conflict(world):
+    w = paired(world)  # Doing, in Build
+    w.fake.issues["ENG-7"].status_id = "s-todo"  # To do maps in to Build too
+    move(w, "eng-review")
+    turn(w)
+    assert field(w, "status")["shown"] == "matching"
+    assert writes(w) == [("set_status", "ENG-7", "s-review")] and task(w)["stage_id"] == "eng-review"
+
+
+def test_a_sync_owner_who_may_no_longer_work_the_task_cannot_move_it_as_themselves(world):
+    w = paired(world)
+    move(w, "eng-review")
+    turn(w)
+    move(w, "eng-qa")
+    turn(w)
+    w.fake.issues["ENG-7"].status_id = "s-ship"
+    turn(w)
+    assert field(w, "status")["hold"]["code"] == "held"
+    with w.store.transaction() as c:  # the task changes hands: Ben, who owns its sync, no longer asked for it
+        c.execute("UPDATE tasks SET requester_id='human:ana' WHERE id=?", (w.tid,))
+    r = resolve(w, "status", "move_as_me", why="Shipped in the tracker")
+    assert r.status_code == 403, r.text
+    assert task(w)["stage_id"] == "eng-qa"
+
+
+def test_a_status_write_queued_before_the_issue_left_its_project_never_goes(world):
+    w = world
+    body = {"pipeline_id": "eng", "provider": w.flavor.name, "connection_id": w.tool, "scope": "ENG", "rows": MAP}
+    assert w.api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test")).status_code == 200
+    paired(w)
+    move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    w.fake.issues["ENG-7"].scope = "OPS"
+    S.reconcile(w.store, [w.pair])
+    assert F.deliver(w.api) == [] and writes(w) == []
+    assert field(w, "status")["hold"]["code"] == "remap"
+
+
+def test_keep_external_takes_what_the_issue_shows_now(world):
+    w = paired(world)
+    retitle(w, "Ours")
+    w.fake.issues["ENG-7"].title = "Theirs"
+    turn(w)
+    w.fake.issues["ENG-7"].title = "Theirs, edited again"
+    turn(w)
+    assert resolve(w, "title", "keep_external").status_code == 200
+    assert task(w)["title"] == "Theirs, edited again"
+
+
+def test_keep_external_answers_a_title_too_long_for_the_tracker(world):
+    w = paired(world)
+    retitle(w, "Fix the login page " + "x" * w.flavor.max_title)
+    turn(w)
+    assert field(w, "title")["hold"]["code"] == "too_long"
+    r = resolve(w, "title", "keep_external")
+    assert r.status_code == 200, r.text
+    assert task(w)["title"] == "Fix the login page" and field(w, "title")["shown"] == "matching"
+
+
+def test_retry_sends_the_side_its_owner_chose_again(world):
+    w = paired(world, remote_title="Login broken")
+    w.fake.fail = OA.Refused("the tracker said no")
+    assert resolve(w, "title", "keep_tico").status_code == 200
+    turn(w)
+    assert field(w, "title")["hold"]["code"] == "failed"
+    assert resolve(w, "title", "retry").status_code == 200
+    turn(w)
+    assert w.fake.issues["ENG-7"].title == "Fix the login page" and field(w, "title")["shown"] == "matching"
+
+
+def test_a_restart_sweeps_from_the_first_pair_not_where_a_sweep_stopped(world):
+    w = paired(world)
+    w.fake.issues["ENG-7"].title = "Changed in the tracker"
+    with w.store.transaction() as c:  # an earlier sweep stopped past every pair
+        c.execute(
+            "INSERT INTO issue_sync_cursor(name, seq, after_id, updated_at) VALUES ('sweep', 0, '~', ?)", (H.now(),)
+        )
+    S.step(w.store, clock=lambda: 1000.0)  # the first turn after a start
+    assert task(w)["title"] == "Changed in the tracker"

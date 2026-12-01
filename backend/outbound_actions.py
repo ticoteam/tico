@@ -1630,7 +1630,13 @@ def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Inject
         raise Problem("forbidden", "Only a person, as themselves, picks the side that wins", 403)
 
     def work(c: Any) -> Any:
-        row = _one(auth, c, who, oid)
+        found = get(c, oid)
+        if found and found["channel"] != outbound_email.CHANNEL and str(found["occurrence_key"]).startswith(SYNC):
+            # A sync write is Tico's own: whoever may work its task answers it (issue_sync.supersede checks that),
+            # though no ask names them.
+            row = found
+        else:
+            row = _one(auth, c, who, oid)
         if not str(row["occurrence_key"]).startswith(SYNC):
             raise Problem("validation", "Only a sync write is superseded: confirm this one went instead", 422)
         if row["state"] != "unknown":

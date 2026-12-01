@@ -17,7 +17,7 @@ from backend.auth import Identity
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.credentials import setup
 
-SITE = "acme.atlassian.net"
+SITE = "tracker.acme.example"
 WORKSPACE = "acme-hq"
 TOKEN = "tracker-synthetic-acme-5566778899"
 
@@ -79,7 +79,9 @@ class FakeTracker(S.Sync):
         }
 
     def statuses(self, conn, scope):
-        return [{"id": s, "name": s, "category": ""} for s in ("s-todo", "s-doing", "s-review", "s-qa", "s-done")]
+        return [
+            {"id": s, "name": s, "category": ""} for s in ("s-todo", "s-doing", "s-review", "s-qa", "s-ship", "s-done")
+        ]
 
     def _write(self, what, issue, value):
         self.calls.append((what, issue, value))
