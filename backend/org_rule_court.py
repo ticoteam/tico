@@ -1,4 +1,4 @@
-"""P0.3 — Shadow-first inline appeals court on bot-authored judged Block verdicts.
+"""P0.3 — Inline appeals court on bot-authored judged Block verdicts.
 
 Zero new hold states (org_rule_holds.state stays held | sent | kept).
 Budget and concurrency are strictly isolated from everyday Decide:
@@ -6,9 +6,10 @@ Budget and concurrency are strictly isolated from everyday Decide:
   - Dedicated semaphore (max 2 concurrent court reviews; non-blocking acquire)
   - End-to-end deadline <= 35s
 Rollout mode in `registry_metadata['rule_court']`:
+  - `release` (default): unanimous `permit` clears eligible judged blocks (rechecked under write lock; warnings kept),
+    `constitutional_flag` / `split` escalates via existing `rule-review` flow
+  - `advise`: diagnostic shadow mode; logs `org_rule.court_advised` and leaves holds unchanged
   - `off`: disabled
-  - `advise` (default): shadow mode; logs `org_rule.court_advised` and leaves holds unchanged
-  - `release`: unanimous `permit` clears eligible judged blocks (rechecked under write lock; warnings kept)
 """
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -26,7 +27,7 @@ LOG = logging.getLogger("tico.org_rule_court")
 
 SETTING_KEY = "rule_court"
 MODES = ("off", "advise", "release")
-DEFAULT_MODE = "advise"
+DEFAULT_MODE = "release"
 
 COURT_SPEND_ACTION = "rule_court.spend"
 COURT_BUDGET_SHARE = 0.20

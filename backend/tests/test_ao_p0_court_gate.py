@@ -146,7 +146,9 @@ def test_p03_advise_shadow_mode_leaves_hold_and_logs_event(api):
             "cost_usd": 0.01,
         }
 
-    # Default mode is `advise` (shadow mode).
+    # Explicit diagnostic `advise` mode keeps holds unchanged.
+    with store.transaction() as c:
+        COURT.set_mode(c, "advise")
     ruling = COURT.review_inline(store, verdict, "Hello Ana, status is on track.", ask_member=fake_member)
     assert ruling is not None
     assert ruling["mode"] == "advise"
@@ -180,8 +182,9 @@ def test_p03_release_mode_unanimous_permit_clears_block_and_preserves_warn(api):
         api, {"kind": "internal", "text": "No unapproved discounts.", "who": {"bots": ["ops"]}, "if_broken": "block"}
     )
 
-    with store.transaction() as c:
-        COURT.set_mode(c, "release")
+    # Default mode is `release` (live enforcement, no shadow mode required).
+    with store.read() as c:
+        assert COURT.mode(c) == "release"
 
     def permit_member(_store, tier, _payload):
         return {
@@ -379,3 +382,33 @@ def test_p04_suggested_rule_accept_enforces_prior_reject_even_when_stale(api):
         assert ev is not None
         detail = json.loads(ev["detail"])
         assert detail["stale"] is True
+
+
+def test_p04_evaluate_rule_populates_gate_and_logs_advisory(api):
+    org(api)
+    store = api.app.state.store
+    res = api.post(
+        "/api/v2/rules",
+        json={"kind": "internal", "text": "Never send any customer emails.", "who": {"bots": ["ops"]}},
+        headers=headers("ops-test"),
+    )
+    assert res.status_code in (200, 201), res.text
+    sug = res.json()
+
+    def fake_gate(_store, payload):
+        assert payload["candidate"]["id"] == sug["id"]
+        return {"verdict": "reject", "reason": "blocks core support workflow", "model": "high-test"}
+
+    out = GATE.evaluate_rule(store, sug["id"], "bot:ops", ask_gate=fake_gate)
+    assert out is not None and out["verdict"] == "reject"
+
+    # Rule view now exposes the populated gate dict, and accept requires override_gate=true.
+    fetched = api.get(f"/api/v2/rules/{sug['id']}", headers=headers("ana-test")).json()
+    assert fetched["gate"]["verdict"] == "reject"
+    blocked = api.post(
+        f"/api/v2/rules/{sug['id']}/accept",
+        json={"version": sug["version"]},
+        headers=headers("ana-test"),
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["code"] == "gate_rejected"

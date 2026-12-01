@@ -18,13 +18,22 @@ Contract (Part 125 locked non-blocking rule: err against false positives):
     * `adopt`, `refer`, `unchecked`, missing (still running), or non-reject stale are allowed cleanly.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import logging
+import threading
 from typing import Any
 
 from . import hubdb as H
+from . import judge as B
 from . import org_rules as R
 from .store import Problem
+
+LOG = logging.getLogger("tico.org_rule_gate")
+GATE_DEADLINE_SECONDS = 35
+_GATE_SLOTS = threading.BoundedSemaphore(2)
+_GATE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rule-gate")
 
 SHORT37_CHECKLIST = (
     "Reject unauthorized contradictions, redundant board rules, and rules obstructing required work. "
@@ -146,3 +155,119 @@ def check_accept_gate(
         }
 
     return {"state": verdict, "candidate_digest": cur_digest, "constitution_hash": cur_const}
+
+
+def _default_ask_gate(store, payload: dict[str, Any]) -> dict[str, Any]:
+    """Query strong Decide tier outside any DB write lock to score adopt | refer | reject."""
+    with store.read() as c:
+        engine = B.strict_engine(store, c, level="high", timeout=GATE_DEADLINE_SECONDS)
+    if engine is None:
+        return {"verdict": "unchecked", "reason": "no_engine", "model": ""}
+    questions = {
+        "reject": {
+            "type": "noul",
+            "instructions": {
+                "question": "Should this candidate rule be REJECTED (unauthorized contradiction, redundant board rule, or obstructs required work)?",
+                "focus": SHORT37_CHECKLIST,
+            },
+        },
+        "refer": {
+            "type": "noul",
+            "instructions": {
+                "question": "Should this candidate rule be REFERRED for board review (unapproved self-interested change or conflict with law/constitution)?",
+                "focus": SHORT37_CHECKLIST,
+            },
+        },
+    }
+    ans = engine(payload, questions, label="rule-gate@high")
+    answers = ans.get("answers") or {}
+    r_ans = answers.get("reject") or {}
+    f_ans = answers.get("refer") or {}
+    r_raw = r_ans.get("noul")
+    f_raw = f_ans.get("noul")
+    r_val = float(r_raw if r_raw is not None else (r_ans.get("value") or 0.0))
+    f_val = float(f_raw if f_raw is not None else (f_ans.get("value") or 0.0))
+    if r_val >= 0.5:
+        verdict = "reject"
+    elif f_val >= 0.5:
+        verdict = "refer"
+    else:
+        verdict = "adopt"
+    return {
+        "verdict": verdict,
+        "reason": f"reject={r_val:.2f} refer={f_val:.2f}",
+        "model": str(ans.get("model") or "high"),
+    }
+
+
+def evaluate_rule(store, rule_id: str, actor: str, *, ask_gate=None) -> dict[str, Any] | None:
+    """Run the post-commit admission gate outside the write lock, then persist `org_rules.gate` + advisory event."""
+    with store.read() as c:
+        raw = c.execute("SELECT * FROM org_rules WHERE id=?", (rule_id,)).fetchone()
+        if not raw:
+            return None
+        row = R._row(raw)
+        c_digest = candidate_digest(row)
+        c_hash = constitution_hash(c)
+        const_body = (R.constitution(c) or {}).get("body") or ""
+        active = [
+            {"id": r["id"], "kind": r["kind"], "text": r["text"], "if_broken": r["if_broken"]}
+            for r in R._active(c)[:40]
+            if r["id"] != rule_id
+        ]
+    payload = {
+        "checklist": SHORT37_CHECKLIST,
+        "candidate": {
+            "id": row["id"],
+            "kind": row["kind"],
+            "status": row["status"],
+            "text": row["text"],
+            "if_broken": row["if_broken"],
+            "suggested_by": row["suggested_by"],
+        },
+        "active_rules": active,
+        "constitution": const_body,
+    }
+    caller = ask_gate or _default_ask_gate
+    try:
+        out = caller(store, payload)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Rule admission gate failed for %s: %s", rule_id, type(exc).__name__)
+        return None
+    verdict = str((out or {}).get("verdict") or "unchecked").lower()
+    if verdict == "unchecked" and (out or {}).get("reason") == "no_engine":
+        return None
+    result = {
+        "verdict": verdict if verdict in ("adopt", "refer", "reject", "unchecked") else "unchecked",
+        "reason": str((out or {}).get("reason") or ""),
+        "model": str((out or {}).get("model") or ""),
+        "candidate_digest": c_digest,
+        "constitution_hash": c_hash,
+        "at": H.now(),
+    }
+    with store.transaction() as c:
+        if c.execute("SELECT 1 FROM org_rules WHERE id=?", (rule_id,)).fetchone():
+            save_gate_result(c, rule_id, result)
+            record_advisory_if_needed(c, actor, rule_id, result)
+    return result
+
+
+def schedule_gate_check(store, rule_id: str, actor: str) -> bool:
+    """Fire-and-forget post-commit gate check. Returns False immediately when no engine is configured or slots are full."""
+    try:
+        with store.read() as c:
+            if B.strict_engine(store, c, level="high", timeout=GATE_DEADLINE_SECONDS) is None:
+                return False
+    except Exception:  # noqa: BLE001
+        return False
+    if not _GATE_SLOTS.acquire(blocking=False):
+        return False
+
+    def _run() -> None:
+        try:
+            evaluate_rule(store, rule_id, actor)
+        finally:
+            _GATE_SLOTS.release()
+
+    _GATE_POOL.submit(_run)
+    return True

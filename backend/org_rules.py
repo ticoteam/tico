@@ -2457,6 +2457,9 @@ def rules_add(request: Request, body: RuleCreate, deps: Injected):
     result = mutate(request, body, work)
     if result["dropped"] is not None:
         return result
+    from . import org_rule_gate
+
+    org_rule_gate.schedule_gate_check(store, result["rule"]["id"], who.actor)
     return _fresh(store, auth, who, result["rule"]["id"])
 
 
@@ -2510,6 +2513,9 @@ def rules_edit(request: Request, rule_id: str, body: RuleEdit, deps: Injected):
         return edit_rule(c, auth, who, rule_id, data)
 
     mutate(request, body, work)
+    from . import org_rule_gate
+
+    org_rule_gate.schedule_gate_check(store, rule_id, who.actor)
     return _fresh(store, auth, who, rule_id)
 
 
