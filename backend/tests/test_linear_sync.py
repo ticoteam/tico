@@ -427,6 +427,22 @@ def test_statuses_follows_linear_s_cursor_and_never_answers_an_incomplete_list(a
         LS.SYNC.statuses(on(api, bound), "")
 
 
+def test_statuses_stops_at_a_workflow_state_cursor_that_does_not_advance(api, fake, bound, monkeypatch):
+    fake.states_most = 3
+    real = LS.read
+
+    def stuck(on, name, query, variables):  # Linear hands back the first page's cursor again
+        data = real(on, name, query, variables)
+        if name == "LinearStates" and data["workflowStates"]["pageInfo"]["hasNextPage"]:
+            data["workflowStates"]["pageInfo"]["endCursor"] = "3"
+        return data
+
+    monkeypatch.setattr(LS, "read", stuck)
+    with pytest.raises(LS.Retry, match="same place"):
+        LS.SYNC.statuses(on(api, bound), "")
+    assert sum(c[0] == "states" for c in fake.calls) == 2  # never asks for the same page again
+
+
 def test_statuses_lists_a_team_s_workflow_states_with_their_type(api, fake, bound):
     got = LS.SYNC.statuses(on(api, bound), "eng")
     assert {"id": "s-done", "name": "s-done", "category": "completed"} in got
@@ -537,29 +553,52 @@ def test_dispatch_answers_the_gate_from_what_linear_said_at_the_write(api, fake,
     assert [c[0] for c in fake.calls] == ["look", "set_title"]  # read back first, then the one write
 
 
-@pytest.mark.parametrize("operation, value", [("set_title", "Two"), ("set_status", "s-doing")])
-def test_a_write_whose_last_permit_goes_stale_is_canceled_and_nothing_is_sent(
-    api, fake, bound, monkeypatch, operation, value
+@pytest.fixture
+def synced(api, monkeypatch):
+    """The conformance suite's world on the real Linear adapter: pipeline Eng, its status map, Ben writing through."""
+    from backend.tests.helpers import issue_sync_conformance as C
+    from backend.tests.helpers import issue_sync_fake as F
+    from backend.tests.helpers.engine import pipeline
+
+    monkeypatch.setattr(S, "_state", {"store": None, "swept": None, "sweeping": False})
+    with F.store(api).transaction() as c:
+        pipeline(
+            c, "eng", "Eng", stages=({"name": "Build", "owner": "assignee"}, {"name": "Review", "owner": "assignee"})
+        )
+    tool, fake = F.provide(api, monkeypatch, F.LINEAR)
+    body = {"pipeline_id": "eng", "provider": "linear", "connection_id": tool, "rows": C.MAP[:3] + C.MAP[4:]}
+    made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert made.status_code == 200, made.text
+    return C.paired(C.World(api, fake, F.LINEAR, tool, made.json()["map"]["id"]))
+
+
+@pytest.mark.parametrize("field_name", ["title", "status"])
+def test_a_stored_write_whose_permit_goes_stale_while_linear_is_read_is_canceled_and_nothing_is_sent(
+    synced, field_name, monkeypatch
 ):
-    fake.issues["ENG-1"] = LF.Issue("One", "s-todo")
+    from backend.tests.helpers import issue_sync_conformance as C
+    from backend.tests.helpers import issue_sync_fake as F
+
+    w = synced
+    C.turn(w)
+    if field_name == "title":
+        C.retitle(w, "Fix the login page on Safari")
+    else:
+        C.move(w, "eng-review")
+    S.reconcile(w.store, [w.pair])
+    queued = C.field(w, field_name)["action_id"]
+    # The gate's permit has passed; Ben loses write access while the adapter reads the issue back.
+    w.fake.before_look = lambda: F.grant(w.api, w.tool, "human:ben", level="read")
     asked: list[list[str]] = []
-
-    def stale(store, row, ids):  # e.g. a task was filed for the issue while its read-back ran
-        asked.append(ids)
-        return S.STALE + "release close-out owns this issue's status"
-
-    settled: list[tuple[str, str]] = []
-    monkeypatch.setattr(S, "_last_permit", stale)
-    monkeypatch.setattr(
-        OA, "settle", lambda c, row, state, error="", token=None, **k: settled.append((state, error)) or True
-    )
-    assert OL.dispatch(store(api), {**_row(bound, operation, value), "claim_token": "t"}) == OA.DispatchStopped(
-        "canceled"
-    )
-    assert settled == [("canceled", S.STALE + "release close-out owns this issue's status")]
-    assert fake.writes() == [] and len(asked) == 1
+    real = S._last_permit
+    monkeypatch.setattr(S, "_last_permit", lambda store, row, ids: asked.append(ids) or real(store, row, ids))
+    assert F.deliver(w.api) == ["canceled"]
+    with w.store.read() as c:
+        row = OA.get(c, queued)
+    assert row["state"] == "canceled" and str(row["last_error"]).startswith(S.STALE)
+    assert w.fake.writes() == [] and [c[0] for c in w.fake.calls].count("look") >= 1
     # A status write names every id the issue answers to now (release close-out may claim it under any of them).
-    assert set(asked[0]) == ({LF.uuid_of("ENG-1"), "ENG-1"} if operation == "set_status" else {"ENG-1"})
+    assert set(asked[-1]) == ({LF.uuid_of("ENG-7"), "ENG-7"} if field_name == "status" else {"ENG-7"})
 
 
 def test_dispatch_writes_nothing_when_the_issue_already_shows_the_value_and_a_failed_read_is_safe(

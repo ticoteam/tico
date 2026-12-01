@@ -8,6 +8,7 @@ Its viewer is a workspace app unless a test says otherwise; `answers` queues raw
 import ipaddress
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +63,7 @@ class FakeLinear:
     states_most: int = 250  # workflow states a page, with a cursor for the rest
     now: float = 0.0  # a clock a test may read as Linear's (`item_sources.linear.CLOCK`)
     per_call: float = 0.0  # seconds each call takes on that clock
+    before_look: Callable[[], object] | None = None  # runs as Linear is asked for one issue (a test's "meanwhile")
 
     def writes(self):
         return [c for c in self.calls if c[0] in ("set_title", "set_status")]
@@ -111,6 +113,8 @@ class FakeLinear:
             return self._data({"viewer": self.viewer()})
         if name == "LinearIssue":
             self.calls.append(("look", variables["id"]))
+            if self.before_look is not None:
+                self.before_look()
             found = self._find(variables["id"])
             if found is None:
                 return httpx.Response(

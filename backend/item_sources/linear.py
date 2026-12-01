@@ -726,6 +726,7 @@ class LinearSync:
             where = {"team": {"id": {"eq": team}}} if UUID.match(team) else {"team": {"key": {"eq": team.upper()}}}
         out: list[Row] = []
         after: str | None = None
+        seen: set[str] = set()
         for _ in range(STATE_PAGES):
             data = read(on, "LinearStates", STATES, {"filter": where, "first": STATE_PAGE, "after": after})
             states = object_of(data.get("workflowStates"))
@@ -743,6 +744,9 @@ class LinearSync:
                 return out
             if not isinstance(cursor, str) or not cursor:
                 raise Retry(f"{NAME}'s answer says there are more workflow states but gives no way to them")
+            if cursor in seen:
+                raise Retry(f"{NAME}'s workflow states cursor came back to the same place: the list is unfinished")
+            seen.add(cursor)
             after = cursor
         raise Retry(f"{NAME} has more workflow states than Tico reads ({STATE_PAGES * STATE_PAGE}) for this scope")
 
