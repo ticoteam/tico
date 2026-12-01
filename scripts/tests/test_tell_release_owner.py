@@ -178,7 +178,12 @@ def test_a_red_validation_names_the_last_green_run_before_it_even_before_its_ala
     workflow_runs = [
         {"id": 50, "created_at": "2026-11-30T22:20:00Z", "html_url": GREEN + "50"},  # after this run: not before it
         {"id": 42, "created_at": "2026-11-30T21:41:05Z", "html_url": GREEN + "42"},
-        {"id": 41, "created_at": "2026-11-30T21:00:00Z", "html_url": GREEN + "41"},
+        {
+            "id": 41,
+            "created_at": "2026-11-30T21:00:00Z",
+            "updated_at": "2026-11-30T21:14:00Z",
+            "html_url": GREEN + "41",
+        },
         {"id": 30, "created_at": "2026-11-30T19:00:00Z", "html_url": GREEN + "30"},
     ]
     runs = {
@@ -203,9 +208,10 @@ def test_a_red_validation_names_the_last_green_run_before_it_even_before_its_ala
         server.shutdown()
     assert result.returncode == 0 and flaky.returncode == 0, result.stderr + flaky.stderr
     [red, other] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
-    assert red["alarm"] == "" and red["green"] == GREEN + "41"
+    assert red["alarm"] == "" and red["green"] == GREEN + "41" and red["green_at"] == "2026-11-30T21:14:00Z"
     [listed] = [path for _, path in calls if isinstance(path, str) and "/workflows/" in path]
     assert "branch=main" in listed and "status=success" in listed
+    assert "created=%3C2026-11-30T21:41:05Z" in listed  # pages from before this run: newer green runs cannot fill it
     assert other["green"] == ""  # only a validation of main names a break
 
 
@@ -229,3 +235,42 @@ def test_without_the_run_lookup_the_alarm_and_release_still_name_the_break():
     [sent] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
     assert sent["green"] == "" and sent["alarm"] == "5721"
     assert sent["release"] == "ticoteam/tico@refs/heads/main@v0.6.426"
+
+
+def test_an_alarm_opened_before_the_last_green_run_ended_is_the_last_breaks_and_is_not_sent():
+    """main-red.yml closes the alarm in its own job after the green run, later or not at all, so the first red run of the
+    next break can still read it open."""
+    runs = {
+        "/repos/ticoteam/tico/actions/runs/42": {"id": 42, "workflow_id": 7, "created_at": "2026-11-30T23:00:00Z"},
+        "/repos/ticoteam/tico/actions/workflows/7/runs?": {
+            "workflow_runs": [
+                {
+                    "id": 41,
+                    "created_at": "2026-11-30T22:12:00Z",
+                    "updated_at": "2026-11-30T22:26:00Z",
+                    "html_url": "g41",
+                }
+            ]
+        },
+    }
+    sent = {}
+    for opened in ("2026-11-30T21:33:51Z", "2026-11-30T23:15:00Z"):  # before the green run ended; after it
+        server, calls = _serve(issues=[{"number": 5721, "created_at": opened}], runs=runs)
+        port = server.server_port
+        try:
+            result = _run(
+                "validation-red",
+                "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40),
+                TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+                TICO_RELEASE_OWNER_HOOK_SECRET="s",
+                GITHUB_API_URL="http://127.0.0.1:%d" % port,
+                GITHUB_REPOSITORY="ticoteam/tico",
+                GITHUB_REF="refs/heads/main",
+                GITHUB_RUN_ID="42",
+            )
+        finally:
+            server.shutdown()
+        assert result.returncode == 0, result.stderr
+        [sent[opened]] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
+    assert sent["2026-11-30T21:33:51Z"]["alarm"] == "" and sent["2026-11-30T21:33:51Z"]["green"] == "g41"
+    assert sent["2026-11-30T23:15:00Z"]["alarm"] == "5721"

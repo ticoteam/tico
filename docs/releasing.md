@@ -523,13 +523,20 @@ The Release Owner bot on Tico Team owns the release path. CI hands it three thin
 - `queue-flaky`: tests in a queue group passed only on their retry (the group still merged).
 - `validation-red`: a release validation of main went red (the `main-red` job in `ci.yml`).
 
-A `validation-red` also names its break: the open `main-red` issue (none yet on a break's first failure), the newest
-green validation run before it (the same for every red run of one break, the first included), and the repository, ref
-and version being validated. The Release Owner's automation files its task with `reuse`
-(backend/automation_actions.py), so a break has one task until main is green again: each later failed run adds one
-comment with its run link there. When the task was done or closed before main recovered, a later failure of the same
-break (same alarm or same green run) reopens it, unless a person closed it. The first red run after main recovers names
-a newer green run and a new alarm, so it files a new task, even at the same version.
+A `validation-red` also names its break: the newest green validation run before it and when that run ended (the same
+for every red run of one break, the first included), the open `main-red` issue (none yet on a break's first failure;
+an open issue older than that green run is the last break's, not yet closed, and is left out), and the repository,
+ref and version being validated. A lookup that fails leaves its field empty, so not every failure names its green run
+or alarm.
+
+The Release Owner's automation files its task with `reuse` (backend/automation_actions.py), so a break has one task:
+each later failed run adds one comment with its run link there. Once the automation also lists the green run first,
+`through` and `since` (a change to that automation, made by its owner after the release that carries this; until then
+it behaves as before), the task lasts until main is green again: when it was done or closed before main recovered, a
+later failure of the same break reopens it, unless a person closed it. A task filed before the last green run ended,
+or before a later task's newer green run, belongs to an earlier break and is never matched, so the first red run after
+main recovers files a new task, even at the same version. With no green run read, the alarm and then the release
+decide, the release for open tasks only.
 
 The bot decides what it is and acts the same day. A flaky test is fixed at its cause or deleted, never retried,
 quarantined or given a longer wait. A real break is fixed, or sent to the pull request's author with the failing test

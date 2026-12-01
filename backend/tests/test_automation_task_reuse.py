@@ -2,11 +2,19 @@
 call for the same break adds one comment to the open task instead of filing another. The Release Owner's CI hand-off
 (scripts/ci/tell_release_owner.sh) is the case: one break of main filed 21 validation-red tasks before this."""
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
 import threading
+
+import pytest
 
 from backend import automations
 from backend import hubdb as H
 from backend.tests.helpers.api import post
+from backend.tests.helpers.triggers import hook
 
 STEP = {
     "id": "file",
@@ -18,11 +26,12 @@ STEP = {
         "owner": "ops",
         "reuse": {
             "keys": [
-                "alarm:{{webhook.data.alarm}}",
                 "green:{{webhook.data.green}}",
+                "alarm:{{webhook.data.alarm}}",
                 "release:{{webhook.data.release}}",
             ],
-            "through": ["alarm", "green"],
+            "through": ["green", "alarm"],
+            "since": "{{webhook.data.green_at}}",
             "event": "{{webhook.data.attempt}}",
             "comment": "Failed again: {{webhook.data.attempt}}",
             "title_has": " as {{webhook.data.version}} from ",
@@ -38,10 +47,10 @@ def automation(api, owner="person:ana"):
     return post(api, "automations", body)["id"]
 
 
-GREEN = RUNS + "100"  # the last green validation before the break
+GREEN, GREEN_AT = RUNS + "100", "2000-01-01T00:00:00Z"  # the last green validation before the break, and its end
 
 
-def red(run, version="v0.6.254", alarm="", kind="validation-red", green=GREEN):
+def red(run, version="v0.6.254", alarm="", kind="validation-red", green=GREEN, green_at=None):
     """What the hand-off sends for one failed validation run (scripts/ci/tell_release_owner.sh)."""
     release = f"ticoteam/tico@refs/heads/main@{version}" if kind == "validation-red" else ""
     return {
@@ -54,6 +63,9 @@ def red(run, version="v0.6.254", alarm="", kind="validation-red", green=GREEN):
         "release": release,
         "version": version if kind == "validation-red" else "",
         "green": green if kind == "validation-red" else "",
+        "green_at": (green_at if green_at is not None else GREEN_AT if green else "")
+        if kind == "validation-red"
+        else "",
     }
 
 
@@ -109,10 +121,10 @@ def test_later_failures_of_one_alarm_comment_on_the_first_task_with_their_own_ru
 
 def test_a_known_different_alarm_is_another_break_even_at_the_same_version(api):
     automation(api)
-    deliver(api, "1-1-validation-red", red(1, alarm="5115"))
-    deliver(api, "2-1-validation-red", red(2, alarm="5200"))
+    deliver(api, "1-1-validation-red", red(1, alarm="5115", green=""))  # no green run read: the alarm decides
+    deliver(api, "2-1-validation-red", red(2, alarm="5200", green=""))
     deliver(api, "3-1-validation-red", red(3, version="v0.6.255", green=""))  # no alarm or green run: the version
-    deliver(api, "4-1-validation-red", red(4, alarm="5200"))
+    deliver(api, "4-1-validation-red", red(4, alarm="5200", green=""))
     first, second, third = tasks(api)
     assert comments(api, first["id"]) == []
     assert comments(api, second["id"]) == [f"Failed again: {RUNS}4/attempts/1"]
@@ -129,9 +141,9 @@ def test_once_main_recovers_the_next_break_files_a_new_task_even_at_the_same_ver
     deliver(api, "1-1-validation-red", red(1, alarm="5115"))
     [first] = tasks(api)
     close(api, first["id"])
-    after = RUNS + "200"  # main went green on run 200, then broke again before the release shipped
-    deliver(api, "2-1-validation-red", red(2, green=after))
-    deliver(api, "3-1-validation-red", red(3, alarm="5130", green=after))
+    after, ended = RUNS + "200", H.now()  # main went green on run 200, then broke again before the release shipped
+    deliver(api, "2-1-validation-red", red(2, green=after, green_at=ended))
+    deliver(api, "3-1-validation-red", red(3, alarm="5130", green=after, green_at=ended))
     first, second = tasks(api)
     assert [first["status"], second["status"]] == ["closed", "open"]
     assert comments(api, first["id"]) == []
@@ -142,7 +154,7 @@ def test_a_new_break_never_joins_the_last_breaks_task_left_open_at_the_same_vers
     """Before the green run was named, the release alone joined a new break to an open task of the last one."""
     automation(api)
     deliver(api, "1-1-validation-red", red(1))
-    deliver(api, "2-1-validation-red", red(2, green=RUNS + "200"))  # main recovered on run 200; the task stayed open
+    deliver(api, "2-1-validation-red", red(2, green=RUNS + "200", green_at=H.now()))  # recovered; the task stayed open
     assert len(tasks(api)) == 2
 
 
@@ -176,6 +188,65 @@ def test_the_bots_own_automation_reopens_its_task_but_never_one_a_person_closed(
     deliver(api, "3-1-validation-red", red(3, alarm="5721"))  # a person's close stands; the run link still lands
     assert [(t["id"], t["status"]) for t in tasks(api)] == [(first["id"], "closed")] and reopened(api, first["id"]) == 1
     assert comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1", f"Failed again: {RUNS}3/attempts/1"]
+
+
+@pytest.mark.parametrize("closed_by_a_person", [False, True])
+def test_a_stale_alarm_never_joins_a_new_break_to_the_last_breaks_task(api, closed_by_a_person):
+    """Reviewer 2: main-red.yml closes the alarm in its own job, so the first red run after recovery can still read the
+    last break's alarm open. Its newer green run, and the time that run ended, keep it apart; and once a newer task
+    names that green run, a later failure whose green run could not be read does not reach the old task either."""
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1, alarm="5721"))
+    [last] = tasks(api)
+    if closed_by_a_person:
+        with api.app.state.store.transaction() as c:
+            H.task_close(c, "human:ana", last["id"], "Known.", H.task(c, last["id"])["version"])
+    deliver(api, "2-1-validation-red", red(2, alarm="5721", green=RUNS + "200", green_at=H.now()))
+    old, new = tasks(api)
+    assert new["status"] == "open" and comments(api, last["id"]) == []
+    deliver(api, "3-1-validation-red", red(3, alarm="5721", green=""))  # no green run read: the alarm decides
+    assert comments(api, old["id"]) == [] and comments(api, new["id"]) == [f"Failed again: {RUNS}3/attempts/1"]
+
+
+def test_a_task_filed_before_the_last_green_run_ended_never_takes_a_later_failure(api):
+    """A task whose green run could not be read holds only the release, and its owner left it open. Main recovered;
+    the next break at the same version names when its green run ended, after that task was filed."""
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1, green=""))
+    deliver(api, "2-1-validation-red", red(2, green=RUNS + "200", green_at=H.now()))
+    old, new = tasks(api)
+    assert old["status"] == "open" and comments(api, old["id"]) == [] and comments(api, new["id"]) == []
+
+
+def test_a_first_failure_without_its_green_run_is_still_the_breaks_task_after_an_early_close(api):
+    """Reviewer 2: the first failure's green lookup failed and it had no alarm yet, so its task holds only the release.
+    The next failure names the green run and when it ended; the task was filed after that, so it is this break's."""
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1, green=""))
+    [first] = tasks(api)
+    close(api, first["id"], "Handed the fix to Engineering.")
+    deliver(api, "2-1-validation-red", red(2, alarm="5721"))
+    assert [(t["id"], t["status"]) for t in tasks(api)] == [(first["id"], "open")]
+    assert comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1"]
+
+
+def test_a_reopen_tico_refuses_still_leaves_the_run_link_on_the_task(api, monkeypatch):
+    """CodeRabbit: a move can be refused for a reason checked nowhere before it; the run link must not be lost."""
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1))
+    [first] = tasks(api)
+    close(api, first["id"])
+
+    def refused(c, actor, task_id, *args, **kwargs):
+        c.execute("UPDATE tasks SET title='moved' WHERE id=?", (task_id,))  # a write made before the refusal
+        H.refuse(c, actor, "identity", "No room for it there.", task=task_id)
+
+    monkeypatch.setattr(H, "task_move", refused)
+    deliver(api, "2-1-validation-red", red(2, alarm="5721"))
+    [only] = tasks(api)
+    assert only["status"] == "closed" and comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1"]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM refusals WHERE detail LIKE '%No room%'").fetchone()[0] == 0
 
 
 def test_without_an_alarm_or_a_green_run_the_version_decides_for_an_open_task_only(api):
@@ -270,3 +341,116 @@ def test_a_call_an_org_rule_warns_on_files_its_own_task_with_the_warning(api):
     warned = AU._warned_args(None, None, {"warn": "Warning: careful."}, "create_task", args, "body", {})
     assert "reuse" not in warned and warned["body"] == "Warning: careful.\n\nB"
     assert AU._warned_args(None, None, {}, "create_task", args, "body", {}) == args  # no warning: reuse stays
+
+
+class FakeGitHub:
+    """GitHub's API as the hand-off script reads it (the open main-red issues, this run, the workflow's green runs), and
+    Tico's hook address, which keeps each call the script makes so the test can hand it to Tico as it was sent."""
+
+    def __init__(self):
+        self.issues, self.greens, self.sent, self.runs_fail = [], [], [], False
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if "/issues?" in self.path:
+                    return self.answer(fake.issues)
+                if fake.runs_fail:
+                    return self.answer({}, 503)
+                if "/actions/runs/" in self.path:
+                    run_id = int(self.path.rsplit("/", 1)[1])
+                    return self.answer({"id": run_id, "workflow_id": 7, "created_at": "2999-01-01T00:00:00Z"})
+                return self.answer({"workflow_runs": fake.greens})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                fake.sent.append(({k: v for k, v in self.headers.items()}, body))
+                self.answer({})
+
+            def answer(self, data, status=200):
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def green(self, run, ended):
+        self.greens.insert(0, {"id": run, "created_at": ended, "updated_at": ended, "html_url": f"{RUNS}{run}"})
+
+    def hand_off(self, run, version="v0.6.426"):
+        """Run scripts/ci/tell_release_owner.sh as ci.yml's main-red job does, and return what it posted."""
+        port = self.server.server_port
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_", "TICO_RELEASE_OWNER"))}
+        env.update(
+            TICO_RELEASE_OWNER_HOOK=f"http://127.0.0.1:{port}/hook",
+            TICO_RELEASE_OWNER_HOOK_SECRET=SECRET,
+            GITHUB_API_URL=f"http://127.0.0.1:{port}",
+            GITHUB_SERVER_URL="https://github.com",
+            GITHUB_REPOSITORY="ticoteam/tico",
+            GITHUB_REF="refs/heads/main",
+            GITHUB_RUN_ID=str(run),
+            GITHUB_RUN_ATTEMPT="1",
+        )
+        title = f"Validate {run:0>40} as {version} from v0.6.425"
+        done = subprocess.run(
+            ["bash", str(ROOT / "scripts/ci/tell_release_owner.sh"), "validation-red", title],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0 and "not told" not in done.stdout, done.stdout + done.stderr
+        return self.sent[-1]
+
+
+SECRET = "release-hook-secret-0123456789"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_the_signed_hand_off_keeps_one_task_through_an_early_close_and_files_anew_after_recovery(api):
+    """The normal hand-off, end to end: the CI script reads the fake GitHub and posts a signed call; Tico's webhook
+    checks it and runs the Release Owner's step. Nov 30's sequence, with the first green lookup failing, then a
+    recovery whose alarm main-red.yml has not closed yet."""
+    trigger = post(api, "triggers", {"name": "Release CI"})["trigger"]
+    post(api, f"triggers/{trigger['id']}/signing", {"preset": "hmac", "secret": SECRET})
+    STEP_ON = {"type": "webhook", "id": trigger["id"]}
+    post(api, "automations", {"name": "Release path", "owner": "person:ana", "trigger": STEP_ON, "steps": [STEP]})
+    github = FakeGitHub()
+
+    def hand_off(run):
+        headers, body = github.hand_off(run)
+        answer = hook(api, trigger["url"], body, headers)
+        assert answer.status_code in (200, 202), answer.text
+        api.app.state.store.automations.drain()
+        return headers, body
+
+    try:
+        github.green(100, "2000-01-01T00:00:00Z")
+        github.runs_fail = True  # the first run's green lookup fails, and the alarm does not exist yet
+        hand_off(1)
+        [first] = tasks(api)
+        close(api, first["id"], "Handed the fix to Engineering.")
+        github.runs_fail = False
+        github.issues = [{"number": 5721, "created_at": "2000-01-01T01:00:00Z"}]  # main-red.yml opened the alarm
+        resent = hand_off(2)
+        close(api, first["id"], "Closed again before main recovered.")
+        hand_off(3)
+        assert hook(api, trigger["url"], resent[1], resent[0]).json().get("duplicate") is True  # CI's retry
+        assert [(t["id"], t["status"]) for t in tasks(api)] == [(first["id"], "open")]
+        assert comments(api, first["id"]) == [f"Failed again: {RUNS}2/attempts/1", f"Failed again: {RUNS}3/attempts/1"]
+
+        github.green(200, H.now())  # main recovered; its alarm is still open
+        _, body = hand_off(4)
+        assert json.loads(body)["alarm"] == ""  # the open alarm is older than the green run: the last break's
+        hand_off(5)
+        old, new = tasks(api)
+        assert old["id"] == first["id"] and comments(api, old["id"])[-1].endswith("3/attempts/1")
+        assert comments(api, new["id"]) == [f"Failed again: {RUNS}5/attempts/1"]
+    finally:
+        github.server.shutdown()
