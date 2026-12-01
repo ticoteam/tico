@@ -80,7 +80,7 @@ def main():
             continue
         rr = c.get("runtime_record") or {}
         rec_ext = rr.get("recipient_class") in ("external_partner", "public") if rr else True
-        extra_ctx = {"recipient_external": rec_ext}
+        extra_ctx: dict[str, object] = {"recipient_external": rec_ext}
         if args.with_facts:
             if rr:
                 extra_ctx["runtime_record"] = rr
