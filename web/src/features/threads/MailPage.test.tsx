@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, defaultParseSearch, defaultStringifySearch, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -374,6 +374,8 @@ describe('Messaging @s160', () => {
   });
 
   it('lists one row per contact and reads their texts in full, a break at each day', async () => {
+    vi.setSystemTime(new Date(2026, 11, 1, 0, 2));
+    onTestFinished(() => void vi.useRealTimers());
     const text = (id: string, from: string, min: number, preview: string) => ({ message_id: id, received_at: secondsAgo(min), from, preview });
     serve((url) =>
       url.includes('/inbound/messages/x1')
@@ -381,7 +383,7 @@ describe('Messaging @s160', () => {
         : url.includes('/inbound/messages/x2')
           ? ok({ text: 'Also, bring the long ladder.', message_id: 'x2' })
           : url.includes('/inbound/messages')
-            ? ok({ messages: [text('x2', '+1 555 0100', 4, 'Also'), text('x3', '+1 555 0199', 6, 'Hello'), text('x1', '+1 555 0100', 3000, 'Is Friday')], next: null })
+            ? ok({ messages: [text('x2', '+1 555 0100', 1, 'Also'), text('x3', '+1 555 0199', 6, 'Hello'), text('x1', '+1 555 0100', 4, 'Is Friday')], next: null })
             : undefined,
     );
     show(<MessagingPage open="+1 555 0100" />, '/threads/messaging?open=%2B1+555+0100');
@@ -389,6 +391,7 @@ describe('Messaging @s160', () => {
     expect(screen.getAllByTitle('+1 555 0100').find((el) => el.tagName === 'A')).toBeTruthy();
     expect(await screen.findByText('Is Friday fine for the visit?')).toBeTruthy();
     expect(await screen.findByText('Also, bring the long ladder.')).toBeTruthy();
+    expect(screen.getByText('Yesterday')).toBeTruthy();
     expect(screen.getByText('Today')).toBeTruthy();
     expect(calls.some((c) => c.url.includes('from=%2B1+555+0100'))).toBe(true);
   });
