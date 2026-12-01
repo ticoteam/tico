@@ -1280,7 +1280,8 @@ describe('Google', () => {
     queryClient.setQueryData(googleQuery.queryKey, state);
     queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
     at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
-    expect(await screen.findByText('Not set up')).toBeTruthy();
+    expect(await screen.findByText('Not connected · needs a Google OAuth app')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
     await pick('Google settings', 'Google OAuth app');
     const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });
     expect(within(dialog).getByRole('group', { name: 'Redirect address' }).textContent).toContain(app.redirect_uri);
@@ -1308,6 +1309,17 @@ describe('Google', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Google settings' }));
     await screen.findByRole('menuitem', { name: 'Upload key' });
     expect(screen.queryByRole('menuitem', { name: 'Google OAuth app' })).toBeNull();
+  });
+
+  it('a non-admin without OAuth sees a hint to ask an admin', async () => {
+    const app = { configured: false, source: null, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: null };
+    const state = google({ can_admin: false, me: ME_BOX, oauth: app });
+    serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? UNSET : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    expect(await screen.findByText('Ask an admin to connect Workspace or Google OAuth')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull();
   });
 
   it('says a mailbox a waiting key will cover is covered once Workspace connects', async () => {

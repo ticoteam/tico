@@ -111,6 +111,7 @@ export function useGoogle() {
   const admin = g.can_admin;
   // The one filled button on the line that needs it: connect, continue, or check a failing key.
   const next = !admin ? null : !key ? 'connect' : waiting ? 'continue' : g.workspace?.status === 'failing' ? 'check' : null;
+  const oauthEditable = admin && !!g.oauth && g.oauth.source !== 'env';
   const canConnectMe = !!me?.configured && !meOn && !covered;
   const mailbox = g.me?.mailbox ?? me?.mailbox;
   const ownDomain = domainOf(mailbox);
@@ -138,7 +139,11 @@ export function useGoogle() {
           ? MY_STATE.none
           : key && ownDomain === key.domain
             ? 'Covered once Workspace connects'
-            : 'Not set up';
+            : oauthEditable
+              ? 'Not connected · needs a Google OAuth app'
+              : !admin
+                ? 'Ask an admin to connect Workspace or Google OAuth'
+                : 'Not set up';
   const facts = (
     <Facts>
       <LabelValue label="Workspace" trail={workspaceTrail}>
@@ -150,11 +155,13 @@ export function useGoogle() {
         <LabelValue
           label="Your account"
           trail={
-            canConnectMe && (
+            canConnectMe ? (
               <Button variant={next ? 'plain' : 'primary'} onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
                 {me.status === 'failed' ? 'Try again' : 'Connect Google'}
               </Button>
-            )
+            ) : !meOn && !covered && !me?.configured && !(key && ownDomain === key.domain) && oauthEditable ? (
+              <Button variant="plain" onClick={() => setDialog('oauth')}>Set up</Button>
+            ) : undefined
           }
         >
           {account}
@@ -162,7 +169,6 @@ export function useGoogle() {
       )}
     </Facts>
   );
-  const oauthEditable = admin && !!g.oauth && g.oauth.source !== 'env';
   const actions = (admin || meOn) && (
     <>
       <Menu trigger={<IconButton icon="more" label="Google settings" size="sm" />}>

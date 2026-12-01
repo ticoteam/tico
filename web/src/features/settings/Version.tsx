@@ -18,7 +18,7 @@ interface PendingUpdate {
   stopped?: boolean;
 }
 
-export function Version({ update, owner }: { update: ReleaseOffer; owner: boolean }) {
+export function Version({ update, owner, desktop }: { update: ReleaseOffer; owner: boolean; desktop?: boolean }) {
   const client = useQueryClient();
   const canCheck = owner && !update.managed;
   const [starting, setStarting] = useState(false);
@@ -190,7 +190,7 @@ export function Version({ update, owner }: { update: ReleaseOffer; owner: boolea
   const message = progress || outcome || feedback || action || readProblem;
 
   return (
-    <Line label="Version" target="setting:version">
+    <Line label={desktop ? 'Server' : 'Version'} target="setting:version">
       <span className="set-version">
         <span>Tico {/^\d/.test(current) ? `v${current}` : current}</span>
         {available && <span>v{latest} is out</span>}
