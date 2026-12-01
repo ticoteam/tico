@@ -741,7 +741,9 @@ def notify(c, bot, level, label_, amount, cap, owner_email=""):
         else f"{name} reached its {word} limit ({money}, estimated) and takes no new work until it resets or the limit is raised."
     )
     if person:
-        H.say(c, H.TICO_ACTOR, H.human_actor(person["id"]), text, kind="notice")
+        # what it is about, so Tico's chat draws it as the hold while the hold is live (backend/tico_feed.py)
+        refs = {"notice": "usage_limit", "bot": bot, "level": level}
+        H.say(c, H.TICO_ACTOR, H.human_actor(person["id"]), text, kind="notice", refs=refs)
     H.event(
         c,
         H.TICO_ACTOR,
