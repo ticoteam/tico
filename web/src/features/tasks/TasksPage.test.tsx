@@ -19,6 +19,7 @@ import { NeedsYouPage } from './NeedsYouPage';
 import { NeedsYouViews } from './NeedsYouViews';
 import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
+import { NEW_TITLE } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 type VirtualLists = typeof VirtualListModule;
@@ -47,7 +48,7 @@ function serve(reply: (url: string, method: string) => Reply | Promise<Reply>) {
   });
 }
 
-function show(node: ReactNode, at: string) {
+function show(node: ReactNode, at: string, state?: Record<string, unknown>) {
   const flow = at.split('?')[0] === '/needs-you';
   // The shell's ActionsRoot lends the router to the action layer: a view action (Filter, View) runs through it.
   const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({
@@ -72,6 +73,7 @@ function show(node: ReactNode, at: string) {
   });
   const routeTree = flow ? root.addChildren([needs]) : root;
   const router = createRouter({ routeTree, context: { queryClient }, history: createMemoryHistory({ initialEntries: [at] }) });
+  if (state) router.history.replace(at, state as never);
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -614,6 +616,14 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     expect(within(dialog).getByLabelText('Title')).toBeTruthy();
     fireEvent.keyDown(within(dialog).getByLabelText('Title'), { key: 'Escape' });
     await waitFor(() => expect(router.state.location.search).not.toHaveProperty('new'));
+  });
+
+  it("search's Add lands with the box up and the words searched for as its title", async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed([task('a1', 7, 'Fix the export', 's2')]);
+    show(<TasksPage pipeline="eng" search={{ new: 1 }} />, '/tasks/eng?new=1', { [NEW_TITLE]: 'web sentry dsn' });
+    const dialog = await screen.findByRole('dialog');
+    expect((within(dialog).getByLabelText('Title') as HTMLInputElement).value).toBe('web sentry dsn');
   });
 
   it("a stage's + files the task, then moves it into that stage @s24", async () => {

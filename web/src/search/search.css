@@ -1,6 +1,7 @@
-/* The search palette, copied from pages/8-settings/more.css (".pal", the desktop drop and its dimming). Added only:
-   the real input in place of the mock's drawn text and caret (the same reset as .search input in parts.css), and
-   .pal-set, a group's wrapper that leaves the list's layout as the mock draws it. The group's font is .t-label
+/* The search palette, copied from pages/8-settings/more.css (".pal", the desktop drop and its dimming). Added: the real
+   input in place of the mock's drawn text and caret (the same reset as .search input in parts.css), .pal-set, a
+   group's wrapper that leaves the list's layout as the mock draws it, and from paradigms v3.2's search: the kind pills
+   under the field, the divider before done and closed tasks, and the one-line foot. The Recent lists' font is .t-label
    (type.css owns the shorthand). Spacing is the mock's, in scale tokens (calc where it sits between steps). */
 .pal{--surface:var(--raised);width:600px;max-height:calc(100vh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
 .pal.is-drop{position:fixed;z-index:var(--z-dialog);top:var(--gap-pane);left:var(--gap-pane);right:var(--gap-pane);width:auto;max-width:600px}
@@ -10,23 +11,35 @@
 .pal-field>.ico{width:18px;height:18px;color:var(--muted);order:-2}
 .pal-field input{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--ink);padding:0}
 .pal-field input::placeholder{color:var(--muted)}
-/* the list and the Ask Tico foot scroll together: on a short viewport the foot never squeezes the results */
+/* one pill a kind, its count inside: a strip that scrolls sideways under a thumb, never wrapping */
+.pal-pills{flex:none;display:flex;gap:var(--s-1h);padding:var(--s-2) var(--s-3) var(--s-1);overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line-strong)}
+.pal-pill{flex:none;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-chip);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);font-family:inherit;font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap;cursor:pointer}
+.pal-pill[aria-pressed="true"]{background:var(--raised-hover);color:var(--ink);box-shadow:none}
+.pal-pill i{font-style:normal;color:var(--muted)}
+.pal-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+/* the list and the foot scroll together, the foot held at the bottom while there is more above it: on a short
+   viewport (a phone's keyboard up) it never squeezes the results */
 .pal-body{min-height:0;overflow:auto;scrollbar-width:none}
 .pal-list{padding:var(--s-1) var(--s-1h) var(--s-1h)}
 /* opened with nothing to show yet (no words, nothing used before): the field alone, no empty list under a line */
 .pal-list:empty{display:none}
 .pal:has(>.pal-body>.pal-list:empty)>.pal-field{border-bottom:0}
 .pal-set{display:contents}
-/* a group's name is bigger and heavier than its rows (Chris, Nov 18); its count stays small */
+/* with nothing typed, Recent views and Recent by name (Chris, Nov 18): typed words get the pills instead */
 .pal-group{height:38px;display:flex;align-items:flex-end;gap:var(--s-2);padding:0 var(--s-2) calc(var(--s-2) - 1px);color:var(--ink)}
-.pal-group .count{font-weight:var(--w-text)}
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-/* Ask Tico sits under the list, out of the results Enter and the arrows move over: a button, pressed or clicked */
-.pal-foot{padding:0 var(--s-1h) var(--s-1h)}
-.pal-ask{position:relative;width:100%;margin-top:calc(var(--s-3) - 1px);border:0;background:none;font-family:inherit;font-size:inherit;text-align:left;cursor:pointer;color:var(--ink)}
-.pal-ask::before{content:"";position:absolute;left:-6px;right:-6px;top:-6px;border-top:1px solid var(--line-strong)}
-.pal-ask b{font-weight:var(--w-strong)}
+/* a task's number or kept tag only when searched for, a pipeline only when two rows share a title: muted beside it */
+.pal-num,.pal-aside,.pal-mark{color:var(--muted)}
+/* done and closed tasks, after the open ones under a thin divider: muted, done with its ✓ */
+.pal-rule{height:1px;margin:var(--s-1) var(--s-2);background:var(--line-strong)}
+.sr:is(.is-done,.is-closed),.sr:is(.is-done,.is-closed) mark{color:var(--muted)}
+/* "＋ New · Ask Tico": buttons of their own, out of the results Enter and the arrows move over; ↵ says what Enter does */
+.pal-foot{position:sticky;bottom:0;display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-top:1px solid var(--line-strong);background:var(--raised);font-size:var(--t-sm)}
+.pal-act{display:inline-flex;align-items:center;gap:var(--s-1h);padding:0;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:var(--w-strong);color:var(--ink);cursor:pointer}
+.pal-act:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.pal-dot{color:var(--muted)}
+.pal-enter{margin-left:auto;color:var(--muted)}
 .pal .sr-none{padding:calc(var(--s-6) + var(--s-1)) var(--s-2) calc(var(--s-5) + var(--s-0))}
 :where(html:not([data-layout="cards"])){
   /* it drops from the menu's head: it starts where the menu starts and covers the menu and the page, which dim;
@@ -37,5 +50,7 @@
 }
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
 :where(html[data-layout="cards"]){
+  /* a phone's keyboard has its own Enter key: no hint for one */
+  .pal-enter{display:none}
   .pal.is-drop{--pal-top:max(var(--gap-pane),env(safe-area-inset-top,0px));top:calc(var(--vv-top,0px) + var(--pal-top));max-height:calc(var(--vv-h,100dvh) - var(--pal-top) - var(--gap-pane))}
 }

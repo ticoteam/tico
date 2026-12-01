@@ -243,11 +243,14 @@ async function quick(page: Page, where: string, o: { tico: () => Promise<void>; 
   const f = await pressAndLook(page, o.search);
   check((!o.sync || f.during === 'Search') && f.after === 'Search', 'search: its field has the cursor inside the press', `search: the cursor was on ${f.during || 'nothing'}, then ${f.after || 'nothing'}`);
   await page.keyboard.type('settings', { delay: 40 });
-  await page.getByRole('option', { name: /Settings/ }).first().waitFor({ timeout: 8000 }).catch(() => bad('search: no result for "settings"'));
+  // the pill shown first may be Tasks', whose rows need not say "Settings": any row will do
+  await page.locator('.pal [role="option"]').first().waitFor({ timeout: 8000 }).catch(() => bad('search: no result for "settings"'));
   check((await page.locator('.pal-text').inputValue()) === 'settings', 'search: every letter typed is in the field', `search: the field holds "${await page.locator('.pal-text').inputValue()}"`);
+  // Enter opens an exact match or a row the arrows picked (other words add a task): pick the top row
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await settle(page, 1500);
-  check(!(await page.getByRole('dialog', { name: 'Search' }).count()) && page.url() !== before, `search: Enter opened the top result (${new URL(page.url()).pathname})`, 'search: Enter did not open a result');
+  check(!(await page.getByRole('dialog', { name: 'Search' }).count()) && page.url() !== before, `search: Enter opened the picked result (${new URL(page.url()).pathname})`, 'search: Enter did not open a result');
 }
 
 async function phone(browser: Browser, name: string) {

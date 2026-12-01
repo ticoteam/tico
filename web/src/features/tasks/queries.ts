@@ -262,9 +262,27 @@ export const pipelineTasksQuery = (pipeline: string, f: Filters) => {
 const BOARD_ID = /^#?[a-z]{1,2}-?(\d{2,})$/i;
 export const numberIn = (words: string): string | undefined => BOARD_ID.exec(words)?.[1];
 
+/** Whether the server ranks a palette search (`rank=search`): one from before that answers 422 `filter`, and is not
+    asked again in this load. */
+let ranks = true;
+
+/** One page of search hits in the server's search ranking (open first, then an exact number, an exact title, a title's
+    start, a word), or in the list's own order from a server without it, or for words it cannot rank (422 `rank`). */
+async function rankedHits(query: TaskListParams, signal: AbortSignal) {
+  if (ranks)
+    try {
+      // `rank` joins the spec with the server's ranking; until then the generated type does not name it
+      return await operation('GET /api/v2/tasks', { query: { ...query, rank: 'search' } as TaskListParams }, { signal });
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 422 && (e.code === 'filter' || e.code === 'rank'))) throw e;
+      if (e.code === 'filter') ranks = false;
+    }
+  return operation('GET /api/v2/tasks', { query }, { signal });
+}
+
 /** Search's task hits (Cmd+K, and the list of a task opened from it, so the task picked is in it): any pipeline's, by
-    title words or #N (the server's `search`), and by the id a board shows (the server knows a task by its number, not
-    its pipeline's letters), that one first. Under the list root, so the stream's changes reach it. */
+    title words or #N (the server's `search`, ranked), and by the id a board shows (the server knows a task by its
+    number, not its pipeline's letters), that one first. Under the list root, so the stream's changes reach it. */
 export const taskHitsQuery = (words: string, limit: number) => {
   const params: TaskListParams = { search: words, limit, brief: true };
   return queryOptions({
@@ -272,7 +290,7 @@ export const taskHitsQuery = (words: string, limit: number) => {
     queryFn: async ({ signal }) => {
       const id = numberIn(words);
       const [found, byId] = await Promise.all([
-        operation('GET /api/v2/tasks', { query: params }, { signal }),
+        rankedHits(params, signal),
         id ? operation('GET /api/v2/tasks', { query: { ...params, search: id } }, { signal }).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];

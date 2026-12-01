@@ -1,19 +1,20 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 import { ctxFor, registry, run } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
 import * as copy from './copy';
 import { loadProviders, providers, type Lead, type SearchHit } from './providers';
-import { gather, highlight, isViewHit, remember, RECENT, VIEWS, type Group } from './results';
+import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
 import './search.css';
 import { caught, closeSearch, released, useSearchState } from './state';
 
 /* The palette from pages/8-settings/more.html?screen=search: it drops from the menu's head and covers the menu and the
-   page, which dim; Tico stays lit, since the Ask Tico button under the list hands the words to it. Base UI's dialog
+   page, which dim; Tico stays lit, since the Ask Tico button in the foot hands the words to it. Base UI's dialog
    directly, not kit's: that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
 export function SearchDialog() {
   const { open, q, n } = useSearchState();
@@ -70,9 +71,14 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     draft.n = n;
     draft.q = q;
   }, [n, q]);
-  const [results, setResults] = useState<{ query: string; groups: Group[] }>({ query: opened, groups: [] });
-  const [selected, setSelected] = useState<string>();
-  const [at] = useState(dropAt);
+  const [results, setResults] = useState<{ query: string; groups: Group[]; done: boolean }>({ query: opened, groups: [], done: false });
+  // the row the pointer or the arrows are on; only one the arrows moved to is Enter's
+  const [selected, setSelected] = useState<{ key: string; keys: boolean }>();
+  // the pill picked; none follows the results (Tasks first)
+  const [picked, setPicked] = useState<string>();
+  // Enter pressed while the results for these words were still on their way: it acts once they are in
+  const waiting = useRef<string>(undefined);
+  const [drop] = useState(dropAt);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   useVisible(popup);
@@ -104,72 +110,127 @@ function Palette({ n, opened }: { n: number; opened: string }) {
 
   useEffect(() => {
     const stop = new AbortController();
-    const show = (g: Group[]) => {
+    const show = (g: Group[], done: boolean) => {
       if (stop.signal.aborted) return;
-      setResults({ query: q, groups: g });
+      setResults({ query: q, groups: g, done });
     };
-    void gather(q, from, registry.values(), ctxFor('search'), stop.signal, show).then(show);
+    void gather(q, from, registry.values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
     return () => stop.abort();
   }, [q, from]);
 
+  const words = q.trim();
   const groups = results.query === q ? results.groups : [];
-  const ask = q.trim() && registry.has('tico.ask') ? q.trim() : '';
-  // Enter and the arrows move over these alone: Ask Tico is a button of its own, so words typed into the field never
-  // reach Tico unless that button is pressed
-  const hits = groups.flatMap((g) => g.hits);
+  const loading = results.query !== q || !results.done;
+  const ask = words && registry.has('tico.ask') ? words : '';
+
+  // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the
+  // first pill that found something, unless one was picked. Nothing typed: Recent views and Recent, by their names.
+  const pills = words ? pillsOf(groups) : [];
+  const tasksHits = pills.find((p) => p.group === TASKS)?.hits.length ?? 0;
+  const auto = loading || tasksHits ? TASKS : (pills.find((p) => p.hits.length)?.group ?? TASKS);
+  const pill = pills.find((p) => p.group === picked) ?? pills.find((p) => p.group === auto);
+  const lists: { name: string; hits: SearchHit[] }[] = words ? (pill ? [{ name: pill.label, hits: pill.hits }] : []) : groups;
+  // Enter and the arrows move over these alone: the foot's buttons are buttons of their own, so words typed into the
+  // field never reach Tico, and never add a task from there, unless one is pressed
+  const hits = lists.flatMap((g) => g.hits);
   const count = hits.length;
-  const on = Math.max(0, hits.findIndex((hit) => hit.key === selected));
-  const starts = groups.map((_, g) => groups.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
+  const starts = lists.map((_, g) => lists.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
+  const shared = sharedTitles(hits, q);
+  const top = hits[0];
+  // what Enter does with nothing picked by the arrows: open an exact match, else add a task with these words
+  const opens = !!top && isExact(top, q);
+  // the row lit: the one the pointer or the arrows are on, else the exact match Enter opens, else none
+  const at = hits.findIndex((hit) => hit.key === selected?.key);
+  const on = at >= 0 ? at : opens ? 0 : -1;
 
   const changeQuery = (value: string) => {
     setQ(value);
     setSelected(undefined);
+    waiting.current = undefined;
   };
-  const select = (i: number) => setSelected(hits[i]?.key);
-  const choose = (i: number) => {
-    const hit = hits[i];
+  const select = (i: number, keys: boolean) => {
+    const key = hits[i]?.key;
+    setSelected(key ? { key, keys } : undefined);
+  };
+  const choose = (hit: SearchHit | undefined) => {
     if (!hit) return;
     closeSearch();
     // a Recent views row is that list's own, not Search's
     if (!isViewHit(hit)) remember(hit);
     void run(hit.run.id, hit.run.input, { via: 'search' });
   };
+  const addTask = () => {
+    closeSearch();
+    void run('tasks.compose', words ? { title: words } : {}, { via: 'search' });
+  };
   const askTico = () => {
     closeSearch();
     void run('tico.ask', { text: ask }, { via: 'search' });
   };
+  const enter = () => {
+    const mine = selected?.keys ? hits.find((h) => h.key === selected.key) : undefined;
+    if (mine) return choose(mine);
+    if (!words) return;
+    if (opens) return choose(top);
+    addTask();
+  };
+  // the results for the words Enter was pressed on are in: it does now what it would have done then
+  const settle = useEffectEvent(() => {
+    if (waiting.current === undefined || waiting.current !== q) return;
+    waiting.current = undefined;
+    enter();
+  });
+  useEffect(() => {
+    if (!loading) settle();
+  }, [loading]);
+
   const keys = (e: KeyboardEvent) => {
     // an input method's Enter commits the word being composed; Safari sends it after compositionend, as key code 229
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (!count) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count) {
       e.preventDefault();
-      const next = (on + (e.key === 'ArrowDown' ? 1 : count - 1)) % count;
-      select(next);
+      const next = on >= 0 ? (on + (e.key === 'ArrowDown' ? 1 : count - 1)) % count : e.key === 'ArrowDown' ? 0 : count - 1;
+      select(next, true);
       document.getElementById(`pal-${next}`)?.scrollIntoView?.({ block: 'nearest' });
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      choose(on);
+      if (selected?.keys || !words || !loading) enter();
+      else waiting.current = q;
     }
   };
   const option = (i: number) => ({
     id: `pal-${i}`,
     role: 'option',
     'aria-selected': i === on,
-    onPointerMove: () => select(i),
-    onClick: () => choose(i),
+    onPointerMove: () => hits[i]?.key !== selected?.key && select(i, false),
+    onClick: () => choose(hits[i]),
   });
 
-  const row = (hit: SearchHit, i: number) => (
-    <div key={hit.key} className={i === on ? 'sr is-on' : 'sr'} {...option(i)}>
-      <LeadOf lead={hit.lead} />
-      <span>{highlight(hit.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}</span>
-      <em>{hit.meta ?? ''}</em>
-    </div>
-  );
+  const row = (hit: SearchHit, i: number) => {
+    const shown = shownTitle(hit, q);
+    const cls = ['sr', i === on && 'is-on', hit.ended && `is-${hit.ended}`].filter(Boolean).join(' ');
+    return (
+      <div key={hit.key} className={cls} {...option(i)}>
+        <LeadOf lead={hit.lead} />
+        <span>
+          {hit.ended === 'done' && <span className="pal-mark">✓ </span>}
+          {shown.number && <span className="pal-num">{shown.number} </span>}
+          {highlight(shown.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}
+          {showsAside(hit, q, shared) && <span className="pal-aside"> {hit.aside}</span>}
+        </span>
+        <em>{hit.meta ?? ''}</em>
+      </div>
+    );
+  };
+  // the open rows, a thin divider, then the done and closed ones
+  const rows = (list: SearchHit[], from: number) =>
+    list.map((h, k) => [
+      h.ended && !list[k - 1]?.ended && k > 0 && <div key={`rule:${h.key}`} className="pal-rule" aria-hidden="true" />,
+      row(h, from + k),
+    ]);
 
   return (
-    <Dialog.Popup ref={popup} className="pal is-drop" aria-label={copy.label} style={at} initialFocus={field}>
+    <Dialog.Popup ref={popup} className="pal is-drop" aria-label={copy.label} style={drop} initialFocus={field}>
       <label className="pal-field" data-target="search:field">
         <Icon name="search" />
         <input
@@ -182,39 +243,78 @@ function Palette({ n, opened }: { n: number; opened: string }) {
           role="combobox"
           aria-expanded={count > 0}
           aria-controls="pal-list"
-          aria-activedescendant={count ? `pal-${on}` : undefined}
+          aria-activedescendant={on >= 0 ? `pal-${on}` : undefined}
           autoComplete="off"
+          enterKeyHint={words && !opens && !selected?.keys ? 'enter' : 'go'}
           onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={keys}
         />
         {q && <IconButton icon="close" label={copy.clear} size="sm" onClick={() => changeQuery('')} />}
       </label>
-      <div className="pal-body">
-        <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
-          {groups.map((g, gi) => (
-            <div key={g.name} role="group" aria-label={g.name} className="pal-set">
-              <div className="pal-group t-label">
-                <span>{g.name}</span>
-                {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
-              </div>
-              {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
-            </div>
+      {words && (
+        <div className="pal-pills" role="group" aria-label={copy.kinds}>
+          {pills.map((p) => (
+            <button
+              key={p.group}
+              type="button"
+              className="pal-pill"
+              aria-pressed={p === pill}
+              aria-label={p.hits.length ? `${p.label} ${p.hits.length}` : p.label}
+              // the cursor stays in the field, so a phone's keyboard stays up
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setPicked(p.group);
+                setSelected(undefined);
+              }}
+            >
+              {p.label}
+              {p.hits.length > 0 && <i>{p.hits.length}</i>}
+            </button>
           ))}
-          {q.trim() && !hits.length && (
+        </div>
+      )}
+      <div className="pal-body">
+        <div className="pal-list" id="pal-list" role="listbox" aria-label={pill?.label ?? copy.label}>
+          {words
+            ? rows(hits, 0)
+            : lists.map((g, gi) => (
+                <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+                  <div className="pal-group t-label">{g.name}</div>
+                  {rows(g.hits, starts[gi] ?? 0)}
+                </div>
+              ))}
+          {words && !count && loading && (
+            <div className="sr pal-wait" role="status" aria-label={copy.finding}>
+              <Skeleton className="sk-av" />
+              <Skeleton width={62} />
+              <em />
+            </div>
+          )}
+          {words && !count && !loading && (
             <p className="sr-none">
-              {copy.nothing} <b>{q.trim()}</b>
+              {copy.nothing} <b>{words}</b>
             </p>
           )}
         </div>
-        {ask && (
+        {words && (
           <div className="pal-foot">
-            <button type="button" className="sr pal-ask" onClick={askTico}>
-              <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
-              <span>
-                {copy.ask} <b>{ask}</b>
-              </span>
-              <em />
+            <button type="button" className="pal-act" onClick={addTask}>
+              {copy.add}
             </button>
+            {ask && (
+              <>
+                <span className="pal-dot" aria-hidden="true">
+                  ·
+                </span>
+                <button type="button" className="pal-act" aria-label={`${copy.ask} ${ask}`} onClick={askTico}>
+                  <Avatar kind="agent" name="Tico" size={16} decorative dot={<Dot size={14} still />} />
+                  {copy.askShort}
+                </button>
+              </>
+            )}
+            <span className="pal-enter" aria-hidden="true">
+              ↵ {selected?.keys || opens ? copy.open : copy.addKey}
+            </span>
           </div>
         )}
       </div>

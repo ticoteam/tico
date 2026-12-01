@@ -8,7 +8,8 @@ import type { Group } from './results';
 import { SearchDialog } from './SearchDialog';
 import { closeSearch, openSearch } from './state';
 
-// Words typed into search reach Tico only through the Ask Tico button: Enter in the field opens a result or does nothing.
+// Enter in the field opens an exact match, or a row the arrows picked; any other words open the New task box with them
+// as its title. Words reach Tico only through the foot's Ask Tico button.
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('./results', async (importOriginal) => {
   const original = await importOriginal<typeof results>();
@@ -17,6 +18,13 @@ vi.mock('./results', async (importOriginal) => {
 
 const gather = vi.mocked(results.gather);
 const people: Group = { name: 'People', hits: [{ key: 'bot:qa', title: 'QA Owner', run: { id: 'shell.goTo', input: { to: '/team/qa' } } }] };
+const tasks: Group = {
+  name: 'Tasks',
+  hits: [
+    { key: 'task:38415', title: '(B) Fix the task list fade', name: '#38415', number: 38415, run: { id: 'shell.goTo', input: { to: '/t/38415' } } },
+    { key: 'task:7', title: 'Fix the login', name: '#7', number: 7, run: { id: 'shell.goTo', input: { to: '/t/7' } } },
+  ],
+};
 
 async function open(q: string) {
   render(<SearchDialog />);
@@ -24,14 +32,17 @@ async function open(q: string) {
   return screen.findByRole('combobox', { name: 'Search' });
 }
 const askButton = () => screen.findByRole('button', { name: /Ask Tico about/ });
+const here = () => router.state.location.href;
 
-// What reaches Tico is the tico.ask action's own run; a chosen result moves this router through shell.goTo.
+// What reaches Tico is the tico.ask action's own run, and Add is tasks.compose's; a chosen result moves this router.
 const newRouter = () => createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
 let asked: MockInstance<AnyAction['run']>;
+let added: MockInstance<AnyAction['run']>;
 let router: ReturnType<typeof newRouter>;
 beforeEach(() => {
   vi.stubGlobal('fetch', async () => new Response(null, { status: 500 }));
   asked = vi.spyOn(registry.get('tico.ask') as AnyAction, 'run').mockResolvedValue(undefined);
+  added = vi.spyOn(registry.get('tasks.compose') as AnyAction, 'run').mockResolvedValue(undefined);
   router = newRouter();
   bind({ router });
 });
@@ -43,45 +54,103 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Search Enter never hands the words to Tico', () => {
-  it('does nothing on Enter when nothing matched', async () => {
-    gather.mockResolvedValue([]);
-    const field = await open('zzz');
-    await askButton();
-    expect(screen.queryAllByRole('option')).toEqual([]);
+describe('Search Enter opens an exact match, else adds a task, and never hands the words to Tico', () => {
+  it('opens the top hit on Enter when the words are its whole title, without its leading tags', async () => {
+    gather.mockResolvedValue([tasks]);
+    const field = await open('fix the task list fade');
+    await screen.findByRole('option', { name: /Fix the task list fade/ });
+    expect(screen.getByText('↵ Open')).toBeTruthy();
     fireEvent.keyDown(field, { key: 'Enter' });
-    fireEvent.keyDown(field, { key: 'ArrowDown' });
-    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(here()).toBe('/t/38415'));
+    expect(added).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
-    expect(screen.getByRole('combobox', { name: 'Search' })).toBeTruthy();
   });
 
-  it('does nothing on Enter while results are on their way, then opens the first one once it arrives', async () => {
+  it('opens the top hit on Enter when the words are its number', async () => {
+    gather.mockResolvedValue([tasks]);
+    const field = await open('#38415');
+    expect((await screen.findAllByRole('option'))[0]!.textContent).toContain('#38415');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(here()).toBe('/t/38415'));
+    expect(added).not.toHaveBeenCalled();
+  });
+
+  it('opens the New task box with the words on Enter when the top hit is not an exact match', async () => {
+    gather.mockResolvedValue([tasks]);
+    const field = await open('  fix the  ');
+    await screen.findByRole('option', { name: /Fix the login/ });
+    expect(screen.getByText('↵ Add')).toBeTruthy();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: 'fix the' });
+    expect(here()).toBe('/tasks');
+    expect(asked).not.toHaveBeenCalled();
+    expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull();
+  });
+
+  it('opens the New task box with the words on Enter when nothing matched', async () => {
+    gather.mockResolvedValue([]);
+    const field = await open('zzz');
+    await screen.findByText(/Nothing for/);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: 'zzz' });
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('opens a row the arrows picked, exact or not', async () => {
+    gather.mockResolvedValue([tasks]);
+    const field = await open('fix');
+    await screen.findByRole('option', { name: /Fix the login/ });
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(screen.getByRole('option', { name: /Fix the login/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('↵ Open')).toBeTruthy();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(here()).toBe('/t/7'));
+    expect(added).not.toHaveBeenCalled();
+  });
+
+  it('holds an Enter pressed while results are on their way, then does what the results say', async () => {
+    let respond!: (groups: Group[]) => void;
+    gather.mockReturnValue(new Promise<Group[]>((resolve) => (respond = resolve)));
+    const field = await open('QA Owner');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(added).not.toHaveBeenCalled();
+    expect(screen.getByRole('combobox', { name: 'Search' })).toBeTruthy();
+    await act(async () => respond([people]));
+    await waitFor(() => expect(here()).toBe('/team/qa'));
+    expect(added).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('adds, not opens, when the results for an Enter held while they came match only in part', async () => {
     let respond!: (groups: Group[]) => void;
     gather.mockReturnValue(new Promise<Group[]>((resolve) => (respond = resolve)));
     const field = await open('QA');
-    await askButton();
     fireEvent.keyDown(field, { key: 'Enter' });
-    expect(screen.getByRole('combobox', { name: 'Search' })).toBeTruthy();
     await act(async () => respond([people]));
-    await screen.findByRole('option', { name: /QA Owner/ });
-    fireEvent.keyDown(field, { key: 'Enter' });
-    await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
-    expect(asked).not.toHaveBeenCalled();
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: 'QA' });
+    expect(here()).toBe('/tasks');
   });
 
-  it('opens the selected result on Enter with the pointer over Ask Tico, and the arrows never land on it', async () => {
+  it('never presses the foot’s ＋ New or Ask Tico on Enter, even with the pointer over them', async () => {
     gather.mockResolvedValue([people]);
-    const field = await open('QA');
+    const field = await open('QA Owner');
     const ask = await askButton();
-    fireEvent.pointerMove(ask);
-    fireEvent.mouseEnter(ask);
+    const add = screen.getByRole('button', { name: '＋ New' });
+    for (const b of [ask, add]) {
+      fireEvent.pointerMove(b);
+      fireEvent.mouseEnter(b);
+    }
     fireEvent.keyDown(field, { key: 'ArrowDown' });
     fireEvent.keyDown(field, { key: 'ArrowUp' });
     expect(screen.getByRole('option', { name: /QA Owner/ }).getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(field, { key: 'Enter' });
-    await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
+    await waitFor(() => expect(here()).toBe('/team/qa'));
     expect(asked).not.toHaveBeenCalled();
+    expect(added).not.toHaveBeenCalled();
   });
 
   it('leaves an Enter that commits an input method’s word to the input method', async () => {
@@ -92,11 +161,12 @@ describe('Search Enter never hands the words to Tico', () => {
     // Safari sends the committing Enter after compositionend, marked only by key code 229
     fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 });
     expect(asked).not.toHaveBeenCalled();
-    expect(router.state.location.pathname).toBe('/tasks');
+    expect(added).not.toHaveBeenCalled();
+    expect(here()).toBe('/tasks');
     expect(screen.getByRole('combobox', { name: 'Search' })).toBeTruthy();
   });
 
-  it('hands the words to Tico when Ask Tico is clicked, and closes', async () => {
+  it('hands the words to Tico when Ask Tico is clicked, and to the New task box when ＋ New is', async () => {
     gather.mockResolvedValue([people]);
     await open('  where is QA  ');
     const ask = await askButton();
@@ -104,7 +174,14 @@ describe('Search Enter never hands the words to Tico', () => {
     fireEvent.click(ask);
     await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
     expect(asked.mock.calls[0]?.[1]).toEqual({ text: 'where is QA' });
-    expect(router.state.location.pathname).toBe('/tasks');
+    expect(added).not.toHaveBeenCalled();
     expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull();
+
+    act(() => openSearch('  where is QA  '));
+    fireEvent.click(await screen.findByRole('button', { name: '＋ New' }));
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: 'where is QA' });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(here()).toBe('/tasks');
   });
 });
