@@ -1200,7 +1200,7 @@ def test_only_the_composition_root_imports_an_app_area():
             continue
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
-    assert hits == {"backend/app.py": 9, "backend/store.py": 3}
+    assert hits == {"backend/app.py": 9, "backend/store.py": 2}
 
 
 # The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).

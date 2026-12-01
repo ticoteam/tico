@@ -218,6 +218,7 @@ def finance_relayed(c: Any, body: bytes, **envelope: Any) -> object:
 
 
 FINANCE_WEBHOOK_HANDLERS = webhook_hooks.Handlers(deliver=finance_delivery, relayed=finance_relayed)
+FINANCE_RULE_ACTIONS: tuple[str, ...] = tuple(_finance_actions.WATCH_ACTIONS)  # what Finance's rule actions are named
 
 
 def finance_rule_action(action: str) -> Any:
@@ -375,7 +376,7 @@ def register() -> None:
     custody_hooks.register("finance", finance_custody.CUSTODY)  # always, whether Finance runs for a company or not
     area_hooks.register_finance(FINANCE)
     webhook_hooks.register(FINANCE_WEBHOOKS, FINANCE_WEBHOOK_HANDLERS)
-    for action in _finance_actions.WATCH_ACTIONS:
+    for action in FINANCE_RULE_ACTIONS:
         _rules.register_event_action(action, finance_rule_action(action), label="Finance")
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
