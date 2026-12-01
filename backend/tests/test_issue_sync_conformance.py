@@ -611,3 +611,111 @@ def test_a_sync_occurrence_key_is_tico_s_own(world):
                 payload={"title": "x"},
                 connection_id=w.tool,
             )
+
+
+# ----------------------------------------------------------------------------- more of the gate and the owner's answers
+
+
+def test_an_unknown_write_the_gate_looks_up_and_finds_done_settles_the_field(world):
+    w = paired(world)
+    w.fake.fail = TimeoutError("no answer")
+    retitle(w, "Ours")
+    S.reconcile(w.store, [w.pair])
+    assert F.deliver(w.api) == ["unknown"]
+    w.fake.issues["ENG-7"].title = "Ours"  # it went after all
+    OA.reconcile_pass(w.store)
+    with w.store.read() as c:
+        assert OA.get(c, field(w, "title")["action_id"])["state"] == "done"
+    assert S.settled(w.store) == [w.pair]
+    S.reconcile(w.store, S.settled(w.store))
+    assert field(w, "title")["shown"] == "matching" and field(w, "title")["base"] == "Ours"
+
+
+def test_a_failed_write_waits_on_the_owner_until_they_retry_it(world):
+    w = paired(world)
+    w.fake.fail = OA.Refused("the tracker said no")
+    retitle(w, "Ours")
+    turn(w)
+    shown = field(w, "title")
+    assert shown["shown"] == "needs_you" and shown["hold"]["code"] == "failed"
+    waited = resolve(w, "title", "wait")
+    assert waited.status_code == 200, waited.text
+    assert field(w, "title")["hold"]["waited_at"] and field(w, "title")["needs_owner"] == 0
+    turn(w)
+    assert len(writes(w)) == 1  # waiting: nothing is tried again
+    r = resolve(w, "title", "retry")
+    assert r.status_code == 200, r.text
+    turn(w)
+    assert writes(w)[-1] == ("set_title", "ENG-7", "Ours") and field(w, "title")["shown"] == "matching"
+
+
+def test_an_answer_to_a_field_that_waits_on_no_one_is_refused(world):
+    w = paired(world)
+    assert resolve(w, "title", "keep_tico").status_code == 409
+    w.fake.issues["ENG-7"].status_id = "s-limbo"
+    turn(w)
+    assert resolve(w, "status", "move_as_me").status_code == 409  # not a held move
+    assert resolve(w, "status", "keep_external").status_code == 409  # its status maps to no stage
+
+
+def test_the_task_shows_its_sync_and_each_field(world):
+    w = paired(world)
+    move(w, "eng-review")
+    move(w, "eng-qa")
+    turn(w)
+    r = w.api.get(f"/api/v2/tasks/{w.tid}/sync", headers=headers("ben-test"))
+    assert r.status_code == 200, r.text
+    fields = {f["field"]: f for f in r.json()["pair"]["fields"]}
+    assert fields["title"]["shown"] == "matching"
+    assert fields["status"]["line"] == f"Not shown in {w.flavor.label}"
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ("UPDATE issue_sync_pairs SET generation=generation+1 WHERE id=:pair", "confirmed again or resolved"),
+        ("UPDATE task_links SET item_key='ENG-99' WHERE id=:link", "link it syncs through is gone"),
+        ("UPDATE issue_sync_fields SET action_id=NULL WHERE pair_id=:pair", "no longer waits on this write"),
+    ],
+)
+def test_a_sync_write_made_stale_before_it_went_is_canceled_at_the_permit(world, change, said):
+    w = paired(world)
+    move(w, "eng-review")
+    turn(w, deliver=False)
+    with w.store.transaction() as c:
+        c.execute(change, {"pair": w.pair, "link": w.lid})
+    assert F.deliver(w.api) == ["canceled"] and writes(w) == []
+    with w.store.read() as c:
+        row = c.execute("SELECT last_error FROM outbound_actions WHERE channel=?", (w.flavor.name,)).fetchone()
+    assert said in row[0]
+
+
+def test_a_status_write_whose_stage_moved_on_is_canceled_and_a_stopped_connection_sends_nothing(world):
+    w = paired(world)
+    move(w, "eng-review")
+    turn(w, deliver=False)
+    move(w, "eng-build", why="Not ready")
+    assert F.deliver(w.api) == ["canceled"]
+    move(w, "eng-review")
+    turn(w, deliver=False)
+    with w.store.transaction() as c:  # its connection is no longer one the tracker takes as a record integration
+        c.execute("UPDATE issue_sync_pairs SET connection_id='elsewhere' WHERE id=?", (w.pair,))
+    assert F.deliver(w.api) == ["canceled"] and writes(w) == []
+
+
+def test_the_worker_starts_once_comes_back_and_rings(api, monkeypatch):
+    import threading
+
+    turned = threading.Event()
+    monkeypatch.setattr(S, "_state", {"store": None, "swept": None, "sweeping": False})
+    monkeypatch.setattr(S, "step", lambda store, clock=None: turned.set() or 0)
+    S.ensure()  # nothing before the first start
+    assert "loop" not in S._state
+    S.start(F.store(api))
+    try:
+        assert turned.wait(10)
+        S.ring()
+        S.ensure()
+        assert not S._state["loop"].stopped()
+    finally:
+        S._state["loop"].stop()
