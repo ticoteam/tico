@@ -97,7 +97,7 @@ vi.mock('./queries', () => ({
   leaveCall: (...a: unknown[]) => mocks.leaveCall(...a),
 }));
 
-import { callState, isActive, join, leave, loadLiveKit, prime, resetCall, shareScreen } from './session';
+import { callState, forget, isActive, join, leave, loadLiveKit, prime, resetCall, shareScreen } from './session';
 
 function makeTrack() {
   return { kind: 'audio', stop: vi.fn() };
@@ -362,6 +362,72 @@ describe('call session state machine', () => {
     vi.doMock('livekit-client', () => fakeLiveKitModule);
     await expect(mod.loadLiveKit()).resolves.toBeDefined();
     mod.resetCall();
+  });
+
+  it('ignores concurrent join() and duplicate join() for the same active callId', async () => {
+    const pendingJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
+    mocks.joinCall.mockReturnValueOnce(pendingJoin.promise);
+    prime('c-dup');
+    const j1 = join('c-dup');
+    // Second prime + join while first join is still in flight
+    prime('c-dup');
+    const j2 = join('c-dup');
+
+    await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
+    pendingJoin.resolve({ token: 'tok', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
+    await Promise.all([j1, j2]);
+
+    expect(mocks.joinCall).toHaveBeenCalledTimes(1);
+    const r = mocks.rooms.at(-1)!;
+    expect(r.connect).toHaveBeenCalledTimes(1);
+    expect(r.localParticipant.publishTrack).toHaveBeenCalledTimes(1);
+    expect(callState().phase).toBe('live');
+
+    // Calling prime + join again while already live must also be a no-op
+    prime('c-dup');
+    await join('c-dup');
+    expect(mocks.joinCall).toHaveBeenCalledTimes(1);
+    expect(r.connect).toHaveBeenCalledTimes(1);
+    expect(r.localParticipant.publishTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls leaveCall and clears joinedOnServer when connect fails or forget() runs with a ghost server join', async () => {
+    // Case A: joinCall succeeds, then r.connect() rejects -> catch must notify server leaveCall
+    prime('c-fail-connect');
+    const r = mocks.rooms.at(-1)!;
+    r.connect.mockRejectedValueOnce(new Error('network down'));
+    await join('c-fail-connect');
+    expect(callState().phase).toBe('lost');
+    expect(mocks.leaveCall).toHaveBeenCalledTimes(1);
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c-fail-connect');
+
+    // Case B: ghost joinedOnServer left over before mic refusal -> forget() must notify server leaveCall
+    mocks.leaveCall.mockClear();
+    const firstJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
+    mocks.joinCall.mockReturnValueOnce(firstJoin.promise);
+    prime('c-ghost');
+    const stale = join('c-ghost');
+    await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(2));
+    await leave();
+
+    const secondMic = deferred<ReturnType<typeof makeStream>>();
+    getUserMedia.mockReturnValueOnce(secondMic.promise);
+    prime('c-ghost');
+    const second = join('c-ghost');
+    // Stale join resolves while second start is active -> sets joinedOnServer = 'c-ghost'
+    firstJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
+    await stale;
+    expect(mocks.leaveCall).not.toHaveBeenCalled();
+
+    // Second start fails at mic permission -> phase becomes 'mic-refused' (inactive), joinedOnServer still set
+    secondMic.reject(new DOMException('Denied', 'NotAllowedError'));
+    await second;
+    expect(callState().phase).toBe('mic-refused');
+
+    forget();
+    expect(callState().phase).toBe('idle');
+    expect(mocks.leaveCall).toHaveBeenCalledTimes(1);
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c-ghost');
   });
 });
 

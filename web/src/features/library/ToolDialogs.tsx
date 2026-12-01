@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { refusal, run } from '@/actions';
 import type { ApiTool, ApiToolSettings, Webhook } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { DatePick } from '@/kit/DatePick';
@@ -147,12 +148,8 @@ export function ExpiryDialog({ tool, keyRow, onClose }: { tool: string; keyRow: 
 export const SHOWN_MS = 60_000;
 
 async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast({ text: 'Copied' });
-  } catch {
-    toast({ text: 'Not copied', kind: 'failed' });
-  }
+  const ok = await copyText(text);
+  toast(ok ? { text: 'Copied' } : { text: 'Not copied', kind: 'failed' });
 }
 
 /** A secret in this dialog's state for a minute, with Copy. Nothing is read until Show is pressed. */

@@ -308,7 +308,7 @@ function patchTasks(batch: TaskEvent[]): void {
     }
     const { list, unsure, reset } = patchTaskList(data, batch, key[2] as Record<string, unknown> | undefined);
     if (reset) {
-      void queryClient.resetQueries({ queryKey: key, exact: true });
+      void queryClient.invalidateQueries({ queryKey: key, exact: true });
       continue;
     }
     if (list !== data) queryClient.setQueryData(key, list);
@@ -338,6 +338,7 @@ function patchTasks(batch: TaskEvent[]): void {
   const dated = new Set<string>();
   // Its two-way issue sync was held, paused or settled (a `sync` change): the row leaves out the pair, read under its own key.
   const synced = new Set<string>();
+  const files = new Set<string>();
   for (const e of batch) {
     const id = e.id ?? e.task_id;
     if (id) last.set(id, e);
@@ -345,6 +346,7 @@ function patchTasks(batch: TaskEvent[]): void {
     if (id && (e.kinds?.includes('relation') || e.kinds?.includes('shots'))) related.add(id);
     if (id && (e.kinds?.includes('obligations') || e.kinds?.includes('question'))) dated.add(id);
     if (id && e.kinds?.includes('sync')) synced.add(id);
+    if (id && e.kinds?.includes('files')) files.add(id);
   }
   for (const [id, e] of last) {
     const detail = ['tasks', 'detail', id];
@@ -370,9 +372,8 @@ function patchTasks(batch: TaskEvent[]): void {
     if (dated.has(id)) void queryClient.invalidateQueries({ queryKey: detail, exact: true }, { cancelRefetch: true });
     // A first read in flight may be from before the change (a pause): it reads again once that read lands.
     if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
-    if (!task) continue;
     // A file or a linked page changed: whatever the task view reads under its detail key (not the detail itself).
-    if (e.kinds?.includes('files'))
+    if (files.has(id))
       void queryClient.invalidateQueries(
         { predicate: (q) => q.queryKey.length > 3 && same(q.queryKey.slice(0, 3), detail) },
         { cancelRefetch: false },
@@ -486,7 +487,7 @@ export function upsertMessage<M extends MessageRow>(data: TimelineData<M>, threa
     const i = rows.findIndex((m) => m.id === msg.id);
     if (i < 0) continue;
     const held = rows[i] as M;
-    if ((msg.revision ?? 0) < (held.revision ?? 0)) return data;
+    if (!msg.deleted && (msg.revision ?? 0) < (held.revision ?? 0)) return data;
     const next = { ...held, ...msg };
     if (same(next, held)) return data;
     const copy = [...pages];
@@ -659,7 +660,9 @@ export interface ThreadListRow {
   parent_id?: string | null;
   last_seq?: number;
   last_unread_seq?: number;
-  me?: { unread?: number; activity?: boolean };
+  pinned?: boolean;
+  pinned_for_everyone?: boolean;
+  me?: { unread?: number; activity?: boolean; pinned?: boolean };
   members?: unknown;
   task_id?: string | null;
   /** Holds an open @ of the viewer: only a fresh list read knows (the sidebar's `attention`). */
@@ -678,6 +681,10 @@ export interface ThreadEvent<T extends ThreadListRow = ThreadListRow> {
   root_id?: string;
   kind?: string;
   thread?: Partial<T> & { id?: string };
+  gone?: boolean;
+  counters?: { last_seq?: number; last_unread_seq?: number };
+  pinned?: boolean;
+  pinned_for_everyone?: boolean;
   last_read_seq?: number;
   last_seq?: number;
   last_unread_seq?: number;
@@ -718,22 +725,59 @@ export function patchThreadList<T extends ThreadListRow>(data: ThreadListData<T>
   const id = e.root_id ?? e.thread_id;
   if (!id) return data;
   const sub = !!e.thread_id && e.thread_id !== id;
+  if (e.gone) return mapThreads(data, (t) => (t.id === id ? null : t));
   switch (e.kind) {
     case 'archived':
       return mapThreads(data, (t) => (t.id === id ? null : t));
     case 'read':
       return mapThreads(data, (t) => (t.id === id && unreadIn(t) ? { ...t, me: { ...t.me, unread: 0, activity: false } } : t));
-    case 'counters':
+    case 'counters': {
+      if (sub) return data;
+      const lastSeq = e.counters?.last_seq ?? e.last_seq;
+      const lastUnreadSeq = e.counters?.last_unread_seq ?? e.last_unread_seq;
+      return mapThreads(data, (t) =>
+        t.id === id ? { ...t, last_seq: lastSeq ?? t.last_seq, last_unread_seq: lastUnreadSeq ?? t.last_unread_seq } : t,
+      );
+    }
+    case 'pinned':
       if (sub) return data;
       return mapThreads(data, (t) =>
-        t.id === id ? { ...t, last_seq: e.last_seq ?? t.last_seq, last_unread_seq: e.last_unread_seq ?? t.last_unread_seq } : t,
+        t.id === id
+          ? {
+              ...t,
+              ...(typeof e.pinned === 'boolean' ? { pinned: e.pinned, me: { ...t.me, pinned: e.pinned } } : {}),
+              ...(typeof e.pinned_for_everyone === 'boolean' ? { pinned_for_everyone: e.pinned_for_everyone } : {}),
+            }
+          : t,
       );
+    case 'ranked':
+      return null;
     case 'activity': {
+      const delta = typeof e.unread_count === 'number' ? e.unread_count : e.unread ? 1 : 0;
+      const lastSeq = e.counters?.last_seq ?? e.last_seq;
+      const lastUnreadSeq = e.counters?.last_unread_seq ?? e.last_unread_seq;
       const held = data.pages.flatMap((p) => p.rows).find((t) => t.id === id);
-      if (!held) return e.thread && !sub && e.thread.id === id ? threadFirst(data, e.thread as T) : null;
-      const unread = typeof e.unread_count === 'number' ? e.unread_count : unreadIn(held) + (e.unread ? 1 : 0);
+      if (!held) {
+        if (!e.thread || sub || e.thread.id !== id) return null;
+        const row = e.thread as T;
+        return threadFirst(data, {
+          ...row,
+          ...(lastSeq !== undefined ? { last_seq: lastSeq } : {}),
+          ...(lastUnreadSeq !== undefined ? { last_unread_seq: lastUnreadSeq } : {}),
+          me: { ...row.me, unread: unreadIn(row) + delta },
+        });
+      }
+      const unread = unreadIn(held) + delta;
       const at = e.thread?.last_message_at ?? new Date().toISOString();
-      return threadFirst(data, { ...held, ...(sub ? {} : e.thread), id, last_message_at: at, me: { ...held.me, unread } });
+      return threadFirst(data, {
+        ...held,
+        ...(sub ? {} : e.thread),
+        id,
+        last_message_at: at,
+        ...(lastSeq !== undefined && !sub ? { last_seq: lastSeq } : {}),
+        ...(lastUnreadSeq !== undefined && !sub ? { last_unread_seq: lastUnreadSeq } : {}),
+        me: { ...held.me, unread },
+      });
     }
     default: {
       if (!FULL_THREAD.has(e.kind ?? '') || sub || !e.thread?.id) return data;
@@ -761,6 +805,7 @@ export function mentionMayHaveMoved<T extends ThreadListRow>(data: ThreadListDat
 export function applyThreadEvents(batch: ThreadEvent[]): void {
   let readFirstPage = false;
   for (const e of batch) {
+    if (e.kind === 'ranked') readFirstPage = true;
     const list = queryClient.getQueryData<ThreadListData>(keys.threads.list());
     if (list) {
       const next = patchThreadList(list, e);
@@ -769,10 +814,24 @@ export function applyThreadEvents(batch: ThreadEvent[]): void {
       if (mentionMayHaveMoved(next ?? list, e)) readFirstPage = true;
     }
     const id = e.thread_id;
-    if (id && e.thread && queryClient.getQueryData(keys.threads.view(id)))
-      queryClient.setQueryData<ThreadListRow>(keys.threads.view(id), (t) => t && { ...t, ...e.thread, members: t.members });
-    if (e.kind === 'members' && id) void queryClient.invalidateQueries({ queryKey: keys.threads.view(id) });
-    if (e.kind === 'activity' || e.kind === 'read' || e.kind === 'archived') refetchSoon(keys.threads.catchUp());
+    if (id && e.gone) {
+      queryClient.removeQueries({ queryKey: keys.threads.view(id) });
+    } else {
+      if (id && e.thread && queryClient.getQueryData(keys.threads.view(id)))
+        queryClient.setQueryData<ThreadListRow>(keys.threads.view(id), (t) => t && { ...t, ...e.thread, members: t.members });
+      if (e.kind === 'pinned' && id && queryClient.getQueryData(keys.threads.view(id)))
+        queryClient.setQueryData<ThreadListRow>(
+          keys.threads.view(id),
+          (t) =>
+            t && {
+              ...t,
+              ...(typeof e.pinned === 'boolean' ? { pinned: e.pinned, me: { ...t.me, pinned: e.pinned } } : {}),
+              ...(typeof e.pinned_for_everyone === 'boolean' ? { pinned_for_everyone: e.pinned_for_everyone } : {}),
+            },
+        );
+      if (e.kind === 'members' && id) void queryClient.invalidateQueries({ queryKey: keys.threads.view(id) });
+    }
+    if (e.kind === 'activity' || e.kind === 'read' || e.kind === 'archived' || e.gone) refetchSoon(keys.threads.catchUp());
   }
   if (readFirstPage) refetchSoon(keys.threads.list());
 }

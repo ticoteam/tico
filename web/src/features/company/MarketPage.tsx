@@ -279,10 +279,12 @@ function figure(f: MarketFigure): string {
   return [what, f.kind ? (KINDS[f.kind] ?? f.kind) : '', f.as_of ?? ''].filter(Boolean).join(', ');
 }
 
+const safeUrl = (url: string | null | undefined) => (url && /^https?:\/\//i.test(url) ? url : '');
+
 function Estimate({ e, accepted, owner }: { e: MarketEstimate; accepted: boolean; owner: boolean }) {
   const accept = useDo('market.acceptSize');
   const params = Object.entries(e.params ?? {});
-  const evidence = (e.evidence ?? []).filter((x) => x.source_url || x.quote);
+  const evidence = (e.evidence ?? []).filter((x) => safeUrl(x.source_url) || x.quote);
   return (
     <div className="mkt-est" data-target={`estimate:${e.id}`}>
       <div className="mkt-est-h">
@@ -305,16 +307,19 @@ function Estimate({ e, accepted, owner }: { e: MarketEstimate; accepted: boolean
       {params.map(([name, p]) => (
         <Param key={name} size={e.id} name={name} p={p} owner={owner} />
       ))}
-      {evidence.map((x, i) => (
-        <p key={i} className="mkt-ev">
-          {x.source_url && (
-            <a href={x.source_url} target="_blank" rel="noreferrer">
-              {host(x.source_url)}
-            </a>
-          )}
-          {x.quote && <q>{x.quote}</q>}
-        </p>
-      ))}
+      {evidence.map((x, i) => {
+        const url = safeUrl(x.source_url);
+        return (
+          <p key={i} className="mkt-ev">
+            {url && (
+              <a href={url} target="_blank" rel="noreferrer">
+                {host(url)}
+              </a>
+            )}
+            {x.quote && <q>{x.quote}</q>}
+          </p>
+        );
+      })}
     </div>
   );
 }
@@ -361,9 +366,9 @@ function Param({ size, name, p, owner }: { size: string; name: string; p: Market
         <span>{v == null ? '' : String(v)}</span>
       )}
       {extra?.judgement && <Pill>Judgement</Pill>}
-      {extra?.source && (
-        <a href={extra.source} target="_blank" rel="noreferrer" className="mkt-src">
-          {host(extra.source)}
+      {safeUrl(extra?.source) && (
+        <a href={safeUrl(extra?.source)} target="_blank" rel="noreferrer" className="mkt-src">
+          {host(safeUrl(extra?.source))}
         </a>
       )}
     </div>
@@ -571,8 +576,9 @@ function BuyersSay({ posts }: { posts: NonNullable<ListeningStats['recent']> }) 
             <span className="row-age">{p.source}</span>
           </>
         );
-        return p.url ? (
-          <a key={p.item_id} href={p.url} target="_blank" rel="noreferrer" className="row mkt-node">
+        const url = safeUrl(p.url);
+        return url ? (
+          <a key={p.item_id} href={url} target="_blank" rel="noreferrer" className="row mkt-node">
             {inner}
           </a>
         ) : (

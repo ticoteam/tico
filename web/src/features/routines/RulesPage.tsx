@@ -456,24 +456,31 @@ function wakeSection(r: Routine | undefined, teams: Group[], pipes: Pipeline[]):
   }
 }
 
-/** A routine on tasks' section: the one pipeline its filters name (`task.pipeline`, or a `task.stage` only one pipeline
-   has), else Every pipeline (pages/3-company/rules.js ONTASKS). The routine carries no pipeline of its own. */
+const PIPELINE_FIELDS = new Set(['task.pipeline', 'task.pipeline_id', 'event.data.pipeline']);
+const STAGE_FIELDS = new Set(['task.stage', 'task.stage_id', 'event.data.stage']);
+
+/** A routine on tasks' section: the one pipeline its trigger or filter steps name (`task.pipeline` / `task.stage` and
+   their event aliases), else Every pipeline (pages/3-company/rules.js ONTASKS). The routine carries no pipeline of its own. */
 function pipelineSection(r: Routine | undefined, pipes: Pipeline[]): string {
   const named = new Set<string>();
-  for (const step of r?.steps ?? []) {
-    if (step.type !== 'filter' || !Array.isArray(step.rules)) continue;
-    for (const rule of step.rules as { when?: { field?: string; value?: unknown }[] }[]) {
-      for (const c of rule.when ?? []) {
-        const v = typeof c.value === 'string' ? c.value : '';
-        if (c.field === 'task.pipeline') {
-          const p = pipes.find((x) => x.id === v || same(x.name, v));
-          if (p) named.add(p.name);
-        } else if (c.field === 'task.stage') {
-          const ps = pipes.filter((x) => x.stages.some((st) => st.id === v || same(st.name, v)));
-          if (ps.length === 1 && ps[0]) named.add(ps[0].name);
-        }
+  const inspect = (conds: readonly unknown[] | undefined) => {
+    for (const raw of conds ?? []) {
+      const c = (raw ?? {}) as { field?: string; value?: unknown };
+      const v = typeof c.value === 'string' ? c.value : '';
+      if (!v || !c.field) continue;
+      if (PIPELINE_FIELDS.has(c.field)) {
+        const p = pipes.find((x) => x.id === v || same(x.name, v));
+        if (p) named.add(p.name);
+      } else if (STAGE_FIELDS.has(c.field)) {
+        const ps = pipes.filter((x) => x.stages.some((st) => st.id === v || same(st.name, v)));
+        if (ps.length === 1 && ps[0]) named.add(ps[0].name);
       }
     }
+  };
+  inspect(r?.trigger?.filters);
+  for (const step of r?.steps ?? []) {
+    if (step.type !== 'filter' || !Array.isArray(step.rules)) continue;
+    for (const rule of step.rules as { when?: unknown[] }[]) inspect(rule.when);
   }
   const [only] = named;
   return named.size === 1 && only ? only : 'Every pipeline';

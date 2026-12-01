@@ -1,5 +1,5 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { refusal, run } from '@/actions';
 import { meQuery } from '@/data';
 import { Ago } from '@/kit/Ago';
@@ -26,11 +26,14 @@ export function DocPage({ doc, search }: { doc: string; search: DocSearch }) {
 }
 
 /** Save a change against the version it started from, so a doc changed meanwhile is refused. */
-async function keep(from: Doc, change: { title?: string; body?: string }): Promise<boolean> {
+async function keep(from: Doc, change: { title?: string; body?: string }): Promise<Doc | null> {
   const r = await run('docs.save', { doc: from.id, version: from.version, ...change }, { via: 'click' });
-  if (!r.ok)
+  if (!r.ok) {
     toast(/stale|conflict|version/.test(r.error ?? '') ? { text: 'Someone changed it meanwhile. Copy your text and open it again.', kind: 'failed' } : refusal(r, 'Not saved'));
-  return r.ok;
+    return null;
+  }
+  const saved = (r.out as { doc?: Doc } | undefined)?.doc;
+  return saved ?? { ...from, ...change, version: from.version + 1 };
 }
 
 /** The text as it reads under the page's title: a first "# heading" that only repeats the title (or its start, as
@@ -134,23 +137,56 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
 function TypeHere({ doc }: { doc: Doc }) {
   // The doc as typing began: a save shows at once and a refusal puts it back, but the version sent stays this one.
   const [typing, setTyping] = useState<{ from: Doc; text: string } | null>(null);
+  const textRef = useRef('');
+  const focusedRef = useRef(false);
   if (!typing)
     return (
-      <div className="doc-type" tabIndex={0} aria-label="Text" onFocus={(e) => e.target === e.currentTarget && setTyping({ from: doc, text: doc.body })}>
+      <div
+        className="doc-type"
+        tabIndex={0}
+        aria-label="Text"
+        onFocus={(e) => {
+          if (e.target !== e.currentTarget) return;
+          focusedRef.current = true;
+          textRef.current = doc.body;
+          setTyping({ from: doc, text: doc.body });
+        }}
+      >
         <Markdown text={unTitled(doc.body, doc.title)} />
       </div>
     );
   const done = async () => {
-    if (typing.text === typing.from.body) return setTyping(null);
-    if (await keep(typing.from, { body: typing.text })) setTyping(null);
+    const savedText = typing.text;
+    const savedFrom = typing.from;
+    if (savedText === savedFrom.body) {
+      if (!focusedRef.current && textRef.current === savedText) setTyping(null);
+      return;
+    }
+    const next = await keep(savedFrom, { body: savedText });
+    if (!next) return;
+    if (!focusedRef.current && textRef.current === savedText) {
+      setTyping(null);
+    } else {
+      setTyping((cur) => (cur ? { ...cur, from: next.version >= cur.from.version ? next : cur.from } : null));
+    }
   };
   return (
     <textarea
       className="doc-text t-read"
       aria-label="Text"
       value={typing.text}
-      onChange={(e) => setTyping({ ...typing, text: e.target.value })}
-      onBlur={() => void done()}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const v = e.target.value;
+        textRef.current = v;
+        setTyping((cur) => (cur ? { ...cur, text: v } : null));
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        void done();
+      }}
       autoFocus
       spellCheck
     />

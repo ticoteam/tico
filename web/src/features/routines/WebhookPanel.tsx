@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { copyText } from '@/lib/clipboard';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
@@ -33,9 +34,8 @@ const OUTCOME: Record<string, string> = {
 };
 
 const copy = (text: string, what = 'Address') =>
-  void navigator.clipboard.writeText(text).then(
-    () => toast({ text: `${what} copied`, kind: 'done' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(text).then((ok) =>
+    ok ? toast({ text: `${what} copied`, kind: 'done' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 
 /** The presets a person may pick here (backend/trigger_presets.py; the Finance ones are set by Finance). */

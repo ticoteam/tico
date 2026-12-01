@@ -109,7 +109,15 @@ export function ApplyTemplate({ routine, onClose }: { routine: Routine; onClose:
   const tid = template ?? list[0]?.id ?? null;
   const inbox = String(routine.trigger.inbox ?? '');
   const filled = useQuery({ ...filledQuery(tid ?? '', ref(routine.owner_id ?? ''), inbox), enabled: !!tid && !!routine.owner_id });
-  const flow = filled.data ? applyFlow(routine, filled.data) : null;
+  let flow: ReturnType<typeof applyFlow> = null;
+  let flowError: string | null = null;
+  if (filled.data) {
+    try {
+      flow = applyFlow(routine, filled.data);
+    } catch (err) {
+      flowError = err instanceof Error && err.message ? err.message : "This template doesn't fit this inbox";
+    }
+  }
   const named = new Map(actors.flatMap((a) => [[a.id, a.name] as const, [ref(a.id), a.name] as const]));
   const name = (id: string) => named.get(id) ?? id;
 
@@ -148,6 +156,8 @@ export function ApplyTemplate({ routine, onClose }: { routine: Routine; onClose:
         />
         {filled.isError ? (
           <p className="rr-note">{"Couldn't fill this template for this inbox"}</p>
+        ) : flowError ? (
+          <p className="rr-note">{flowError}</p>
         ) : filled.data && !flow ? (
           <p className="rr-note">{"This template doesn't fit this inbox"}</p>
         ) : (

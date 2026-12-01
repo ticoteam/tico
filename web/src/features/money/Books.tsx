@@ -495,7 +495,7 @@ function DocTable({ label, name, number, groups, marked }: { label: string; name
   const kind: DocKind = number ? 'invoice' : 'bill';
   const shown = groups.filter(([, list]) => list.length > 0);
   const all = shown.flatMap(([, list]) => list);
-  const span = number ? 4 : 3;
+  const span = 4;
   const words = (d: DocRow) => (number ? d.number : String((d.account as { name?: unknown } | null)?.name ?? ''));
   const title = (g: string, d: DocRow) => (
     <>

@@ -342,7 +342,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
         }
         conversation={
           open ? (
-            <Tool id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
+            <Tool key={open} id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
           ) : (
             <section className="tool is-empty" aria-label="Tools">
               <header className="conv-head tool-head">

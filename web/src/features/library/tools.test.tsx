@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -2740,5 +2740,52 @@ describe('a built tool’s Needs line', () => {
     expect(needsFault('stripe:read gh:write')).toBeUndefined();
     expect(needsFault('google_drive:read')).toBe('Not a tool: google_drive');
     expect(needsFault(Array.from({ length: 21 }, (_, i) => `t${i}`).join(' '))).toBe('At most 20');
+  });
+
+  it('resets open dialog state inside Tool when switching from one API tool to another', async () => {
+    const apiData = (id: string, name: string) => ({
+      tool: { id, name, base_url: 'https://api.example.com', delivery: 'proxy', auth_scheme: 'bearer', check_path: '/me' },
+      can_manage: true,
+      status: { tone: 'ok', text: 'Connected' },
+      keys: [],
+      checks: [],
+      access: [],
+      recent: [],
+      settings: [],
+    });
+    serve((url) =>
+      url.endsWith('/api-tools/t1') ? apiData('t1', 'Tool One') : url.endsWith('/api-tools/t2') ? apiData('t2', 'Tool Two') : undefined,
+    );
+    queryClient.setQueryData(toolsQuery.queryKey, {
+      rows: [
+        { id: 'api:t1', name: 'Tool One', kind: 'api', delivery: 'proxy', who_total: 1, status: { tone: 'ok', label: 'Ready' } },
+        { id: 'api:t2', name: 'Tool Two', kind: 'api', delivery: 'proxy', who_total: 1, status: { tone: 'ok', label: 'Ready' } },
+      ],
+    } as never);
+    queryClient.setQueryData(apiToolQuery('t1').queryKey, apiData('t1', 'Tool One') as never);
+    queryClient.setQueryData(apiToolQuery('t2').queryKey, apiData('t2', 'Tool Two') as never);
+
+    let setTool!: (t: string) => void;
+    function Switchable() {
+      const [tool, set] = useState('api:t1');
+      setTool = set;
+      return <ToolsPage search={{ tool }} />;
+    }
+    const root = createRootRoute({ component: Outlet });
+    const pageRoute = createRoute({ getParentRoute: () => root, path: '/library/tools', component: () => <Switchable /> });
+    const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
+    const router = createRouter({ routeTree: root.addChildren([pageRoute, any]), history: createMemoryHistory({ initialEntries: ['/library/tools?tool=api:t1'] }) });
+    bind({ router });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('dialog', { name: 'Connect Tool One' })).toBeTruthy();
+
+    act(() => setTool('api:t2'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });

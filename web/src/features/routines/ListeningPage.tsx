@@ -278,7 +278,7 @@ function MatchOpen({ watch, m }: { watch: string; m: Match }) {
         {m.tag && <Pill>{tagWords(m.tag)}</Pill>}
         <span>{[m.author, fmtDate(at)].filter(Boolean).join(', ')}</span>
         <span className="grow" />
-        {m.url && (
+        {m.url && /^https?:\/\//i.test(m.url) && (
           <a className="verb" href={m.url} target="_blank" rel="noreferrer">
             Open source
           </a>

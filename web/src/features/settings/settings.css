@@ -255,7 +255,7 @@ html[data-layout="cards"] .g-hl .hl-act{justify-content:flex-start}
 html[data-layout="cards"] .g-host{--g:minmax(0,1fr) auto auto}
 html[data-layout="cards"] .list-tools .search{max-width:none}
 html[data-layout="cards"] .g-tok,html[data-layout="cards"] .g-cred{--g:minmax(0,1fr) auto}
-html[data-layout="cards"] .g-tok>:nth-child(n+3)>:nth-child(n+3),html[data-layout="cards"] .g-cred>:nth-child(n+3)>:nth-child(n+3){display:none}
+html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>:nth-child(3),html[data-layout="cards"] .g-cred>:nth-child(2),html[data-layout="cards"] .g-cred>:nth-child(4){display:none}
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}

@@ -109,6 +109,20 @@ afterEach(() => {
 });
 
 describe('Payables @s406 @s449', () => {
+  it('aligns Payables group subtotals and Total under the Amount column (colSpan 3)', async () => {
+    serve([
+      ['status=draft', { bills: [] }],
+      ['/finance/bills', { bills: [doc({ id: 'b0', kind: 'bill', vendor: { name: 'Paper Co' }, total: 5000, remaining: 5000, status: 'open', due_date: '2099-01-01' })], bills_email: '' }],
+    ]);
+    show('/company/finance?tab=payables');
+    const link = await screen.findByRole('link', { name: 'Paper Co' });
+    const table = link.closest('table')!;
+    const groupRow = table.querySelector('tr.is-group')!;
+    expect(groupRow.querySelector('td')?.getAttribute('colspan')).toBe('3');
+    const totalRow = table.querySelector('tr.is-total')!;
+    expect(totalRow.querySelector('td')?.getAttribute('colspan')).toBe('3');
+  });
+
   it('adds a bill as a draft, tried first and then saved @s406', async () => {
     const { posted } = serve([
       ['status=draft', { bills: [] }],

@@ -8,12 +8,12 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
+import { copyText } from '@/lib/clipboard';
 import { agentsQuery, groupsQuery, peopleQuery, teammateAccessQuery, type AccessView, type AgentRow, type Credential, type Levels } from './queries';
 
 const copy = (text: string, what: string) =>
-  void navigator.clipboard.writeText(text).then(
-    () => toast({ text: `${what} copied`, kind: 'done' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(text).then((ok) =>
+    ok ? toast({ text: `${what} copied`, kind: 'done' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 
 type Open = { open: boolean; onOpenChange: (open: boolean) => void };
