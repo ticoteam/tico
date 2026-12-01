@@ -759,6 +759,40 @@ def _written(raw: Json, as_mailbox: str, calendar_id: str) -> Json:
     return row
 
 
+def _mcp_event_args(body: Json, google: Json, calendar_id: str, send_updates: str) -> Json | None:
+    """Build MCP create_event / update_event args from the contract body and its google_body output.
+    Returns None when MCP cannot express the event (extendedProperties present, recurrence, conferenceData)."""
+    if "extendedProperties" in google or "recurrence" in google or "conferenceData" in google:
+        return None
+    args: Json = {}
+    if "summary" in google:
+        args["summary"] = google["summary"]
+    if "description" in google:
+        args["description"] = google["description"]
+    if "location" in google:
+        args["location"] = google["location"]
+    if "start" in google:
+        s = google["start"]
+        args["startTime"] = str(s.get("dateTime") or s.get("date") or "")
+        if s.get("timeZone"):
+            args["timeZone"] = s["timeZone"]
+    if "end" in google:
+        e = google["end"]
+        args["endTime"] = str(e.get("dateTime") or e.get("date") or "")
+    if google.get("start", {}).get("date"):
+        args["allDay"] = True
+    if "attendees" in google:
+        args["attendees"] = [{"email": a["email"]} for a in google["attendees"] if a.get("email")]
+    if "visibility" in google:
+        args["visibility"] = google["visibility"]
+    if calendar_id:
+        args["calendarId"] = calendar_id
+    notify = _SEND_TO_NOTIFY.get(_send(send_updates))
+    if notify:
+        args["notificationLevel"] = notify
+    return args
+
+
 def insert_raw(
     c: Conn, as_mailbox: str, calendar_id: str, body: Json, *, send_updates: str = "all", event_id: str | None = None
 ) -> Json:
@@ -768,6 +802,14 @@ def insert_raw(
     google = google_body(body)
     if not body.get("actor"):
         raise Problem("actor", "A Tico write names who made it", 422)
+    if _use_mcp() and not event_id:
+        mcp_args = _mcp_event_args(body, google, calendar_id, send_updates)
+        if mcp_args is not None:
+            try:
+                token = _write_token(c, as_mailbox)
+                return google_mcp.calendar("create_event", mcp_args, token=token, identity=as_mailbox)
+            except google_mcp.McpFallback:
+                pass
     if event_id:
         google["id"] = event_id
         if "conferenceData" in google:
@@ -824,6 +866,16 @@ def patch(c: Conn, as_mailbox: str, calendar_id: str, event_id: str, body: Json,
     google = google_body(body, partial=True)
     if not body.get("actor"):
         raise Problem("actor", "A Tico write names who made it", 422)
+    if _use_mcp():
+        mcp_args = _mcp_event_args(body, google, calendar_id, send_updates)
+        if mcp_args is not None:
+            mcp_args["eventId"] = event_id
+            try:
+                token = _write_token(c, as_mailbox)
+                result = google_mcp.calendar("update_event", mcp_args, token=token, identity=as_mailbox)
+                return _written(result, as_mailbox, calendar_id)
+            except google_mcp.McpFallback:
+                pass
     token = _write_token(c, as_mailbox)
     path = "calendars/" + _quote(calendar_id) + "/events/" + _quote(event_id)
     if "extendedProperties" in google:

@@ -59,6 +59,16 @@ class McpFallback(Exception):
     """MCP is not available for this service+identity; the caller should use REST."""
 
 
+class _McpHttpError(Exception):
+    """An HTTP-level error from the MCP endpoint (401/403/404), before JSON-RPC parsing."""
+
+    def __init__(self, status: int, *, is_auth: bool, is_fallback: bool) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.is_auth = is_auth
+        self.is_fallback = is_fallback
+
+
 # ---------------------------------------------------------------- fallback cache
 
 _lock = threading.Lock()
@@ -123,7 +133,32 @@ def mcp_call(url: str, *, token: str, body: Json, timeout: float = TIMEOUT, max_
         )
     except outbound_http.Failed:
         raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True) from None
-    return mcp_client.message(reply.text if reply.content else None, reply.headers.get("content-type"), body.get("id"))
+    status = reply.status
+    if status in (401, 403, 404):
+        is_auth = status == 401
+        is_fallback_http = status in (403, 404)
+        error_json: Json = {}
+        try:
+            if reply.content:
+                error_json = _dict(json.loads(reply.content[: 64 * 1024]))
+        except (ValueError, UnicodeError):
+            pass
+        msg = _str(error_json.get("message", "")).lower() if error_json else ""
+        if is_auth or any(signal in msg for signal in _FALLBACK_SIGNALS):
+            raise _McpHttpError(status, is_auth=is_auth, is_fallback=True)
+        if is_fallback_http:
+            raise _McpHttpError(status, is_auth=False, is_fallback=True)
+        raise _McpHttpError(status, is_auth=is_auth, is_fallback=False)
+    if status == 429:
+        raise Problem("gmail_unavailable", "Google MCP quota was reached; try again shortly", 503, retryable=True)
+    if status >= 500:
+        raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True)
+    try:
+        return mcp_client.message(
+            reply.text if reply.content else None, reply.headers.get("content-type"), body.get("id")
+        )
+    except mcp_client.AnswerError:
+        raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True) from None
 
 
 # ---------------------------------------------------------------- response unpacking
@@ -154,15 +189,10 @@ def unpack(response: Json) -> Any:
     Prefer ``result["structuredContent"]`` when it is a dict; else parse JSON from the first
     ``text`` content item."""
     if "error" in response:
-        error = response["error"]
-        error_d = _dict(error)
-        msg = _str(error_d.get("message")) if error_d else _str(error)
-        raise Problem("google_mcp_error", f"Google MCP: {msg[:200]}", 502)
+        raise Problem("google_mcp_error", "Google MCP returned an error; try again", 502)
     result: Json = _dict(response.get("result", {}))
     if result.get("isError"):
-        items = _list(result.get("content", []))
-        text = " ".join(_str(_dict(item).get("text", "")) for item in items)
-        raise Problem("google_mcp_error", f"Google MCP tool error: {text[:200]}", 502)
+        raise Problem("google_mcp_error", "Google MCP tool returned an error; try again", 502)
     if isinstance(result.get("structuredContent"), dict):
         return result["structuredContent"]
     items = _list(result.get("content", []))
@@ -182,9 +212,20 @@ def unpack(response: Json) -> Any:
 
 
 def _tool_call(
-    endpoint: str, tool: str, args: Json, *, token: str, identity: str, service: str, timeout: float = TIMEOUT
+    endpoint: str,
+    tool: str,
+    args: Json,
+    *,
+    token: str,
+    identity: str,
+    service: str,
+    timeout: float = TIMEOUT,
+    fallback_on_transport_error: bool = True,
 ) -> Any:
-    """Call an MCP tool and return the unpacked result, handling mode and fallback logic."""
+    """Call an MCP tool and return the unpacked result, handling mode and fallback logic.
+
+    ``fallback_on_transport_error=False`` prevents falling back to REST on transport/5xx errors
+    (for write operations like send_message where a retry could double-send)."""
     m = mode()
     if m == "off":
         raise McpFallback()
@@ -193,8 +234,19 @@ def _tool_call(
     body = mcp_client.rpc("tools/call", {"name": tool, "arguments": args})
     try:
         response = mcp_call(endpoint, token=token, body=body, timeout=timeout)
+    except _McpHttpError as http_err:
+        if http_err.is_auth:
+            if m == "auto":
+                raise McpFallback() from None
+            raise Problem("gmail_refused", "Google refused access; check the connection", 403) from None
+        if http_err.is_fallback:
+            _record_fallback(service, identity)
+            if m == "auto":
+                raise McpFallback() from None
+            raise Problem("google_mcp_disabled", "Google MCP API is not enabled for this account", 403) from None
+        raise Problem("google_mcp_error", "Google MCP returned an error; try again", 502) from None
     except Problem:
-        if m == "auto":
+        if m == "auto" and fallback_on_transport_error:
             _record_fallback(service, identity)
             raise McpFallback() from None
         raise
@@ -206,9 +258,26 @@ def _tool_call(
     return unpack(response)
 
 
-def gmail(tool: str, args: Json, *, token: str, identity: str, timeout: float = TIMEOUT) -> Any:
+def gmail(
+    tool: str,
+    args: Json,
+    *,
+    token: str,
+    identity: str,
+    timeout: float = TIMEOUT,
+    fallback_on_transport_error: bool = True,
+) -> Any:
     """Call a Gmail MCP tool."""
-    return _tool_call(GMAIL_MCP, tool, args, token=token, identity=identity, service="gmail", timeout=timeout)
+    return _tool_call(
+        GMAIL_MCP,
+        tool,
+        args,
+        token=token,
+        identity=identity,
+        service="gmail",
+        timeout=timeout,
+        fallback_on_transport_error=fallback_on_transport_error,
+    )
 
 
 def calendar(tool: str, args: Json, *, token: str, identity: str, timeout: float = TIMEOUT) -> Any:
@@ -229,7 +298,7 @@ def probe(service: str, token: str) -> str:
         return "enabled"
     except McpFallback:
         return "disabled"
-    except (Problem, mcp_client.AnswerError, outbound_http.Failed):
+    except (Problem, mcp_client.AnswerError, _McpHttpError, outbound_http.Failed):
         return "unknown"
 
 

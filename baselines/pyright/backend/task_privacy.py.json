@@ -8,14 +8,6 @@
                     "endColumn": 80,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 90,
-                    "endColumn": 93,
-                    "lineCount": 1
-                }
             }
         ]
     }

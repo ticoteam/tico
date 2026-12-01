@@ -176,14 +176,6 @@
                     "endColumn": 59,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportPossiblyUnboundVariable",
-                "range": {
-                    "startColumn": 93,
-                    "endColumn": 100,
-                    "lineCount": 1
-                }
             }
         ]
     }

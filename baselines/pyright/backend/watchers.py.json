@@ -4,14 +4,6 @@
             {
                 "code": "reportOptionalSubscript",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 23,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
                     "startColumn": 15,
                     "endColumn": 19,
                     "lineCount": 1

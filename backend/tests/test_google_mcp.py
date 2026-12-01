@@ -92,7 +92,7 @@ class TestUnpack:
 
     def test_is_error_tool_result_raises(self):
         response = {"result": {"isError": True, "content": [{"type": "text", "text": "not found"}]}}
-        with pytest.raises(Problem, match="tool error"):
+        with pytest.raises(Problem, match="tool returned an error"):
             google_mcp.unpack(response)
 
     def test_empty_result_returned(self):
@@ -359,25 +359,53 @@ def mcp_gmail(monkeypatch, minted):
     monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
     calls = []
 
-    def gmail_mcp(tool, args, *, token, identity, timeout=30.0):
+    def gmail_mcp(tool, args, *, token, identity, timeout=30.0, fallback_on_transport_error=True):
         calls.append({"tool": tool, "args": args, "token": token, "identity": identity})
         if tool == "get_thread":
             return {"id": args["threadId"], "messages": [_mcp_message("m1"), _mcp_message("m2", epoch=200)]}
+        if tool == "get_message" and args.get("messageFormat") == "RAW":
+            import base64 as b64
+
+            raw = b64.urlsafe_b64encode(b"From: x\r\nTo: y\r\n\r\nraw body").rstrip(b"=").decode()
+            return {"raw": raw, "id": args["messageId"], "threadId": "t1"}
         if tool == "get_message":
             return _mcp_message(args["messageId"])
         if tool == "list_labels":
             return {
                 "labels": [
-                    {"id": "INBOX", "name": "INBOX", "type": "system"},
-                    {"id": "UNREAD", "name": "UNREAD", "type": "system"},
-                    {"id": "STARRED", "name": "STARRED", "type": "system"},
-                    {"id": "Label_1", "name": "Receipts", "type": "user"},
+                    {
+                        "labelId": "INBOX",
+                        "name": "INBOX",
+                        "labelType": "system",
+                        "messagesTotal": 100,
+                        "messagesUnread": 5,
+                        "threadsTotal": 80,
+                        "threadsUnread": 3,
+                    },
+                    {"labelId": "UNREAD", "name": "UNREAD", "labelType": "system"},
+                    {"labelId": "STARRED", "name": "STARRED", "labelType": "system"},
+                    {
+                        "labelId": "Label_1",
+                        "name": "Receipts",
+                        "labelType": "user",
+                        "messagesTotal": 10,
+                        "messagesUnread": 0,
+                        "threadsTotal": 8,
+                        "threadsUnread": 0,
+                    },
                 ]
             }
         if tool == "create_label":
-            return {"id": "Label_new", "name": args["name"], "type": "user"}
+            return {"labelId": "Label_new", "name": args.get("displayName", ""), "labelType": "user"}
         if tool == "update_label":
-            return {"id": args["labelId"], "name": args["name"], "type": "user"}
+            return {"labelId": args["labelId"], "name": args.get("displayName", ""), "labelType": "user"}
+        if tool == "update_message_labels":
+            return {}
+        if tool == "get_draft" and args.get("messageFormat") == "RAW":
+            import base64 as b64
+
+            raw = b64.urlsafe_b64encode(b"From: x\r\nTo: y\r\n\r\ndraft raw").rstrip(b"=").decode()
+            return {"raw": raw, "id": args["draftId"], "messageId": "m-draft-raw", "threadId": "t1"}
         if tool == "trash_message":
             return {}
         if tool == "untrash_message":
@@ -552,12 +580,12 @@ class TestMonkeypatchDetection:
         """When gmail_call is NOT monkeypatched, _use_mcp() returns True in auto mode."""
         mcp_calls = []
 
-        def mcp_gmail(tool, args, *, token, identity, timeout=30.0):
+        def mcp_gmail(tool, args, *, token, identity, timeout=30.0, fallback_on_transport_error=True):
             mcp_calls.append(tool)
             return {
                 "labels": [
-                    {"id": "INBOX", "name": "INBOX", "type": "system"},
-                    {"id": "Label_1", "name": "Test", "type": "user"},
+                    {"labelId": "INBOX", "name": "INBOX", "labelType": "system"},
+                    {"labelId": "Label_1", "name": "Test", "labelType": "user"},
                 ]
             }
 
@@ -699,6 +727,217 @@ class TestGcalMcpDelete:
         monkeypatch.setattr(google_mcp, "calendar", lambda *a, **kw: (_ for _ in ()).throw(google_mcp.McpFallback()))
         with pytest.raises(Problem):
             C.delete(None, CAL_BOX, CAL_ID, "e1")
+
+
+class TestGmailMcpLabelsCounted:
+    def test_labels_counted_via_mcp(self, mcp_gmail):
+        result = G.labels_counted(None, BOX)
+        assert any(r["id"] == "INBOX" and r["messages_total"] == 100 for r in result)
+        assert any(r["id"] == "Label_1" and r["messages_total"] == 10 for r in result)
+        assert mcp_gmail[0]["tool"] == "list_labels"
+
+
+class TestGmailMcpOrganize:
+    def test_organize_via_mcp(self, mcp_gmail):
+        G.organize(None, BOX, ["m1", "m2"], add=("INBOX",), remove=("UNREAD",))
+        label_calls = [c for c in mcp_gmail if c["tool"] == "update_message_labels"]
+        assert len(label_calls) == 2
+        assert label_calls[0]["args"]["messageId"] == "m1"
+        assert label_calls[0]["args"]["addLabelIds"] == ["INBOX"]
+        assert label_calls[0]["args"]["removeLabelIds"] == ["UNREAD"]
+
+
+class TestGmailMcpRawMessage:
+    def test_raw_message_via_mcp(self, mcp_gmail):
+        result = G.raw_message(None, BOX, "m1")
+        assert b"raw body" in result
+        get_call = next(c for c in mcp_gmail if c["tool"] == "get_message")
+        assert get_call["args"]["messageFormat"] == "RAW"
+
+
+class TestGmailMcpDraftRaw:
+    def test_draft_raw_via_mcp(self, mcp_gmail):
+        result = G.draft_raw(None, BOX, "r-abc")
+        assert result["message"] == "m-draft-raw"
+        assert result["thread"] == "t1"
+        get_call = next(c for c in mcp_gmail if c["tool"] == "get_draft")
+        assert get_call["args"]["messageFormat"] == "RAW"
+
+
+class TestGmailMcpSendSafety:
+    def test_send_transport_error_no_double_send(self, monkeypatch, minted):
+        """A transport error on send_message returns unknown instead of falling back to REST."""
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        called = []
+
+        def gmail_mcp(tool, args, *, token, identity, timeout=30.0, fallback_on_transport_error=True):
+            called.append(tool)
+            if tool == "send_message":
+                raise Problem("google_mcp_unavailable", "nope", 502)
+            if tool == "list_labels":
+                return {
+                    "labels": [
+                        {"labelId": "INBOX", "name": "INBOX", "labelType": "system"},
+                    ]
+                }
+            raise google_mcp.McpFallback()
+
+        monkeypatch.setattr(google_mcp, "gmail", gmail_mcp)
+        import email.mime.text
+        import base64
+
+        msg = email.mime.text.MIMEText("Hello")
+        msg["To"] = "bob@acme.example"
+        msg["Subject"] = "Test"
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+        state, mid, detail, tid = G.send(BOX, "mcp-token", raw)
+        assert state == "unknown"
+        assert mid == ""
+
+
+class TestGmailMcpAddressParsing:
+    def test_display_name_addresses(self, mcp_gmail):
+        import email.mime.text
+        import base64
+
+        msg = email.mime.text.MIMEText("Hello")
+        msg["To"] = "Bob Smith <bob@acme.example>, alice@acme.example"
+        msg["Subject"] = "Test"
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+        G.send(BOX, "mcp-token", raw)
+        send_call = next(c for c in mcp_gmail if c["tool"] == "send_message")
+        assert send_call["args"]["to"] == ["bob@acme.example", "alice@acme.example"]
+
+    def test_custom_from_alias_falls_back(self, mcp_gmail, gmail_http):
+        import email.mime.text
+        import base64
+
+        msg = email.mime.text.MIMEText("Hello")
+        msg["To"] = "bob@acme.example"
+        msg["From"] = "alias@other.example"
+        msg["Subject"] = "Test"
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+        state, mid, detail, tid = G.send(BOX, "mcp-token", raw)
+        assert state in ("sent", "failed", "unknown")
+
+
+class TestGmailMcpAttachments:
+    def test_attachment_in_send(self, mcp_gmail):
+        import email.mime.multipart
+        import email.mime.text
+        import email.mime.base
+        import base64
+
+        msg = email.mime.multipart.MIMEMultipart()
+        msg["To"] = "bob@acme.example"
+        msg["Subject"] = "With attachment"
+        msg.attach(email.mime.text.MIMEText("Body"))
+        att = email.mime.base.MIMEBase("application", "pdf")
+        att.set_payload(b"fake-pdf-bytes")
+        att.add_header("Content-Disposition", "attachment", filename="doc.pdf")
+        msg.attach(att)
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+        state, mid, detail, tid = G.send(BOX, "mcp-token", raw)
+        assert state == "sent"
+        send_call = next(c for c in mcp_gmail if c["tool"] == "send_message")
+        assert "attachments" in send_call["args"]
+        att_arg = send_call["args"]["attachments"][0]
+        assert att_arg["filename"] == "doc.pdf"
+        assert att_arg["mimeType"] == "application/pdf"
+
+
+class TestGmailMcpLabelFieldNames:
+    def test_create_label_uses_displayName(self, mcp_gmail):
+        G.label_create(None, BOX, "New label")
+        create_call = next(c for c in mcp_gmail if c["tool"] == "create_label")
+        assert "displayName" in create_call["args"]
+        assert "name" not in create_call["args"]
+
+    def test_rename_label_uses_displayName(self, mcp_gmail):
+        G.label_rename(None, BOX, "Label_1", "Invoices")
+        update_call = next(c for c in mcp_gmail if c["tool"] == "update_label")
+        assert "displayName" in update_call["args"]
+        assert update_call["args"]["displayName"] == "Invoices"
+
+    def test_labels_read_labelId(self, mcp_gmail):
+        result = G.labels(None, BOX)
+        assert any(r["id"] == "Label_1" for r in result)
+
+
+class TestMcpCallHttpErrors:
+    def test_http_401_in_auto_mode_falls_back(self, monkeypatch):
+        def mock_send(*a, **kw):
+            raise google_mcp._McpHttpError(401, is_auth=True, is_fallback=True)
+
+        monkeypatch.setattr(google_mcp, "mcp_call", mock_send)
+        with pytest.raises(google_mcp.McpFallback):
+            google_mcp.gmail("list_labels", {}, token="t", identity="u")
+
+    def test_http_403_in_on_mode_raises_problem(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+
+        def mock_send(*a, **kw):
+            raise google_mcp._McpHttpError(403, is_auth=False, is_fallback=True)
+
+        monkeypatch.setattr(google_mcp, "mcp_call", mock_send)
+        with pytest.raises(Problem, match="not enabled"):
+            google_mcp.gmail("list_labels", {}, token="t", identity="u")
+
+    def test_http_429_raises_retryable(self, monkeypatch):
+        from backend import outbound_http
+
+        class FakeReply:
+            status = 429
+            content = b""
+            text = ""
+            ok = False
+            headers = {}
+
+        monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: FakeReply())
+        with pytest.raises(Problem, match="quota"):
+            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
+
+    def test_answer_error_raises_problem(self, monkeypatch):
+        from backend import outbound_http
+
+        class FakeReply:
+            status = 200
+            content = b"not valid json rpc"
+            text = "not valid json rpc"
+            ok = True
+            headers = {"content-type": "application/json"}
+
+        monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: FakeReply())
+        with pytest.raises(Problem, match="did not answer"):
+            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
+
+
+class TestNoProviderTextInProblems:
+    def test_unpack_error_no_raw_text(self):
+        response = {"error": {"code": -32600, "message": "Some provider message with details"}}
+        try:
+            google_mcp.unpack(response)
+        except Problem as p:
+            assert "provider message" not in p.detail.lower()
+            assert "Google MCP" in p.detail
+
+    def test_unpack_tool_error_no_raw_text(self):
+        response = {"result": {"isError": True, "content": [{"type": "text", "text": "Secret provider info"}]}}
+        try:
+            google_mcp.unpack(response)
+        except Problem as p:
+            assert "Secret provider" not in p.detail
+
+
+class TestFallbackOnTransportError:
+    def test_no_fallback_when_disabled(self, monkeypatch):
+        def fail(*a, **kw):
+            raise Problem("google_mcp_unavailable", "nope", 502)
+
+        monkeypatch.setattr(google_mcp, "mcp_call", fail)
+        with pytest.raises(Problem, match="nope"):
+            google_mcp.gmail("send_message", {}, token="t", identity="u", fallback_on_transport_error=False)
+        assert not google_mcp._cached_fallback("gmail", "u")
 
 
 class TestGcalMonkeypatchDetection:

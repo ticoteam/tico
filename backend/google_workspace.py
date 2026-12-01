@@ -474,6 +474,9 @@ def forget_tokens():
     """Drop every cached token: the key was replaced or removed, or the Workspace was disconnected."""
     with _LOCK:
         _CACHE.clear()
+    from . import google_mcp
+
+    google_mcp.clear_cache()
 
 
 def oauth_client(c, settings):
@@ -1365,6 +1368,10 @@ def set_oauth_client(request: Request, body: OAuthClientBody, deps: Injected):
             (now, body.client_id),
         ).rowcount
         H.event(c, who.actor, "google.oauth_client.set", body.client_id, {"reconnect": marked})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
         return {"oauth": _oauth_view(c, settings)}
 
 
@@ -1377,4 +1384,8 @@ def remove_oauth_client(request: Request, deps: Injected):
         require_admin(c, who, settings.credential_admins)
         c.execute("DELETE FROM google_oauth_clients WHERE singleton=1")
         H.event(c, who.actor, "google.oauth_client.remove", "", {})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
         return {"oauth": _oauth_view(c, settings)}
