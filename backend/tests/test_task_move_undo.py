@@ -6,15 +6,21 @@ person who made it, at that version, within two minutes, and to nobody else.
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
 
+import json
+
 import pytest
 
+from backend import store as store_module
+from backend import task_depends
 from backend import task_engine as E
 from backend import task_requirements as R
+from backend import task_trigger_rules
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401 - fixtures
+from backend.tests.helpers.task_trigger_rules import rule_row as trigger_rule
 
 ANA, BEN = X.ANA, "human:ben"
 SIGN = (
@@ -141,6 +147,110 @@ def test_an_undo_of_a_done_that_woke_the_task_that_filed_it_is_refused(c):
         _undo(c, sub["id"], version=done["version"])
 
 
+# ----------------------------------------------------------------------------- what a Done reached
+def test_an_undo_of_a_done_a_webhook_or_a_trigger_rule_heard_is_refused(c):
+    now = H.now()
+    c.execute(
+        "INSERT INTO webhooks(id,name,url,host,events,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        ("wh1", "Done feed", "https://hooks.acme.example/done", "hooks.acme.example", '["task.done"]', ANA, now, now),
+    )
+    row, done = _done(c)
+    assert c.execute("SELECT count(*) FROM webhook_sends WHERE subject=?", (row["id"],)).fetchone()[0]
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+    c.execute("DELETE FROM webhooks")
+    trigger_rule(c, "task.done", "create_task", {"owner": "builder", "title": "Review {{task.title}}"})
+    with task_trigger_rules.pending(c):  # as a write runs them: once the move is done
+        row, done = _done(c, pid="essays")
+    assert c.execute("SELECT count(*) FROM rule_task_runs WHERE task_id=? AND fired=1", (row["id"],)).fetchone()[0]
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+
+
+def test_an_undo_of_a_done_a_later_write_consumed_is_refused(c):
+    """The task that filed two waits for both: the second one's Done wakes it, and the first one's Undo is too late.
+    A task that waited on a Done until its release goes on later, from the release (task_depends._ship)."""
+    X.pipeline(c, "notes", "Notes", BY_HAND, manager="bot:manager")
+    parent = X.new_task(c, ANA, "Launch", assignee="bot:builder")
+    first, second = (X.new_task(c, ANA, t, "notes", assignee=ANA, parent=parent["id"]) for t in ("Note", "Post"))
+    done = E.move(c, first["id"], E.DONE, ANA, seen_version=first["version"])
+    E.move(c, second["id"], E.DONE, ANA, seen_version=second["version"])
+    with _refused("task_no_undo"):
+        _undo(c, first["id"], version=done["version"])
+    blocker = X.new_task(c, ANA, "Ship the importer", "notes", assignee=ANA)
+    waiting = X.new_task(c, ANA, "Announce the importer", "notes", assignee=ANA)
+    done = E.move(c, blocker["id"], E.DONE, ANA, seen_version=blocker["version"])
+    task_depends._off(c, [waiting["id"]], blocker["id"], E.SYSTEM, "its release runs in production")
+    with _refused("task_no_undo"):
+        _undo(c, blocker["id"], version=done["version"])
+
+
+def test_an_undo_of_a_done_at_the_version_of_a_later_edit_or_with_no_receipt_is_refused(c):
+    row, done = _done(c)
+    H.task_update(c, ANA, row["id"], note="Sent to the printer")
+    edited = E.task(c, row["id"])["version"]
+    assert edited > done["version"]
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=edited)
+    row, done = _done(c, pid="essays")
+    c.execute(
+        "UPDATE history_events SET data=json_remove(data,'$.receipt') WHERE id=?",
+        (E._last_move(c, row["id"])["event"],),
+    )
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+
+
+def test_an_undo_wakes_nobody_through_a_trigger_rule_and_restores_its_holder_and_snooze(c):
+    reopened = trigger_rule(c, "task.reopened", "create_task", {"owner": "builder", "title": "Look at it again"})
+    X.pipeline(c, "notes", "Notes", BY_HAND, manager="bot:manager")
+    row = X.new_task(c, BEN, "Write the launch note", "notes", assignee=ANA)
+    row = E.reassign(c, row["id"], "bot:builder", ANA, "Builder drafts it", seen_version=row["version"])
+    until = H.shift(H.now(), days=2)
+    row = E.snooze(c, row["id"], ANA, "After the launch", until, seen_version=row["version"])
+    done = E.move(c, row["id"], E.DONE, ANA, seen_version=row["version"])
+    assert not done.get("snooze")
+    jobs = c.execute("SELECT count(*) FROM jobs").fetchone()[0]
+    back = _undo(c, row["id"], version=done["version"])
+    assert (back["owner_id"], back["assignee_id"]) == (row["owner_id"], row["assignee_id"]), "the same holder"
+    assert back["snooze"] and back["snooze"]["id"] == row["snooze"]["id"], "still set aside"
+    runs = c.execute("SELECT count(*) FROM rule_task_runs WHERE rule_id=?", (reopened["id"],)).fetchone()[0]
+    assert runs == 0 and c.execute("SELECT count(*) FROM jobs").fetchone()[0] == jobs, "nobody is woken"
+
+
+def test_a_reasonless_undo_of_a_close_reopens_a_sub_task_that_cannot_get_its_visit_back(c):
+    made = X.pipeline(c, "eng", "Engineering", BY_HAND, manager="bot:manager")
+    c.execute("UPDATE stages SET on_enter=? WHERE id=?", (json.dumps({"act": "github.queue"}), made["stages"]["Write"]))
+    parent = X.new_task(c, ANA, "Launch", assignee=ANA)
+    sub = X.new_task(c, ANA, "Merge the importer", "eng", assignee=ANA, parent=parent["id"])
+    sub_visit = sub["visit"]["id"]
+    E.move(c, parent["id"], E.CLOSED, ANA, "Not this quarter")
+    back = _undo(c, parent["id"])
+    assert back["visit"]["id"] == parent["visit"]["id"]
+    again = E.task(c, sub["id"])
+    assert again["status"] == "open" and again["visit"]["id"] != sub_visit, "a plain reopen, with a reason given"
+
+
+def test_a_replayed_refusal_never_offers_a_bot_a_push_past_a_people_only_ok(c):
+    people_only = (
+        {
+            "name": "Sign",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "ok", "person": ANA, "who_oks": "people_only"}],
+        },
+    )
+    X.pipeline(c, "legal", "Legal", people_only, manager="bot:manager")
+    row = X.new_task(c, ANA, "Sign the lease", "legal")
+    pushed = f'tico task move {row["id"]} next -m "why" --version {row["version"]}'
+    again = {"task": row["id"], "then": ["push", "ask", "close"], "missing": True, "to": None}
+    kept = {"_refusal": {"again": again, "extra": {"next": [pushed]}}}
+    replayed = store_module.replayed_refusal(c, "bot:builder", kept)
+    offered = replayed["_refusal"]["extra"]["next"]
+    assert offered and not any(" next -m " in line for line in offered)
+    person = store_module.replayed_refusal(c, ANA, kept)["_refusal"]["extra"]
+    assert "next" not in person, "a person is told no commands, and none kept from before"
+
+
 # ----------------------------------------------------------------------------- the receipt
 def test_a_saved_move_answers_moved_and_its_version_and_a_held_one_does_not(ruled):  # noqa: F811 - fixture
     api, _ = ruled
@@ -149,14 +259,18 @@ def test_a_saved_move_answers_moved_and_its_version_and_a_held_one_does_not(rule
     document = get(api, "openapi.json")
     schema = document["paths"]["/api/v2/tasks/{tid}/move"]["post"]["responses"]["200"]["content"]["application/json"]
     schema = schema["schema"]
-    declared = document["components"]["schemas"]["TaskMoved"]["properties"]
+    shapes = [document["components"]["schemas"][o["$ref"].rsplit("/", 1)[1]] for o in _options(schema, document)]
+    assert len(shapes) == 3, "saved, unchanged or held"
+    undo = document["components"]["schemas"]["TaskMove"]["properties"]["undo"]
+    assert "task_no_undo" in undo["description"], "the Undo's rules are in the document"
 
     def move(body, token="ops-test"):
         r = api.post(f"/api/v2/tasks/{task['id']}/move", json=body, headers=headers(token))
         assert r.status_code == 200, r.text
         got = r.json()
-        assert conforms(got, schema, document) is None, conforms(got, schema, document)
-        assert set(got) <= set(declared), "the receipt's own fields are declared"
+        matching = [shape for shape in shapes if conforms(got, shape, document) is None]
+        assert len(matching) == 1, (got.keys(), len(matching))
+        assert set(got) <= set(matching[0]["properties"]), "the answer's own fields are declared"
         return got
 
     held = move({"to": "done", "why": "Our favorite color is red, so done.", "version": task["version"]})
@@ -166,7 +280,15 @@ def test_a_saved_move_answers_moved_and_its_version_and_a_held_one_does_not(rule
     (now,) = sql(api, "SELECT version, status FROM tasks WHERE id=?", (task["id"],))
     assert (saved["moved"], saved["version"], saved["task"]["status"]) == (True, now["version"], "done")
     assert now["version"] == task["version"] + 1
+    assert move({"to": "done", "version": now["version"]})["moved"] is False, "already there: nothing to undo"
     undone = post(
         api, f"tasks/{task['id']}/move", {"to": "reopen", "undo": True, "version": now["version"]}, "ops-test"
     )
     assert undone["status"] == "open", "the Done's own bot takes it back with the version its move answered"
+
+
+def _options(schema, document):
+    """The oneOf options of an answer, through the alias the route names."""
+    while "$ref" in schema:
+        schema = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+    return schema["oneOf"]

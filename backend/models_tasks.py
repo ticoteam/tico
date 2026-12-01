@@ -285,11 +285,18 @@ class TaskMove(Contract):
     # A person lets exactly this one see a private task and moves it on (the stuck card's one fix, task #392): `to` is
     # next. Refused when the task now waits on someone else (H.task_let_see).
     let_see: list[ID] | None = Field(default=None, min_length=1, max_length=50)
-    # With `to` reopen: the Undo of the close or the Done this caller made a moment ago. The stage visit it ended comes
-    # back as it was, its page and the OK it waited on included, and nobody is woken. Past two minutes a close's is a
-    # plain reopen; a Done's is refused, as is one without the version its move answered or one that reached past the
-    # task. Neither needs a why.
-    undo: bool | None = None
+    undo: bool | None = Field(
+        default=None,
+        description=(
+            "With to reopen, alone: the Undo of the close or the Done this caller made a moment ago. The stage visit "
+            "it ended comes back as it was (its page, the OK it waited on, its holder and snooze), nobody is woken and "
+            "no why is needed. A close's Undo past two minutes, or by someone else, is a plain reopen. A Done's Undo "
+            "needs version, the version that Done's move answered (moved, version), still the task's; it is refused "
+            "(409 task_no_undo) past two minutes, by someone else, at any other version, or once the Done reached past "
+            "the task (a task that filed it woken or moved on, a dependent released, a trigger rule, webhook, "
+            "automation or outside write about it)."
+        ),
+    )
 
 
 class TaskMovePlace(Contract):

@@ -17,7 +17,8 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from . import hubdb_core, idea_checks, stage_effects, stage_pick, task_effects
@@ -47,6 +48,8 @@ FIRST_TRY_S = 120
 # slow line included). Later, or by anyone else, the Undo of a close is an ordinary reopen (`_undoes_close`) and the
 # Undo of a Done is refused (`_undoes_done`).
 UNDO_CLOSE_S = 120
+# The reason an Undo of a close gives a task it closed with it that comes back as a plain reopen (`_undo_cascade`).
+UNDID_CLOSE = "Undid the close"
 GUARDED = ("status", "stage_id", "owner_id", "pipeline_id")
 
 
@@ -142,15 +145,27 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
         return None
     out: Row = {"version": int(row.get("version") or 0)}
     names = [str(name) for name in again.get("then") or () if name in THEN]
-    if names and _runs_commands(viewer):
-        out["next"] = _then(row, *names)
-    if again.get("missing") and row["status"] == "open" and row.get("visit") and row["stage"]["kind"] == "work":
+    missing: list[R.Standing] = []
+    working = row["status"] == "open" and bool(row.get("visit")) and row["stage"]["kind"] == "work"
+    if working:
         target = stage(conn, str(again["to"])) if again.get("to") else None
         missing = R.unmet(conn, row)
         if target and target["pipeline_id"] == row["pipeline_id"]:
             missing += _skipped(conn, row, target)
+    if "push" in names and not _may_push(viewer, missing):
+        names.remove("push")  # as `_may_push_past` offers it, from what is missing now
+    if _runs_commands(viewer):
+        out["next"] = _then(row, *names) if names else []
+    if again.get("missing") and working:
         out["missing"] = _lines(missing, _said(conn, viewer, row, missing))
     return out
+
+
+def _may_push(by: str, missing: Sequence[R.Standing]) -> bool:
+    """Whether `by` may push a forward move past everything `missing`, with a reason (`_may_push_past`)."""
+    return bool(missing) and all(
+        R.can_push_past(s.requirement) and (is_human(by) or not R.people_only(s.requirement)) for s in missing
+    )
 
 
 def _part(row: Row, key: str) -> Row:
@@ -631,12 +646,15 @@ def _undoes_close(conn: "sqlite3.Connection", row: Row, target: Row, by: str) ->
     return left if closing.get("move") == CLOSED else None
 
 
-def _undoes_done(conn: "sqlite3.Connection", row: Row, target: Row, by: str, seen_version: int | str | None) -> Row:
-    """The visit an Undo of a Done gives back: `by` made the task Done less than UNDO_CLOSE_S ago, at the version
-    the Undo names, and that Done is still its newest move. What the visit had comes back with it and nobody is woken;
-    the "Done:" line its requesters were told stays where it is. Unlike a close's, anything else is refused, never a
-    plain reopen: a Done that reached past its own task (`_reached`: a parent moved on or was woken, a dependent
-    released, an outside write queued), a stage that acts on a source when entered, or a Jira close-out its release
+def _undoes_done(
+    conn: "sqlite3.Connection", row: Row, target: Row, by: str, seen_version: int | str | None
+) -> tuple[Row, Row]:
+    """The visit an Undo of a Done gives back, and that Done's history data: `by` made the task Done less than
+    UNDO_CLOSE_S ago, the Undo names the version that Done's move answered (its `receipt`, still the task's version:
+    any later edit makes it stale), and that Done is still its newest move. What the visit had comes back with it, its
+    holder and snooze included (`before`), and nobody is woken; the "Done:" line its requesters were told stays where
+    it is. Unlike a close's, anything else is refused, never a plain reopen: a Done that reached past its own task, then
+    or since (`reached`, `_consumed_since`), a stage that acts on a source when entered, or a Jira close-out its release
     owed are not taken back by putting the task back in its stage."""
     H = _h()
     here: Row = row.get("visit") or {}
@@ -657,13 +675,21 @@ def _undoes_done(conn: "sqlite3.Connection", row: Row, target: Row, by: str, see
     done = _last_move(conn, row["id"])
     if not left or done.get("move") not in ("done", "pushed_past", "side"):
         no("Only whoever made it Done undoes it, while that is its newest move. Reopen it with a reason.")
+    receipt = done.get("receipt")
+    if not isinstance(receipt, int) or receipt != int(row.get("version") or 0) or int(seen_version) != receipt:
+        no("The task changed since it was made Done. Reopen it with a reason.")
     from . import release_closeout, source_actions
     from .item_sources import github_release
 
     if left["stage_id"] != target["id"] or source_actions.act_of(target):
         no(f"It can't go back into {target['name']} as it was. Reopen it with a reason.")
-    if done.get("reached") or (
-        release_closeout.primaries(conn, row["id"]) and github_release.released_in(conn, row["id"], visit_id=left["id"])
+    if (
+        done.get("reached")
+        or _consumed_since(conn, row["id"], str(done["event"]), str(left["left_at"]))
+        or (
+            release_closeout.primaries(conn, row["id"])
+            and github_release.released_in(conn, row["id"], visit_id=left["id"])
+        )
     ):
         no("Its Done already reached past this task. Reopen it with a reason.")
     decided = conn.execute(
@@ -673,7 +699,51 @@ def _undoes_done(conn: "sqlite3.Connection", row: Row, target: Row, by: str, see
     ).fetchone()
     if decided:
         no("Its Done was also your OK. Take the OK back instead.")
-    return left
+    before: Row = done.get("before") or {}
+    holder = before.get("owner")
+    if holder and shut_out(conn, row, target, str(holder)):
+        no("Who held it can't read it now. Reopen it with a reason.")
+    return left, done
+
+
+# What a Done reached since it was made, by the move's history row (`revision`) or its time (`at`): a task trigger
+# rule that acted on it (they run once the write is done), an outgoing webhook or an automation run about it, an
+# outside write queued for it, the task that filed it woken or moved on since (another filed task's end included), and
+# a task that depended on it until its release going on. Any of them refuses its Undo (`_undoes_done`).
+_CONSUMED_SQL = (
+    "SELECT 1 FROM rule_task_runs WHERE task_id=:task AND revision=:revision AND fired=1",
+    "SELECT 1 FROM webhook_sends WHERE subject=:task AND created_at>=:at",
+    "SELECT 1 FROM automation_runs WHERE trigger_ref LIKE '%:' || :task AND started_at>=:at",
+    "SELECT 1 FROM outbound_actions WHERE task_id=:task AND created_at>=:at",
+    "SELECT 1 FROM links l JOIN messages m ON m.wake_key LIKE l.from_task_id || ':%:filed:%' "
+    "WHERE l.to_task_id=:task AND m.created_at>=:at",
+    "SELECT 1 FROM links l JOIN history_events h ON h.subject_type='task' AND h.subject_id=l.from_task_id "
+    "AND h.kind='move' WHERE l.to_task_id=:task AND h.created_at>=:at",
+    "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=:task AND kind='blocks' "
+    "AND new IS NULL AND old IS NOT NULL AND created_at>=:at",
+)
+
+
+def _consumed_since(conn: "sqlite3.Connection", task_id: str, revision: str, at: str) -> bool:
+    facts = {"task": task_id, "revision": revision, "at": at}
+    return any(conn.execute(sql + " LIMIT 1", facts).fetchone() for sql in _CONSUMED_SQL)
+
+
+def _holder(row: Row) -> Row:
+    """Who holds the task and its snooze, as a Done's history row keeps them for its Undo."""
+    snoozed: Row = row.get("snooze") or {}
+    return {"owner": row.get("owner_id"), "assignee": row.get("assignee_id"), "snooze": snoozed.get("id")}
+
+
+@contextmanager
+def _untriggered(quiet: bool) -> Generator[None]:
+    """With `quiet`, no task trigger rule, webhook or automation hears what is written inside (H.NO_TRIGGERS)."""
+    token = _h().NO_TRIGGERS.set(True) if quiet else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _h().NO_TRIGGERS.reset(token)
 
 
 def _reached(conn: "sqlite3.Connection", task_id: str, mark: int, outbound: int) -> bool:
@@ -1370,7 +1440,16 @@ def move(
         question_marks.refuse_ending(
             conn, by, task_id, closing=kind == "closed"
         )  # a bot's own open ❓ waits for its reply
-    held = shut_out(conn, row, target)
+    undoes_done = kind == "reopen" and undo_close and row["status"] == "done"
+    restored: Row | None = None
+    done_was: Row = {}
+    if undoes_done:
+        restored, done_was = _undoes_done(conn, row, target, by, seen_version)
+    elif kind == "reopen" and undo_close:
+        restored = _undoes_close(conn, row, target, by)
+    # Who held it, and its snooze, before the Done its Undo takes back: they come back with the visit.
+    before: Row = done_was.get("before") or {}
+    held = shut_out(conn, row, target, str(before["owner"]) if before.get("owner") else None)
     if held:
         _refuse(
             conn,
@@ -1414,12 +1493,6 @@ def move(
             then=("snooze", "close"),
             version=row.get("version"),
         )
-    undoes_done = kind == "reopen" and undo_close and row["status"] == "done"
-    restored: Row | None = None
-    if undoes_done:
-        restored = _undoes_done(conn, row, target, by, seen_version)
-    elif kind == "reopen" and undo_close:
-        restored = _undoes_close(conn, row, target, by)
     if kind in ("forward", "done") and not side:
         _decide(conn, by, row, why, decided)
         pushed = _push_past(conn, by, row, why, missing, ts)
@@ -1457,9 +1530,13 @@ def move(
     cascaded = _cascades_since(conn, mark) if kind == "closed" else []  # what its Undo gives back with it
     if row.get("snooze"):
         _end_snooze(conn, row["snooze"], by, ts)  # a snooze sets a task aside in one stage: it ends with the visit
-    assignee = _feature_owner(row)
-    wanted = owner_for(target, assignee, row.get("owner_id"))
-    owner, unable, ruled = owner_ruled(conn, row, target, wanted)
+    if undoes_done:
+        assignee, wanted = before.get("assignee"), before.get("owner")
+        owner, unable, ruled = wanted, "", None
+    else:
+        assignee = _feature_owner(row)
+        wanted = owner_for(target, assignee, row.get("owner_id"))
+        owner, unable, ruled = owner_ruled(conn, row, target, wanted)
     task_wakes.drop(conn, task_id)  # what was queued was about the visit that just closed
     status = {"work": "open", "done": "done", "closed": "closed"}[target["kind"]]
     extra: Row = {}
@@ -1473,7 +1550,7 @@ def move(
         extra["assignee_id"] = assignee
     # A rule that refuses the assignee here leaves this stage with nobody: the manager picks who holds it (reassign).
     # The assignee stays the task's, for the stages after it.
-    picked = _pick(conn, row, target, owner, unable)
+    picked = None if undoes_done else _pick(conn, row, target, owner, unable)
     if picked and picked[0].bot:
         owner = picked[0].bot
         if picked[1].owns_task:
@@ -1496,6 +1573,14 @@ def move(
             "AND undone_at IS NULL",
             (ts, restored["id"], restored["left_at"]),
         )
+        if before.get("snooze"):
+            # The Done ended its snooze with the visit; one whose time has not come yet sets it aside again.
+            conn.execute(
+                "UPDATE snoozes SET ended_at=NULL, ended_by_id=NULL WHERE id=? AND task_id=? AND ended_at=? "
+                "AND (until_at IS NULL OR until_at>?) "
+                "AND NOT EXISTS (SELECT 1 FROM snoozes o WHERE o.task_id=? AND o.ended_at IS NULL)",
+                (before["snooze"], task_id, restored["left_at"], ts, task_id),
+            )
     if picked:
         _picked(conn, task_id, entered_visit, target, picked[0])
     if target["kind"] == "work" and not restored:
@@ -1518,6 +1603,7 @@ def move(
             **({("undone_done" if undoes_done else "undone_close"): entered_visit} if restored else {}),
             **({"closed_with": cascaded} if cascaded else {}),  # the Undo of a close: the same visit, nobody told
             **({"consequence": "cascade"} if cascade else {}),  # closed with what filed it: no decision of its own
+            **({"before": _holder(row)} if ends_done else {}),  # what its Undo gives back (`_undoes_done`)
         },
     )
     if ruled:
@@ -1526,7 +1612,8 @@ def move(
         stage_rules: Any = _stage_rules  # untyped module
 
         stage_rules.record(conn, task_id, ruled, unable, SYSTEM, data={"owner": wanted or ""})
-    _owned(conn, row, _task(conn, task_id), by)
+    with _untriggered(bool(restored)):
+        _owned(conn, row, _task(conn, task_id), by)
     moved = _task(conn, task_id)
     reached = False
     if restored:
@@ -1543,20 +1630,26 @@ def move(
         # A task that goes after this one may be held on it in Merge: queued now, or its owner told (merge_order).
         from . import merge_order
 
-        merge_order.release(conn, task_id, SYSTEM)
+        reached = bool(merge_order.release(conn, task_id, SYSTEM)) or reached
     if moved["status"] != "open":
         # A task that depends on this one goes on, or its owner is woken once, when it was the last open one.
-        task_depends.release(conn, task_id, SYSTEM)
+        reached = bool(task_depends.release(conn, task_id, SYSTEM)) or reached
     # What a move causes beyond the task's own row: the events, a routine's day, stopping work on a closed task
-    # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out.
-    task_effects.moved(conn, row, moved, "side" if side else kind, by, why, revision)
-    if ends_done and (reached or _reached(conn, task_id, mark, outbound)):
+    # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out. An Undo
+    # puts the task back as it was: it is recorded and counted, and no trigger rule, webhook or automation hears it.
+    with _untriggered(bool(restored)):
+        task_effects.moved(conn, row, moved, "side" if side else kind, by, why, revision)
+    if ends_done:
+        # The Done's receipt: the version its move answered, which its Undo must name, and whether it reached past
+        # the task here (what reaches it later is read when the Undo comes: `_consumed_since`).
+        reached = reached or _reached(conn, task_id, mark, outbound)
+        receipt = {"receipt": int(_task(conn, task_id).get("version") or 0), "reached": reached}
         conn.execute(
-            "UPDATE history_events SET data=json_set(coalesce(data,'{}'),'$.reached',json('true')) WHERE id=?",
-            (revision,),
+            "UPDATE history_events SET data=json_patch(coalesce(data,'{}'),?) WHERE id=?",
+            (json.dumps(receipt), revision),
         )
     if give_back:
-        _undo_cascade(conn, give_back, by, why)
+        _undo_cascade(conn, give_back, by, why or UNDID_CLOSE)
     return _task(conn, task_id)
 
 

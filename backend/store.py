@@ -89,7 +89,10 @@ def replayed_refusal(c, principal, result):
     extra = task_engine.refusal_extra(c, principal, again)
     if extra is None:
         return result
-    return {**result, "_refusal": {**refusal, "extra": {**(refusal.get("extra") or {}), **extra}}}
+    kept = {**(refusal.get("extra") or {}), **extra}
+    if "next" not in extra:
+        kept.pop("next", None)  # said again or not at all: the kept list may offer what is no longer allowed
+    return {**result, "_refusal": {**refusal, "extra": kept}}
 
 
 # A client retries a failed write with the same Idempotency-Key within seconds, so two

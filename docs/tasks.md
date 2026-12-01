@@ -246,10 +246,14 @@ since. It works for whoever closed the task, within two minutes, while the close
 it is a plain reopen. A stage that queues PRs is entered again instead: the close took its PRs out of the queue.
 
 The Undo of a Done works the same way, with the `version` the Done's move answered (`moved` and `version`: a move a
-company rule held answers `held` and has nothing to undo). What the Done pushed past is asked again, and the "Done:"
-line its requesters were told stays. Anything else is refused, never a plain reopen: someone else's Done, a later
-version, past two minutes, a Done that also gave your OK, or one that reached past the task (a task that filed it
-moved on or was woken, a dependent went on, a Jira close-out or a Help reply queued, a stage that queues PRs).
+company rule held answers `held`, and one that changed nothing `moved: false`; neither has anything to undo). The task
+gets back the visit, who held it and a snooze whose time has not come; what the Done pushed past is asked again, the
+"Done:" line its requesters were told stays, and no trigger rule, webhook or automation hears the Undo. Anything else is
+refused, never a plain reopen: someone else's Done, any other version (an edit since included), past two minutes, a
+Done that also gave your OK, or one that reached past the task, then or since (the task that filed it moved on or was
+woken, a dependent went on, a trigger rule acted on it, a webhook or automation heard it, a Jira close-out or a Help
+reply queued, a stage that queues PRs). A close's Undo needs no why either: a task it closed with it that can't get its
+visit back is reopened with "Undid the close".
 
 Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
 
