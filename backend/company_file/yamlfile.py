@@ -536,7 +536,7 @@ def from_document(doc):
             goal["bet"] = _str(g["bet"])
         draft["goals"].append(goal)
     rules = doc.get("rules") if isinstance(doc.get("rules"), dict) else {}
-    tools = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
+    tools = t if isinstance(t := doc.get("tools"), dict) else {}
     draft["rules"] = {
         "mode": rules.get("mode"),
         "never": rules.get("never_without_a_person") or [],
