@@ -235,8 +235,8 @@ class Protocol:
             )
         if not entry:
             return self._error(rid, -32602, f"Unknown tool: {name}")
-        if module_of(entry) in self.off():
-            module = module_of(entry)
+        module = module_of(entry)
+        if module is not None and module in self.off():  # only a module's own tool reads what is off
             return self._tool_error(
                 rid,
                 {"error": "module_off", "detail": f"{module.title()} is off for this company", "retryable": False},

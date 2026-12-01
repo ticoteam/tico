@@ -11,6 +11,7 @@ export {
   faultedPage,
   forgetView,
   isGoneView,
+  isOffView,
   nameOpenTask,
   noteView,
   pageFaulted,

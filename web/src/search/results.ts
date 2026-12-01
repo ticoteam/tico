@@ -1,6 +1,6 @@
 import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
-import { isGoneView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
+import { isGoneView, isOffView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
 import { stripTitleTags } from '@/lib/titleTags';
 import type { SearchHit, SearchProvider } from './providers';
 
@@ -289,7 +289,7 @@ export function empty(views: RecentView[], recent: SearchHit[]): Group[] {
 const gone = (h: SearchHit): boolean => {
   if (isGoneView(h.key)) return true;
   const v = viewOf(h);
-  return !!v && isGoneView(v);
+  return !!v && (isGoneView(v) || isOffView(v));
 };
 
 /** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never

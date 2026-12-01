@@ -10,6 +10,7 @@
 - the MCP list, the CLI and the config's features hide Finance; Mail and the Demo reach Finance through its hook.
 A company that runs Finance On serves the same paths and capabilities as before."""
 
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
@@ -177,6 +178,24 @@ def test_finance_hooks_answer_as_off_and_never_raise_where_the_company_runs_it_o
             assert {rules._ACTION_STORES.find(c, a) for a in finance_reg.FINANCE_RULE_ACTIONS} == {OFF}
 
 
+def test_a_store_started_again_after_close_still_runs_finance_off_as_it_booted(company):
+    """Store.close drops the hooks a store bound; its next start binds Finance Off again from the mode it booted with,
+    as the routes create_app added were, even after the stored state changed."""
+    with started(company.settings) as off:
+        store = off.app.state.store
+    store.update_module_state("finance", "human:ana", state="on")  # takes effect at the next new store, not here
+    with store.read() as c:
+        assert area_hooks.finance_of(c) is not finance_reg.FINANCE_OFF  # closed: its hooks went
+    store.initialize()
+    try:
+        assert store.module_boot == {"finance": "off"}
+        with store.read() as c:
+            assert area_hooks.finance_of(c) is finance_reg.FINANCE_OFF
+            assert task_asks._ON_OK_STORES.find(c, "finance") is OFF
+    finally:
+        store.close()
+
+
 def test_the_directory_denies_what_a_reader_saw_through_finance_where_it_is_off(company):
     assert company.on.sees is True  # On, the owner sees the contact through Finance's book
     with started(company.settings) as off:
@@ -327,3 +346,22 @@ def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, cap
     assert "Finance is off for this company" in capsys.readouterr().err
     monkeypatch.delenv("HUB_API_URL")
     assert hubcli.modules_off(["finance", "budgets"]) == frozenset()
+
+
+def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monkeypatch, tmp_path):
+    """`--profile` (or TICO_PROFILE) picks the company before Finance is looked up: the environment's company runs
+    Finance off, the profile's runs it On, and the command runs as the profile's."""
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps({"default": None, "profiles": {"on": {"url": "http://localhost:8", "token": "on-test"}}})
+    )
+    config.chmod(0o600)
+    monkeypatch.setenv("TICO_CONFIG", str(config))
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")  # Finance off there
+    monkeypatch.setattr("clients.tico.Client.features", lambda self: {"finance": not self.url.endswith(":9")})
+    assert hubcli.modules_off(["finance", "budgets"]) == frozenset({"finance"})
+    assert hubcli.modules_off(["finance", "budgets"], "on") == frozenset()
+    monkeypatch.setenv("TICO_PROFILE", "on")
+    assert hubcli.modules_off(["finance", "budgets"]) == frozenset()
+    assert hubcli.modules_off(["finance", "budgets"], "missing") == frozenset()  # sign-in is the command's to report

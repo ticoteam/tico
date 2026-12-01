@@ -119,26 +119,44 @@ def split_profile(argv):
 ACTIVE = {"profile": None, "source": None}
 
 
-def resolve(flag):
-    """Point HUB_API_URL / HUB_TOKEN at the chosen profile, when one applies (the order in the module docstring).
-    Returns True when a profile was applied; False leaves the environment as it was."""
+def chosen(flag):
+    """The profile `resolve` would apply, as (name, source), changing nothing; None when it would leave the
+    environment as it is (HUB_API_URL is set, or there is no default profile)."""
     name, source = (flag, "flag") if flag else (os.environ.get("TICO_PROFILE") or None, "TICO_PROFILE")
     if name:
         if in_bot_turn():
             raise ProfileError(
                 "a bot's turn runs with its own token; --profile and TICO_PROFILE are for people's shells"
             )
-    elif os.environ.get("HUB_API_URL"):
-        ACTIVE.update(profile=None, source="HUB_API_URL")
+        return name, source
+    if os.environ.get("HUB_API_URL"):
+        return None
+    try:
+        config = load()
+    except ProfileError:
+        return None  # a broken file only matters when a profile is asked for
+    name = config.get("default")
+    return (name, "default") if name and name in config["profiles"] else None
+
+
+def company(flag):
+    """(url, token) of the company a command runs as (`resolve`'s choice), changing nothing; None when none is set."""
+    picked = chosen(flag)
+    if picked is not None:
+        return credential(picked[0])
+    url = os.environ.get("HUB_API_URL")
+    return (url, os.environ.get("HUB_TOKEN", "")) if url else None
+
+
+def resolve(flag):
+    """Point HUB_API_URL / HUB_TOKEN at the chosen profile, when one applies (the order in the module docstring).
+    Returns True when a profile was applied; False leaves the environment as it was."""
+    picked = chosen(flag)
+    if picked is None:
+        if os.environ.get("HUB_API_URL"):
+            ACTIVE.update(profile=None, source="HUB_API_URL")
         return False
-    else:
-        try:
-            config = load()
-        except ProfileError:
-            return False  # a broken file only matters when a profile is asked for
-        name, source = config.get("default"), "default"
-        if not name or name not in config["profiles"]:
-            return False
+    name, source = picked
     url, token = credential(name)
     os.environ["HUB_API_URL"], os.environ["HUB_TOKEN"] = url, token
     ACTIVE.update(profile=name, source=source)

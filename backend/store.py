@@ -1128,8 +1128,12 @@ class Store:
         """How each optional module runs on this store, read from its database once (backend/module_state.py `boot`),
         and a module booted off bound Off for this store alone (backend/api_routing.py `boot_store`): Finance keeps
         only its custody. Later calls change nothing, so the routes create_app added and the hooks the store bound
-        always agree with `module_boot`; a stored change takes effect at the next start."""
+        always agree with `module_boot`; a stored change takes effect at the next start. A store started again after
+        close (which drops its hooks) binds the modes it booted with again, without reading the database."""
         if self.modules_booted:
+            from . import api_routing
+
+            api_routing.boot_store(self)
             return self.module_boot
         from . import api_routing, module_state
 

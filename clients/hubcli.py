@@ -1733,22 +1733,24 @@ def main(argv):
 MODULE_COMMANDS = ("finance",)
 
 
-def modules_off(argv):
+def modules_off(argv, profile=None):
     """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
-    line that names one of their commands or asks for the whole list (no command, or top-level help), and only where
-    HUB_API_URL is set. None are off when that cannot be read: the hub still refuses each call itself."""
+    line that names one of their commands or asks for the whole list (no command, or top-level help). The company is
+    the one the command runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py
+    `company`). None are off when it cannot be read: the hub still refuses each call itself."""
     words = [a for a in argv if not a.startswith("-")]
     listing = not words and (not argv or "-h" in argv or "--help" in argv)
     if not (listing or words and words[0] in MODULE_COMMANDS):
         return frozenset()
-    url = os.environ.get("HUB_API_URL")
-    if not url:
-        return frozenset()
+    from clients import profiles
     from clients.tico import APIError, Client
 
     try:
-        features = Client(url, os.environ.get("HUB_TOKEN", ""), timeout=5, retries=0).features()
-    except (APIError, OSError, ValueError):
+        found = profiles.company(profile)
+        if found is None:
+            return frozenset()
+        features = Client(found[0], found[1], timeout=5, retries=0).features()
+    except (profiles.ProfileError, APIError, OSError, ValueError):
         return frozenset()
     return frozenset(m for m in MODULE_COMMANDS if isinstance(features, dict) and features.get(m) is False)
 
@@ -1756,7 +1758,7 @@ def modules_off(argv):
 def run(argv, who, profile=None, fields=None):
     """One command line in its current spelling: parsed here, then answered here or sent to the hub. `profile` and
     `fields` are the global --profile and --fields main() took off the line (clients/cli_plumbing.py)."""
-    off = modules_off(argv)
+    off = modules_off(argv, profile)
     words = [a for a in argv if not a.startswith("-")]
     if words and words[0] in off:
         print(f"tico {words[0]}: {words[0].title()} is off for this company", file=sys.stderr)

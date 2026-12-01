@@ -35,8 +35,16 @@ export function modulesOff(config: unknown): ReadonlySet<string> {
   return new Set(MODULES.filter((m) => features[m] === false));
 }
 
-/** Whether the menu and search show a page ('company/finance'): every page, except a module's that is off. */
-export const pageShown = (off: ReadonlySet<string>) => (page: string) => !(off.has('finance') && page === 'company/finance');
+/** Whether the menu, search and Recent views show a page ('company/finance', or one under it): every page, except a
+    module's that is off. */
+export const pageShown = (off: ReadonlySet<string>) => (page: string) =>
+  !(off.has('finance') && (page === 'company/finance' || page.startsWith('company/finance/')));
+
+/** Whether a view (`page:<path>`, data/recentViews.ts viewKey) is a page of a module this company runs off, by the
+    config read at start. */
+export function offView(key: string, config: unknown): boolean {
+  return key.startsWith('page:/') && !pageShown(modulesOff(config))(key.slice('page:/'.length));
+}
 
 export async function readConfigOnce(client: QueryClient, signal: AbortSignal) {
   const key = configQuery.queryKey;

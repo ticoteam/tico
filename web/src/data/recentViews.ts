@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { readPref, removePref, usePref, writePref } from '@/prefs';
+import { configQuery, offView } from './config';
 import { onConnectionStatus } from './held';
+import { queryClient } from './query-client';
 
 /* Recent views: the last views a person opened, newest first, for the top bar's Recent views button (shell/Recent.tsx)
    and for Search with nothing typed. Kept on this device, for this person in this company, under one versioned key:
@@ -186,7 +188,11 @@ onConnectionStatus((s) => {
   if (s === 'signed-out') forgetRecentViews();
 });
 
-const shown = (rows: RecentView[], open: string) => rows.filter((r) => r.key !== open && !gone.has(r.key)).slice(0, RECENT_VIEWS);
+/** A view of a module this company runs off (Company › Finance where Finance is off): kept, never listed. */
+export const isOffView = (key: string): boolean => offView(key, queryClient.getQueryData(configQuery.queryKey));
+
+const shown = (rows: RecentView[], open: string) =>
+  rows.filter((r) => r.key !== open && !gone.has(r.key) && !isOffView(r.key)).slice(0, RECENT_VIEWS);
 
 /** The rows the list shows: the views before the open one, newest first, at most RECENT_VIEWS. */
 export function useRecentViews(): RecentView[] {
