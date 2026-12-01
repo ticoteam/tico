@@ -870,6 +870,10 @@ class Store:
             from . import store_hooks
 
             store_hooks.opened(self)  # a new Store on this file starts with no store hooks (backend/store_hooks.py)
+        from . import module_state
+
+        # How each optional module runs in this process: read from the database at each start (initialize).
+        self.module_boot = dict(module_state.BOOT_DEFAULT)
 
     def connect(self, factory=None, check_same_thread=True):
         path = self.settings.db_path
@@ -1109,6 +1113,24 @@ class Store:
         # Once per install: routines and wake rules become automations (backend/redesign_migration.py). Each object
         # in its own write, so a restart part way goes on where it stopped.
         redesign_migration.cutover(self, new=self.new_file)
+        # Last: how each optional module runs from this start, read once (backend/module_state.py). Every entry
+        # point that starts a store reads it here: the server and the demo (backend/app.py's lifespan), manage.py.
+        from . import module_state
+
+        with self.read() as c:
+            self.module_boot = module_state.boot(c)
+
+    def module_state(self, module=None):
+        """The stored state of every optional module by id, or of one (backend/module_state.py)."""
+        from . import module_state
+
+        return module_state.of(self, module)
+
+    def update_module_state(self, module, actor, *, state=None, off_at_restart=None):
+        """Move a module's state, or set its off_at_restart, in one write (backend/module_state.py `update`)."""
+        from . import module_state
+
+        return module_state.change(self, module, actor, state=state, off_at_restart=off_at_restart)
 
     def close(self):
         """Closes the store's idle read connections now, as the finalizer does once the store is freed. A connection

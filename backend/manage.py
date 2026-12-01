@@ -207,7 +207,7 @@ def main(argv=None):
         entries = resolved_registry(args.projects, store.settings.registry_dir)
         store.seed(entries=entries)
         store.enqueue_existing()
-        report = {"database": str(args.database), "bots": len(entries)}
+        report = {"database": str(args.database), "bots": len(entries), "modules": store.module_boot}
         with store.read() as c:
             report["bots_by_operator"] = bots_by_operator(c)
     elif args.command == "hosting-enrollment":
