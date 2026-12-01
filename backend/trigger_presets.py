@@ -234,8 +234,9 @@ def _linear(headers, body, secret, now):
         stamp = json.loads(body.decode("utf-8", "replace")).get("webhookTimestamp")
     except (ValueError, AttributeError):
         stamp = None
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
-        return False, "Linear's call has no webhookTimestamp"
+    # An integer of Unix milliseconds: a float (NaN and Infinity included, which no window comparison refuses) is not one.
+    if isinstance(stamp, bool) or not isinstance(stamp, int):
+        return False, "Linear's call has no webhookTimestamp in Unix milliseconds"
     if abs(now - stamp / 1000) > LINEAR_TOLERANCE:
         return False, "The webhookTimestamp is more than a minute from now"
     return True, ""

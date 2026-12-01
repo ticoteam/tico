@@ -146,6 +146,10 @@ def test_linear_s_signature_and_its_signed_timestamp_are_both_checked():
     assert not ok and "minute" in why
     future = body(int((now + 61) * 1000))
     assert not P.verify("linear", {"linear-signature": _mac(future)}, future, SECRET, now)[0]
+    for odd in ("NaN", "Infinity", "-Infinity", str(now * 1000), '"%d"' % int(now * 1000), "true"):
+        # Signed properly, but no integer of milliseconds: never inside the window.
+        body_odd = b'{"type": "Issue", "webhookTimestamp": ' + odd.encode() + b"}"
+        assert not P.verify("linear", {"linear-signature": _mac(body_odd)}, body_odd, SECRET, now)[0], odd
     bare = json.dumps({"type": "Issue"}).encode()
     assert not P.verify("linear", {"linear-signature": _mac(bare)}, bare, SECRET, now)[0]
 
@@ -163,7 +167,7 @@ def test_a_signed_call_marks_its_pair_and_the_engine_reads_the_issue_from_the_ap
     assert task(w)["title"] == "Fix the login page" and marked(w) == []
 
     r = ring(w, bell, call(w))
-    assert r.status_code == 202, r.text
+    assert r.status_code == 200, r.text
     assert marked(w) == [w.pair]
     S.step(w.store, clock=lambda: 2.0)
     # The title came from the tracker's API, never from the call's own copy of it.
@@ -176,7 +180,7 @@ def test_a_call_keeps_no_body_and_reaches_no_rule_or_automation(world):
     bell = doorbell(w)
     listener(w.api, bell["id"])
     r = ring(w, bell, call(w))
-    assert r.status_code == 202, r.text
+    assert r.status_code == 200, r.text
     held = kept(w, bell)
     assert held["trigger_bodies"] == [] and held["trigger_seen"] == []
     assert [d["outcome"] for d in held["trigger_deliveries"]] == ["accepted"]
@@ -190,7 +194,7 @@ def test_a_call_about_an_issue_no_pair_syncs_marks_nothing(world):
     w = paired(world)
     bell = doorbell(w)
     r = ring(w, bell, call(w, key="ENG-99"))
-    assert r.status_code == 202, r.text
+    assert r.status_code == 200, r.text
     assert marked(w) == []
 
 
@@ -199,7 +203,7 @@ def test_a_paused_pair_is_not_marked(world):
     bell = doorbell(w)
     with w.store.transaction() as c:
         S.pause(c, w.pair, "Paused for the test")
-    assert ring(w, bell, call(w)).status_code == 202
+    assert ring(w, bell, call(w)).status_code == 200
     assert marked(w) == []
 
 

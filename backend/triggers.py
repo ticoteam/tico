@@ -947,7 +947,8 @@ def _doorbell(c, found, bell, body, headers, at, via, sender, vault):
         return Received("refused", rang.status, None, rang.reason, code=rang.code)
     results = [doorbells.result(rang)]
     _log(c, trigger_id, ident, "", body, 0, "accepted", type=rang.type, via=via, results=results, at=at)
-    return Received("accepted", 202, ident, None, rules=results, type=rang.type)
+    # Linear counts any answer but 200 as a failed delivery, retries it and in time turns the webhook off.
+    return Received("accepted", 200, ident, None, rules=results, type=rang.type)
 
 
 def replay(c, who, auth, trigger_id, delivery):
@@ -1439,7 +1440,7 @@ def _answer(got):
                 "type": got.type,
                 "rules": _worked(got.rules),
             },
-            status_code=202,
+            status_code=got.status,
         )
     if got.outcome == "duplicate":
         return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)
