@@ -14,7 +14,7 @@ from backend.item_sources import jira as JS
 from backend.tests.helpers import issue_sync_fake as F
 from backend.tests.helpers import jira_sync_fake as J
 from backend.tests.helpers.api import headers
-from backend.tests.test_issue_sync_conformance import MAP, World, field, move, paired, resolve, task, turn
+from backend.tests.helpers.issue_sync_conformance import MAP, World, field, move, paired, resolve, task, turn
 
 
 @pytest.fixture
