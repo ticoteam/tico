@@ -1846,7 +1846,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
         # Covered by agent subscriptions: every active bot that would need a computer login for a wanted
         # runtime has an agent_subscriptions row instead, and the runtime is installed on an online computer.
-        sub_ok = _subscription_runtimes(c, computers, wanted) if not signed else ""
+        sub_ok = _subscription_runtimes(c, computers, wanted, settings) if not signed else ""
         rejected = _rejected(computers)
         if not wanted:
             checks.append(

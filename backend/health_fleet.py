@@ -149,8 +149,8 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     paid = {
         (row["bot"], row["runtime"]) for row in HE.read_cache.rows(c, "SELECT bot,runtime FROM agent_subscriptions")
     }
-    paid_runtimes: set[Any] = {runtime for _, runtime in paid}
     login_needed: set[Any] = set()
+    paid_active: set[Any] = set()
     for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
@@ -160,17 +160,20 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
             runtime = choice.get('runtime')
             caps = cast(Any, harness_caps)(cast(Any, resolve_harness)(choice, runtime), runtime)
             if (
-                runtime
-                and (row["bot"], runtime) not in paid
-                and not HE.gateway_connection.is_tico(choice.get('model'))
-                and caps.get('readiness') is not False
-                and caps.get('api_keys') != 'bot'
+                not runtime
+                or HE.gateway_connection.is_tico(choice.get('model'))
+                or caps.get('readiness') is False
+                or caps.get('api_keys') == 'bot'
             ):
+                continue
+            if (row["bot"], runtime) in paid:
+                paid_active.add(runtime)
+            else:
                 found.setdefault(row['runner_id'], cast("dict[Any, Any]", {})).setdefault(
                     runtime, cast("set[Any]", set())
                 ).add(row['bot'])
                 login_needed.add(runtime)
-    return found, frozenset(paid_runtimes - login_needed)
+    return found, frozenset(paid_active - login_needed)
 
 
 def _gateway_covered(c: Any, settings: Any, documents: Any) -> Any:
@@ -279,9 +282,7 @@ def _computers(c: Any, runners_online: Any, settings: Any, limits: Any = None) -
     since = {r["id"] for r in runners_online}
     rows, fleet = cast("list[Any]", []), HE.runner_versions.load(c)
     _, assigned = HE.providers.runtimes_needed(c, settings)
-    run_on, sub_runtimes = HE._login_dependencies(c, settings)
-    # Stash subscription-covered runtimes for the models check (backend/health.py).
-    HE.read_cache.value(c, ("health_sub_runtimes",), lambda: sub_runtimes, shared=True)
+    run_on, _ = HE._login_dependencies(c, settings)
     # The one default a computer installs for its first sign-in (providers.default_runtime), not every provider's
     # runtime while the company has no default model: the runner installs only that one.
     default = HE.providers.default_runtime(HE.providers.load(c, settings))
@@ -466,11 +467,12 @@ def _plans_held(computers: Any):
     return out
 
 
-def _subscription_runtimes(c: Any, computers: Any, wanted: Any) -> str:
+def _subscription_runtimes(c: Any, computers: Any, wanted: Any, settings: Any) -> str:
     """The first wanted runtime that runs on agent subscriptions on an online computer where it is
-    installed, or ``""`` when none does.  Uses the frozenset stashed by ``_computers``."""
+    installed, or ``""`` when none does.  Calls ``_login_dependencies`` (cached inside a read_cache
+    snapshot, safe outside one too)."""
     HE = _HE()
-    sub_managed: Any = HE.read_cache.value(c, ("health_sub_runtimes",), lambda: frozenset[str](), shared=True)
+    _, sub_managed = HE._login_dependencies(c, settings)
     if not sub_managed:
         return ""
     return next(
@@ -488,8 +490,19 @@ def _subscription_runtimes(c: Any, computers: Any, wanted: Any) -> str:
 def _has_working_subscription(c: Any, runtime: str) -> bool:
     """Whether at least one active bot has a working ``model_subscriptions`` row backing its
     ``agent_subscriptions`` choice for *runtime*."""
-    from .agent_subscriptions import POOL_KINDS_SQL  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from . import model_subscriptions as MS  # pyright: ignore[reportUnknownVariableType] - untyped module
 
+    pool_kinds = [k for k in MS.POOL_KINDS if MS.KINDS[k]["runtime"] == runtime]
+    if not pool_kinds:
+        return bool(
+            c.execute(
+                "SELECT 1 FROM agent_subscriptions a JOIN bots b ON b.id=a.bot AND b.state='active' "
+                "WHERE a.runtime=? AND a.kind<>'pool' AND a.subscription_id<>'' AND EXISTS ("
+                "SELECT 1 FROM model_subscriptions s WHERE s.id=a.subscription_id AND s.status='working') LIMIT 1",
+                (runtime,),
+            ).fetchone()
+        )
+    pool_sql = ",".join(f"'{k}'" for k in pool_kinds)
     return bool(
         c.execute(
             "SELECT 1 FROM agent_subscriptions a JOIN bots b ON b.id=a.bot AND b.state='active' "
@@ -497,7 +510,7 @@ def _has_working_subscription(c: Any, runtime: str) -> bool:
             "(a.kind<>'pool' AND a.subscription_id<>'' AND EXISTS ("
             "SELECT 1 FROM model_subscriptions s WHERE s.id=a.subscription_id AND s.status='working')) OR "
             "(a.kind='pool' AND a.person<>'' AND EXISTS ("
-            f"SELECT 1 FROM model_subscriptions s WHERE s.owner_id=a.person AND s.kind IN ({POOL_KINDS_SQL}) "
+            f"SELECT 1 FROM model_subscriptions s WHERE s.owner_id=a.person AND s.kind IN ({pool_sql}) "
             "AND s.status='working'))) LIMIT 1",
             (runtime,),
         ).fetchone()

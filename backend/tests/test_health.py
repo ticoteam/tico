@@ -984,6 +984,121 @@ def test_models_check_recognises_agent_subscriptions(environment):
     assert checks["models"]["status"] == "ok"
 
 
+def test_subscription_pool_cross_runtime_isolation(environment):
+    """A working codex_login pool subscription must NOT make _has_working_subscription return True for
+    runtime="claude" — the pool branch must filter subscription kinds to those whose runtime matches."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # Pool subscription for codex (working) + broken claude subscription, assigned as pool to the bot.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('codex-sub','codex_login','Codex Plan','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('claude-sub','claude_token','Claude Plan','sealed-token','needs_reconnect','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,person,set_by,updated_at) "
+            "VALUES('writer','claude','pool','human:ana','human:ana',?)",
+            (H.now(),),
+        )
+
+    # The working codex_login must not satisfy the claude runtime check.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert "subscription needs to be reconnected" in checks["models"]["summary"]
+
+
+def test_archived_bot_subscription_does_not_affect_models_check(environment):
+    """An archived bot's agent_subscription row must not cause the models check to show subscription
+    messages when no active bot uses that subscription."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+        # Archive the bot.
+        c.execute("UPDATE bots SET state='archived' WHERE id='writer'")
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # The archived bot has an agent_subscription with a working model_subscription.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+            "VALUES('writer','claude','plan','sub1','human:ana',?)",
+            (H.now(),),
+        )
+
+    # The archived bot's subscription should not make the models check show subscription messages.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert checks["models"]["summary"] == "No online computer is signed in to your model."
+
+
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     """Uncached input only: cache reads are cheap and would dominate the count."""
     api = environment()
