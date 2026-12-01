@@ -11,8 +11,6 @@ person is needed (docs/releasing.md#approval).
                                                 [--override-hold true|false]
     python3 scripts/release_train.py status             what canary and stable run, the approvals, the next step
     python3 scripts/release_train.py notes BASE HEAD    the release notes for HEAD since BASE (read-only)
-    python3 scripts/release_train.py shots-into-approval VERSION FILE
-                                                        nothing: releases have no pictures; train.yml still calls it
 
 The workflows (.github/workflows/train.yml, hotfix.yml) call it. Environment:
 
@@ -1394,8 +1392,7 @@ def ship_canary(gh, env, canary, version, sha, notes, validated):
 
 def release_base(env, previous):
     """What a candidate is compared with: the release stable (TIDY) runs now, which is what its approver reads the changes
-    since and what its release shots compare. The previous tag when stable's release cannot be read or stable is not
-    configured."""
+    since. The previous tag when stable's release cannot be read or stable is not configured."""
     stable = install("STABLE", env)
     if not stable:
         return previous
@@ -1410,16 +1407,6 @@ def release_base(env, previous):
 def release_notes_for(gh, env, head, previous):
     """The notes for head since release_base, so an approver sees everything stable would take."""
     return release_notes.build(gh, release_base(env, previous), head)
-
-
-# ---- the release shots: retired ----
-
-
-def cmd_shots_into_approval(gh, version, path):
-    """Nothing: releases have no before and after pictures. train.yml's approval-shots job still calls this (with
-    release-shots.yml, which runs scripts/release_shots.py); this command goes when those jobs do."""
-    note("Release %s has no pictures to put on its approval issue" % version)
-    return 0
 
 
 def approval_waits(issue, approval, held, why=""):
@@ -1727,10 +1714,7 @@ def cmd_step(gh, env, now=None):
                 approval = ship_canary(
                     gh, env, canary, plan["version"], plan["sha"], notes, plan.get("run", {}).get("html_url", "")
                 )
-                # The canary runs it and its approval record is open: its release shots may run (train.yml). Written now,
-                # not at the end of the step, so a crash after this point still leaves the shots their candidate.
                 shipment = {"version": plan["version"], "sha": plan["sha"], "base": base}
-                output(shipped="true", **shipment)
                 retire_approvals(
                     gh,
                     plan["version"],
@@ -1781,13 +1765,7 @@ def cmd_step(gh, env, now=None):
             list(LOG),
             close_title=record or ("Release %s republished" % plan["version"] if plan.get("republish") else None),
         )
-    # shipped, version, sha and base were written when the candidate shipped (train.yml's shots job reads them), so each
-    # key is written once: GitHub keeps the last value of a key. Only the completion and a step that shipped nothing
-    # are left to write here.
-    values = {"reported": "true"}
-    if shipment is None:
-        values["shipped"] = "false"
-    output(**values)
+    output(reported="true")
     return 1 if failures else 0
 
 
@@ -1959,10 +1937,8 @@ def main(argv=None, env=None, now=None):
     env = dict(os.environ if env is None else env)
     now = now or datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "command", choices=["guard", "step", "promote", "hotfix", "status", "notes", "shots-into-approval"]
-    )
-    parser.add_argument("refs", nargs="*", help="notes: BASE HEAD; shots-into-approval: VERSION FILE")
+    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes"])
+    parser.add_argument("refs", nargs="*", help="notes: BASE HEAD")
     parser.add_argument("--sha", default="")
     parser.add_argument("--reason", default="")
     parser.add_argument("--promote-stable", default="true")
@@ -1990,11 +1966,6 @@ def main(argv=None, env=None, now=None):
                 print("usage: release_train.py notes BASE HEAD", file=sys.stderr)
                 return 2
             return cmd_notes(gh, args.refs[0], args.refs[1])
-        if args.command == "shots-into-approval":
-            if len(args.refs) != 2:
-                print("usage: release_train.py shots-into-approval VERSION FILE", file=sys.stderr)
-                return 2
-            return cmd_shots_into_approval(gh, args.refs[0], args.refs[1])
         promote(gh, env)
         return 0
     except Fail as exc:

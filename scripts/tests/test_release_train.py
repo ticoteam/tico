@@ -1873,7 +1873,7 @@ def test_failed_hotfix_validation_stops_before_tagging(installs, tmp_path, monke
     assert open_issues(gh) and "Release validation ended failure" in filed(gh)[0]["body"]
 
 
-# ---- the release shots: a shipped candidate's pictures on its approval issue, and the train job's outputs for them ----
+# ---- release base and step completion output ----
 
 
 def step_outputs(path):
@@ -1883,73 +1883,21 @@ def step_outputs(path):
     return dict(line.split("=", 1) for line in lines)
 
 
-def test_a_shipped_candidate_hands_its_version_sha_and_base_to_the_shots(installs, tmp_path, monkeypatch):
+def test_step_marks_reported_on_completion_and_leaves_it_unset_if_report_crashes(installs, tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     gh = publishes(FakeGitHub([run(C)]))
     assert rt.cmd_step(gh, ENV, NOW) == 0
-    # The base is the release stable runs: what the approver reads the changes since, and the pictures compare with.
-    assert step_outputs(tmp_path / "out") == {
-        "reported": "true",
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
+    assert step_outputs(tmp_path / "out") == {"reported": "true"}
 
-
-def test_the_shipped_candidate_is_in_the_outputs_even_if_the_step_dies_after_it(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
+    (tmp_path / "out").write_text("")
 
     def dies(*args, **kwargs):
         raise RuntimeError("the runner went away")
 
     monkeypatch.setattr(rt, "report", dies)
     with pytest.raises(RuntimeError, match="runner went away"):
-        rt.cmd_step(gh, ENV, NOW)
-    # The canary runs the candidate, so its shots still run; reported is missing, so the job's fallback reports the death.
-    assert installs["updated"] == [("canary", "0.6.201")]
-    assert step_outputs(tmp_path / "out") == {
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
-
-
-def test_a_later_step_that_fails_keeps_the_shipped_candidate_in_the_outputs(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-
-    def refused(gh, version):
-        raise rt.Fail("the latest marking was refused")
-
-    monkeypatch.setattr(rt, "mark_latest", refused)
-    assert rt.cmd_step(gh, ENV, NOW) == 1
-    assert step_outputs(tmp_path / "out") == {
-        "reported": "true",
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
-
-
-def test_a_step_whose_canary_rolls_back_hands_no_candidate_to_the_shots(installs, tmp_path, monkeypatch):
-    installs["outcome"] = "rolled_back"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-    assert rt.cmd_step(gh, ENV, NOW) == 1
-    assert step_outputs(tmp_path / "out") == {"reported": "true", "shipped": "false"}
-
-
-def test_without_stable_the_pictures_compare_with_the_previous_release(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-    no_stable = {key: value for key, value in ENV.items() if not key.startswith("STABLE")}
-    assert rt.cmd_step(gh, no_stable, NOW) == 0
-    assert installs["updated"] == [("canary", "0.6.201")]
-    assert step_outputs(tmp_path / "out")["base"] == "v0.6.200"
+        rt.cmd_step(publishes(FakeGitHub([run(C)])), ENV, NOW)
+    assert step_outputs(tmp_path / "out") == {}
 
 
 def test_the_base_is_stables_release_and_an_unreachable_stable_falls_back_to_the_previous_tag(installs):
@@ -1965,20 +1913,6 @@ def test_a_stable_that_cannot_be_read_is_noted_and_the_previous_tag_stands(insta
     monkeypatch.setattr(rt, "running", unreadable)
     assert rt.release_base(ENV, "v0.6.200") == "v0.6.200"
     assert any("stable's release cannot be read (stable is down)" in line for line in rt.LOG)
-
-
-def test_putting_pictures_on_an_approval_changes_nothing_now_releases_have_none(tmp_path, monkeypatch):
-    gh = FakeGitHub()
-    issue, _ = rt.open_approval(gh, ENV, "v0.6.201", C, "NOTES v0.6.199..%s" % C)
-    assert "What it looks like" not in issue["body"]
-    body = issue["body"]
-    edits = []
-    monkeypatch.setattr(gh, "edit", lambda *args, **kwargs: edits.append(args))
-    shots = tmp_path / "release-shots.md"
-    shots.write_text("## What it looks like\n\npictures\n")
-    assert rt.cmd_shots_into_approval(gh, "v0.6.201", str(shots)) == 0
-    assert rt.cmd_shots_into_approval(gh, "v0.6.202", str(tmp_path / "missing.md")) == 0
-    assert edits == [] and issue["body"] == body
 
 
 def test_two_incrementals_in_a_row_select_only_their_own_diff_and_the_carried_failures():

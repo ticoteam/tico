@@ -1327,11 +1327,12 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
         "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     )
-    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories"):
+    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories", "desktop"):
         assert ready in jobs[name]["if"], name
     for name, output in (
         ("rust-lint", "rust_lint"),
         ("advisories", "advisories"),
+        ("desktop", "desktop"),
         ("caddy-linux", "caddy"),
     ):
         assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
@@ -1353,6 +1354,7 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "rust-lint",
         "caddy-linux",
         "advisories",
+        "desktop",
         "timings",
         "release-owner",
     }
@@ -1399,9 +1401,11 @@ def test_a_failed_suite_leg_cancels_its_run_and_checks_still_reports():
     assert any(line.startswith('echo "::error title=') for line in lines)
     env = {k: v for k, v in cancel["env"].items() if k != "SUITE"}
     assert env == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
-    # Only the tests leg and the plan (which cancels superseded queue groups) may cancel; every other job keeps the
-    # workflow's read-only token.
-    assert {name for name, job in jobs.items() if "permissions" in job} == {"tests", "plan"}
+    # Only the tests leg and the plan (which cancels superseded queue groups) may write; every other job keeps a
+    # read-only token (desktop narrows further to contents: read).
+    write_jobs = {name for name, job in jobs.items() if "write" in str(job.get("permissions", ""))}
+    assert write_jobs == {"tests", "plan"}
+    assert jobs["desktop"]["permissions"] == {"contents": "read"}
     # The required gate still runs after a cancel, and a cancelled timing receipt never waits for a runner.
     assert "always()" in jobs["checks"]["if"] and "tests" in jobs["checks"]["needs"]
     assert "!cancelled()" in jobs["timings"]["if"]
@@ -1444,18 +1448,19 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     (tmp_path / "gh").write_text("#!/bin/sh\necho 'python-6: Run selected tests'\n")
     (tmp_path / "gh").chmod(0o755)
 
-    def gate_run(results):
+    def gate_run(results, **extra_env):
         run_env = {
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             **{key: results[name] for key, name in names.items()},
+            **extra_env,
         }
         return subprocess.run(
             ["bash", "-e", "-c", gate["steps"][0]["run"]], env=run_env, capture_output=True, text=True
         )
 
-    def exit_code(results):
-        return gate_run(results).returncode
+    def exit_code(results, **extra_env):
+        return gate_run(results, **extra_env).returncode
 
     passing = dict.fromkeys(needs, "success")
     assert exit_code(passing) == 0
@@ -1463,6 +1468,14 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "tests": "failure"}) == 1
     assert exit_code({**passing, "caddy-linux": "cancelled"}) == 1
     assert exit_code({**passing, "plan": "skipped"}) == 0
+    # When the plan selected desktop, a skipped desktop job fails checks on same-repo runs (cannot skip green),
+    # while a fork PR still skips it.
+    assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="false") == 0
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="true") == 1
+    assert exit_code({**passing, "desktop": "success"}, NEED_DESKTOP="true", SAME_REPO="true") == 0
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="false") == 0
+    assert "desktop" in workflow_jobs()["jobs"]["timings"]["needs"]
     cancelled = gate_run({**passing, "tests": "cancelled"})
     assert cancelled.returncode == 1 and "::error::Failed: python-6: Run selected tests." in cancelled.stdout
 
@@ -1806,13 +1819,14 @@ def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_a
         checks.QUEUE_JOB_PATHS, False
     )
     # The screen relay is a Rust crate the lint checks, and the Caddy image compiles it.
-    assert checks.queue_jobs(["relay-rs/src/main.rs"]) == {"rust_lint": True, "advisories": False}
+    assert checks.queue_jobs(["relay-rs/src/main.rs"]) == {"rust_lint": True, "advisories": False, "desktop": False}
     assert checks.selection(["relay-rs/src/main.rs"])["caddy"]
     for name in ("runner-rs/src/sessions.rs", "tools/release-command/src/main.rs", "contracts/runner/schema.json"):
         assert checks.queue_jobs([name])["rust_lint"], name
     assert checks.queue_jobs(["scripts/rust_checks.sh"])["rust_lint"]
-    # The desktop app job is gone: an app/ change starts no queue job of its own.
-    assert checks.queue_jobs(["app/src/main.rs"]) == {"rust_lint": False, "advisories": False}
+    # Electron desktop shell lives under desktop/; legacy app/ paths start no desktop job.
+    assert checks.queue_jobs(["desktop/src/main/main.ts"]) == {"rust_lint": False, "advisories": False, "desktop": True}
+    assert checks.queue_jobs(["app/src/main.rs"]) == {"rust_lint": False, "advisories": False, "desktop": False}
     # The advisory scan starts for a dependency input: a lock, a vendored library, an inventory or the gate itself.
     for name in (
         "backend/requirements-dev.txt",
@@ -1848,27 +1862,27 @@ def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_me
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan = checks.prepare("merge_group", "queue-base", tmp_path / "plan.json", head="queue-head")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False}
+    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
     lines = output.read_text().splitlines()
-    assert {"rust_lint=true", "advisories=false"} <= set(lines)
-    assert not any(line.startswith("desktop=") for line in lines)
+    assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(lines)
     # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so its plan writes
     # the same outputs from its own diff.
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     output.write_text("")
     plan = checks.prepare("pull_request", "pr-base", tmp_path / "plan.json")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False}
-    assert {"rust_lint=true", "advisories=false"} <= set(output.read_text().splitlines())
+    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(output.read_text().splitlines())
 
     jobs = workflow_jobs()["jobs"]
     outputs = jobs["plan"]["outputs"]
-    assert "desktop" not in outputs and "desktop-app" not in jobs
-    for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories")):
+    assert "desktop-app" not in jobs
+    for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories"), ("desktop", "desktop")):
         assert outputs[output_name] == f"${{{{ steps.plan.outputs.{output_name} }}}}", job
         assert jobs[job]["needs"] == "plan", job
         assert f"needs.plan.outputs.{output_name} == 'true'" in jobs[job]["if"], job
         # The plan decided: no step inside the job diffs the branch again.
         assert not any("git diff" in str(step.get("run", "")) for step in jobs[job]["steps"]), job
+    assert jobs["desktop"]["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
     # The static checks VM runs on pull requests only; a queue group's merge commit checks job runs in its place.
     assert "github.event_name == 'pull_request'" in jobs["static"]["if"]
 

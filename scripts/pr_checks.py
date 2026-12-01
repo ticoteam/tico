@@ -1549,8 +1549,9 @@ def image_checks(changed, root=ROOT):
     subprocess.run([sys.executable, "-c", found.group(1)], cwd=root, check=True)
 
 
-# The Rust lint job checks its own folders, so a merge queue group starts its VM only when its change touches one
-# (scripts/rust_checks.sh lists the Rust crates). A diff that could not be read runs every job here.
+# The Rust lint, desktop and advisories jobs check their own folders, so a pull request or merge queue group starts a
+# VM only when its change touches one (scripts/rust_checks.sh lists the Rust crates; desktop/ is the Electron shell).
+# A diff that could not be read runs every job here.
 # The advisories job (scripts/osv_gate.py) scans the dependency inputs: the Python, npm and Cargo locks, both vendor
 # folders, the vendor and uv inventories and the dispositions in scripts/advisories/, and the gate, its pinned scanner and
 # its fixture. A uv pin a script changes reaches it through scripts/advisories/tools.json, which the drift gate
@@ -1563,6 +1564,7 @@ QUEUE_JOB_PATHS = {
         r"(.*/)?(requirements[^/]*\.txt|package-lock\.json|Cargo\.lock)$|templates/employee-repo/ui/vendor/"
         r"|scripts/advisories/|scripts/tests/fixtures/advisories/|scripts/osv_gate\.py$|scripts/pinned_tool\.sh$"
     ),
+    "desktop": re.compile(r"desktop/"),
 }
 
 

@@ -190,6 +190,7 @@ def test_a_commit_citing_a_ticket_number_that_is_no_pull_request_is_skipped():
         ("README.md", "other"),
         ("backend/tests/test_tasks.py", "tests"),
         ("web/src/app.test.tsx", "web"),
+        ("desktop/src/main/updater.ts", "desktop"),
         ("conftest.py", "tests"),
     ],
 )
@@ -204,6 +205,7 @@ def test_each_file_belongs_to_one_area(path, area):
         (dict(risk="high", areas=("docs",)), "high"),
         (dict(risk="medium", areas=("docs",)), "internal"),
         (dict(areas=("web", "backend")), "user"),
+        (dict(areas=("desktop",)), "user"),
         (dict(areas=("runner", "docs")), "backend"),
         (dict(areas=("docs",)), "internal"),
         (dict(areas=()), "internal"),
