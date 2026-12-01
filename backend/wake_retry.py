@@ -2,27 +2,32 @@
 """A wake whose run stopped before replying, and a person's Retry of it (docs/dev/threads-contract.md §4.10).
 
 A wake is a person's message that woke a bot (a `message_deliveries` row: its id is the wake's `wake_id`). When the run
-that took it stops without completing (failed, stopped or lost) and its job is left stopped (`failed`, `canceled`,
-`uncertain`), the chat's status row says `stopped` and keeps saying it, not for a minute but until one of three things:
+that took it stops without completing (failed, stopped or lost) and that run's job is left stopped (`failed`,
+`canceled`, `uncertain`), the chat's status row says `stopped` and keeps saying it, not for a minute but until it moves
+on (`moved_on`):
 
 - it is retried: its job is queued again, so the row is `up_next`, then the new run's own state;
-- it is superseded: a newer wake by a person to that bot in that root, or a later completed turn of the bot on the
-  same task (execution_review._covered: it worked the task with this request in its room);
+- it is superseded: a newer wake by a person to that bot in that root (one dropped as moot never reached it), or a later
+  completed turn of the bot on the same task (execution_review._covered: it worked the task with this request in its
+  room);
+- it was answered: the run posted in the root after it (`answered`, whoever may read the post);
 - its task ends (done or closed).
 
-Nothing else clears it, and nobody dismisses it. The row carries `retry_id`, the stopped run's id: a replacement run that
-stops too is a new run, with its own id. `retryable` is true only when running it again repeats nothing
-(`replay_safe`: it never started, or execution_retry_facts.retry_facts judges it safe, the rule auto_reconcile resumes
-by) and its job ended `failed` or `canceled`. An `uncertain` job is never retryable here: it stays with its existing
-recovery (auto_reconcile, the operator's review), whose choice moves it on.
+Nothing else clears it, and nobody dismisses it. `retryable` is true only while it stands and nothing refuses a Retry
+(`refusal`, shared by the status row and the route): the wake's own job is the stopped run's (a message steered into
+another chat's run retries nothing here), that job ended `failed` or `canceled` (an `uncertain` one stays with its
+recovery: auto_reconcile, the operator's review), its recovery review did not dismiss it, running it again repeats
+nothing (`replay_safe`), and its bot may take work now (`held`). The row's `retry_id` is the stopped run's id: a
+replacement run that stops too is a new run, with its own id.
 
     POST /api/v2/wakes/{wake_id}/retry  {retry_id}   queue the stopped run's job again, once
 
-The claim is one write transaction: the caller may still wake the bot here, the wake still stands as the same stopped
-run, nothing newer supersedes it, its bot is not paused, quarantined or out of budget (a refusal for those claims
-nothing, so it can be retried once they lift), then `wake_retries` gets the run's row (its primary key is the claim) and
-the job is queued. A second click, whatever its Idempotency-Key, finds the row and answers the saved outcome, queuing
-nothing.
+The claim is one write transaction. Who may retry is checked before the Idempotency-Key's saved answer is read
+(`authorized`, the route's `check`), so a key used before cannot replay past a right since lost: the caller reads the
+message and may wake the bot in its thread. Then the wake must still stand as the same stopped run with no refusal (a
+bot paused, quarantined or out of budget claims nothing, so it can be retried once that lifts), `wake_retries` gets the
+run's row (its primary key is the claim) and the job is queued. A second click, whatever its Idempotency-Key, finds the
+row and answers the saved outcome, queuing nothing.
 """
 
 import json
@@ -44,50 +49,75 @@ STOPPED_JOBS = ("failed", "canceled", "uncertain")
 RETRYABLE_JOBS = ("failed", "canceled")
 OPEN = ("pending", "delivered", "capped")
 RUNNING = ("leased", "running")
+# Why a stopped wake no longer stands that also clears it within its first minute (thread_bot_status.candidates).
+GONE = ("superseded", "answered", "task_ended")
 NOT_YOURS = "Only a person who may wake this agent in this chat can retry it"
 
 # The partial index message_deliveries_root_bot_wakes, word for word.
-_WAKE_ROWS = "recipient LIKE 'bot:%' AND mode IN ('queue','steer') AND cause='human' AND revision>=0"
-# Each bot's newest wake by a person in root ?1, whatever became of it: one index step to find each next bot, one to
-# read its newest wake (in the index's own order, so two of the same instant give the one written last), so the read
-# never walks the root's history.
+_WAKE_ROWS = "recipient LIKE 'bot:%' AND mode IN ('queue','steer') AND cause='human' AND state<>'moot' AND revision>=0"
+# Each bot's newest wake by a person in root ?1, whatever became of it but a drop: one index step to find each next
+# bot, one to read its newest wake (in the index's own order, so two of the same instant give the one written last),
+# so the read never walks the root's history.
 NEWEST_SQL = (
     "WITH RECURSIVE bots(r) AS ("
     "SELECT (SELECT min(recipient) FROM message_deliveries INDEXED BY message_deliveries_root_bot_wakes "
     f"WHERE root_id=?1 AND {_WAKE_ROWS}) "
     "UNION ALL SELECT (SELECT min(recipient) FROM message_deliveries INDEXED BY message_deliveries_root_bot_wakes "
-    f"WHERE root_id=?1 AND {_WAKE_ROWS} AND recipient>bots.r) FROM bots WHERE bots.r IS NOT NULL LIMIT 200) "
+    f"WHERE root_id=?1 AND {_WAKE_ROWS} AND recipient>bots.r) FROM bots WHERE bots.r IS NOT NULL) "
     "SELECT r, (SELECT id FROM message_deliveries INDEXED BY message_deliveries_root_bot_wakes "
     f"WHERE root_id=?1 AND {_WAKE_ROWS} AND recipient=bots.r ORDER BY created_at DESC LIMIT 1) "
     "FROM bots WHERE r IS NOT NULL"
 )
-# Wakes with the run that took each (its job's run, else the running turn it went into as an input) and that run's
-# own job, joined as thread_bot_status._WAKES_SQL joins them.
-WAKE_SQL = (
-    "SELECT d.id AS wake_id, d.recipient, d.state, d.message_id, d.root_id, d.mode, d.cause, a.id AS run, "
-    "a.state AS run_state, a.started_at, a.finished_at, rj.id AS run_job, rj.state AS run_job_state, "
-    "rj.attempt_id AS run_job_attempt FROM message_deliveries d "
+NEWEST_ONE_SQL = (
+    "SELECT id FROM message_deliveries INDEXED BY message_deliveries_root_bot_wakes "
+    f"WHERE root_id=?1 AND {_WAKE_ROWS} AND recipient=?2 ORDER BY created_at DESC LIMIT 1"
+)
+# What each wake row carries for these rules, joined as thread_bot_status._WAKES_SQL joins them: its own job (`own_job`),
+# the run that took it (its job's run, else the running turn it went into as an input) with that run's own job, and
+# its message's seq and thread.
+WAKE_COLUMNS = (
+    "d.id AS wake_id, d.recipient, d.state, d.message_id, d.root_id, d.created_at, j.id AS own_job, j.state AS job, "
+    "a.id AS run, a.state AS run_state, COALESCE(a.started_at, a.created_at) AS started, a.started_at, "
+    "a.finished_at, a.writes AS run_writes, rj.id AS run_job, rj.state AS run_job_state, "
+    "rj.attempt_id AS run_job_attempt, wm.seq AS message_seq, wm.conversation_id AS message_thread"
+)
+WAKE_JOINS = (
     "LEFT JOIN jobs j ON j.message_id=COALESCE(d.carrier_id, d.message_id) AND 'bot:'||j.bot_id=d.recipient "
     "LEFT JOIN attempts a ON a.id=COALESCE(j.attempt_id, "
     "(SELECT i.attempt_id FROM attempt_inputs i WHERE i.message_id=d.message_id)) AND 'bot:'||a.bot_id=d.recipient "
-    "LEFT JOIN jobs rj ON rj.id=a.job_id WHERE d.id IN (SELECT value FROM json_each(?))"
+    "LEFT JOIN jobs rj ON rj.id=a.job_id LEFT JOIN messages wm ON wm.id=d.message_id"
+)
+WAKE_SQL = (
+    f"SELECT {WAKE_COLUMNS}, d.mode, d.cause FROM message_deliveries d {WAKE_JOINS} "
+    "WHERE d.id IN (SELECT value FROM json_each(?))"
+)
+# Each post in root ?1 after seq ?2 by the run's own bot that answers for one of the runs ?3: its reply or a tool post
+# it made. The run a run-token post names is its own (`by_run`, which the server stamps), whatever `turn_id` its caller
+# wrote; another bot's post naming the run is not its answer. Read from the partial index messages_reply_run (its
+# expression and terms word for word), from the runs, never from the chat's history.
+_RUN_REF = "COALESCE(json_extract(m.refs,'$.by_run'), json_extract(m.refs,'$.turn_id'))"
+REPLIES_SQL = (
+    "SELECT p.value AS run, m.id, m.seq FROM json_each(?3) p CROSS JOIN messages m INDEXED BY messages_reply_run "
+    f"ON {_RUN_REF}=p.value WHERE m.sender_id LIKE 'bot:%' AND m.deleted_at IS NULL AND {_RUN_REF} IS NOT NULL "
+    "AND m.seq>?2 AND m.conversation_id IN (SELECT id FROM conversations WHERE id=?1 OR root_id=?1) "
+    "AND m.sender_id=(SELECT 'bot:'||bot_id FROM attempts WHERE id=p.value)"
 )
 
 
 def newest(c: Any, root_id: str) -> dict[str, str]:
-    """{bot actor: the id of its newest wake by a person in this root}."""
+    """{bot actor: the id of its newest wake by a person in this root, a dropped one aside}."""
     return {bot: wake for bot, wake in c.execute(NEWEST_SQL, (root_id,)) if wake}
 
 
 def stopped_newest(c: Any, root_id: str) -> tuple[dict[str, str], dict[str, str]]:
     """(`newest` of the root, the part of it whose run stopped (`stopped_run`)): two statements, however many bots."""
     found = newest(c, root_id)
-    rows = c.execute(WAKE_SQL, (json.dumps(sorted(found.values())),)).fetchall() if found else []
+    rows: list[Any] = c.execute(WAKE_SQL, (json.dumps(sorted(found.values())),)).fetchall() if found else []
     return found, {r["recipient"]: r["wake_id"] for r in rows if stopped_run(dict(r))}
 
 
 def stopped_run(wake: dict[str, Any]) -> bool:
-    """Whether the wake's run ended without completing and its own job still stands stopped on that run."""
+    """Whether the wake's run ended without completing and that run's own job still stands stopped on it."""
     return bool(
         wake.get("run")
         and wake.get("finished_at")
@@ -96,6 +126,12 @@ def stopped_run(wake: dict[str, Any]) -> bool:
         and wake.get("run_job_state") in STOPPED_JOBS
         and wake.get("run_job_attempt") == wake["run"]
     )
+
+
+def answered(c: Any, wake: dict[str, Any]) -> bool:
+    """Whether the wake's run posted in its root after it, whoever may read the post."""
+    found = c.execute(REPLIES_SQL, (wake["root_id"], wake.get("message_seq") or 0, json.dumps([wake["run"]])))
+    return found.fetchone() is not None
 
 
 def _task_of(c: Any, message_id: str) -> dict[str, Any] | None:
@@ -110,13 +146,18 @@ def _task_of(c: Any, message_id: str) -> dict[str, Any] | None:
 
 
 def moved_on(c: Any, wake: dict[str, Any], newest_ids: dict[str, str] | None = None) -> str | None:
-    """Why this stopped wake no longer stands (`not_stopped`, `superseded`, `task_ended`), or None while it does.
-    `newest_ids` is `newest` of its root when the caller read it already."""
+    """Why this stopped wake no longer stands (`not_stopped`, `superseded`, `answered`, `task_ended`), or None while it
+    does. `newest_ids` is `newest` of its root when the caller read it already; a bot it does not name is read alone."""
     if wake.get("state") not in OPEN or not stopped_run(wake):
         return "not_stopped"
-    found = newest(c, wake["root_id"]) if newest_ids is None else newest_ids
-    if found.get(wake["recipient"]) != wake["wake_id"]:
+    found = (newest_ids or {}).get(wake["recipient"])
+    if found is None:
+        row = c.execute(NEWEST_ONE_SQL, (wake["root_id"], wake["recipient"])).fetchone()
+        found = row[0] if row else None
+    if found != wake["wake_id"]:
         return "superseded"  # a person's newer message to the bot here replaced it
+    if answered(c, wake):
+        return "answered"
     task = _task_of(c, wake["message_id"])
     if task and task.get("status") in ("done", "closed"):
         return "task_ended"
@@ -132,10 +173,10 @@ def moved_on(c: Any, wake: dict[str, Any], newest_ids: dict[str, str] | None = N
 
 
 def replay_safe(c: Any, wake: dict[str, Any]) -> bool:
-    """Whether running the stopped run's job again repeats nothing: it never started (no event at all), or the rule
-    auto_reconcile resumes by finds it safe (retry_facts: its host reports its tools, it called none that can change
-    things, used no OK, and no fallback's unknown work). An `uncertain` job stays with its recovery."""
-    if wake.get("run_job_state") not in RETRYABLE_JOBS:
+    """Whether running the stopped run's job again repeats nothing: it wrote nothing to Tico (`attempts.writes`), and it
+    never started (no event at all) or the rule auto_reconcile resumes by finds it safe (retry_facts: its host reports
+    its tools, it called none that can change things, used no OK, and no fallback's unknown work)."""
+    if wake.get("run_writes"):
         return False
     if (
         not wake.get("started_at")
@@ -150,22 +191,10 @@ def replay_safe(c: Any, wake: dict[str, Any]) -> bool:
     return bool(retry_facts(c, dict(job), wake.get("started_at"), wake.get("finished_at"))["safe"])
 
 
-def may_wake(c: Any, v: Any, root: Any, actor: str) -> bool:
-    """Whether viewer `v`, a person, may wake `actor` in this root now: they may post here, the bot is in its
-    audience, and their @mention of it would wake it (thread_record._writable: Write on it), the one gate both use."""
-    from . import thread_record, threads
-
-    who = getattr(v, "who", v)
-    if not H.is_human(getattr(who, "actor", "")) or getattr(who, "support", "") or getattr(who, "view", ""):
-        return False
-    if not threads.can_post(c, v, root) or not threads.audience_has(c, root, actor):
-        return False
-    return bool(thread_record._writable(c, who.actor, [(actor, "mention")]))
-
-
 def held(c: Any, bot_id: str) -> tuple[str, str] | None:
     """(code, words) when the bot may take no new work now (paused, quarantined, draining, out of budget), else None.
-    A Retry refused for one of these claims nothing."""
+    It reads and writes nothing else (usage_limits.state, not `blocked`, which logs). A Retry refused for one of these
+    claims nothing."""
     from . import usage_limits
 
     limits: Any = usage_limits
@@ -177,18 +206,45 @@ def held(c: Any, bot_id: str) -> tuple[str, str] | None:
         or c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot_id,)).fetchone()
     ):
         return "paused", "This agent is paused: retry once it is resumed"
-    if limits.blocked(c, bot_id):
+    if limits.state(c, bot_id)["blocked"]:
         return "out_of_budget", "This agent is out of budget: retry once its budget allows"
     return None
 
 
-def _saved(c: Any, retry_id: str, wake_id: str) -> dict[str, Any] | None:
-    row = c.execute("SELECT outcome FROM wake_retries WHERE attempt_id=? AND wake_id=?", (retry_id, wake_id)).fetchone()
-    return {**json.loads(row[0]), "replayed": True} if row else None
+def refusal(c: Any, wake: dict[str, Any]) -> tuple[str, str] | None:
+    """(code, words) when a Retry of this standing stopped wake is refused, else None: the one check the status row's
+    `retryable` and the route both make."""
+    if not wake.get("own_job") or wake["own_job"] != wake.get("run_job"):
+        return "not_retryable", "This message went into a run started elsewhere: ask again here"
+    if wake.get("run_job_state") not in RETRYABLE_JOBS:
+        return "not_retryable", "This run may have done something outside Tico: it waits for its recovery review"
+    if c.execute(
+        "SELECT 1 FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='dismiss'",
+        (wake["run_job"], wake["run"]),
+    ).fetchone():
+        return "dismissed", "Its recovery review dismissed this run"
+    if not replay_safe(c, wake):
+        return "not_retryable", "This run may have done something outside Tico: it waits for its recovery review"
+    return held(c, H.actor_id(wake["recipient"]))
 
 
-def retry(c: Any, auth: Any, who: Any, wake_id: str, retry_id: str) -> dict[str, Any]:
-    """Queue the stopped run's job again, once: the claim described above, in the caller's write transaction."""
+def may_wake(c: Any, v: Any, thread: Any, actor: str) -> bool:
+    """Whether viewer `v`, a person, may wake `actor` by a message in `thread` (the wake's own thread, so an archived
+    sub-thread refuses whatever its root allows): they may post there, the bot is in its audience, and their @mention
+    of it would wake it (thread_record._writable: Write on it), the one gate both use."""
+    from . import thread_record, threads
+
+    who = getattr(v, "who", v)
+    if not H.is_human(getattr(who, "actor", "")) or getattr(who, "support", "") or getattr(who, "view", ""):
+        return False
+    if thread is None or not threads.can_post(c, v, thread) or not threads.audience_has(c, thread, actor):
+        return False
+    return bool(thread_record._writable(c, who.actor, [(actor, "mention")]))
+
+
+def authorized(c: Any, auth: Any, who: Any, wake_id: str) -> dict[str, Any]:
+    """The wake, when the caller reads its message and may wake its bot in its thread: 404 for a wake they cannot read,
+    403 when they may not wake the bot there. The route makes it before an Idempotency-Key's saved answer is read."""
     from . import threads
 
     v = threads.viewer(auth, who)
@@ -199,29 +255,40 @@ def retry(c: Any, auth: Any, who: Any, wake_id: str, retry_id: str) -> dict[str,
     message = H.message(c, wake["message_id"])
     if not message or not threads.message_readable(c, v, message):
         raise Problem("not_found", "Wake not found", 404)
-    root = threads.thread_row(c, wake["root_id"])
-    if root is None or not may_wake(c, v, root, wake["recipient"]):
+    if not may_wake(c, v, threads.thread_row(c, message["conversation_id"]), wake["recipient"]):
         raise Problem("forbidden", NOT_YOURS, 403)
+    return wake
+
+
+def _saved(c: Any, retry_id: str, wake_id: str) -> dict[str, Any] | None:
+    row = c.execute("SELECT outcome FROM wake_retries WHERE attempt_id=? AND wake_id=?", (retry_id, wake_id)).fetchone()
+    return {**json.loads(row[0]), "replayed": True} if row else None
+
+
+_MOVED = {
+    "superseded": ("superseded", "A newer message or a later turn has replaced this one"),
+    "answered": ("answered", "Its run already replied"),
+    # not `task_*`: that prefix is the task engine's flat refusal (app.py)
+    "task_ended": ("ended", "Its task has ended"),
+}
+
+
+def retry(c: Any, auth: Any, who: Any, wake_id: str, retry_id: str) -> dict[str, Any]:
+    """Queue the stopped run's job again, once: the claim described above, in the caller's write transaction."""
+    wake = authorized(c, auth, who, wake_id)
     saved = _saved(c, retry_id, wake_id)
     if saved:
         return saved
     if wake["run"] != retry_id:
         raise Problem("moved_on", "This wake has moved on since that run stopped. Refresh to see it.", 409)
     why = moved_on(c, wake)
-    if why == "superseded":
-        raise Problem("superseded", "A newer message or a later turn has replaced this one", 409)
-    if why == "task_ended":  # not `task_*`: that prefix is the task engine's flat refusal (app.py)
-        raise Problem("ended", "Its task has ended", 409)
     if why:
-        raise Problem("not_stopped", "This run is not stopped any more. Refresh to see it.", 409)
-    if not replay_safe(c, wake):
-        raise Problem(
-            "not_retryable", "This run may have done something outside Tico: it waits for its recovery review", 409
-        )
+        code, words = _MOVED.get(why, ("not_stopped", "This run is not stopped any more. Refresh to see it."))
+        raise Problem(code, words, 409)
+    refused = refusal(c, wake)
+    if refused:
+        raise Problem(refused[0], refused[1], 409)
     bot_id = H.actor_id(wake["recipient"])
-    gate = held(c, bot_id)
-    if gate:
-        raise Problem(gate[0], gate[1], 409)
     now = H.now()
     outcome = {"wake_id": wake_id, "retry_id": retry_id, "job_id": wake["run_job"], "state": "queued", "at": now}
     claimed = c.execute(
@@ -258,9 +325,10 @@ router = api_routing.router()
         "WakeRetried",
         parameters={"wake_id": "The stopped status row's `wake_id`"},
         responses={
+            "404": error("Wake not found, or its message is not yours to read"),
             "403": error("Only a person who may wake this agent in this chat"),
             "409": error(
-                "The wake moved on (retried, superseded, task ended), may have done something outside Tico, or its agent is paused, quarantined or out of budget"
+                "The wake moved on (retried, superseded, answered, task ended), went into a run started elsewhere, may have done something outside Tico, was dismissed by its recovery review, or its agent is paused, quarantined or out of budget"
             ),
         },
     ),
@@ -270,7 +338,11 @@ def retry_wake(request: Request, wake_id: str, body: WakeRetry, deps: Injected) 
     auth: Any = deps.auth
     who = request.state.identity
 
+    def check(c: Any) -> None:
+        # Made before a reused Idempotency-Key's saved answer is read: that answer never outlives the right to retry.
+        authorized(c, auth, who, wake_id)
+
     def run(c: Any) -> dict[str, Any]:
         return retry(c, auth, who, wake_id, body.retry_id)
 
-    return deps.mutate(request, body, run)
+    return deps.mutate(request, body, run, check=check)

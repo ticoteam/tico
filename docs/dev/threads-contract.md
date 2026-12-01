@@ -568,32 +568,27 @@ newest first, so a chat that draws a bot's first row says the latest:
   again is `up_next`, whatever an earlier run of it posted.
 - `no_reply` / `stopped`: its run ended (completed / failed, stopped or lost) with no such post: kept a minute.
   `stopped` lasts past the minute while the wake stands (backend/wake_retry.py): it is the bot's newest wake by a person
-  in the root, its run's own job is still left `failed`, `canceled` or `uncertain` on that run, and its task (if any) is
-  open with no later completed turn of the bot on it. It clears when it is retried (its job is queued: `up_next`), a
-  person's newer message to that bot here or a later completed turn on the task supersedes it, or its task ends (done
-  or closed, which sends a `bot_status` change). Nobody dismisses it. `retryable` is true only when running it again
-  repeats nothing (it never started, or `retry_facts` finds it safe, the rule `auto_reconcile` resumes by) and its job
-  is `failed` or `canceled`, and the reader may wake the bot here (they may post, it is in the audience, and their
-  @mention of it would wake it); then `retry_id` is the stopped run's id, else null. An `uncertain` job stays with its
-  recovery review. `wake_id` (every row) is the wake of `message_id`.
+  in the root (a moot one, which never reached it, aside), its run's own job is still left `failed`, `canceled` or
+  `uncertain` on that run, and its task (if any) is open with no later completed turn of the bot on it. It clears when
+  it is retried (its job is queued: `up_next`), a person's newer message to that bot here or a later completed turn on
+  the task supersedes it, its run's answer is posted after it (whoever may read it), or its task ends; any of those
+  clears it within its first minute too. A task's end and a completed turn on it send a `bot_status` change to the
+  roots of its stopped wakes, a chat whose message is on the task by its refs included. Nobody dismisses it.
+  `retryable` is true only when nothing refuses a Retry (`wake_retry.refusal`, which the route makes too): the wake's
+  own job is the stopped run's (a message steered into a run started elsewhere retries nothing here), that job is
+  `failed` or `canceled` (an `uncertain` one stays with its recovery review), the review did not dismiss it, the run
+  wrote nothing to Tico and running it again repeats nothing (it never started, or `retry_facts` finds it safe, the
+  rule `auto_reconcile` resumes by), and its bot is not paused, quarantined, draining or out of budget; and the reader
+  may wake the bot in the message's own thread (they may post there, so an archived sub-thread refuses, it is in the
+  audience, and their @mention of it would wake it). Then `retry_id` is the stopped run's id, else null. `wake_id`
+  (every row) is the wake of `message_id`.
 - Retry: `POST /api/v2/wakes/{wake_id}/retry {"retry_id"}` queues the stopped run's job again in one write
   transaction, claimed once per stopped run (`wake_retries`, keyed by the run): a second click, whatever its
   Idempotency-Key, answers the first's outcome (`replayed: true`) and queues nothing; a replacement run that stops too
-  has its own `retry_id`. 404 for a wake the caller cannot read, 403 when they may not wake the bot here, 409
-  `moved_on`, `superseded`, `ended`, `not_stopped` or `not_retryable`, and 409 `paused`, `quarantined` or
+  has its own `retry_id`. Who may retry is checked before a reused key's saved answer is read, so it never outlives the
+  right. 404 for a wake the caller cannot read, 403 when they may not wake the bot in its thread, 409 `moved_on`,
+  `superseded`, `answered`, `ended`, `not_stopped`, `not_retryable` or `dismissed`, and 409 `paused`, `quarantined` or
   `out_of_budget` while its bot may take no work, which claims nothing, so it can be retried once that lifts.
-- `up_next`: it is running elsewhere; "Finishing <task title>" or "Finishing # <thread title>" only when the viewer
-  reads that task or thread, else "Busy with other work".
-- `cant_reply`, `fix` set: paused or draining → "Paused" (bot Info); its computer offline or none → "Its computer is
-  offline" (Settings > Devices, `#/settings/computers`, as for a missing sign-in); out of budget or quota → "Out of budget" (`#/finance`); no sign-in for its tool → "Claude sign-in needed on
-  <computer>" (the tool's login name); the loop guard capped it → "Waiting: too many bot turns this hour"; any other
-  claim refusal → its `health.HELD` words. Refusals are the scheduler's `queue-refusal:<bot>` record (one per bot,
-  carrying its computer), written only when the reason changes.
-
-SSE: a `threads` event `bot_status` `{"thread_id": <root>, "bots": [...], "version"}`, rendered per viewer, to the root's readers
-(`bots` only to a stream whose `?thread=` is under that root; the others get the event without it) whenever a wake, job, attempt, refusal, bot state or drain changes for it; a run's steps send at most one per root
-every 1 s (`changes_bot_status`), and a step held back is sent by the scheduler's next tick
-(`thread_bot_status.send_trailing`).
 
 ## 5. C4: order and read state
 - `messages.seq` is per install, strictly increasing, from `sequences('messages')`. Tree order:

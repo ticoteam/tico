@@ -14,8 +14,10 @@ reads) and one for its wakes no run took yet (naming the newest), in plain words
 - `replied`, `no_reply`, `stopped`: how it ended, for ENDED_S after the run ended. `replied` only when the run that took
   it posted after it: its reply (`refs.turn_id`) or a tool post the run made (`refs.by_run`, hubdb._write_message).
   A run that answered with a tool post is `replied` while it is still going. `stopped` lasts past ENDED_S while the
-  wake still stands (backend/wake_retry.py: until it is retried, a newer wake or turn supersedes it, or its task ends),
-  with whether the reader may Retry it (`retryable`) and, when they may, its run's id as `retry_id`.
+  wake still stands (backend/wake_retry.py: until it is retried, a newer wake or turn supersedes it, its run's answer
+  is posted, or its task ends; any of those clears it within the minute too), with whether the reader may Retry it
+  (`retryable`: wake_retry.refusal, and they may wake the bot in its thread) and, when they may, its run's id as
+  `retry_id`.
 
 At most MAX_BOTS bots, oldest wait first. Read for one root at a time, in a fixed number of queries plus a few per
 listed bot: the root's wakes with their job and run, the viewer's check of their messages, and the runs' replies.
@@ -23,7 +25,7 @@ listed bot: the root's wakes with their job and run, the viewer's check of their
 
 import json
 
-from . import runner_online
+from . import runner_online, wake_retry
 from .harnesses import EXTERNAL_HARNESSES
 from .store import H, bot_readiness, readiness_document
 
@@ -109,26 +111,14 @@ _WAKES_SQL = (
     f"took AS (SELECT a.id, a.bot_id FROM attempts a WHERE {_RUN_LIVE} "
     f"UNION ALL SELECT a.id, a.bot_id FROM attempts a WHERE {_RUN_ENDED}), "
     f"picked(id) AS ({_PICKED_SQL}) "
-    "SELECT d.id AS wake_id, d.recipient, d.state, d.message_id, d.root_id, d.created_at, j.state AS job, a.id AS run, "
-    "a.state AS run_state, COALESCE(a.started_at, a.created_at) AS started, a.started_at, a.finished_at, "
-    "rj.id AS run_job, rj.state AS run_job_state, rj.attempt_id AS run_job_attempt, "
+    f"SELECT {wake_retry.WAKE_COLUMNS}, "
     "(SELECT m.conversation_id FROM jobs s JOIN messages m ON m.id=s.message_id WHERE s.id=a.job_id) AS run_thread, "
     "(d.recipient IN (SELECT bot FROM outside) AND EXISTS (SELECT 1 FROM messages c WHERE c.id=d.carrier_id "
     "AND c.read_at IS NULL)) AS outside_unread FROM message_deliveries d "
-    "LEFT JOIN jobs j ON j.message_id=COALESCE(d.carrier_id, d.message_id) AND 'bot:'||j.bot_id=d.recipient "
-    "LEFT JOIN attempts a ON a.id=COALESCE(j.attempt_id, "
-    "(SELECT i.attempt_id FROM attempt_inputs i WHERE i.message_id=d.message_id)) AND 'bot:'||a.bot_id=d.recipient "
-    "LEFT JOIN jobs rj ON rj.id=a.job_id WHERE d.id IN (SELECT id FROM picked) ORDER BY d.created_at"
+    f"{wake_retry.WAKE_JOINS} WHERE d.id IN (SELECT id FROM picked) ORDER BY d.created_at"
 )
-# Each post of these runs in the root by the run's own bot: its reply or a tool post it made. The run a run-token
-# post names is its own (`by_run`, which the server stamps), whatever `turn_id` its caller wrote; another bot's post
-# naming the run is not its answer.
-_REPLIES_SQL = (
-    "SELECT run, id FROM (SELECT COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) AS run, "
-    "id, sender_id FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE id=?1 OR root_id=?1) "
-    "AND seq>?2 AND sender_id LIKE 'bot:%' AND deleted_at IS NULL) p "
-    "WHERE run IN (SELECT value FROM json_each(?3)) AND sender_id=(SELECT 'bot:'||bot_id FROM attempts WHERE id=p.run)"
-)
+# Each post of these runs in the root by the run's own bot (wake_retry.REPLIES_SQL: read from the runs' own posts).
+_REPLIES_SQL = wake_retry.REPLIES_SQL
 # The root's newest `bot_status` change, the newest of its time first (the partial index changes_bot_status walked
 # back one step), its seq the read's version.
 _LAST_STATUS_SQL = (
@@ -189,14 +179,30 @@ def send_trailing(c, roots=None):
     return wrote
 
 
-def send_for_task(c, task_id):
-    """One `bot_status` change for each root of the task's threads: its end clears a stopped wake there
-    (wake_retry.moved_on), which no wake, job or attempt change says. Returns how many it wrote."""
+# The roots of the wakes on task ?1 whose run stopped, of bot ?2's runs only when it is given: each run's own job's
+# message, and the messages steered into it (read from the task's runs, attempts_task), and with no bot the task's own
+# threads. A message on the task by its refs, in another chat, is found by its run, which carries the task.
+_STOPPED_ROOTS_SQL = (
+    "SELECT COALESCE(t.root_id,t.id) AS r FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
+    "AND j.attempt_id=a.id JOIN messages m ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id "
+    "WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND j.state IN ('failed','canceled','uncertain') "
+    "UNION SELECT COALESCE(t.root_id,t.id) FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
+    "AND j.attempt_id=a.id JOIN attempt_inputs i ON i.attempt_id=a.id JOIN messages m ON m.id=i.message_id "
+    "JOIN conversations t ON t.id=m.conversation_id "
+    "WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND j.state IN ('failed','canceled','uncertain') "
+    "UNION SELECT COALESCE(root_id,id) FROM conversations WHERE ?2 IS NULL AND task_id=?1"
+)
+
+
+def send_for_task(c, task_id, bot_id=None):
+    """One `bot_status` change for each root where the task's end (no `bot_id`) or a turn of `bot_id` on it that
+    completed clears a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says: the roots
+    of its stopped wakes (_STOPPED_ROOTS_SQL), and on its end its own threads. Returns how many it wrote."""
     return c.execute(
         "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
         "SELECT DISTINCT 'threads','bot_status',r,r,strftime('%Y-%m-%dT%H:%M:%fZ','now') "
-        "FROM (SELECT COALESCE(root_id,id) AS r FROM conversations WHERE task_id=?)",
-        (task_id,),
+        f"FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL",
+        (task_id, bot_id),
     ).rowcount
 
 
@@ -220,11 +226,8 @@ def candidates(c, v, root_id):
     reads, with `kind` (up_next, capped, working, replied, no_reply or stopped), `run` (the run that took it, None
     while none has) and, when stopped, `retryable`. The viewer's check comes first: no wake `v` cannot read is counted
     or limited."""
-    from . import wake_retry
-
     since = H.shift(H.now(), seconds=-ENDED_S)
     newest, stopped = wake_retry.stopped_newest(c, root_id)
-    root_row = H.conversation(c, root_id) if stopped else None
     rows = [dict(r) for r in c.execute(_WAKES_SQL, (root_id, since, json.dumps(sorted(stopped.values()))))]
     seqs = _readable(c, v, [r["message_id"] for r in rows])
     # Two wakes of the same instant keep the order of their messages: `status` says the newest ending first, and a
@@ -238,8 +241,8 @@ def candidates(c, v, root_id):
         first = min(seqs[r["message_id"]] for r in rows if r["run"])
         posts = c.execute(_REPLIES_SQL, (root_id, first, json.dumps(runs))).fetchall()
         # only a reply the viewer reads answers the wake for them (a post in a sub-thread hidden from them does not)
-        shown = _readable(c, v, [mid for _, mid in posts])
-        for run, mid in posts:
+        shown = _readable(c, v, [mid for _, mid, _ in posts])
+        for run, mid, _ in posts:
             if mid in shown:
                 replies[run] = max(replies.get(run, 0), shown[mid])
     out = []
@@ -247,13 +250,13 @@ def candidates(c, v, root_id):
         run, seq = r["run"], seqs[r["message_id"]]
         going = r["run_state"] in RUNNING
         recent = bool(run) and (going or (r["finished_at"] or "") >= since)
-        # Whether it stands stopped (backend/wake_retry.py): read only for a bot's newest wake whose run stopped with
-        # no reply to it (a run that answered and then stopped left no question unanswered).
-        stands = (
-            stopped.get(r["recipient"]) == r["wake_id"]
-            and (replies.get(run) or 0) <= seq
-            and wake_retry.moved_on(c, r, newest) is None
+        # Why a stopped run's wake moved on (backend/wake_retry.py), read only for a run that ended stopped: None while
+        # it stands. A newer wake, an answer or its task's end clears it at once, within the minute too.
+        ended_stopped = bool(run) and not going and r["run_state"] != "completed"
+        gone = (
+            wake_retry.moved_on(c, r, newest) if ended_stopped and (recent or r["wake_id"] in stopped.values()) else ""
         )
+        stands = stopped.get(r["recipient"]) == r["wake_id"] and gone is None
         if r["state"] == "capped":
             kind = "capped"
         elif r["job"] == "queued":
@@ -264,6 +267,8 @@ def candidates(c, v, root_id):
             kind = "working"
         elif r["job"] in LIVE_JOBS:
             kind = "up_next"  # its job is live, and no run of it is going yet
+        elif recent and gone in wake_retry.GONE:
+            continue
         elif recent:
             kind = "no_reply" if r["run_state"] == "completed" else "stopped"
         elif r["outside_unread"]:
@@ -275,8 +280,8 @@ def candidates(c, v, root_id):
         retryable = bool(
             kind == "stopped"
             and stands
-            and wake_retry.replay_safe(c, r)
-            and wake_retry.may_wake(c, v, root_row, r["recipient"])
+            and wake_retry.refusal(c, r) is None
+            and wake_retry.may_wake(c, v, H.conversation(c, r["message_thread"]), r["recipient"])
         )
         out.append({**r, "kind": kind, "run": run if kind in ("working", *ENDED) else None, "retryable": retryable})
     return out
