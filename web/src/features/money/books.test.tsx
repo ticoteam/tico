@@ -177,6 +177,23 @@ describe('Payables @s406 @s449', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Void' }));
     await waitFor(() => expect(posted.slice(-1)).toEqual([{ kind: 'bill_void', payload: { bill_id: 'b2', reason: 'Twice' } }]));
   });
+
+  it('a scheduled bill is taken off its schedule from its menu, and stays open', async () => {
+    const scheduled = doc({ id: 'b3', kind: 'bill', vendor: { name: 'Acme' }, total: 8000, remaining: 8000, status: 'scheduled', pay_on: '2099-01-01' });
+    const { posted } = serve([
+      ['/finance/bills/b3', scheduled],
+      ['status=draft', { bills: [] }],
+      ['/finance/bills', { bills: [scheduled], bills_email: '' }],
+    ]);
+    show('/company/finance?tab=payables&panel=bill:b3');
+    const panel = await screen.findByRole('complementary', { name: 'Acme' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'More for Acme' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unschedule' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Unschedule bill' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Reason' }), { target: { value: 'Finance is turning off' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Unschedule' }));
+    await waitFor(() => expect(posted.slice(-1)).toEqual([{ kind: 'bill_unschedule', payload: { bill_id: 'b3', reason: 'Finance is turning off' } }]));
+  });
 });
 
 describe('Receivables @s407', () => {
@@ -505,6 +522,7 @@ describe('Money stays the person’s own press @s406 @s407 @s411', () => {
       ['finance.markPaid', { kind: 'bill', doc: 'b1', amount: 10 }],
       ['finance.markPaid', { kind: 'invoice', doc: 'i1', amount: 10 }],
       ['finance.voidBill', { bill: 'b1' }],
+      ['finance.unscheduleBill', { bill: 'b1' }],
       ['finance.sendInvoice', { invoice: 'i1' }],
       ['finance.writeOff', { invoice: 'i1', amount: 10 }],
       ['finance.unfreezeCard', { card: 'c1' }],

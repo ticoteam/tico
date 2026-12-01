@@ -52,20 +52,22 @@ beforeEach(() => {
   mod = finance();
   freezes = {};
   queryClient.clear();
+  // Only the routes this page calls, each by method and exact path: anything else is refused, so a wrong call fails.
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
+    const path = new URL(String(url), 'http://tico.test').pathname;
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    let answer: unknown = { modules: [mod] };
-    if (method !== 'GET') {
-      sent.push({ url: String(url), body });
-      if (String(url).endsWith('/api/v2/modules/finance')) {
-        if (body.state === 'turning_off') mod = finance({ state: 'turning_off', phase: mod.readiness.ready ? 'ready' : 'turning_off', readiness: mod.readiness });
-        if (body.state === 'on') mod = finance({ running: mod.running, phase: 'on' });
-        if (body.off_at_restart !== undefined) mod = { ...mod, off_at_restart: body.off_at_restart as boolean };
-        answer = mod;
-      } else if (String(url).endsWith('/freeze-cards')) answer = { readiness: mod.readiness, cards: freezes };
-      else answer = mod.readiness;
-    }
+    let answer: unknown;
+    if (method === 'GET' && path === '/api/v2/modules') answer = { modules: [mod] };
+    else if (method === 'POST' && path === '/api/v2/modules/finance') {
+      if (body.state === 'turning_off') mod = finance({ state: 'turning_off', phase: mod.readiness.ready ? 'ready' : 'turning_off', readiness: mod.readiness });
+      if (body.state === 'on') mod = finance({ running: mod.running, phase: 'on' });
+      if (body.off_at_restart !== undefined) mod = { ...mod, off_at_restart: body.off_at_restart as boolean };
+      answer = mod;
+    } else if (method === 'POST' && path === '/api/v2/finance/turn-off/freeze-cards') answer = { readiness: mod.readiness, cards: freezes };
+    else if (method === 'POST' && path === '/api/v2/finance/turn-off/acknowledge') answer = mod.readiness;
+    else throw new Error(`unexpected request: ${method} ${path}`);
+    if (method !== 'GET') sent.push({ url: path, body });
     return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
@@ -122,14 +124,14 @@ describe('Settings > Modules: Finance', () => {
     const sheet = await screen.findByRole('dialog');
     freezes = { 'card-1': { status: 'committed', reason: '' }, 'card-2': { status: 'denied', reason: 'The card is already being changed' } };
     fireEvent.click(within(sheet).getByRole('button', { name: 'Freeze all' }));
-    await waitFor(() => expect(sent.at(-1)?.url).toMatch(/\/api\/v2\/finance\/turn-off\/freeze-cards$/));
+    await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/finance/turn-off/freeze-cards'));
     // The card the freeze left active is named with its reason; the one it froze is not.
     const left = await within(sheet).findByRole('alert', { name: 'Not frozen' });
     expect(left.textContent).toBe('Not frozen, Travel ••1111: The card is already being changed');
     fireEvent.click(within(sheet).getAllByRole('button', { name: 'Keep active' })[1]!);
-    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ what: 'card', card_id: 'card-2', keep: true }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/finance/turn-off/acknowledge', body: { what: 'card', card_id: 'card-2', keep: true } }));
     fireEvent.click(within(sheet).getByRole('button', { name: 'Keep stopped' }));
-    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ what: 'gateway_key', keep: true }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/finance/turn-off/acknowledge', body: { what: 'gateway_key', keep: true } }));
   });
 
   it('confirms the turn-off at the next restart once nothing is open, and the banner cancels it', async () => {

@@ -375,8 +375,13 @@ def _reopened(c: Any, blockers: Any, at: str) -> None:
     _finance_turn_off.reopened(c, blockers, at)
 
 
-# Turning Finance off (finance/turn_off.py): its nine blockers, and its final check's two outcomes at a start.
-TURN_OFF = module_state.Hooks(readiness=_readiness, wind_down=_wind_down, reopened=_reopened)
+def _resumed(c: Any, at: str) -> None:
+    _finance_turn_off.resumed(c, at)
+
+
+# Turning Finance off (finance/turn_off.py): its nine blockers, its final check's two outcomes at a start, and what a
+# cancelled turn-off lets go ahead.
+TURN_OFF = module_state.Hooks(readiness=_readiness, wind_down=_wind_down, reopened=_reopened, resumed=_resumed)
 
 
 def register() -> None:

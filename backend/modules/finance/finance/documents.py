@@ -790,6 +790,33 @@ def bill_schedule(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     )
 
 
+def bill_unschedule(ctx: Ctx, who: str, p: V.Payload) -> Plan:
+    """Take a scheduled bill off its schedule, leaving it open: unpaid, not voided, with no payment asked for. Refused
+    while a payment for it is live (cancel that first). An ask to pay it that waits on an OK is withdrawn."""
+    V.only(p, ("bill_id", "reason"))
+    bill = _doc(ctx, "bill", V.text(p, "bill_id", 80))
+    if who != SYSTEM and not _sees_doc(ctx, who, "bill", bill):
+        raise FinanceError(NOT_FOUND, "no such bill in your view")
+    _need_status("bill", bill, ("scheduled",), "only a scheduled bill is unscheduled")
+    if SK.live_payment(ctx.c, f"bill:{bill['id']}") is not None:
+        raise FinanceError(CONFLICT, "a payment for this bill is already live; cancel it first")
+    reason = V.opt_text(p, "reason", 300) or "unscheduled"
+
+    def apply(aid: str) -> Result:
+        from .actions import withdraw_bill_asks
+
+        _unschedule(ctx, bill, SK.loads(bill["schedule"]), "unscheduled", reason, 0)
+        withdraw_bill_asks(ctx, str(bill["id"]), aid, "the bill was unscheduled")
+        return {"bill_id": str(bill["id"]), "status": "open"}
+
+    return Plan(
+        K.default_gate(ctx.org, who, "bill_unschedule"),
+        f"Take bill {bill['number'] or bill['id']} off its schedule",
+        apply,
+        facts={"amount": _left("bill", bill), "counterparty": str(bill["contact_name"] or "")},
+    )
+
+
 def bill_void(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     """Void a bill: a draft releases its holds; an entered one is reversed. One with money settled against it, or a
     live payment, is refused until those are undone."""
@@ -2603,6 +2630,7 @@ PLANNERS = {
     "bill_update": bill_update,
     "bill_approve": bill_approve,
     "bill_schedule": bill_schedule,
+    "bill_unschedule": bill_unschedule,
     "bill_mark_paid": bill_mark_paid,
     "bill_void": bill_void,
     "invoice_create": invoice_create,

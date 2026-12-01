@@ -125,10 +125,12 @@ def delivery(c: Any, preset: str, body: Mapping[str, object]) -> str:
     return KEPT if kept else SEEN
 
 
-def pass_once(store: Any, vault: object, settings: Any, *, now: str) -> list[str]:
-    """One pass: the books connections' triggers that are missing are made first (books_link.ensure_triggers), then the
-    grants of stopped books are taken off, then the books pass runs. Returns what the pass recorded."""
-    books_link.ensure_triggers(store, now=now)
+def pass_once(store: Any, vault: object, settings: Any, *, now: str, triggers: bool = True) -> list[str]:
+    """One pass: the books connections' triggers that are missing are made first (books_link.ensure_triggers; not in
+    Finance's catch-up, which makes them after its backlog), then the grants of stopped books are taken off, then the
+    books pass runs. Returns what the pass recorded."""
+    if triggers:
+        books_link.ensure_triggers(store, now=now)
     return _revoke_stopped(store, vault, settings, now=now) + _sync_pass(store, vault, settings, now=now)
 
 
@@ -223,7 +225,7 @@ def withhold(store: Any, *, now: str) -> int:
         return SX.withhold_writes(c, book.mirror_connection_id, REHEARSAL_WHY, now)
 
 
-def _reading(store: Any) -> bool:
+def reading(store: Any) -> bool:
     """Whether this install's mirrored books are still being read in full: then the next page is read at once."""
     with store.read() as c:
         book = SL.book(c)
@@ -241,7 +243,7 @@ def _loop(store: Any, vault: object, settings: Any, rehearsal: bool, halt: threa
                 withhold(store, now=tico.now())
             else:
                 problems = pass_once(store, vault, settings, now=tico.now())
-                more = not problems and _reading(store)
+                more = not problems and reading(store)
         except Exception:
             log.exception("Finance books sync failed")
         if not more:

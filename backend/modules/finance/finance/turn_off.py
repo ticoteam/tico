@@ -22,18 +22,21 @@ Warnings never block: open bills (tracked elsewhere once Finance is off) and rul
 The fence (`fenced`): while Finance is turning off (and when it reads Ready), every new money obligation is refused
 with "Finance is being turned off": a payment or transfer, a card issued, reissued, unfrozen or given a higher limit, a
 bill scheduled, and any action that would open a new Finance ask. What winds Finance down still runs: freezing,
-cancelling and resolving cards, cancelling a payment or transfer (the bank look-up included), paying, marking paid or
-voiding a bill, and budget edits. Budgets and holds keep enforcing until Finance is off.
+cancelling and resolving cards, cancelling a payment or transfer (the bank look-up included), paying, marking paid,
+unscheduling or voiding a bill, and budget edits. Budgets and holds keep enforcing until Finance is off.
 
 The final check (`wind_down` / `reopened`, run by module_state.final_checks in one `BEGIN IMMEDIATE` write before any
 Finance worker or route starts): with nothing open, every soft hold still held is released (reason "Finance turned
 off"), waiting `fin_inbox` and `fin_events` rows stay as they are, and the time Finance went off is kept (`OFF_KEY`).
 With anything open the owner is told what reopened, and Finance starts as usual to finish it.
 
-The catch-up (`catch_up`, from Finance's lifespan when Finance starts On after being off): the org chart's view grants
-are revalidated, any missed books period is opened, then every bank and books connection syncs in full, and only after
-that are the inbox and events kept from before drained, skipping what the sync has since read fresher; last the books'
-webhook triggers are made again. Until it ends Finance upkeep leaves the kept events alone (`catching_up`).
+The catch-up (`catch_up`, a job of Finance's lifespan when Finance starts On after being off, before its bank and books
+workers start): every inbox row not yet handled is set aside, the org chart's view grants are revalidated, any missed
+books period is opened, then every bank connection syncs in full and the books are read through. Only then is the kept
+inbox handed on, skipping a bank event whose connection has since been read fresher; then the bank and books workers
+start, and last the books' webhook triggers are made again. A sync that keeps failing hands the backlog on as it is
+after a few tries, and the owner is told. Kept `finance.*` events are never marked handled by the catch-up: until it
+ends Finance upkeep leaves them alone (`catching_up`), then delivers each as usual.
 
 The turn-off's own bookkeeping (the owner's acknowledgements and when Finance went off) lives in `registry_metadata`
 under `OFF_KEY`, never in a `fin_*` table: turning Finance off and on again keeps every `fin_*` table's row count."""
@@ -41,6 +44,7 @@ under `OFF_KEY`, never in a `fin_*` table: turning Finance off and on again keep
 import hashlib
 import json
 import sqlite3
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
@@ -74,6 +78,7 @@ WIND_DOWN = frozenset(
         "card_resolve",
         "payment_cancel",
         "bill_mark_paid",
+        "bill_unschedule",
         "bill_void",
         "budget_create",
         "budget_update",
@@ -457,6 +462,27 @@ def reopened(c: sqlite3.Connection, blockers: Sequence[Mapping[str, Any]], at: s
         c.execute("RELEASE fin_turn_off_notice")
 
 
+def resumed(c: sqlite3.Connection, at: str) -> None:
+    """A turn-off cancelled (Finance back to on, in the same write): each card held back for want of an allocation that
+    has one now is issued, as an allocation edit would have issued it had Finance not been turning off."""
+    from . import cards
+    from .context import is_set_up, load
+
+    if not is_set_up(c):
+        return
+    held = [
+        str(r[0])
+        for r in c.execute(
+            "SELECT id FROM fin_cards WHERE sync_status=? AND status!='canceled' ORDER BY created_at, id",
+            (cards.WAITING,),
+        ).fetchall()
+    ]
+    if held:
+        ctx = load(c, at)
+        for card_id in held:
+            cards.sync(ctx, card_id, "", SYSTEM)
+
+
 # ------------------------------------------------------------------------------------------------ the catch-up
 def off_since(c: sqlite3.Connection) -> str | None:
     """When Finance went off, while its catch-up has not run since it came back on; None otherwise."""
@@ -472,19 +498,43 @@ def catching_up(c: sqlite3.Connection) -> bool:
 RETAINED = "retained"  # fin_inbox.status of a row kept from before Finance went off, until the catch-up's sync ends
 
 
-Step = Callable[[], object]  # a full pass; what it answers is what failed in it (None or empty: nothing)
+Step = Callable[[], object]  # one pass; what it answers is what failed in it (None or empty: nothing)
 
 
 def set_aside(store: Any) -> bool:
-    """When Finance starts On after being off: the inbox rows kept from before wait out the catch-up's sync (status
-    `retained`), so no worker handles them before what the sync reads afresh. Run before Finance's workers start.
-    Whether a catch-up is due."""
+    """When Finance starts On after being off: every inbox row not yet handled, kept from before it went off or taken
+    in while it was off, waits out the catch-up's sync (status `retained`), so nothing handles it before what the sync
+    reads afresh. Run before Finance's workers start. Whether a catch-up is due."""
     with store.transaction() as c:
         since = off_since(c)
         if since is None or turning_off(c):
             return False
-        c.execute("UPDATE fin_inbox SET status=? WHERE status='new' AND created_at<=?", (RETAINED, since))
+        c.execute("UPDATE fin_inbox SET status=? WHERE status='new'", (RETAINED,))
     return True
+
+
+TRIES = 3  # full sync attempts before the kept backlog is handed on as it is, with the owner told
+PAUSE = 60.0  # seconds between attempts
+BOOK_PAGES = 1_000  # books pages one attempt reads at most while the books are still read in full
+
+
+def _full_sync(
+    store: Any, sync_bank: Step, sync_books: Step, books_reading: Callable[[], bool], halt: threading.Event
+) -> list[str]:
+    """One full bank pass, then books passes until the books are read through. What failed, in words ([] when
+    everything was read afresh)."""
+    problems = [str(p) for p in cast(Sequence[object], sync_bank() or [])]
+    with store.read() as c:
+        problems += [
+            f"the bank connection {r[0]} is in error"
+            for r in c.execute("SELECT id FROM fin_connections WHERE status='error' ORDER BY id").fetchall()
+        ]
+    for _page in range(BOOK_PAGES):
+        found = [str(p) for p in cast(Sequence[object], sync_books() or [])]
+        problems += found
+        if found or halt.is_set() or not books_reading():
+            break
+    return problems
 
 
 def catch_up(
@@ -492,13 +542,23 @@ def catch_up(
     *,
     sync_bank: Step,
     sync_books: Step,
+    books_reading: Callable[[], bool] = lambda: False,
+    resume: Callable[[], object] = lambda: None,
+    halt: threading.Event | None = None,
+    tries: int = TRIES,
+    pause: float = PAUSE,
     at: Callable[[], str] = tico.now,
 ) -> list[str]:
-    """Finance's catch-up after it was off (see the module), in order. `sync_bank` and `sync_books` run a full pass of
-    every bank and books connection; each step's own transaction. The steps it ran, by name."""
+    """Finance's catch-up after it was off (see the module), in order. `sync_bank` runs a full pass of every bank
+    connection and `sync_books` one books pass (read again while `books_reading`); each answers what failed. The kept
+    inbox is handed on only after both have read everything afresh, or after `tries` attempts, with the owner told;
+    then `resume` (Finance's bank and books workers) and the webhook presets. Kept `finance.*` events are never marked
+    handled here: upkeep delivers each once the catch-up's mark is gone. A `halt` (the app stopping) leaves the backlog
+    kept, for the next start. The steps it ran, by name."""
     from . import actions, books_link, posting
     from .context import is_set_up, load
 
+    halt = halt or threading.Event()
     ran: list[str] = []
     if not set_aside(store):
         return ran
@@ -516,39 +576,26 @@ def catch_up(
                 year, mon = int(month[:4]), int(month[5:7]) + 1
                 month = f"{year + (mon > 12):04d}-{(mon - 1) % 12 + 1:02d}"
         ran.append("periods")
-    with store.transaction() as c:  # every connection is due now: the passes below read each one in full
-        c.execute("UPDATE fin_connections SET next_sync_at=NULL WHERE status IN ('active','error')")
-    bank = sync_bank()
-    ran.append("bank_sync")
-    books = sync_books()
-    ran.append("books_sync")
+    problems: list[str] = []
+    for attempt in range(max(1, tries)):
+        with store.transaction() as c:  # every connection is due now: the passes below read each one in full
+            c.execute("UPDATE fin_connections SET next_sync_at=NULL WHERE status IN ('active','error')")
+        problems = _full_sync(store, sync_bank, sync_books, books_reading, halt)
+        ran += ["bank_sync", "books_sync"]
+        if not problems or halt.is_set() or attempt == tries - 1 or halt.wait(pause):
+            break
+    if halt.is_set():
+        return ran
     with store.transaction() as c:
         synced = at()
-        # Kept events are skipped as stale only when both passes read everything afresh. After a pass that failed
-        # (a connection in error, a books problem) they are left to upkeep's drain as usual: applied, never dropped.
-        fresh = not bank and not books and not _count(c, "SELECT count(*) FROM fin_connections WHERE status='error'")
+        # A kept bank event of a connection read through since Finance went off is older than what that read took in.
         stale = c.execute(
             "UPDATE fin_inbox SET status='ignored', processed_at=? WHERE status=? AND connection_id IN "
-            "(SELECT id FROM fin_connections WHERE last_ok_at IS NOT NULL AND last_ok_at>=?)",
+            "(SELECT id FROM fin_connections WHERE status!='error' AND last_ok_at IS NOT NULL AND last_ok_at>=?)",
             (synced, RETAINED, since),
         ).rowcount
         back = c.execute("UPDATE fin_inbox SET status='new' WHERE status=?", (RETAINED,)).rowcount
-        events = (
-            [
-                str(r[0])
-                for r in c.execute(
-                    "SELECT id FROM fin_events WHERE drained_at IS NULL AND created_at<=? ORDER BY created_at, id",
-                    (since,),
-                ).fetchall()
-            ]
-            if fresh
-            else []
-        )
-        if events:
-            c.execute(
-                f"UPDATE fin_events SET drained_at=? WHERE drained_at IS NULL AND id IN ({_marks(events)})",
-                (synced, *events),
-            )
+        events = _count(c, "SELECT count(*) FROM fin_events WHERE drained_at IS NULL")
         tico.audit(
             c,
             SYSTEM,
@@ -556,17 +603,32 @@ def catch_up(
             "finance",
             {
                 "off_at": since,
-                "synced": fresh,
+                "synced": not problems,
+                "problems": problems[:5],
                 "inbox_skipped": stale,
-                "inbox_kept": back,
-                "events_skipped": len(events),
+                "inbox_handed_on": back,
+                "events_to_deliver": events,
             },
         )
-        ran.append("drain")
-    books_link.ensure_triggers(store, now=at())
-    ran.append("webhooks")
-    with store.transaction() as c:  # only the catch-up's own mark: a turn-off asked for meanwhile keeps its acks
-        stored = _stored(c)
+        owner = tico.owner_person(c)
+        if problems and owner:
+            c.execute("SAVEPOINT fin_catch_up")
+            try:
+                tico.notice(
+                    c,
+                    owner,
+                    "Finance is back on, but its catch-up could not read everything afresh "
+                    f"({problems[0]}): what arrived while it was off is handled as it is.",
+                )
+                c.execute("RELEASE fin_catch_up")
+            except tico.Refused:
+                c.execute("ROLLBACK TO fin_catch_up")
+                c.execute("RELEASE fin_catch_up")
+        stored = _stored(c)  # only the catch-up's own mark: a turn-off asked for meanwhile keeps its acks
         stored.pop("off_at", None)
         _store_it(c, stored)
+    ran.append("drain")
+    resume()
+    books_link.ensure_triggers(store, now=at())
+    ran.append("webhooks")
     return ran

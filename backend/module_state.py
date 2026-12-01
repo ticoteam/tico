@@ -161,11 +161,13 @@ class Hooks:
                settings), no provider call
     wind_down  in the start's final write, once nothing is open: release what only the module would end (holds)
     reopened   in the same write, when something is still open: tell the module's owner what reopened
+    resumed    in the write that cancels a turn-off (turning_off back to on): restart what the fence held back
     """
 
     readiness: Callable[[sqlite3.Connection, Any], Readiness]
     wind_down: Callable[[sqlite3.Connection, str], None]
     reopened: Callable[[sqlite3.Connection, list[ModuleBlocker], str], None]
+    resumed: Callable[[sqlite3.Connection, str], None] = lambda c, at: None
 
 
 _HOOKS: dict[str, Hooks] = {}
@@ -268,6 +270,7 @@ def update(
         raise UnknownModule(module)
     stored = _stored(c)
     entry = _entry(stored.get(module))
+    was = entry["state"]
     if state is not None and state != entry["state"]:
         if state not in NEXT[entry["state"]]:
             raise Refused(f"{module} is {entry['state']}: it can go to {' or '.join(sorted(NEXT[entry['state']]))}")
@@ -282,11 +285,15 @@ def update(
             )
     if off_at_restart is not None:
         entry["off_at_restart"] = off_at_restart
+    resumed = state == "on" and was == "turning_off"
     stored[module] = entry
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (KEY, json.dumps(stored, sort_keys=True)),
     )
+    hooks = _HOOKS.get(module)
+    if resumed and hooks is not None:
+        hooks.resumed(c, at)  # a cancelled turn-off, in the same write: what its fence held back goes ahead
     return entry
 
 

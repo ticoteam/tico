@@ -15,6 +15,7 @@ Synthetic fixtures; the fake Mercury stands in for the bank."""
 import json
 import socket
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 
 import pytest
@@ -31,6 +32,7 @@ from backend.tests.helpers.api import headers
 from backend.tests.helpers.company import seed
 from backend.tests.helpers.finance_banking import _card_for_eve
 from backend.tests.helpers.finance_fixtures import (  # noqa: F401 - fixtures
+    ACME_ADDRESS,
     AT,
     OWNER,
     FakeMercury,
@@ -457,7 +459,30 @@ def test_on_off_on_keeps_every_finance_tables_row_count(books):
 
 
 # ------------------------------------------------------------------------------------------------ the catch-up
-def test_back_on_the_catch_up_syncs_in_full_before_draining_the_kept_inbox_and_events(books):
+def _back_on(books):
+    """Finance turned off at a restart, then turned on again and started: the store of that start, the catch-up due.
+    What Finance went off at."""
+    turning_off(books, off_at_restart=True)
+    books.close()
+    off = Store(books.settings)
+    assert off.boot_modules() == {"finance": "off"}
+    with off.read() as c:
+        since = T.off_since(c)
+    off.update_module_state("finance", OWNER, state="on")
+    off.close()
+    store = Store(books.settings)
+    assert store.boot_modules() == {"finance": "on"}
+    return store, since
+
+
+def test_back_on_the_catch_up_reads_bank_and_books_through_before_the_kept_inbox_and_then_the_presets(
+    books, monkeypatch
+):
+    """Review: a bank event kept from before Finance went off and one taken in while it was off both wait out the full
+    bank pass and every books page; only then is the backlog handed on, the workers started and the presets
+    registered. An event older than what the sync read is skipped."""
+    from backend.modules.finance.finance import books_link
+
     path = books.settings.db_path
     fake = FakeMercury()
     connect(books, fake)
@@ -465,102 +490,291 @@ def test_back_on_the_catch_up_syncs_in_full_before_draining_the_kept_inbox_and_e
     with books.read() as c:
         cid = c.execute("SELECT id FROM fin_connections").fetchone()[0]
     row(path, "fin_inbox", id="i-old", connection_id=cid, provider="mercury", provider_event_id="old", created_at=AT)
-    row(path, "fin_events", id="e-old", name="budget.limit", subject="b1", created_at=AT)
-    turning_off(books, off_at_restart=True)
-    books.close()
-    off = Store(books.settings)
-    assert off.boot_modules() == {"finance": "off"}
-    off.update_module_state("finance", OWNER, state="on")
-    off.close()
-
-    store = Store(books.settings)
-    assert store.boot_modules() == {"finance": "on"}
-    now = finance_tico.now()  # after Finance went off: what the catch-up's sync reads is newer than what was kept
+    store, since = _back_on(books)
+    # A Mercury webhook taken in after Finance went off (the webhook route keeps answering while it is off).
+    row(path, "fin_inbox", id="i-off", connection_id=cid, provider="mercury", provider_event_id="off", created_at=since)
+    now = finance_tico.now()
     with store.read() as c:
         assert T.catching_up(c) is True  # upkeep leaves the kept events alone meanwhile
-    assert T.set_aside(store) is True  # Finance's lifespan does this before any worker starts
     seen = []
 
+    def inbox():
+        with store.read() as c:
+            return dict(c.execute("SELECT id, status FROM fin_inbox WHERE id IN ('i-old','i-off')").fetchall())
+
     def bank():
-        with store.read() as c:  # the kept inbox is not the sync's to handle
-            seen.append(("bank", c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0]))
+        seen.append(("bank", inbox()))  # the kept inbox is not the bank pass's to handle
         assert sync_once(store, fake, now) == "ok"
 
-    def books_pass():
-        seen.append(("books", None))
+    pages = iter([True, True, False])  # the books are read in full over three passes
 
-    ran = T.catch_up(store, sync_bank=bank, sync_books=books_pass, at=lambda: now)
+    def books_pass():
+        seen.append(("books", inbox()))
+
+    monkeypatch.setattr(books_link, "ensure_triggers", lambda store, now: seen.append(("presets", inbox())))
+    ran = T.catch_up(
+        store,
+        sync_bank=bank,
+        sync_books=books_pass,
+        books_reading=lambda: next(pages),
+        resume=lambda: seen.append(("workers", inbox())),
+        at=lambda: now,
+    )
     assert ran == ["revalidate_org", "periods", "bank_sync", "books_sync", "drain", "webhooks"]
-    assert seen == [("bank", "retained"), ("books", None)]
+    kept = {"i-old": "retained", "i-off": "retained"}
+    done = {"i-old": "ignored", "i-off": "ignored"}  # both older than what the bank pass read
+    assert seen == [
+        ("bank", kept),
+        ("books", kept),
+        ("books", kept),
+        ("books", kept),
+        ("workers", done),
+        ("presets", done),
+    ]
     with store.read() as c:
-        assert (
-            c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0] == "ignored"
-        )  # older than the sync
-        assert c.execute("SELECT drained_at FROM fin_events WHERE id='e-old'").fetchone()[0] == now
         assert T.catching_up(c) is False and T.off_since(c) is None
     assert T.catch_up(store, sync_bank=bank, sync_books=books_pass) == []  # once
     store.close()
 
 
-def test_a_catch_up_whose_sync_failed_skips_no_kept_event_and_keeps_a_new_turn_offs_acks(books):
-    """Review: after a pass that failed, a kept event is not marked drained unprocessed; it is left to upkeep's drain.
-    The catch-up clears only its own mark, so an owner's keep made meanwhile stays."""
+def test_kept_finance_events_are_delivered_after_the_catch_up_even_with_no_provider_connection(books):
+    """Review: the catch-up never marks a kept `finance.*` event handled. A bill received and a budget at cutoff,
+    kept while Finance was off with no bank connected, are each delivered by upkeep's drain once it is over: the
+    rules hear both, and the budget's owner is told of the cutoff."""
+    from backend.tests.helpers.finance_fixtures import account
+
+    path = books.settings.db_path
+    with books.transaction() as c:
+        made = act(c, OWNER, "budget_create", {"name": "Cloud", "account_id": account(c, "6100"), "amount": 30_000})
+        budget_id = str(made.result["budget_id"])
+    row(
+        path,
+        "fin_events",
+        id="e-bill",
+        name="finance.bill.received",
+        subject="b-1",
+        payload='{"bill_id": "b-1"}',
+        created_at=AT,
+    )
+    row(
+        path,
+        "fin_events",
+        id="e-cut",
+        name="finance.budget.cutoff",
+        subject=budget_id,
+        period_key="2026-10",
+        created_at=AT,
+    )
+    store, _since = _back_on(books)
+    told = len(notices(path))
+    now = finance_tico.now()
+    ran = T.catch_up(store, sync_bank=lambda: None, sync_books=lambda: None, at=lambda: now)
+    assert ran[-2:] == ["drain", "webhooks"]
+    with store.read() as c:
+        undrained = {r[0] for r in c.execute("SELECT id FROM fin_events WHERE drained_at IS NULL").fetchall()}
+        assert {"e-bill", "e-cut"} <= undrained
+        assert T.catching_up(c) is False
+    with store.transaction() as c:
+        assert jobs.drain(c, now) >= 2
+    with store.read() as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE id IN ('e-bill','e-cut') AND drained_at IS NULL"
+            ).fetchone()[0]
+            == 0
+        )
+    assert len(notices(path)) == told + 1  # the cutoff's notice to the budget's owner
+    store.close()
+
+
+def test_a_catch_up_whose_sync_keeps_failing_hands_the_backlog_on_tells_the_owner_and_keeps_a_new_turn_offs_acks(
+    books,
+):
+    """Review: a sync that fails is tried again; after the last try the kept inbox is handed on as it is (never
+    skipped as stale) and the owner told. A kept event is never marked drained unprocessed. The catch-up clears only
+    its own mark, so an owner's keep made meanwhile stays."""
     path = books.settings.db_path
     fake = FakeMercury()
     connect(books, fake)
     assert sync_once(books, fake) == "ok"
-    row(path, "fin_events", id="e-old", name="budget.limit", subject="b1", created_at=AT)
-    turning_off(books, off_at_restart=True)
-    books.close()
-    off = Store(books.settings)
-    assert off.boot_modules() == {"finance": "off"}
-    off.update_module_state("finance", OWNER, state="on")
-    off.close()
-
-    store = Store(books.settings)
-    assert store.boot_modules() == {"finance": "on"}
+    with books.read() as c:
+        cid = c.execute("SELECT id FROM fin_connections").fetchone()[0]
+    row(path, "fin_inbox", id="i-old", connection_id=cid, provider="mercury", provider_event_id="old", created_at=AT)
+    row(path, "fin_events", id="e-old", name="finance.budget.warn", subject="b1", created_at=AT)
+    store, _since = _back_on(books)
     now = finance_tico.now()
-    assert T.set_aside(store) is True
+    tries = []
 
     def books_pass():  # an owner starts turning Finance off again, and keeps the key stopped, while the books fail
-        store.update_module_state("finance", OWNER, state="turning_off")
-        with store.transaction() as c:
-            T.acknowledge(c, "gateway_key", OWNER, now, card_id="", fingerprint="fp-1", keep=True)
+        tries.append(1)
+        if len(tries) == 1:
+            store.update_module_state("finance", OWNER, state="turning_off")
+            with store.transaction() as c:
+                T.acknowledge(c, "gateway_key", OWNER, now, card_id="", fingerprint="fp-1", keep=True)
         return ["books: the provider answered 503"]
 
-    ran = T.catch_up(store, sync_bank=lambda: None, sync_books=books_pass, at=lambda: now)
-    assert ran[-2:] == ["drain", "webhooks"]
+    told = len(notices(path))
+    ran = T.catch_up(store, sync_bank=lambda: None, sync_books=books_pass, tries=2, pause=0, at=lambda: now)
+    assert len(tries) == 2
+    assert ran == ["revalidate_org", "periods"] + ["bank_sync", "books_sync"] * 2 + ["drain", "webhooks"]
     with store.read() as c:
+        assert c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0] == "new"
         assert c.execute("SELECT drained_at FROM fin_events WHERE id='e-old'").fetchone()[0] is None
         assert T.off_since(c) is None
         assert T.acks(c)["gateway_key"]["for"] == "fp-1"
+    said = notices(path)[told:]
+    assert len(said) == 1 and "books: the provider answered 503" in said[0]
     store.close()
 
 
-def test_finances_lifespan_starts_the_catch_up_only_when_finance_was_off(monkeypatch):
-    started = []
-    monkeypatch.setattr(finance_lifespan, "catch_up", lambda store, vault, settings: started.append(store))
+def test_a_catch_up_stopped_with_the_app_keeps_the_backlog_for_the_next_start(books):
+    path = books.settings.db_path
+    row(path, "fin_inbox", id="i-old", provider="mercury", provider_event_id="old", created_at=AT)
+    store, _since = _back_on(books)
+    halt = threading.Event()
+    resumed = []
+    ran = T.catch_up(
+        store, sync_bank=halt.set, sync_books=lambda: None, resume=lambda: resumed.append(1), halt=halt, pause=0
+    )
+    assert ran == ["revalidate_org", "periods", "bank_sync", "books_sync"]
+    assert resumed == []
+    with store.read() as c:
+        assert c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0] == "retained"
+        assert T.catching_up(c) is True
+    assert T.set_aside(store) is True  # the next start catches up again
+    store.close()
 
-    class Threads:
-        def __init__(self, target, args, name, daemon):
-            self.target, self.args = target, args
 
-        def start(self):
-            self.target(*self.args)
-
-    monkeypatch.setattr(finance_lifespan.threading, "Thread", Threads)
+def test_finances_lifespan_runs_the_catch_up_as_a_stoppable_worker_before_the_bank_and_books_workers(monkeypatch):
+    """Review: the catch-up is a job of the run's workers, stopped with them, and the bank and books workers wait for
+    it; a start with nothing to catch up starts them at once."""
+    jobs_run, stops, workers = [], [], []
+    monkeypatch.setattr(
+        finance_lifespan, "catch_up", lambda store, vault, settings, halt: jobs_run.append((store, halt.is_set()))
+    )
     monkeypatch.setattr(T, "set_aside", lambda store: store == "was-off")
-    for name in ("gateway_sync", "sync", "books_sync", "ad_import"):
+    for name in ("gateway_sync", "ad_import"):
         monkeypatch.setattr(f"backend.modules.finance.finance.{name}.start", lambda *a, **k: None)
+    for name in ("sync", "books_sync"):
+        monkeypatch.setattr(
+            f"backend.modules.finance.finance.{name}.start", lambda store, *a, _n=name, **k: workers.append((_n, store))
+        )
 
     class Loops:
         def start(self, periodic):
             pass
+
+    class Workers:
+        def job(self, name, work, *args):
+            assert name == "finance_catch_up"
+            work(*args)
+
+        def on_stop(self, name, stop):
+            stops.append((name, stop))
 
     for store in ("was-off", "always-on"):
         run = type("Run", (), {})()
         run.store, run.vault, run.settings = store, None, None
         run.timers, run.rehearsal, run.demo = True, False, False
         run.loops, run.onboarding, run.auth, run.telemetry = Loops(), None, None, None
+        run.workers = Workers()
         finance_lifespan.start(run)
-    assert started == ["was-off"]
+    assert jobs_run == [("was-off", False)]
+    assert [n for n, _ in stops] == ["finance_catch_up"]
+    assert workers == [("sync", "always-on"), ("books_sync", "always-on")]  # the catch-up starts the others itself
+
+
+def test_finances_catch_up_job_starts_the_workers_unless_the_app_is_stopping(monkeypatch):
+    from backend.modules.finance.finance import books_sync, sync
+
+    started = []
+    monkeypatch.setattr(sync, "start", lambda store, vault, **k: started.append("sync"))
+    monkeypatch.setattr(books_sync, "start", lambda store, vault, settings, **k: started.append("books"))
+
+    def fails(store, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(T, "catch_up", fails)
+    assert finance_lifespan.catch_up("s", None, None, threading.Event()) == []
+    assert started == ["sync", "books"]
+    halt = threading.Event()
+    halt.set()
+    started.clear()
+    assert finance_lifespan.catch_up("s", None, None, halt) == []
+    assert started == []
+
+
+# ------------------------------------------------------------------------------------------------ wind-down
+def test_an_owner_unschedules_a_bill_while_finance_turns_off_and_it_stays_open_as_a_warning(books):
+    """Review: a scheduled bill is a blocker the owner resolves by taking it off its schedule, unpaid: it leaves the
+    blockers and shows as an open bill, a warning."""
+    from backend.tests.helpers.finance_ap import _bill, _vendor
+    from backend.tests.helpers.finance_fixtures import account
+    from backend.tests.helpers.finance_payments import _checking
+
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        added = act(
+            c,
+            OWNER,
+            "recipient_add",
+            {
+                "name": "Acme Supplies",
+                "method": "ach",
+                "account_number": "000099998888",
+                "routing_number": "000000000",
+                "address": ACME_ADDRESS,
+            },
+        )
+        vendor = _vendor(c, recipient_id=str(added.result["recipient_id"]))
+        bid = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 50_000}], due_date="2026-10-20")
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        sched = {"bill_id": bid, "pay_on": "2026-10-20", "money_account_id": _checking(c)}
+        assert act(c, OWNER, "bill_schedule", sched).status == "committed"
+    turning_off(books)
+    found = readiness(books)
+    assert counts(found)["bills"] == 1
+    with books.transaction() as c:
+        done = act(c, OWNER, "bill_unschedule", {"bill_id": bid, "reason": "Finance is turning off"})
+        assert done.status == "committed", done
+        assert tuple(c.execute("SELECT status, pay_on FROM fin_bills WHERE id=?", (bid,)).fetchone()) == ("open", None)
+        again = act(c, OWNER, "bill_unschedule", {"bill_id": bid})
+        assert again.status != "committed"  # an open bill has no schedule to take off
+    found = readiness(books)
+    assert counts(found)["bills"] == 0
+    assert {w["id"]: w["count"] for w in found["warnings"]}["open_bills"] == 1
+
+
+def test_cancelling_the_turn_off_issues_a_card_it_held_back(books):
+    """Review: a funded card the fence kept unissued is issued once the turn-off is cancelled, without waiting for
+    another budget edit."""
+    from backend.tests.helpers.finance_fixtures import account
+
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        b = act(c, OWNER, "budget_create", {"name": "Cloud", "account_id": account(c, "6100"), "amount": 30_000})
+        budget_id = str(b.result["budget_id"])
+        made = act(
+            c,
+            OWNER,
+            "card_create",
+            {"holder": "human:eve", "budget_id": budget_id, "amount": 20_000, "provider_user_id": "user-eve"},
+        )
+        card_id = str(made.result["card_id"])
+        zero = {"budget_id": budget_id, "target_kind": "card", "target_id": card_id, "amount": 0}
+        assert act(c, OWNER, "allocation_set", zero).status == "committed"
+    sync_once(books, fake, AT)
+    turning_off(books)
+    with books.transaction() as c:
+        room = {"budget_id": budget_id, "target_kind": "card", "target_id": card_id, "amount": 12_000}
+        assert act(c, OWNER, "allocation_set", room).status == "committed"
+    sync_once(books, fake, LATER)
+    assert fake.sent("create_card") == []
+    books.update_module_state("finance", OWNER, state="on")
+    with books.read() as c:
+        assert (
+            c.execute("SELECT count(*) FROM fin_outbox WHERE op='card_create' AND status='pending'").fetchone()[0] == 1
+        )
+    sync_once(books, fake, "2026-10-17T09:00:00.000000Z")
+    assert len(fake.sent("create_card")) == 1

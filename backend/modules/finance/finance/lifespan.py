@@ -69,13 +69,16 @@ def start(run: Run) -> None:
         # Stopped on the way out with every other background Loop, under their one join deadline: the app registers
         # backend/background.py's `stop_all` for each run whose timers or rehearsal run (backend/app.py `_lifespan`).
         gateway_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
-        sync.start(run.store, run.vault, rehearsal=run.rehearsal)
-        books_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
+        if not catching_up:  # else the catch-up starts them once its full sync has run (turn_off.catch_up)
+            sync.start(run.store, run.vault, rehearsal=run.rehearsal)
+            books_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
         ad_import.start(run.store, run.vault, rehearsal=run.rehearsal)
     if catching_up:
-        threading.Thread(
-            target=catch_up, args=(run.store, run.vault, run.settings), name="finance_catch_up", daemon=True
-        ).start()
+        # A worker of this run: stopped with the others on the way out (between its steps), waited for before the
+        # store closes.
+        halt = threading.Event()
+        run.workers.on_stop("finance_catch_up", halt.set)
+        run.workers.job("finance_catch_up", catch_up, run.store, run.vault, run.settings, halt)
     if run.timers:
         upkeep = Upkeep(run.store, onboarding=run.onboarding, auth=run.auth)
         run.loops.start(upkeep.periodic(_reporter(run.telemetry, "finance_upkeep")))
@@ -97,21 +100,36 @@ def _turn_off() -> Any:
     return turn_off
 
 
-def catch_up(store: Any, vault: Any, settings: Any) -> list[str]:
-    """Finance's catch-up after it was off, on a thread of its own (turn_off.catch_up): a full bank pass and a full books
-    pass, then the inbox and events kept from before. A catch-up that fails is tried again at the next start."""
+def catch_up(store: Any, vault: Any, settings: Any, halt: threading.Event | None = None) -> list[str]:
+    """Finance's catch-up after it was off, a job of this run (turn_off.catch_up): a full bank pass and the books read
+    through, then the inbox kept from before, then the bank and books workers and the webhook presets. One that fails
+    keeps the backlog for the next start; the workers start all the same, unless the app is stopping."""
     _gateway, sync, books_sync, _ads = _workers()
+    halt = halt or threading.Event()
+
+    def resume() -> None:
+        sync.start(store, vault)
+        books_sync.start(store, vault, settings)
+
     try:
         return list(
             _turn_off().catch_up(
                 store,
                 sync_bank=lambda: sync.step(store, vault),
-                sync_books=lambda: books_sync.pass_once(store, vault, settings, now=stamp(datetime.now(timezone.utc))),
+                sync_books=lambda: books_sync.pass_once(
+                    store, vault, settings, now=stamp(datetime.now(timezone.utc)), triggers=False
+                ),
+                books_reading=lambda: books_sync.reading(store),
+                resume=resume,
+                halt=halt,
             )
         )
     except Exception:
         log.exception("Finance's catch-up after being off failed; the next start tries again")
         return []
+    finally:
+        if not halt.is_set():
+            resume()  # a second start is a no-op
 
 
 def stop_demo(timeout: float = background.STOP_WAIT) -> None:
