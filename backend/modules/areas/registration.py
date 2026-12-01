@@ -3,7 +3,7 @@
 `core-imports-app`): Core names what it needs of each in backend/area_hooks.py, and `register` fills it.
 backend/api_routing.py `register_modules` calls it once a process; calling it again changes nothing.
 
-- Finance: whether its books are set up and its events wait (the scheduler's Finance tick), the Finance Owner's
+- Finance: whether its books are set up and its events wait (Finance upkeep), the Finance Owner's
   checks, Watch and rules digest and building the Finance Owner (backend/bookkeeper.py), where a Finance Owner's
   routine is filed (an automation's run step), a payee's bank-details digest (the vault rotation), and the bills
   address's emailed bills and their drain (inbound mail, backend/bills_address.py); the CI budget and its holds
@@ -17,6 +17,9 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   in a task, and when the daily curate routine (as shipped) has nothing to read.
 - Lenses: a lens's name, for a strategy proposal a lens filed.
 
+Finance's background work (its workers and its upkeep) starts with each run of the app's lifespan through
+backend/module_lifespans.py, registered here too.
+
 Each method reads its area's module when it runs, not when it registered, so the function that runs is always the
 module's current one (a test's patch included)."""
 
@@ -25,7 +28,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend import area_hooks, bills_address, bookkeeper, lenses, market, market_briefing, market_watch
-from backend import org_hooks, task_asks
+from backend import module_lifespans, org_hooks, task_asks
 from backend.modules.market import market_company_file
 from backend.finance import actions as finance_actions
 from backend.finance import brief as finance_brief
@@ -280,9 +283,17 @@ MARKET = Market()
 LENSES = Lenses()
 
 
+def _finance_lifespan(run: module_lifespans.Run) -> None:
+    """Finance's workers and upkeep for one run of the lifespan (backend/finance/lifespan.py), read at each run."""
+    from backend.finance import lifespan
+
+    lifespan.start(run)
+
+
 def register() -> None:
     area_hooks.register_finance(FINANCE)
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
+    module_lifespans.register("finance", _finance_lifespan)
     area_hooks.register_market(MARKET)
     area_hooks.register_lenses(LENSES)

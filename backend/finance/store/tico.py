@@ -263,9 +263,9 @@ def queue_email(
 
     sending: Any = email_sending
     mime: Any = compose
-    if not _VAULT:
+    vault: Any = _vault(c)
+    if vault is None:
         raise Refused("Finance's email queue is not available")
-    vault = _VAULT[0]
     store = vault.store
     database = next((str(row[2]) for row in c.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not database or Path(database).resolve() != Path(store.settings.db_path).resolve():
@@ -594,20 +594,30 @@ def credential_secret(c: sqlite3.Connection, vault: object, credential_id: str) 
     return str(cast(Any, vault).cipher.decrypt(c, row) or "")
 
 
-# The credential vault (backend/credentials.py `Vault`), registered once at startup (finance/actions `use_vault`). A
-# payee's bank details are sealed into a vault row the moment they are asked for; Finance keeps only the row's id.
-_VAULT: list[Any] = []
+# The credential vault (backend/credentials.py `Vault`) is the store's own: `store.credential_vault`, bound when its app is
+# built (credentials.wire) or by `bind_vault`, and handed by the store to each connection it gives out
+# (store.py `_take`). Finance reads it from the connection, so two apps or stores in one process never seal, open or
+# queue with each other's. A payee's bank details are sealed into a vault row the moment they are asked for; Finance
+# keeps only the row's id.
 SEALED_KIND, SEALED_SOURCE = "password", "finance"
 
 
-def use_vault(vault: object | None) -> None:
-    _VAULT[:] = [vault] if vault is not None else []
+def bind_vault(store: Any, vault: object | None) -> None:
+    """Bind `vault` to `store` (a store with no app: a script, a test): each connection it gives out from now on seals
+    and opens with it. An app binds its own when it is built."""
+    store.credential_vault = vault
 
 
-def _cipher() -> Any:
-    if not _VAULT or not getattr(_VAULT[0], "configured", False):
+def _vault(c: sqlite3.Connection) -> Any:
+    """The vault bound to the store that gave out `c`; None for a connection no store gave out, or a store with none."""
+    return getattr(c, "credential_vault", None)
+
+
+def _cipher(c: sqlite3.Connection) -> Any:
+    vault = _vault(c)
+    if vault is None or not getattr(vault, "configured", False):
         raise Refused("the credential vault is not set up, so bank details cannot be kept")
-    return _VAULT[0].cipher
+    return vault.cipher
 
 
 def fingerprint(c: sqlite3.Connection, context: str, value: str) -> str:
@@ -616,13 +626,13 @@ def fingerprint(c: sqlite3.Connection, context: str, value: str) -> str:
     import hashlib
     import hmac
 
-    key = cast(bytes, _cipher().key(c))
+    key = cast(bytes, _cipher(c).key(c))
     return hmac.new(key, f"tico-finance:{context}:".encode() + value.encode(), hashlib.sha256).hexdigest()
 
 
 def seal_credential(c: sqlite3.Connection, name: str, value: str, preview: str, by: str, at: str) -> str:
     """`value` sealed into a new vault row (Tools > Credentials, source finance); its id."""
-    cipher = _cipher()
+    cipher = _cipher(c)
     cid = new_id()
     ciphertext, nonce = cipher.encrypt(c, cid, value)
     c.execute(
@@ -638,7 +648,7 @@ def open_credential(c: sqlite3.Connection, credential_id: str) -> str:
     row = c.execute("SELECT * FROM credentials WHERE id=? AND source=?", (credential_id, SEALED_SOURCE)).fetchone()
     if row is None or row["ciphertext"] is None:
         return ""
-    return str(_cipher().decrypt(c, row) or "")
+    return str(_cipher(c).decrypt(c, row) or "")
 
 
 def drop_credential(c: sqlite3.Connection, credential_id: str) -> None:
@@ -665,7 +675,8 @@ def _identity(c: sqlite3.Connection, actor: str) -> Any:
             return None
     if not actor.startswith("human:"):
         return None
-    signed: Any = getattr(_VAULT[0], "auth", None)
+    vault: Any = _vault(c)
+    signed: Any = getattr(vault, "auth", None)
     if signed is not None:
         try:
             return signed.identity_for_actor(c, actor)
@@ -676,7 +687,7 @@ def _identity(c: sqlite3.Connection, actor: str) -> Any:
     if A.standing(c, actor.partition(":")[2]):
         return None
     email = person_email(c, actor)
-    owner = str(cast(Any, access).load_owner(c, _VAULT[0].store.settings)["email"])
+    owner = str(cast(Any, access).load_owner(c, vault.store.settings)["email"])
     return A.Identity(actor, "owner" if email and email == owner else "human", email=email)
 
 
@@ -686,12 +697,12 @@ def may_use_credential(c: sqlite3.Connection, actor: str, credential_id: str) ->
     never send a key they could not use themselves to a provider. False with no vault registered."""
     from ... import credentials
 
-    if not _VAULT:
+    vault: Any = _vault(c)
+    if vault is None:
         return False
     who = _identity(c, actor)
     if who is None:
         return False
-    vault: Any = _VAULT[0]
     return bool(cast(Any, credentials).usable(c, who, credential_id, vault.admins_now(c)))
 
 

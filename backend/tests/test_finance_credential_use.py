@@ -47,7 +47,6 @@ def finance_admin(c: Any, teammate: str) -> None:
 
 def test_the_connect_route_refuses_a_key_the_finance_admin_may_not_use_before_probing_it(api, monkeypatch):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)  # the api fixture starts no timers, which register it
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
         finance_admin(c, CARA)
@@ -74,7 +73,6 @@ def test_the_connect_route_refuses_a_key_the_finance_admin_may_not_use_before_pr
 
 def test_the_actions_route_refuses_connection_create_with_a_key_the_caller_may_not_use(api):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
         finance_admin(c, CARA)
@@ -152,7 +150,7 @@ def test_with_no_sign_in_the_credential_administrators_follow_an_ownership_trans
 
 
 def _sealed(c: Any, cid: str, value: str) -> None:
-    ciphertext, nonce = FT._VAULT[0].cipher.encrypt(c, cid, value)
+    ciphertext, nonce = c.credential_vault.cipher.encrypt(c, cid, value)
     c.execute(
         "INSERT INTO credentials(id,name,kind,ciphertext,nonce,created_at,updated_at,updated_by,created_by) "
         "VALUES(?,?,'token',?,?,?,?,?,?)",
@@ -162,7 +160,7 @@ def _sealed(c: Any, cid: str, value: str) -> None:
 
 def test_a_sync_reads_the_key_while_its_connector_may_use_it_and_refuses_once_they_may_not(books: Store, caplog):
     fake = FakeMercury()
-    vault = FT._VAULT[0]
+    vault = books.credential_vault
     with books.transaction() as c:
         finance_admin(c, CARA)
         _sealed(c, "cred-live", "mercury-secret-0001")
@@ -210,7 +208,7 @@ def test_a_stripe_or_brex_sync_refuses_a_key_its_connector_may_not_use(books: St
     def make(_token: str) -> Any:
         pytest.fail("a key its connector may not use was read")
 
-    assert sync.connection(books, FT._VAULT[0], cid, make=make, at=AT) == "refused"
+    assert sync.connection(books, books.credential_vault, cid, make=make, at=AT) == "refused"
 
 
 def test_an_archived_bot_may_use_no_key_and_its_connection_stops_syncing(books: Store):
@@ -231,7 +229,7 @@ def test_an_archived_bot_may_use_no_key_and_its_connection_stops_syncing(books: 
     def make(_token: str) -> Any:
         pytest.fail("an archived bot's key reached Stripe")
 
-    assert sync.connection(books, FT._VAULT[0], cid, make=make, at=AT) == "refused"
+    assert sync.connection(books, books.credential_vault, cid, make=make, at=AT) == "refused"
 
 
 def test_the_check_reads_by_key_and_scans_no_table(books: Store):

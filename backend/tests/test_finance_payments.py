@@ -1534,9 +1534,7 @@ def _sealed_rows(c) -> int:
 
 def test_bank_numbers_live_only_in_the_vault_through_create_approve_send(api):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)  # this app's vault: the api fixture starts no bank worker
     FA.banking_stop()  # this test drives the worker itself, with a fake Mercury
-    FA.use_vault(api.app.state.vault)  # the app registers it only when its timers start
     fake = FakeMercury()
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
@@ -1581,9 +1579,7 @@ def test_bank_numbers_live_only_in_the_vault_through_create_approve_send(api):
 
 def test_a_denied_or_declined_payee_leaves_no_bank_numbers_and_no_vault_row(api):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)
     FA.banking_stop()
-    FA.use_vault(api.app.state.vault)
     fake = FakeMercury()
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
@@ -2245,16 +2241,21 @@ def test_a_debit_carrying_a_lost_sends_key_is_the_payment_when_it_arrives(books)
 
 
 @pytest.fixture
-def stale_vault():
-    """What an earlier app (or a test) left registered: a vault that is not set up for this one."""
+def stale_vault(tmp_path_factory):
+    """Another store in this process (an earlier app, a test) bound to a vault that is not set up."""
     from types import SimpleNamespace
 
-    FA.use_vault(SimpleNamespace(configured=False))
+    from backend.store import Store
+    from backend.tests.helpers.api import api_settings
+
+    other = Store(api_settings(tmp_path_factory.mktemp("other-app")))
+    FA.bind_vault(other, SimpleNamespace(configured=False, cipher=None))
+    return other
 
 
 def test_payee_and_payment_actions_work_on_an_app_with_timers_off(stale_vault, api):  # noqa: F811
-    """The app registers its own vault at startup, so an app with the scheduler off (a demo, this fixture) never seals
-    bank details with whatever an earlier registration left behind."""
+    """The app's store is bound to its own vault when the app is built, so an app with the scheduler off (a demo, this
+    fixture) never seals bank details with a vault another store in the process was bound to."""
     store = api.app.state.store
     assert not api.app.state.store.settings.scheduler_enabled
     fake = FakeMercury()
@@ -2650,9 +2651,7 @@ def test_approving_a_finance_action_commits_synced(api, monkeypatch):
     """Approving a pending finance action applies it in the decision's transaction, so that commit is synchronous=FULL
     too: a power cut after the 200 cannot lose the approved payee or payment."""
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)
     FA.banking_stop()
-    FA.use_vault(api.app.state.vault)
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
         open_views(c)

@@ -5,8 +5,9 @@ kept in one registry while it runs.
 
 `start` starts one such thread; its owner keeps its own stop signal. `Loop` is a worker that loops until its stop event
 and is woken by a `Bell` (the webhook deliveries, Finance's workers): started, or restarted when it died, and stopped
-the same way each time. `stop_all` stops every Loop at shutdown: each stop event set and bell rung first, then one short
-deadline for all their joins, so a worker in a slow call is left as a restart leaves it.
+the same way each time. `stop_all` stops every Loop at shutdown (`stop_loops` only the ones a module owns): each stop
+event set and bell rung first, then one short deadline for all their joins, so a worker in a slow call is left as a
+restart leaves it.
 
 A one-off job, a per-request worker or a pool starts its own thread or executor, not here."""
 
@@ -166,6 +167,11 @@ def stop_all(timeout: float = STOP_WAIT) -> None:
     """Stop every Loop: all their stop events set and bells rung first, then one `timeout` for all the joins."""
     with _lock:
         loops = list(_loops)
+    stop_loops(loops, timeout)
+
+
+def stop_loops(loops: Iterable[Loop], timeout: float = STOP_WAIT) -> None:
+    """Stop these Loops (a module's own workers, backend/finance/lifespan.py) as `stop_all` stops every one."""
     joined = [(loop, loop.signal()) for loop in loops]
     join([thread for _, threads in joined for thread in threads], timeout)
     for loop, threads in joined:

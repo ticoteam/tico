@@ -206,7 +206,6 @@ def _sync_pass(store: Any, vault: object, settings: Any, *, now: str) -> list[st
 
 def start(store: Any, vault: object, settings: Any, *, rehearsal: bool = False) -> None:
     """Start the worker (or restart it if it died). Safe to call on every scheduler tick."""
-    tico.use_vault(vault)
     _worker.start(_loop, store, vault, settings, rehearsal)
 
 

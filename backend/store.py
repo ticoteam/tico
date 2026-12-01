@@ -1247,6 +1247,8 @@ class Store:
         c.credential_cipher = (  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
             self.credential_vault.cipher if self.credential_vault else None
         )
+        # The vault itself, for what needs more than its cipher (Finance's sealing, backend/finance/store/tico.py).
+        c.credential_vault = self.credential_vault  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.read_cache = {}
         c.provenance_cache = self.provenance_cache
         c.roster_rows = self.roster_rows
@@ -1265,6 +1267,8 @@ class Store:
 
     def _give(self, c):
         c.read_cache.clear()
+        # The vault holds its store: an idle connection still carrying it would keep a freed store, and its pool, alive.
+        c.credential_vault = None  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         getattr(
             c, "relay_pending", []
         ).clear()  # no relay a rolled-back write owed outlives it on the pooled connection

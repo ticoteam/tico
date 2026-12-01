@@ -87,34 +87,6 @@ def test_a_tick_that_raises_still_writes_its_health_row(api, monkeypatch):
     assert {"scheduler": "RuntimeError"} in failures
 
 
-def test_the_finance_sweep_commits_its_money_actions_durably(api, monkeypatch):
-    """The hourly Finance sweep ends actions whose OK was given, as the OK route does: its commit reaches the disk
-    before the pass goes on (store.transaction(durable=True))."""
-    from contextlib import contextmanager
-
-    from backend.finance import actions as finance
-
-    store = api.app.state.store
-    real = store.transaction
-    # Keyed by connection: the tick's Finance workers open transactions on their own threads meanwhile.
-    durable_of, seen = {}, []
-
-    def sweep(c, at=None, most=200):
-        seen.append(durable_of.get(id(c)))
-        return []
-
-    @contextmanager
-    def transaction(durable=False):
-        with real(durable) as c:
-            durable_of[id(c)] = durable
-            yield c
-
-    monkeypatch.setattr(finance, "ok_sweep", sweep)
-    monkeypatch.setattr(store, "transaction", transaction)
-    Scheduler(store, api.app.state.execution).tick()
-    assert seen == [True], f"the sweep ran once, in a durable transaction: {seen}"
-
-
 def test_saved_nightly_learnings_never_runs_beside_maintenance(api, monkeypatch):
     import json
     from backend import learnings, maintenance
