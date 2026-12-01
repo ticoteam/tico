@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
-import { rowsOf, timelineQuery, agentWords, windowOf, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
+import { aimWords, mentionText, rowsOf, timelineQuery, agentWords, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
 import { meQuery, useDirectory } from '@/data';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
@@ -11,12 +11,12 @@ import { AskCard } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { answerable, decisionName, decisionOf, DETAILS, emailOf, personOf, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { PENDING_ANSWER, type TaskData } from './queries';
-import { QuestionCard } from './QuestionCard';
+import { heldReply, QuestionCard } from './QuestionCard';
 import { useTaskWords } from './routing';
 import { askedAgain, askingMessage, inWindow, streamLines, type NameOf } from './rows';
 import { StoppedDecision } from './Stopped';
 import { useTabs, type Tab } from './tabs';
-import { questionLine, questionsFor } from './waits';
+import { newestQuestionFor, questionLine, questionsFor } from './waits';
 
 /* A task's Comments besides its messages (R2 to R4): what waits on the person drawn where it was asked, and the
    task's history as event lines and bundles. The Conversation places them by time inside the loaded messages. */
@@ -129,11 +129,32 @@ function useMessageInHash(): string | null {
   return messageOfHash(useRouterState({ select: (s) => s.location.hash }));
 }
 
-/** What a task's Comments draws besides its messages, and the row a deep link lands on: `?ask=` names an open ask (its
-    R2), `#msg-<id>` a message. Each ❓ to the person sits under the message that asks it (a reply box that answers it
-    alone, and its offered answers), else in a row of its own by who asked; an older one asking exactly what a newer one
-    asks, with the same answers, folds to "Asked again below". Anything else that waits on them is a row each. */
-export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null } {
+/** Whom the Comments box writes to (paradigms v3.2, composer token): the newest free-text ❓ to the person, as "↩ QA:
+    Which DSN should…" (a Reply to its message when that is loaded), whoever asked it, named once that is known; else
+    @ the task's owner, else its assignee, never the person themself; else none. A ❓ with answers to tap, or an
+    approval, never sets it. */
+function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[], askerOf: (id: string) => string | undefined): Aim | null {
+  const byId = useDirectory((d) => d.byId);
+  const rid = newestQuestionFor(t, me);
+  if (rid) {
+    const w = (t.waits ?? []).find((x) => x.requirement_id === rid);
+    const m = askingMessage(rows, rid);
+    const who = askerOf(rid);
+    return { key: `ask:${rid}`, who: who && who !== me ? who : '', words: aimWords(questionLine(w?.line ?? '')), ask: rid, ...(m && { replyTo: m }) };
+  }
+  for (const who of [t.owner_id, t.assignee_id]) {
+    const actor = who && who !== me ? byId?.[who] : undefined;
+    if (actor) return { key: `at:${actor.id}`, who: actor.id, at: mentionText(actor) };
+  }
+  return null;
+}
+
+/** What a task's Comments draws besides its messages, the row a deep link lands on, and whom its box writes to (`aim`):
+    `?ask=` names an open ask (its R2), `#msg-<id>` a message. Each ❓ to the person sits under the message that asks it
+    (its offered answers; a free-text one has none, the box answers it), else in a row of its own by who asked; an older
+    one asking exactly what a newer one asks, with the same answers, folds to "Asked again below". Anything else that
+    waits on them is a row each. */
+export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null; aim: Aim | null } {
   const me = useQuery(meQuery).data?.id;
   const { ask, session } = useTaskWords();
   const navigate = useNavigate();
@@ -146,15 +167,18 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const flow = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
   const snoozed = !!flow && ids.some((id) => !flow.some((a) => a.id === id));
   const later = useQuery({ ...flowSnoozedAsksQuery, enabled: snoozed }).data?.items;
-  const by = (id: string) => flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? t.owner_id;
+  // who asked, as far as it is known: never a stand-in while Needs you is read
+  const asker = (id: string) => askingMessage(rows, id)?.sender_id ?? flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? undefined;
+  const by = (id: string) => asker(id) ?? t.owner_id;
   const questions = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id)).map((w) => ({ w, m: askingMessage(rows, w.requirement_id!) }));
   // the whole question only where its message is loaded: what is not loaded is never taken for the same
   const again = askedAgain(questions.map(({ w, m }) => ({ key: w.requirement_id!, question: m ? (m.body ?? '').trim() : null, choices: w.choices ?? [], at: m?.created_at ?? w.since })));
   const out: StreamAsk[] = questions.map(({ w, m }) => {
     const id = w.requirement_id!;
     const who = m?.sender_id ?? by(id);
-    const node = <QuestionCard bare id={id} task={t.id} line={w.line} choices={w.choices} who={who} />;
-    return { key: id, ...(m && { message: m.id }), who, at: m?.created_at ?? w.since, node, ...(!m && { text: questionLine(w.line) }), ...(again.has(id) && { again: true }) };
+    // a free-text ❓ has nothing to tap: the box holds it ("↩ QA: …") and answers it; one held says so in its place
+    const node = w.choices?.length || heldReply(id) ? <QuestionCard bare id={id} task={t.id} line={w.line} choices={w.choices} who={who} /> : undefined;
+    return { key: id, ...(m && { message: m.id }), who, at: m?.created_at ?? w.since, ...(node && { node }), ...(!m && { text: questionLine(w.line) }), ...(again.has(id) && { again: true }), answers: true };
   });
   const open = (slug: string, rid?: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(rid && { ask: rid }), ...(session && { session }) } as never });
   const decisions = decisionRows(t, me, tabs, settled, files.data, open, onAsking);
@@ -163,5 +187,6 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   // task link does
   const hash = useMessageInHash();
   const named = ask && (ids.includes(ask) || decisions.waiting.includes(ask)) ? ask : null;
-  return { lines, asks: out, focus: named ?? hash };
+  const aim = useDefaultAim(t, me, rows, asker);
+  return { lines, asks: out, focus: named ?? hash, aim };
 }

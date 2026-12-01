@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { run } from '@/actions';
+import { run, useAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { agentWords, Conversation, MessageBones, SessionLine, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
+import { agentWords, Conversation, MessageBones, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
 import { meQuery, useActor } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
@@ -16,7 +16,7 @@ import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
 import { changeWords, closeTask, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
-import { onAnswered } from './answered';
+import { answered as answeredNow, answering as answeringNow, onAnswered } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
 import { EmailSource, Email as EmailView } from './Email';
@@ -34,7 +34,7 @@ import { approvalCard, useApprovalCards } from './ThreadCards';
 import { QuestionCard } from './QuestionCard';
 import { PageView, useVersions, VersionBar } from './Versions';
 import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
-import { answersHere, newestQuestionFor, questionsFor, waitsNow } from './waits';
+import { answersHere, questionsFor, waitsNow } from './waits';
 import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
 import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
@@ -134,8 +134,9 @@ interface TaskConversationProps {
   canPost?: boolean;
   extra?: ChatMessage[];
   card?: (m: ChatMessage) => ReactNode;
-  /** Comments' rows besides its messages (useCommentRows): history lines, what waits on the person, a deep link. */
-  rows?: Pick<ConversationProps, 'lines' | 'asks' | 'focus'>;
+  /** Comments' rows besides its messages (useCommentRows): history lines, what waits on the person, a deep link, and
+      whom its box writes to. */
+  rows?: Pick<ConversationProps, 'lines' | 'asks' | 'focus' | 'aim' | 'answering' | 'sendChanges'>;
 }
 
 /** The task's chat: its comments, each a log entry that reaches only whom it names, with Reply in place on each; or one
@@ -177,7 +178,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       actor={t.owner_id ?? undefined}
       compose={own ? 'Add a comment' : ownTask(t, me)}
       mentionFirst={onTask(t)}
-      task={{ id: t.id, ask: newestQuestionFor(t, me) }}
+      task={{ id: t.id }}
       foot={foot}
       canPost={canPost}
       extra={extra}
@@ -542,7 +543,22 @@ export function TaskChat({ task }: TaskChatProps) {
     the person drawn where it was asked (R2), and its history as event lines and bundles (R3, R4). The status line stays
     over the box while nothing asks the person. */
 function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
-  const rows = useCommentRows(t, t.conversation_id, onAsking);
+  const comments = useCommentRows(t, t.conversation_id, onAsking);
+  const changes = useAction('task.requestChanges');
+  // an answer the box sends goes on as a card's does (useAnswering): only one the server took and did not hold
+  const answering = { start: (ask: string) => answeringNow(t.id, ask), taken: () => answeredNow() };
+  // Request changes' note restored with its draft (no card's send at hand): the request as it was pinned
+  const sendChanges = async (c: AimChanges, note: string) => {
+    answeringNow(t.id, c.requirement);
+    const res = await changes.run({ task: t.id, requirement: c.requirement, note, ...(c.on && { key: c.on }) });
+    if (!res.ok) {
+      toast(failedToast(res));
+      return false;
+    }
+    answeredNow();
+    return true;
+  };
+  const rows = { ...comments, answering, sendChanges };
   // its asks are rows of a list that draws only what is in view: the page hears each answer, the row there or not
   return (
     <PageAnswers value>

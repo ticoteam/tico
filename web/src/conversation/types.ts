@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { FromPage } from '@/shell/pageOwner';
+import type { Resend } from './queries';
 
 /** Where the conversation sits: Tico's sheet, the 320 second chat, an agent's page (stretching), a task's chat. */
 export type Variant = 'tico' | 'side' | 'page' | 'task';
@@ -75,6 +76,9 @@ export interface ChatMessage {
   pending?: 'sending' | 'failed' | 'held';
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
+  /** Local only: the request a pending send was sent as, its Idempotency-Key, and whether it went on as the plain one
+      (its ❓ answered meanwhile): Retry sends exactly that again. Gone with the row. */
+  resend?: Resend;
   /** Each Warn rule this bot's message broke, as its reader reads it (backend/rule_breaks.py view): the question
       "Yes, block" or "Don't block" on the message, or its answer. */
   rule_breaks?: RuleBreak[];
@@ -203,4 +207,6 @@ export interface StreamAsk {
   /** A row of its own that is its card alone (an approval, a rule's hold, a stopped agent): its card names who asks. */
   bare?: boolean;
   again?: boolean;
+  /** A ❓ to the person: a reply to its message (↩) answers it by name, its key the `ask`. */
+  answers?: boolean;
 }

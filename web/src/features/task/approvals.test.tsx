@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
 import type * as conversations from '@/conversation';
-import { sendMessage } from '@/conversation';
+import { AimContext, sendMessage, type Aim } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { matterWhen } from '@/features/company/exports';
 import { Toasts } from '@/kit/Toast';
@@ -1054,6 +1054,39 @@ describe('the decision', () => {
     expect(vi.mocked(sendMessage)).not.toHaveBeenCalled();
     expect(within(chat).queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(within(chat).getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
+  });
+});
+
+describe('Request changes in a task’s Comments', () => {
+  it('aims the Comments box at the note, "↩ Legal Owner: changes to …", and its send is the request @approvals', async () => {
+    reply = (url, method) =>
+      method === 'POST' && url.endsWith('/asks/r1/answer')
+        ? { body: { task: task({ to_leave: [req({ shows: [], may: ['undo'], answer: { id: 'a2', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Shorter' } })] }) } }
+        : null;
+    shown = task({ to_leave: [req({ shows: [] })] });
+    const aims: { a: Aim; send?: (text: string) => Promise<boolean> }[] = [];
+    show(
+      <AimContext value={(a, send) => aims.push({ a, send })}>
+        <TaskChat task="12" />
+      </AimContext>,
+      '/tasks/p1/12',
+    );
+    const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
+    const box = await decision();
+    fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+    // no second field in the card, and the box stays: it holds the note
+    expect(within(box).queryByRole('textbox', { name: 'What should change?' })).toBeNull();
+    expect(within(chat).getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
+    // pinned to this approval as shown (its visit), so a restored draft asks on this one and no newer one
+    expect(aims.map(({ a }) => a)).toEqual([
+      { key: 'changes:r1', who: 'bot:lo', words: expect.stringMatching(/^changes to /), label: 'What should change?', changes: { requirement: 'r1', pin: expect.any(String) } },
+    ]);
+    let taken = false;
+    await act(async () => void (taken = await aims[0]!.send!('Shorter')));
+    expect(taken).toBe(true);
+    expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/answer', body: { value: 'no', note: 'Shorter' } });
+    expect(await within(chat).findByText(/^Changes asked/)).toBeTruthy();
+    expect(vi.mocked(sendMessage)).not.toHaveBeenCalled();
   });
 });
 

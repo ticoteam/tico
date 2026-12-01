@@ -103,6 +103,13 @@ export interface ComposerProps {
   mentionFirst?: readonly string[];
   /** The only actor ids the @ list may name (a direct chat's members: the server refuses an @ of anyone outside). */
   mentionOnly?: readonly string[];
+  /** Whom it writes to, a chip at the start of the box (a task's Comments: "↩ QA: Which DSN should…", "@ro"); ×
+      takes it away (`onDrop`). `at`: an @ token. */
+  chip?: { text: string; at?: boolean; onDrop: () => void } | null;
+  /** Told the box's words as they are typed, and nothing once they are sent. */
+  onText?: (text: string) => void;
+  /** Out of sight for now, its words and files kept (another box is open over it). */
+  hidden?: boolean;
 }
 
 const NOBODY: readonly string[] = [];
@@ -110,7 +117,7 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
-export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly }: ComposerProps) {
+export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(me, id));
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
@@ -199,6 +206,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
       setText('');
       setFiles([]);
       forget();
+      onText?.('');
     };
     const accepted = onSend(text.trim(), files);
     if (!accepted) {
@@ -219,6 +227,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
 
   const type = (next: string, at: number | null) => {
     setText(next);
+    onText?.(next);
     setEntered(true);
     writeDraft(me, id, next);
     setCaret(at);
@@ -278,6 +287,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     // lay out as they did without it.
     <div
       className="composer-drop"
+      hidden={hidden || undefined}
       onDragOver={attach ? (e) => carriesFiles(e) && e.preventDefault() : undefined}
       onDrop={
         attach
@@ -307,6 +317,17 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
         </div>
       )}
       <div className={text ? 'composer is-typing' : 'composer'} data-in={entered || undefined}>
+        {chip && (
+          <span className={chip.at ? 'composer-aim is-at' : 'composer-aim'}>
+            <span className="composer-aim-text">{chip.text}</span>
+            <button type="button" className="composer-aim-x" aria-label={`Remove ${chip.text}`} title={`Remove ${chip.text}`} onClick={() => {
+              chip.onDrop();
+              box.current?.focus();
+            }}>
+              <Icon name="close" />
+            </button>
+          </span>
+        )}
         <textarea
           ref={box}
           className="composer-text"

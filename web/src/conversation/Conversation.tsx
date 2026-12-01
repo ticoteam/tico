@@ -15,15 +15,16 @@ import { fromPage, pageAt, type FromPage } from '@/shell/pageOwner';
 import { dot, type DotState } from '@/tico/dot';
 import { usePageName } from '@/tico/pageName';
 import { ReadFault } from '@/pagekinds';
+import { AimContext, aimWords, NO_AIM, questionAsk, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
-import { quoteFrom, quoteOf, Replying } from './Quote';
+import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type AnswerHooks, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
@@ -106,7 +107,21 @@ export interface ConversationProps {
   focus?: string | null;
   /** Its page marks it read, not the chat: a task's own thread, one read mark per task (as a view of it). */
   pageReads?: boolean;
+  /** A task's Comments: whom the box writes to until the person picks another (paradigms v3.2, composer token), a chip
+      in the box: the newest ❓ to them, else @ its owner or assignee; null, a plain comment. ↩ on a message aims it
+      there (a ❓'s, answering it), Request changes on an approval at its note (AimContext); × leaves the draft a plain
+      comment. Left out: no chip, and Reply as each chat has it. */
+  aim?: Aim | null;
+  /** With `aim`: an answer to a ❓ the box names is being sent (`start`), and was taken (`taken`): the task's page goes
+      on as after any answer. */
+  answering?: AnswerHooks;
+  /** With `aim`: Request changes' note sent from its box when no card's own send is at hand (the draft restored after a
+      reload): whether it was taken. */
+  sendChanges?: (changes: AimChanges, note: string) => Promise<boolean>;
 }
+
+/** Whether the words already name `at` ("@ro"), so a send puts it first only once. */
+const names = (text: string, at: string) => new RegExp(`(^|\\s)${at.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text);
 
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
@@ -345,7 +360,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false, aim, answering: answerHooks, sendChanges }: ConversationProps) {
   useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -406,6 +421,50 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const draftId = toDm ? `dm:${toDm}` : undefined;
   // each view of a task's thread keeps its own draft: words for one agent never wait in another's box, or the comments'
   const boxId = draftId ?? (!view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`);
+
+  /* ---- whom a task's Comments box writes to (`aim`): one the person picked (↩), else the default as it stood when
+     they began typing (a ❓ answered meanwhile stays named, and its send falls back to answering nothing, never
+     another ❓), else the default now; × leaves the draft a plain comment until it is sent. Request changes opens a box
+     of its own over the comment's, which keeps its words and files. Kept with the draft (readAims), so a reload or
+     another view and back sends where it was aimed. */
+  const aiming = aim !== undefined;
+  const aimBox = `${myId ?? ''}:${boxId}`;
+  const [aims, setAims] = useState<{ box: string; s: AimState; changed?: boolean }>(() => ({ box: aimBox, s: aiming ? readAims(myId, boxId) : NO_AIM }));
+  let held = aims.s;
+  if (aims.box !== aimBox) {
+    held = aiming ? readAims(myId, boxId) : NO_AIM;
+    setAims({ box: aimBox, s: held });
+  }
+  // each change from the state as it is by then: a send and the box clearing after it, in one go, keep both
+  const keepAims = (change: (s: AimState) => AimState) =>
+    setAims((was) => ({ box: aimBox, s: change(was.box === aimBox ? was.s : held), changed: true }));
+  useEffect(() => {
+    if (aiming && aims.changed && myId && aims.box === aimBox) writeAims(myId, boxId, aims.s);
+  }, [aims, aiming, myId, aimBox, boxId]);
+  // the card's own send for Request changes, while its card is drawn (it holds the card through the send)
+  const cardSends = useRef(new Map<string, (text: string) => Promise<boolean>>());
+  const commentAim = !aiming ? null : (held.picked ?? (held.plain ? null : held.typed !== undefined ? held.typed : (aim ?? null)));
+  const changes = aiming ? held.changes : null;
+  const changesBox = changes?.changes ? `${boxId}:changes:${changes.changes.requirement}:${changes.changes.pin}` : null;
+  const chipFor = (a: Aim | null, name: string, onDrop: () => void) =>
+    a && {
+      text: a.words === undefined ? (a.at ?? `@${name}`) : name ? `↩ ${name}: ${a.words}` : `↩ ${a.words}`,
+      at: a.words === undefined,
+      onDrop,
+    };
+  const nameOf = (a: Aim | null, known: string | undefined) =>
+    !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? (a.who.startsWith('bot:') ? agentWords(a.who) : 'Someone'));
+  const commentAt = useActor(commentAim?.who || undefined);
+  const changesAt = useActor(changes?.who || undefined);
+  // ×: the draft is a plain comment until it is sent, whatever it was aimed at (never back to the default)
+  const commentChip = chipFor(commentAim, nameOf(commentAim, commentAt?.name), () => keepAims((h) => ({ ...h, picked: null, plain: true })));
+  const changesChip = chipFor(changes, nameOf(changes, changesAt?.name), () => keepAims((h) => ({ ...h, changes: null })));
+  const onText = (text: string) => {
+    const typing = !!text.trim();
+    if (typing === (held.typed !== undefined)) return;
+    keepAims(({ typed: _t, ...h }) => (typing ? { ...h, typed: aim ?? null } : h));
+  };
+  const aimSent = () => keepAims((h) => ({ ...NO_AIM, changes: h.changes }));
   // a starter puts its words in the box; opening the chat never sends anything, so it never starts a run. Only in the
   // box it was pressed for: another chat shown here (another agent's page) never takes them.
   const [filling, setFill] = useState<{ text: string; blank?: boolean; box: string } | null>(null);
@@ -440,9 +499,44 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     const sub = subOf(m);
     return !sub || postable[subs.indexOf(sub)]?.data === true;
   };
+  // the box shown (Request changes' over the comment's) takes the focus once it is drawn
+  const focusing = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusing.current) return;
+    focusing.current = false;
+    footRef.current?.querySelector<HTMLTextAreaElement>(':scope > .composer-drop:not([hidden]) .composer-text')?.focus();
+  });
+  const aimAt = (a: Aim, send?: (text: string) => Promise<boolean>) => {
+    focusing.current = true;
+    if (!a.changes) return keepAims((h) => ({ ...h, picked: a, changes: null }));
+    if (send) cardSends.current.set(a.key, send);
+    keepAims((h) => ({ ...h, changes: a }));
+  };
   const startReply = (m: ChatMessage) => {
+    // a task's Comments: the box's chip, answering the ❓ the message asks the person (one waiting on them, or any
+    // message's own ❓ to them, a sub-thread's too)
+    if (aiming) {
+      const a = attached.get(m.id);
+      const ask = a?.answers ? a.key : questionAsk(m, myId);
+      return aimAt({ key: `reply:${m.id}`, who: m.sender_id ?? '', words: aimWords(m.body), replyTo: m, ...(ask && { ask }) });
+    }
     setReplying({ id, m, inline: comments });
     if (!comments) footRef.current?.querySelector('textarea')?.focus();
+  };
+  // ↩ on a ❓'s own row (no loaded message asks it): the box answers that ❓
+  const replyToAsk = (a: StreamAsk) => aimAt({ key: `ask:${a.key}`, who: a.who ?? '', words: aimWords(a.text), ask: a.key });
+  // Request changes' note: its card's send while the card is drawn, else the page's (a draft restored)
+  const sendNote = (text: string): Promise<boolean> => {
+    const c = changes;
+    const go = c && (cardSends.current.get(c.key) ?? (c.changes && sendChanges ? (note: string) => sendChanges(c.changes!, note) : null));
+    if (!c || !go) return Promise.resolve(false);
+    return go(text).then((ok) => {
+      if (ok) {
+        cardSends.current.delete(c.key);
+        keepAims((h) => ({ ...h, changes: null }));
+      }
+      return ok;
+    });
   };
   /* ---- going to a row (a jump, a deep link, a quote, "Your turn"): one at a time. Each new one, and a link's target
      changing or going, stops the one before: its paging back and its frame. */
@@ -556,11 +650,11 @@ export function Conversation({ id, variant, title, actor, session, from, starter
      waits for the ask; a message not loaded is paged back to, as a jump is. */
   const named = focus ? (asks ?? []).find((a) => a.key === focus) : undefined;
   const focusKey = !focus ? null : named ? askItem(named) : focus;
-  const aimed = useRef<string | null>(null);
+  const goingTo = useRef<string | null>(null);
   const landed = useRef(false);
   const land = useEffectEvent(() => {
-    if (aimed.current !== focusKey) {
-      aimed.current = focusKey;
+    if (goingTo.current !== focusKey) {
+      goingTo.current = focusKey;
       landed.current = false;
       go();
     }
@@ -604,9 +698,12 @@ export function Conversation({ id, variant, title, actor, session, from, starter
 
   const send = (text: string, files: File[], retry?: ChatMessage, answering?: ChatMessage) => {
     if (!myId) return;
+    // the box's chip: a comment to whom it names
+    const target = !retry && !answering ? commentAim : null;
+    if (aiming && !retry && !answering) aimSent();
     // a reply written in place stays where it is: the list does not jump to its end
     jump.current = !answering;
-    const to = answering ?? replyTo;
+    const to = answering ?? (target ? (target.replyTo ?? null) : replyTo);
     const answers = retry ? retry.in_reply_to : to?.id;
     const quote = retry ? retry.reply_to : to && quoteFrom(to);
     const under = (retry ? subOf(retry) : to && subOf(to)) ?? undefined;
@@ -633,16 +730,17 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     void sendMessage({
       id,
       variant,
-      text,
+      text: target?.at && !names(text, target.at) ? `${target.at} ${text}` : text,
       files,
       // a retry is the same message: it says the page it was first written on
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
       ...(toDm && { toDm, onMoved, onFailed }),
-      ...(task && { task }),
+      ...(task && { task: target?.ask ? { ...task, ask: target.ask } : task }),
       ...(under && { under }),
       ...(view && { view }),
       ...(retry && { retry: retry.id }),
+      ...(answerHooks && { answering: answerHooks }),
       ...(answers && { replyTo: answers, quote }),
     }).then((sent) => {
       // the org rules held it: said, as everywhere a message is held
@@ -695,7 +793,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
             if (a.bare) return <div className="ask-row">{a.node}</div>;
             // an ask no loaded message backs: a row of its own by whoever asked, as their message would be
             const m: ChatMessage = { id: it.key, sender_id: a.who ?? '', created_at: a.at ?? undefined, body: a.text ?? '' };
-            return <Message m={m} variant={variant} me={myId} turn ask={a.node} />;
+            return <Message m={m} variant={variant} me={myId} turn ask={a.node} onReply={aiming && canPost && a.answers ? () => replyToAsk(a) : undefined} />;
           }
           if (it.k === 'reply')
             return myId ? (
@@ -765,7 +863,10 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!timeline.data} attach={attach} needsText={variant === 'tico'} mentions={!toDm} mentionFirst={mentionFirst} mentionOnly={mentionOnly} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!timeline.data} attach={attach} needsText={variant === 'tico'} mentions={!toDm} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={commentChip} onText={aiming ? onText : undefined} hidden={!!changesBox} onSend={(text, files) => send(text, files)} />}
+      {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
+          files, for after); words only */}
+      {myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}
     </footer>
   );
 
@@ -776,6 +877,14 @@ export function Conversation({ id, variant, title, actor, session, from, starter
         {body}
         {footer}
       </div>
+    );
+  // a task's Comments: an approval's Request changes, drawn among the rows, aims the box at its note
+  if (aiming)
+    return (
+      <AimContext value={canPost ? aimAt : null}>
+        {body}
+        {footer}
+      </AimContext>
     );
   if (variant === 'side') {
     return (
