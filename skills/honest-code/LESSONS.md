@@ -116,6 +116,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L52 | Apply a monotonic cooldown only when there is a recorded attempt. Zero is a valid timestamp. | 2026-11-30 d1d26e938f (three mailbox tests ran before the clock reached the cooldown duration) | judgment | 1 | open | `backend/gmail_watch.py` |
 | L53 | Capture a settled browser journey screenshot with Playwright's `animations: 'disabled'` option when motion itself is outside the check. | 2026-11-30 26cd9c6e95 (validation 46538923458 timed out after the media viewer assertions while waiting for all page animations) | judgment | 1 | open | `web/e2e/journeys.ts` |
 | L54 | In a demo seed, advance the simulated clock between real runner claims at a cadence that maintains contact without replaying every empty poll. | 2026-12-01 13bae427da (demo coverage worker died at the watchdog in validation 46580476064) | judgment | 1 | open | `backend/modules/demo/demo_sections/schedules.py` |
+| L55 | After starting a voiced call, wait for the call worker to finish before the database guard checks teardown. | 2026-12-01 57c0be5f1c (validation 46721061863 caught the voice warmup holding a pooled read) | judgment | 1 | open | `backend/tests/test_calls.py` |
 
 ## Ids not used
 
