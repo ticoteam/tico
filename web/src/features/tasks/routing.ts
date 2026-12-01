@@ -1,6 +1,6 @@
 // What the routes and the shell use before a page's code loads: the reads, the address checks and the menu's
 // pipelines. No components here: the first load imports this file, and a page comes through exports.ts with its route.
-export { inOrder, isFiltered, loadMore, pipelinesQuery, pipelineTasksQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowQuery, flowSnoozedAsksQuery, useFlowCountRefresh, tagsQuery, tagQuery } from './queries';
+export { inOrder, isFiltered, loadMore, pausedOf, pipelinesQuery, pipelineTasksQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowQuery, flowSnoozedAsksQuery, useFlowCountRefresh, tagsQuery, tagQuery } from './queries';
 export { isNeedsYouRead, leaveNeedsYou, needsYouIds, needsYouLeft, needsYouRows, needsYouTasks, needsYouWithout, settleNeedsYou, useForYouCount, useNeedsYou, useNeedsYouDrawn, useNeedsYouRead, waitsOnMe, yoursFirst } from './needs';
 export type { ApprovalItem } from './queries';
 export type { Pipeline, Stage, TaskItem, Filters, Flow, FlowItem, FlowRequest, Sort } from './queries';

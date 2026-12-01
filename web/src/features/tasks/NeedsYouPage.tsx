@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from '@tans
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
-import { QuestionCard, questionLine, RequestCard } from '@/features/task/exports';
+import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { FlowMark } from '@/kit/FlowMark';
@@ -10,6 +10,7 @@ import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, Section } from '@/pagekinds';
+import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
@@ -66,9 +67,10 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
   );
 }
 
-/** Whether a row is answered in place, by a card under it: a ❓'s, or a request's. An approval is not: what it
-    approves (a page, a file, an email, a payment) is shown on the task, where Approve opens the next one. */
-const answersHere = (row: ForYouRow): boolean => !!row.request || !!row.entry?.question;
+/** Whether a row is answered in place, by a card under it: a ❓'s. A request is answered in its sheet (AskSheet), and
+    an approval on its task: what it approves (a page, a file, an email, a payment) is shown there, where Approve opens
+    the next one. */
+const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
 
 /** The card under a ❓'s row: the ❓ whole, with the answers the agent offers and a reply box. Answered, its row
     leaves For you; the task's other items keep theirs. */
@@ -188,10 +190,10 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
   );
 }
 
-/** What waits on you, as one list in Tico's order: requests' cards and one row for each item that waits on a task
-    (forYouRows), each with its relationship's name, and under a ❓'s row its card. The first card has the filled
-    button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that pipeline's rows alone (its For
-    you pill), with `none` drawn when it has none. */
+/** What waits on you, as one list in Tico's order: a row for each request, which opens its sheet (AskSheet), and one
+    for each item that waits on a task (forYouRows), each with its relationship's name, and under a ❓'s row its card.
+    The first card has the filled button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that
+    pipeline's rows alone (its For you pill), with `none` drawn when it has none. */
 function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bare?: boolean; pipeline?: string; none?: ReactNode }) {
   const flow = useSuspenseQuery(flowQuery).data;
   const { rows, on, held } = useTicoOrder(flow, pipeline);
@@ -208,7 +210,7 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
       onPointerDownCapture={on(row.id)} onFocusCapture={on(row.id)}>
       <FillContext value={row.key === firstCard}>
         {row.request
-          ? <div className="flow-request"><RequestCard it={row.request} /></div>
+          ? <AskRow it={row.request} />
           : <>
             <FlowRow it={row.task} entry={row.entry} mine contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} />
             {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}

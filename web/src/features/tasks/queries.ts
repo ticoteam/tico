@@ -960,11 +960,20 @@ export const flowOriginQuery = (id: string) => queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/origins/{ref}', { path: { ref: id } }, { signal }),
 });
 
-/** An access request, key card or key-drop proposal that waits on the person (Needs you `access`, `key`, `key_drop`):
-    no task holds it, so Flow draws its card above the tasks and it is answered there. */
-export type FlowRequest = NeedsYouItem & { kind: 'access' | 'key' | 'key_drop' };
-const REQUESTS = new Set<string>(['access', 'key', 'key_drop']);
+/** What waits on the person with no one task to open (Needs you `access`, `key`, `key_drop`, `paused`): an access
+    request, a key card, a key-drop proposal, or an agent that cannot run, however many tasks it holds up. For you draws
+    each as one row that opens its ask sheet, where it is answered. */
+export type FlowRequest = NeedsYouItem & { kind: 'access' | 'key' | 'key_drop' | 'paused' };
+const REQUESTS = new Set<string>(['access', 'key', 'key_drop', 'paused']);
 const isRequest = (it: NeedsYouItem): it is FlowRequest => REQUESTS.has(it.kind);
+
+/** A paused item's agents and the tasks it holds up (backend/views_needs.py), which the generated type leaves out;
+    empty for any other kind. */
+export const pausedOf = (it: NeedsYouItem): { bots: string[]; task_ids: string[] } => {
+  const p = it as { bots?: unknown; task_ids?: unknown };
+  const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  return { bots: ids(p.bots), task_ids: ids(p.task_ids) };
+};
 
 export interface Flow {
   /** The tasks and the requests. */
@@ -1143,17 +1152,18 @@ export const flowQuery = queryOptions({
       const on = it.task?.id ?? it.task_id ?? null;
       const wait = it.ask?.requirement_id ?? it.requirement_id ?? it.id;
       if (by?.startsWith('bot:')) asks.push({ id: it.id, kind: it.kind === 'question' ? 'question' : 'ask', by, pipeline: it.task?.pipeline_id ?? null, href, task: on, wait });
+      // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
+      for (const id of new Set([it.task_id, it.task?.id, ...pausedOf(it).task_ids])) {
+        if (!id) continue;
+        named.add(id);
+        (waits[id] ??= []).push(wait);
+      }
+      // a request is a row of its own, answered in its sheet; a paused agent's tasks still carry its Dot (named above)
       if (isRequest(it)) {
         requests.push(it);
         order.push(it.id);
         itemOrder.push(it.id);
         continue;
-      }
-      // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
-      for (const id of new Set([it.task_id, it.task?.id, ...((it as { task_ids?: string[] }).task_ids ?? [])])) {
-        if (!id) continue;
-        named.add(id);
-        (waits[id] ??= []).push(wait);
       }
       const t = it.task;
       if (!t) continue;

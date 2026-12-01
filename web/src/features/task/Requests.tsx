@@ -1,16 +1,48 @@
-import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
+import { run } from '@/actions/run';
 import type { NeedsYouItem } from '@/api/schema';
+import { directoryQuery, queryClient } from '@/data';
+import { flowCountQuery, flowQuery, pausedOf } from '@/features/tasks/routing';
+import { pauseQuery, whoHref } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
+import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
-import { AskCard } from './AskCard';
+import { AskCard, type AskCardProps } from './AskCard';
 import { declineAccess, grantAccess, grantKeyDrop, saveKey, type AccessAnswer, type KeyDropAnswer } from './queries';
+import { fixHref } from './StatusLine';
 
 /* What waits on the person without a task (master plan P1): an agent's access request, a key card and the Tools owner's
    key-drop proposal, each in the one ask card with its own body. The server checks again on every press and settles
    every copy of it; the card leaves Needs you once its answer is taken, and says in place why one was refused. */
 
 const LEVEL = { read: 'Read', read_write: 'Read and write' } as const;
+
+/** What a request's frame draws: AskCard's own props. */
+type FrameProps = Pick<AskCardProps, 'name' | 'note' | 'who' | 'label' | 'target' | 'whole' | 'error' | 'actions' | 'children'>;
+
+/** A request inside its ask sheet (For you's, tasks/AskSheet): the sheet's head already says who asks and what (an
+    access request's level too, requestTitle), so the frame is the body, what went wrong, then the buttons at the
+    sheet's foot. */
+function SheetFrame({ error, actions, children }: FrameProps) {
+  return (
+    <>
+      {children}
+      {error && (
+        <p className="an-err" role="alert">
+          {error}
+        </p>
+      )}
+      {actions && <div className="modal-row">{actions}</div>}
+    </>
+  );
+}
+
+/** Where a request draws: its card (Tools), or For you's ask sheet, which has its own words for the buttons. */
+type Where = { Frame: (p: FrameProps) => ReactNode; sheet: boolean };
+const CARD: Where = { Frame: AskCard, sheet: false };
+const SHEET: Where = { Frame: SheetFrame, sheet: true };
 
 /** The refusal's own words, else a plain one. */
 const said = (err: unknown) => (err instanceof Error && err.message) || 'Not saved';
@@ -59,7 +91,7 @@ export function accessDone(pressed: 'grant' | 'decline', out: AccessAnswer): str
 }
 
 /** An agent asks for a level on a tool or a repository: Grant, Read only (when it asked for write) or Decline. */
-function AccessCard({ it, a }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['access']> }) {
+function AccessCard({ it, a, at: { Frame, sheet } }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['access']>; at: Where }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const answer = useOnce(setError);
@@ -77,7 +109,7 @@ function AccessCard({ it, a }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['
   };
   const name = `${a.subject_name} asks for ${a.resource_name}`;
   return (
-    <AskCard
+    <Frame
       name={name}
       note={LEVEL[a.level]}
       who={a.subject}
@@ -88,7 +120,7 @@ function AccessCard({ it, a }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['
       actions={
         <>
           <Button disabled={busy} onClick={once(() => taken(declineAccess(it.id, a.id)), (out) => accessDone('decline', out), a.resource_name)}>
-            Decline
+            {sheet ? 'Deny' : 'Decline'}
           </Button>
           {a.level === 'read_write' && (
             <Button disabled={busy} onClick={once(() => taken(grantAccess(it.id, a.id, 'read')), (out) => accessDone('grant', out), a.resource_name)}>
@@ -102,17 +134,17 @@ function AccessCard({ it, a }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['
       }
     >
       {a.why && <p className="askcard-what">{a.why}</p>}
-    </AskCard>
+    </Frame>
   );
 }
 
 /** A key card (a replacement key, Reconnect): the key typed here goes to the server alone. */
-function KeyCard({ it, k }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key']> }) {
+function KeyCard({ it, k, at: { Frame, sheet } }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key']>; at: Where }) {
   const [error, setError] = useState('');
   const [value, setValue] = useState('');
   const once = useOnce(setError);
   return (
-    <AskCard
+    <Frame
       name={k.title}
       who={it.from_id}
       label="Key"
@@ -121,10 +153,11 @@ function KeyCard({ it, k }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key
       error={error}
       actions={
         <Button variant="primary" disabled={!value.trim()} onClick={once(() => saveKey(it.id, k.id, value.trim()), 'Saved', k.label || k.env)}>
-          Save
+          {sheet ? 'Save key securely' : 'Save'}
         </Button>
       }
     >
+      {sheet && k.label && <p className="askcard-what">For {k.label}</p>}
       <label className="askcard-field">
         <span>Key</span>
         <input type="password" autoComplete="off" spellCheck={false} placeholder={k.format || undefined} value={value} onChange={(e) => setValue(e.target.value)} />
@@ -134,13 +167,13 @@ function KeyCard({ it, k }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key
           Where to get one
         </a>
       )}
-    </AskCard>
+    </Frame>
   );
 }
 
 /** The Tools owner's proposal for keys the person dropped in its chat: each key, its tool, level and agents; the rows
     left ticked are granted. */
-function KeyDropCard({ it, d }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem['key_drop']> }) {
+function KeyDropCard({ it, d, at: { Frame } }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem['key_drop']>; at: Where }) {
   const [error, setError] = useState('');
   // A row's place on the card (`at`): Needs you leaves out a row whose tool was deleted.
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(d.rows.map((r) => r.at)));
@@ -150,7 +183,7 @@ function KeyDropCard({ it, d }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem[
   const name = keysName(d.rows);
   const flip = (i: number, on: boolean) => setKept((was) => (on ? new Set(was).add(i) : new Set([...was].filter((x) => x !== i))));
   return (
-    <AskCard
+    <Frame
       name={name}
       who={it.from_id}
       label="Key proposal"
@@ -183,14 +216,77 @@ function KeyDropCard({ it, d }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem[
           />
         ))}
       </div>
-    </AskCard>
+    </Frame>
   );
 }
 
-/** A request's card, by its kind; nothing for a kind it does not know. */
-export function RequestCard({ it }: { it: NeedsYouItem }) {
-  if (it.kind === 'access' && it.access) return <AccessCard it={it} a={it.access} />;
-  if (it.kind === 'key' && it.key) return <KeyCard it={it} k={it.key} />;
-  if (it.kind === 'key_drop' && it.key_drop) return <KeyDropCard it={it} d={it.key_drop} />;
+/** An agent that cannot run (Needs you `paused`): why, and how many of the person's tasks wait on it. Resume when the
+    agent itself is paused and the person may resume it; else the page that fixes the cause (its computer, billing),
+    else the agent's own page. Resume stays busy until Needs you is read again, which takes the row out. */
+function PausedCard({ it, at: { Frame } }: { it: NeedsYouItem; at: Where }) {
+  const { bots, task_ids } = pausedOf(it);
+  const one = bots.length === 1 ? bots[0] : undefined;
+  const actor = useQuery({ ...directoryQuery, select: (d) => (one ? d.byId[one] : undefined) }).data;
+  // as its pages and its pause route name it: its slug, else its bot id
+  const slug = one ? (actor?.slug ?? one.slice(one.indexOf(':') + 1)) : undefined;
+  const pause = useQuery({ ...pauseQuery(slug ?? ''), enabled: !!slug });
+  const resumable = pause.data?.state === 'paused' && pause.data.can_control !== false;
+  const fix = fixHref(it.href);
+  const resume = async () => {
+    if (!slug) return;
+    const out = await run('agents.resume', { slug }, { via: 'click' });
+    if (out.ok) await Promise.all([flowQuery, flowCountQuery].map(({ queryKey }) => queryClient.invalidateQueries({ queryKey, exact: true })));
+    return out;
+  };
+  const n = task_ids.length;
+  return (
+    <Frame
+      name={it.line}
+      who={one ?? it.from_id}
+      label="Paused agent"
+      target={`request:${it.id}`}
+      whole
+      actions={
+        resumable ? (
+          <Button variant="primary" onClick={resume}>
+            Resume
+          </Button>
+        ) : fix ? (
+          <Link className="btn btn-primary" href={fix}>
+            Open settings
+          </Link>
+        ) : one && actor ? (
+          <Link className="btn" href={whoHref(actor)}>
+            Open {actor.name}
+          </Link>
+        ) : undefined
+      }
+    >
+      <p className="askcard-what">{n === 1 ? '1 task waits on it' : `${n} tasks wait on it`}</p>
+    </Frame>
+  );
+}
+
+/** A request's card, by its kind; nothing for a kind it does not know. `sheet`: drawn in For you's ask sheet. */
+export function RequestCard({ it, sheet = false }: { it: NeedsYouItem; sheet?: boolean }) {
+  const at = sheet ? SHEET : CARD;
+  if (it.kind === 'access' && it.access) return <AccessCard it={it} a={it.access} at={at} />;
+  if (it.kind === 'key' && it.key) return <KeyCard it={it} k={it.key} at={at} />;
+  if (it.kind === 'key_drop' && it.key_drop) return <KeyDropCard it={it} d={it.key_drop} at={at} />;
+  if (it.kind === 'paused') return <PausedCard it={it} at={at} />;
   return null;
+}
+
+/** What a request asks, in a few words: the head of its sheet and its For you row. */
+export function requestTitle(it: NeedsYouItem): string {
+  if (it.kind === 'access' && it.access) return `${LEVEL[it.access.level]} access to ${it.access.resource_name}`;
+  if (it.kind === 'key' && it.key) return it.key.title;
+  if (it.kind === 'key_drop' && it.key_drop) return `Grant ${keysName(it.key_drop.rows)}`;
+  return it.line;
+}
+
+/** Who asks: an access request's agent, a key's, the Tools owner's proposal; a paused item's agent when it is one. */
+export function requestFrom(it: NeedsYouItem): string | null {
+  const { bots } = pausedOf(it);
+  return it.from_id ?? (bots.length === 1 ? (bots[0] ?? null) : null);
 }

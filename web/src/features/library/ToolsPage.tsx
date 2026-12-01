@@ -371,7 +371,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
 }
 
 /** The requests Tools answers: a key card, a key proposal, and an agent's access request for a tool (not a repository). */
-const toolRequests = (items: readonly FlowRequest[] = []) => items.filter((it) => it.kind !== 'access' || it.access?.resource_type === 'tool');
+const toolRequests = (items: readonly FlowRequest[] = []) =>
+  items.filter((it) => it.kind === 'key' || it.kind === 'key_drop' || (it.kind === 'access' && it.access?.resource_type === 'tool'));
 
 /** What waits on you about tools, each answered in its card (the Needs you request cards); the first card's button is the
     page's one filled button. */
