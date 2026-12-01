@@ -19,6 +19,8 @@ export { loadContacts, loadDoc, loadDocs, loadFiles, loadSkills, loadTools } fro
 // An outgoing webhook's Tools page, read again after Routines changes it.
 export { webhookQuery } from './queries';
 export { ToolsPage } from './ToolsPage';
+// The first run's connect buttons for Google and the tools a setup file named (start/SetupChat).
+export { ConnectGoogle, ConnectTool } from './SetupConnect';
 export {
   contactsSearch,
   docSearch,

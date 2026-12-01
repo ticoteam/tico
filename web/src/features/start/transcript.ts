@@ -22,5 +22,5 @@ const subscribe = (fn: () => void) => {
 export const useSetupTranscript = (): ChatMessage[] => useSyncExternalStore(subscribe, () => lines);
 
 const LIVE_ID = 'tmp:setup:live';
-/** The kept lines end live: a company a setup file made went live and lands on Tasks. */
-export const wentLive = (kept: ChatMessage[]): boolean => kept.at(-1)?.id === LIVE_ID;
+/** The kept lines say live: a company a setup file made went live and lands on Tasks. */
+export const wentLive = (kept: ChatMessage[]): boolean => kept.some((m) => m.id === LIVE_ID);

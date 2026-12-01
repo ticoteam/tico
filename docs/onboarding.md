@@ -54,7 +54,8 @@ Import retries do not duplicate a seat, and an import cannot replace a company w
 
 A file named at install (`TICO_COMPANY_FILE_B64` or `TICO_COMPANY_FILE`) is imported when the server starts, and that
 completes the team: there is nothing for the owner to pick. Their first visit is Tico's welcome back, above: connect a
-plan, invite, stay in touch, live. If it
+plan, connect Gmail, connect each tool the file names (format 0.5), invite, then live. Each step after the plan has
+Skip, kept on that device for the file. If it
 cannot be read or applied, the server still starts, **no sample team is set up in its place**, and setup opens on its
 first step as usual; the Your team step shows the default team, picked, with one line above it giving the server's
 reason. Health shows "Company file from setup not imported" until it is over: an import works (the same file again
@@ -95,12 +96,13 @@ approved draft's title or text sets it back to `waiting`; a waiting or skipped d
 preview, its fingerprint or the import reads them, each draft's title and text and each said rule are masked for any
 key Tico's own gate knows. On import, each draft not skipped becomes a task owned
 by the agent that drafted it, on its goal, with the draft as the agent's message there, and the server holds it
-(backend/setup_drafts.py). A waiting one asks the owner **Send**, **Edit** or **Later** in Needs you (a question with
-those choices). The claim starts no run of its agent on the task until the owner taps **Send** on that card in their
+(backend/setup_drafts.py). A waiting one asks the owner **Approve**, **Edit** or **Drop** in Needs you (a question with
+those choices). The claim starts no run of its agent on the task until the owner taps **Approve** on that card in their
 own session (not Agent Ops, the Assistant or a token acting for them); that covers the owner's own messages too (the
-reason `draft_wait`). With no connected plan or API key, Send is refused with "Connect your plan first". Words never
-release it: a comment, **Edit** or **Later** is context for the agent's turn after the Send. **Edit** asks what to
-change, any other reply asks again, and **Later** leaves it out of Needs you until the owner writes again. An approved
+reason `draft_wait`). With no connected plan or API key, Approve is refused with "Connect your plan first". Words never
+release it: a comment, **Edit** or **Drop** is context for the agent's turn after the Approve. **Edit** asks what to
+change, any other reply asks again, and **Drop** leaves it out of Needs you until the owner writes again. Cards asked
+before Approve offer **Send**, **Edit** or **Later**: Send there is Approve, and Later is Drop. An approved
 draft is the agent's to do once it can run, and only on a connected plan or API key: the handout works out the turn's
 model as it would hand it out, with no Gateway fallback, and a turn still on the Gateway is not handed out and stays
 queued (`draft_needs_plan`). Nothing runs or is

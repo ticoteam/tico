@@ -508,7 +508,7 @@ def _write_message(
         if room.get("task_id"):
             from . import setup_drafts
 
-            setup_drafts.answered(conn, room["task_id"], actor, row)  # a setup draft's Send, Edit or Later
+            setup_drafts.answered(conn, room["task_id"], actor, row)  # a setup draft's Approve, Edit or Drop
     if H.is_human(actor) and H.is_bot(target) and row["body"].lstrip().startswith("/"):
         from . import skill_runtime
 

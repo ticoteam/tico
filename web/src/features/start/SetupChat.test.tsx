@@ -4,12 +4,13 @@ import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { configQuery, queryClient } from '@/data';
-// Keep the lazy Connect plan import's transform out of the timed parts.
+// Keep the lazy Connect plan, Google and tool imports' transforms out of the timed parts.
+import '@/features/library/exports';
 import '@/features/settings/exports';
 import { useSetupOwed } from './gate';
 import type { SetupRecord } from './queries';
 import { SetupChat } from './SetupChat';
-import { keepTranscript, useSetupTranscript } from './transcript';
+import { keepTranscript, useSetupTranscript, wentLive } from './transcript';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -43,21 +44,39 @@ const PEOPLE = [
   // typed no email on the setup page: never offered
   { id: 'sam', name: 'Sam Lee' },
 ];
+// A format 0.5 file: Gmail is the email step's, the rest one card each.
+const TOOLS = [
+  { id: 'gmail', name: 'Gmail' },
+  { id: 'shopify', name: 'Shopify' },
+  { id: 'linear', name: 'Linear' },
+  { id: 'hubspot', name: 'HubSpot' },
+];
 const FROM_FILE: SetupRecord = {
   ...FRESH,
   completed: '2026-11-23T10:00:00Z',
   live_owed: true,
-  company_import: { fingerprint: 'f1', drafts: { waiting: 183, approved: 4 }, people: PEOPLE },
+  company_import: { fingerprint: 'f1', drafts: { waiting: 183, approved: 4 }, people: PEOPLE, tools: TOOLS },
 };
 const READY = { kinds: [], subscriptions: [{ id: 's1', name: 'Claude plan', runtime: 'claude', status: 'working', available: true }] };
 const NONE = { kinds: [], subscriptions: [] };
-const CREDIT = { state: 'active', credits: [{ label: 'Welcome', amount_micros: 20_000_000, left_micros: 20_000_000, current: true }] };
+const CATALOG = {
+  services: [
+    { id: 'hubspot', name: 'HubSpot', auth_scheme: 'bearer', site: 'app.hubspot.com', mcp_url: '' },
+    { id: 'linear', name: 'Linear', auth_scheme: 'header:Authorization', site: 'linear.app', mcp_url: 'https://mcp.linear.app/mcp' },
+  ],
+};
+const NO_GOOGLE = { configured: true, mailbox: '', status: 'none', message: null };
+const GOOGLE = { can_admin: true, workspace: null, pending: null, me: null, permissions: {}, oauth: { configured: true, source: 'env', redirect_uri: '', client_id: null } };
+const hubspotRow = { id: 'api:t1', kind: 'api', name: 'HubSpot', detail: 'api.hubapi.com', way: 'Proxy', status: { tone: 'idle', text: 'Not checked' }, who: [], who_total: 0, needs_you: false, href: '#/tools/api/t1', service: 'hubspot', vendor: 'hubspot' };
 
 function serve(record: SetupRecord, subs: unknown = READY) {
   answers = {
     'GET /api/v2/setup': { body: record },
     'GET /api/v2/model-subscriptions': { body: subs },
-    'GET /api/v2/billing': { body: CREDIT },
+    'GET /api/v2/mail/google': { body: NO_GOOGLE },
+    'GET /api/v2/google': { body: GOOGLE },
+    'GET /api/v2/tool-index': { body: { rows: [], next: null } },
+    'GET /api/v2/tool-templates': { body: CATALOG },
     'POST /api/v2/setup/complete': { body: { ...record, completed: record.completed ?? 'now', live_owed: false, needed: false } },
     'PUT /api/v2/setup': { body: record },
     'POST /api/v2/flow/ping': { body: { pinged: [] } },
@@ -77,17 +96,15 @@ function show() {
   });
   const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', component: () => null });
   const router = createRouter({ routeTree: root.addChildren([tasks]), history: createMemoryHistory({ initialEntries: ['/'] }) });
-  render(
+  const shown = render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return router;
+  return Object.assign(router, { unmount: shown.unmount });
 }
 
 const log = () => within(screen.getByRole('log', { name: 'Setup with Tico' }));
-/** A message's paragraph whose words (across its line breaks) match. */
-const said = (re: RegExp) => (_: string, el: Element | null) => el?.tagName === 'P' && re.test(el.textContent ?? '');
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -95,6 +112,7 @@ beforeAll(() => {
 beforeEach(() => {
   queryClient.clear();
   keepTranscript([]);
+  localStorage.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
   queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme', onboarding_needed: true } as never);
   calls = [];
@@ -114,51 +132,92 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Setup in Tico’s chat, for a company a setup file made', () => {
-  it('welcomes them back with the drafts waiting, offers only the people with emails, and goes live on Tasks', async () => {
-    serve(FROM_FILE);
-    answers['POST /api/v2/setup/company/people/priya/invite'] = { body: FROM_FILE };
-    answers['POST /api/v2/setup/company/people/leo/invite'] = { body: FROM_FILE };
-    const router = show();
-    await screen.findByRole('log', { name: 'Setup with Tico' });
-    expect(await log().findByText('Welcome back. Acme is saved. 183 drafts are waiting for your yes.')).toBeTruthy();
-    // the plan is connected already: its line, with the credit the company has
-    expect(await log().findByText(said(/Your plan runs the agents\.The \$20 credit covers rule checks\./))).toBeTruthy();
-    expect(log().getByText('Invite Priya and Leo?')).toBeTruthy();
-    expect(log().getByText('priya@acme.example')).toBeTruthy();
-    expect(log().queryByText('Sam Lee')).toBeNull();
-    // nothing asked yet about where to reach them, until the invite is answered
-    expect(log().queryByText(/Where should I reach you/)).toBeNull();
-    fireEvent.click(log().getByRole('button', { name: 'Invite' }));
-    expect(await log().findByText('Priya and Leo have invites.')).toBeTruthy();
-    expect(sent('POST', '/api/v2/setup/company/people/priya/invite')[0]!.body).toEqual({ email: 'priya@acme.example' });
-    expect(sent('POST', '/api/v2/setup/company/people/leo/invite')).toHaveLength(1);
-    expect(calls.some((c) => c.path.includes('/people/sam/'))).toBe(false);
+/** A step's line whose words match, with the cards under it. */
+const cardUnder = (re: RegExp) => log().getByText(re).closest('.msg') as HTMLElement;
+const skipIn = (card: HTMLElement) => fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
 
-    // no email chip: what the digest sends depends on the install (Settings › You has it)
-    expect(log().queryByRole('button', { name: /Email/ })).toBeNull();
-    fireEvent.click(await log().findByRole('button', { name: 'Phone' }));
+describe('Setup in Tico’s chat, for a company a setup file made', () => {
+  it('goes plan, Gmail, each named tool, invites, then live with its approved drafts; a skip outlives a reload', async () => {
+    serve(FROM_FILE);
+    const invited = (id: string) => ({ body: { ...FROM_FILE, company_import: { ...FROM_FILE.company_import!, people: PEOPLE.map((p) => (p.id === id ? { ...p, invited_at: 'now' } : p)) } } });
+    answers['POST /api/v2/setup/company/people/priya/invite'] = invited('priya');
+    let added = false;
+    answers['POST /api/v2/api-tools'] = (body) => {
+      added = (body as { key?: string }).key === 'pat-made-up';
+      return { body: { id: 't1' } };
+    };
+    answers['GET /api/v2/tool-index'] = () => ({ body: { rows: added ? [hubspotRow] : [], next: null } });
+    let router = show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    expect(await log().findByText(/4 approved drafts/)).toBeTruthy();
+    // the plan is connected already: its card is done; Gmail is next, and nothing after it yet
+    await log().findByText(/Connect Gmail/);
+    expect(within(cardUnder(/Connect Claude or ChatGPT/)).getByText('Claude')).toBeTruthy();
+    expect(within(cardUnder(/Connect Gmail/)).getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    expect(log().queryByText(/your tools/)).toBeNull();
+    skipIn(cardUnder(/Connect Gmail/));
+
+    // one card at a time, Gmail not among them; a tool the catalog does not know opens Tools
+    const tools = await log().findByText(/your tools/);
+    expect(tools.textContent).not.toMatch(/Gmail/);
+    expect(within(cardUnder(/your tools/)).getByRole('button', { name: 'Open Tools' })).toBeTruthy();
+    expect(within(cardUnder(/your tools/)).queryByText('Linear')).toBeNull();
+    skipIn(cardUnder(/your tools/));
+    // a vendor with an MCP server signs in there
+    expect(await within(cardUnder(/your tools/)).findByRole('button', { name: 'Connect Linear' })).toBeTruthy();
+
+    // a reload keeps what was skipped
+    router.unmount();
+    queryClient.clear();
+    queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
+    queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme', onboarding_needed: true } as never);
+    router = show();
+    const step = await screen.findByRole('button', { name: 'Connect Linear' });
+    skipIn(step.closest('.setup-card') as HTMLElement);
+
+    // a catalog service with no MCP server takes its key in place, once, and is done when Tools lists it
+    fireEvent.click(await log().findByRole('button', { name: 'Connect HubSpot' }));
+    fireEvent.change(log().getByLabelText('HubSpot key'), { target: { value: 'pat-made-up' } });
+    fireEvent.click(log().getByRole('button', { name: 'Connect' }));
+    expect(await log().findByText(/Invite Priya and Leo\?/)).toBeTruthy();
+    expect(sent('POST', '/api/v2/api-tools')).toHaveLength(1);
+    expect(sent('POST', '/api/v2/api-tools')[0]!.body).toMatchObject({ service: 'hubspot', auth_scheme: 'bearer', key: 'pat-made-up' });
+    expect(within(cardUnder(/your tools/)).getAllByText('Skipped')).toHaveLength(2);
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('pat-made-up');
+
+    // one invite at a time, only people with an email; Just me ends the step
+    const invite = cardUnder(/Invite Priya and Leo/);
+    expect(within(invite).queryByText('Sam Lee')).toBeNull();
+    fireEvent.click(within(invite).getAllByRole('button', { name: 'Invite' })[0]!);
+    expect(await within(invite).findByText('Invited')).toBeTruthy();
+    expect(sent('POST', '/api/v2/setup/company/people/priya/invite')[0]!.body).toEqual({ email: 'priya@acme.example' });
+    fireEvent.click(within(cardUnder(/Invite Priya and Leo/)).getByRole('button', { name: 'Just me' }));
+
+    // every step settled: live on Tasks, with nothing more to press
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
+    expect(sent('POST', '/api/v2/setup/company/people/leo/invite')).toHaveLength(0);
+    expect(calls.some((c) => c.path.includes('/people/sam/'))).toBe(false);
     // the file made the team: going live lays nothing out, and its agents are asked for what they still need
     expect(sent('PUT', '/api/v2/setup')).toHaveLength(0);
     expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({});
     expect(sent('POST', '/api/v2/flow/ping')[0]!.body).toEqual({ scope: 'setup' });
-    expect(sent('POST', '/api/v2/assistant/messages')).toHaveLength(0);
-    // what was said stays above Tico's chat, ending live
+    // what was said stays above Tico's chat, live with the approved drafts' count
     const kept = renderHook(() => useSetupTranscript()).result.current;
-    expect(kept.at(-1)?.body).toBe("You're live. Open any page and I'll show you around it the first time.");
+    expect(wentLive(kept)).toBe(true);
+    expect(kept.find((m) => m.id === 'tmp:setup:live')?.body).toMatch(/4 approved drafts/);
     expect(kept.map((m) => m.created_at)).toEqual([...kept.map((m) => m.created_at)].sort());
   });
 
-  it('asks nothing about invites when no one in the file gave an email, and shows no credit line without credit', async () => {
-    serve({ ...FROM_FILE, company_import: { fingerprint: 'f1', people: [{ id: 'sam', name: 'Sam Lee' }] } });
-    answers['GET /api/v2/billing'] = { body: { state: 'no_gateway', credits: [] } };
-    show();
+  it('a 0.4 file shows no tool cards, and a Gmail already connected is done: no one to invite goes straight to live', async () => {
+    serve({ ...FROM_FILE, company_import: { fingerprint: 'f2', drafts: { waiting: 2 }, people: [{ id: 'sam', name: 'Sam Lee' }] } });
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
+    const router = show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
-    expect(await log().findByText('Welcome back. Acme is saved.')).toBeTruthy();
-    expect(await log().findByText(/Where should I reach you/)).toBeTruthy();
+    expect(await within(await waitFor(() => cardUnder(/Connect Gmail/))).findByText('me@acme.example')).toBeTruthy();
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
+    expect(log().queryByText(/your tools/)).toBeNull();
     expect(log().queryByText(/Invite/)).toBeNull();
-    expect(log().queryByText(/credit/)).toBeNull();
+    expect(renderHook(() => useSetupTranscript()).result.current.find((m) => m.id === 'tmp:setup:live')?.body).not.toMatch(/approved/);
   });
 });
 
@@ -174,13 +233,13 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     };
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
-    expect(await log().findByText("Hi, I'm Tico. I help companies win, with a team of AI agents.")).toBeTruthy();
+    expect(await log().findByText(/^Hi, I'm Tico\./)).toBeTruthy();
     const card = () => log().getByText('Claude').closest('.setup-card') as HTMLElement;
     await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(2));
     // Claude's sign-in cannot start: said in the card, and nothing goes on
     fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' })[0]!);
     expect(await within(card()).findByText('No computer can sign in')).toBeTruthy();
-    expect(log().queryByText(/Where should I reach you/)).toBeNull();
+    expect(log().queryByText(/Connect Gmail/)).toBeNull();
     // a wrong key is refused in the server's words; the right one connects
     fireEvent.click(within(card()).getByRole('button', { name: 'API key' }));
     const key = within(card()).getByLabelText('Key') as HTMLInputElement;
@@ -190,30 +249,28 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect((await within(card()).findByRole('alert')).textContent).toBe('An Anthropic API key starts with sk-ant-');
     fireEvent.change(within(card()).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
     fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' }).at(-1)!);
-    expect(await log().findByText(said(/^Your plan runs the agents\./))).toBeTruthy();
+    await log().findByText(/Connect Gmail/);
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('sk-ant-made-up');
-    // no file, no one to invite
-    expect(log().queryByText(/Invite/)).toBeNull();
 
-    fireEvent.click(await log().findByRole('button', { name: 'Not now' }));
-    // the finish itself hands the setup to Tico (the server says it once Tico runs): nothing is sent from here that a
-    // reload could lose
+    skipIn(cardUnder(/Connect Gmail/));
+    // no file: no tools, no one to invite. The finish itself hands the setup to Tico (the server says it once Tico
+    // runs): nothing is sent from here that a reload could lose
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
+    expect(log().queryByText(/your tools|Invite/)).toBeNull();
     expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({ hand_off: true });
     expect(sent('POST', '/api/v2/assistant/messages')).toHaveLength(0);
     // no seat starts on a guess: Tico asks what winning looks like, then hires; the chart's off teams stay off
     expect(sent('PUT', '/api/v2/setup')[0]!.body).toMatchObject({ answers: { first_job: 'none', teams_off: ['Product'] }, selected: {} });
     expect(sent('POST', '/api/v2/flow/ping')).toHaveLength(0);
-    expect(renderHook(() => useSetupTranscript()).result.current.some((m) => /You're live/.test(m.body ?? ''))).toBe(false);
+    expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
   });
 
   it('a finish that fails says so, keeps the chat, and goes again on Try again', async () => {
     serve(FRESH);
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
     answers['POST /api/v2/setup/complete'] = refusal(409, 'busy', 'Setup is busy');
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
-    fireEvent.click(await log().findByRole('button', { name: 'Phone' }));
-    expect(await log().findByText(/on your phone and add it to your home screen\./)).toBeTruthy();
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(renderHook(() => useSetupTranscript()).result.current).toEqual([]);
     answers['POST /api/v2/setup/complete'] = { body: { ...FRESH, completed: 'now', needed: false } };
