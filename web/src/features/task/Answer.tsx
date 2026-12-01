@@ -304,7 +304,17 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
                 onClick={() => {
                   const on = answerKey(r, t.visit_id);
                   if (aimBox)
-                    return aimBox({ key: `changes:${r.requirement_id}`, who: askerOf(t, r) ?? '', words: `changes to ${name}`, label: 'What should change?', send: (text) => askChanges(text, on) });
+                    return aimBox(
+                      {
+                        key: `changes:${r.requirement_id}`,
+                        who: askerOf(t, r) ?? '',
+                        words: `changes to ${name}`,
+                        label: 'What should change?',
+                        // its note's draft is this approval's as shown now: a newer version or visit starts a new one
+                        changes: { requirement: r.requirement_id, ...(on && { on }), pin: on ? `${on.page_version}/${on.visit_id ?? ''}` : (t.visit_id ?? '') },
+                      },
+                      (text) => askChanges(text, on),
+                    );
                   setAskedOn(on);
                   setAsking(true);
                 }}

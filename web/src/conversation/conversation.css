@@ -52,6 +52,7 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer input[type=file]{display:none}
 /* the files waiting to go: a picture or video as its own small tile, any other file as its name; a press removes it */
 .composer-drop{display:contents}
+.composer-drop[hidden]{display:none}
 .composer-tray{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h);max-width:100%}
 .composer-tray .file{margin-top:0;border:0}
 .composer-file{max-width:100%}

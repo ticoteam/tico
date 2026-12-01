@@ -130,16 +130,17 @@ function useMessageInHash(): string | null {
 }
 
 /** Whom the Comments box writes to (paradigms v3.2, composer token): the newest free-text ❓ to the person, as "↩ QA:
-    Which DSN should…" (a Reply to its message when that is loaded); else @ the task's owner, else its assignee, never
-    the person themself; else none. A ❓ with answers to tap, or an approval, never sets it. */
-function useDefaultAim(t: TaskData, me: string | undefined, asks: StreamAsk[], rows: ChatMessage[]): Aim | null {
+    Which DSN should…" (a Reply to its message when that is loaded), whoever asked it, named once that is known; else
+    @ the task's owner, else its assignee, never the person themself; else none. A ❓ with answers to tap, or an
+    approval, never sets it. */
+function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[], askerOf: (id: string) => string | undefined): Aim | null {
   const byId = useDirectory((d) => d.byId);
   const rid = newestQuestionFor(t, me);
-  const a = rid ? asks.find((x) => x.key === rid) : undefined;
-  if (rid && a?.who && a.who !== me) {
+  if (rid) {
     const w = (t.waits ?? []).find((x) => x.requirement_id === rid);
-    const m = a.message ? rows.find((x) => x.id === a.message) : undefined;
-    return { key: `ask:${rid}`, who: a.who, words: aimWords(questionLine(w?.line ?? '')), ask: rid, ...(m && { replyTo: m }) };
+    const m = askingMessage(rows, rid);
+    const who = askerOf(rid);
+    return { key: `ask:${rid}`, who: who && who !== me ? who : '', words: aimWords(questionLine(w?.line ?? '')), ask: rid, ...(m && { replyTo: m }) };
   }
   for (const who of [t.owner_id, t.assignee_id]) {
     const actor = who && who !== me ? byId?.[who] : undefined;
@@ -166,7 +167,9 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const flow = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
   const snoozed = !!flow && ids.some((id) => !flow.some((a) => a.id === id));
   const later = useQuery({ ...flowSnoozedAsksQuery, enabled: snoozed }).data?.items;
-  const by = (id: string) => flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? t.owner_id;
+  // who asked, as far as it is known: never a stand-in while Needs you is read
+  const asker = (id: string) => askingMessage(rows, id)?.sender_id ?? flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? undefined;
+  const by = (id: string) => asker(id) ?? t.owner_id;
   const questions = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id)).map((w) => ({ w, m: askingMessage(rows, w.requirement_id!) }));
   // the whole question only where its message is loaded: what is not loaded is never taken for the same
   const again = askedAgain(questions.map(({ w, m }) => ({ key: w.requirement_id!, question: m ? (m.body ?? '').trim() : null, choices: w.choices ?? [], at: m?.created_at ?? w.since })));
@@ -184,6 +187,6 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   // task link does
   const hash = useMessageInHash();
   const named = ask && (ids.includes(ask) || decisions.waiting.includes(ask)) ? ask : null;
-  const aim = useDefaultAim(t, me, out, rows);
+  const aim = useDefaultAim(t, me, rows, asker);
   return { lines, asks: out, focus: named ?? hash, aim };
 }

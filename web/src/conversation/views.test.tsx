@@ -2,6 +2,7 @@ import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { connectionChanged } from '@/data/held';
 import type { TimelineView } from '@/live';
 import { dispatch, installPatchers } from '@/live/patch';
 import { useAimBox, type Aim } from './aim';
@@ -117,6 +118,9 @@ beforeEach(() => {
 afterEach(() => {
   queryClient.clear();
   vi.unstubAllGlobals();
+  // a failed send is kept until a sign-out (queries.ts unsent): none is left for the next test
+  connectionChanged('signed-out');
+  connectionChanged('connecting');
 });
 
 describe("a task's comments", () => {
@@ -306,6 +310,70 @@ describe("a task's comments", () => {
     expect(sent[1]?.key).toBe(sent[0]?.key);
   });
 
+  /** The server: each POST's url, body and key; `answer` says what it answers. */
+  const recordPosts = (answer: (url: string, body: Record<string, unknown>) => Response) => {
+    const sent: { url: string; body: Record<string, unknown>; key: string | null }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return json({ messages: [], next_cursor: null });
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      sent.push({ url, body, key: new Headers(init.headers).get('Idempotency-Key') });
+      return answer(url, body);
+    });
+    return sent;
+  };
+  const refused = (status: number, code: string) => new Response(JSON.stringify({ error: { code, detail: code } }), { status, headers: { 'Content-Type': 'application/json' } });
+  const seedTimeline = () => queryClient.setQueryData(['thread', T, 'timeline'], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
+  const failedRow = () => queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(['thread', T, 'timeline'])?.pages[0]?.messages.find((m) => m.pending === 'failed');
+
+  it('names the ❓ of a reply in a sub-thread on the thread route; answered meanwhile, sends it again without, under <key>:plain', async () => {
+    const sent = recordPosts((_u, body) => (body.ask ? refused(409, 'answered') : json({ message: msg(91, ME, String(body.text)) })));
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q3' }, replyTo: 'm7', under: 'sub1' });
+    expect(sent.map(({ url, body }) => [url, body])).toEqual([
+      ['/api/v2/threads/sub1/messages', { text: 'Friday', refs: {}, in_reply_to: 'm7', ask: 'qmark:q3' }],
+      // the thread route takes no no_answer: a Reply there pins only a ❓ still open
+      ['/api/v2/threads/sub1/messages', { text: 'Friday', refs: {}, in_reply_to: 'm7' }],
+    ]);
+    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
+  });
+
+  it('sends a row that went on as the plain request again as that one on Retry, never its ❓ again', async () => {
+    let down = true;
+    const sent = recordPosts((_u, body) => (body.ask ? refused(409, 'answered') : down ? refused(504, 'timeout') : json({ comment: msg(90, ME, 'Friday') })));
+    seedTimeline();
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1' });
+    expect(failedRow()?.resend?.plain).toBe(true);
+    down = false;
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1', retry: failedRow()!.id });
+    expect(sent.map((x) => x.body)).toEqual([
+      { text: 'Friday', in_reply_to: 'm1', ask: 'qmark:q2' },
+      { text: 'Friday', in_reply_to: 'm1', no_answer: true },
+      { text: 'Friday', in_reply_to: 'm1', no_answer: true },
+    ]);
+    expect(sent[2]?.key).toBe(sent[1]?.key);
+    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
+  });
+
+  it('keeps what Retry sends with the failed row, through a read of the timeline again, until a sign-out', async () => {
+    const sent = recordPosts(() => refused(504, 'timeout'));
+    seedTimeline();
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' } });
+    const row = failedRow()!;
+    expect(row.resend).toEqual({ request: expect.objectContaining({ text: 'Friday', task: { id: 't1', ask: 'qmark:q2' } }) });
+    // the timeline read again without it: Retry still sends the same words to the same ❓ under the same key
+    queryClient.clear();
+    seedTimeline();
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, retry: row.id });
+    expect(sent[1]).toEqual({ ...sent[0], body: { text: 'Friday', ask: 'qmark:q2' } });
+    // signed out: nothing of it is kept for whoever signs in next, the words as given now go under a new key
+    connectionChanged('signed-out');
+    connectionChanged('connecting');
+    queryClient.clear();
+    seedTimeline();
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, retry: row.id });
+    expect(sent[2]?.body).toEqual({ text: 'Friday' });
+    expect(sent[2]?.key).not.toBe(sent[0]?.key);
+  });
+
   it('shows a deleted reply as a reload would: no longer under what it answered, its own replies under it', async () => {
     const quote = { id: 'm4', author: 'bot:qa', author_name: 'QA agent', excerpt: 'Checked, it passes' };
     pages.comments = pages.comments.map((m) =>
@@ -451,6 +519,8 @@ describe("an agent's session", () => {
 });
 
 describe("a task's Comments box: whom it writes to", () => {
+  // where each box was aimed is kept with its draft: none from another test
+  beforeEach(() => localStorage.clear());
   const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   const box = (aim: Aim | null, asks?: StreamAsk[]) => <Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={aim} asks={asks} />;
   const posts = () => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/comments')).map((c) => c.body);
@@ -459,7 +529,7 @@ describe("a task's Comments box: whom it writes to", () => {
     fireEvent.change(text, { target: { value: words } });
     fireEvent.keyDown(text, { key: 'Enter' });
   };
-  const chip = () => document.querySelector('.composer-aim-text')?.textContent ?? null;
+  const chip = () => document.querySelector('.composer-drop:not([hidden]) .composer-aim-text')?.textContent ?? null;
   const replyOn = (id: string) => fireEvent.click(within(document.querySelector<HTMLElement>(`[data-target="message:${id}"]`)!).getAllByRole('button', { name: 'Reply' })[0]!);
 
   it('answers the ❓ its chip names, as a Reply to its message; × leaves that draft a plain comment, and the chip comes back', async () => {
@@ -520,21 +590,28 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(chip()).toBe('↩ QA agent: Keep the old…');
   });
 
-  it('sends Request changes’ note from the box as that answer, never as a comment, then goes back to its own aim', async () => {
-    const notes: string[] = [];
-    let take = false;
+  /** A row whose Request changes aims the box at approval `rid`'s note, its card's own send `send`. */
+  const changesOn = (rid: string, pin: string, send?: (note: string) => Promise<boolean>) => {
     function Changes() {
       const aimAt = useAimBox();
+      const aim: Aim = { key: `changes:${rid}`, who: 'bot:qa', words: `changes to ${rid}`, label: 'What should change?', changes: { requirement: rid, pin } };
       return (
-        <button type="button" onClick={() => aimAt?.({ key: 'changes:r1', who: 'bot:qa', words: 'changes to Release report', label: 'What should change?', send: async (note) => (notes.push(note), take) })}>
-          Request changes
+        <button type="button" onClick={() => aimAt?.(aim, send)}>
+          Request changes {rid}
         </button>
       );
     }
-    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [{ key: 'r1', who: 'bot:qa', at: null, node: <Changes />, bare: true }]), { wrapper });
-    fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }));
-    expect(chip()).toBe('↩ QA agent: changes to Release report');
-    // the note takes no files
+    return { key: rid, who: 'bot:qa', at: null, node: <Changes />, bare: true } satisfies StreamAsk;
+  };
+
+  it('sends Request changes’ note from a box of its own as that answer, never as a comment, then goes back to its own aim', async () => {
+    const notes: string[] = [];
+    let take = false;
+    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [changesOn('r1', 'v1', async (note) => (notes.push(note), take))]), { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Request changes r1' }));
+    expect(chip()).toBe('↩ QA agent: changes to r1');
+    // the note takes no files, and the comment's box is out of sight meanwhile
+    expect(screen.queryByRole('textbox', { name: 'Add a comment' })).toBeNull();
     expect(within(document.querySelector('.chat-foot')!).queryByRole('button', { name: 'Attach a file' })).toBeNull();
     // refused: the words stay for another try
     await write('Shorter', 'What should change?');
@@ -545,5 +622,109 @@ describe("a task's Comments box: whom it writes to", () => {
     await waitFor(() => expect(chip()).toBe('@build'));
     expect(notes).toEqual(['Shorter', 'Shorter']);
     expect(posts()).toEqual([]);
+  });
+
+  it('keeps the comment’s words and staged files through Request changes, and a note draft per approval', async () => {
+    render(box(null, [changesOn('r1', 'v1', async () => true), changesOn('r2', 'v1', async () => true)]), { wrapper });
+    const comment = await screen.findByRole('textbox', { name: 'Add a comment' });
+    fireEvent.change(comment, { target: { value: 'The logo is off' } });
+    const picker = document.querySelector<HTMLInputElement>('.chat-foot input[type=file]')!;
+    fireEvent.change(picker, { target: { files: [new File(['x'], 'shot.png', { type: 'image/png' })] } });
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes r1' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter intro' } });
+    // another approval's note is a draft of its own; back to the first, its words are there
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes r2' }));
+    expect(screen.getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes r1' }));
+    expect(screen.getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', 'Shorter intro');
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'What should change?' }), { key: 'Enter' });
+    // sent: the comment's box is back as it was, its file still staged
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Add a comment' })).toHaveProperty('value', 'The logo is off'));
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+  });
+
+  it('× on a picked ↩ leaves the draft a plain comment, never back to the default aim', async () => {
+    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper });
+    await screen.findByText('Build is green');
+    replyOn('m4');
+    expect(chip()).toBe('↩ QA agent: Checked, it passes');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove ↩ QA agent: Checked, it passes' }));
+    expect(chip()).toBeNull();
+    await write('Plain words');
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Plain words' }]));
+    expect(chip()).toBe('@build');
+  });
+
+  it('↩ on a message whose ❓ is to the person names it, though no open ask lists it (a sub-thread’s)', async () => {
+    pages.comments = pages.comments.map((m) => (m.id === 'm6' ? { ...m, refs: { question: { id: 'q9', to: ME } } } : m));
+    render(box(null), { wrapper });
+    await screen.findByText('Build is green');
+    replyOn('m6');
+    await write('Yes');
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Yes', in_reply_to: 'm6', ask: 'qmark:q9' }]));
+  });
+
+  it('restores where a draft was aimed with it: the ❓ it began answering, a plain draft, an open Request changes', async () => {
+    const q1: Aim = { key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1' };
+    const q2: Aim = { key: 'ask:qmark:q2', who: 'bot:qa', words: 'Keep the old…', ask: 'qmark:q2' };
+    let view = render(box(q1), { wrapper });
+    await screen.findByText('Build is green');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Friday' } });
+    view.unmount();
+    // reloaded with a newer ❓ the default: the draft still answers the first
+    view = render(box(q2), { wrapper });
+    await screen.findByText('Build is green');
+    expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
+    await write('Friday');
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Friday', ask: 'qmark:q1' }]));
+    // × then a reload: still plain
+    fireEvent.click(screen.getByRole('button', { name: 'Remove ↩ QA agent: Keep the old…' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Unrelated' } });
+    view.unmount();
+    view = render(box(q2), { wrapper });
+    await screen.findByText('Build is green');
+    expect(chip()).toBeNull();
+    await write('Unrelated');
+    await waitFor(() => expect(posts()[1]).toEqual({ text: 'Unrelated' }));
+    view.unmount();
+    // Request changes left open with its note: back with the same pin, sent as the page sends it (no card's send now)
+    const asked: { requirement: string; pin: string; note: string }[] = [];
+    const sendChanges = async (c: { requirement: string; pin: string }, note: string) => (asked.push({ requirement: c.requirement, pin: c.pin, note }), true);
+    view = render(box(q2, [changesOn('r1', 'v7')]), { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Request changes r1' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+    view.unmount();
+    render(<Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={q2} sendChanges={sendChanges} />, { wrapper });
+    const note = await screen.findByRole('textbox', { name: 'What should change?' });
+    expect(note).toHaveProperty('value', 'Shorter');
+    fireEvent.keyDown(note, { key: 'Enter' });
+    await waitFor(() => expect(asked).toEqual([{ requirement: 'r1', pin: 'v7', note: 'Shorter' }]));
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('tells the page an answer was taken only when its ❓ took it: not held, not sent again answering nothing', async () => {
+    const said: string[] = [];
+    const answering = { start: (ask: string) => said.push(`start ${ask}`), taken: (ask: string) => said.push(`taken ${ask}`) };
+    let answer: (body: Record<string, unknown>) => Response = (body) => json({ comment: msg(90, ME, String(body.text)) });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.includes('/comments')) return json({ messages: pages.comments, next_cursor: null, read_marks: { [T]: mark } });
+      return answer(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    });
+    const q1: Aim = { key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1' };
+    render(<Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={q1} answering={answering} />, { wrapper });
+    await screen.findByText('Build is green');
+    await write('Yes');
+    await waitFor(() => expect(said).toEqual(['start qmark:q1', 'taken qmark:q1']));
+    // held by a rule: asked, not taken
+    answer = () => json({ hold: { id: 'h1', reason: 'Check first' } });
+    await write('Yes, Friday');
+    await waitFor(() => expect(said).toHaveLength(3));
+    // answered elsewhere meanwhile: the plain one answers nothing
+    answer = (body) => (body.ask ? new Response(JSON.stringify({ error: { code: 'answered', detail: 'Already answered' } }), { status: 409, headers: { 'Content-Type': 'application/json' } }) : json({ comment: msg(91, ME, String(body.text)) }));
+    await write('Friday then');
+    await waitFor(() => expect(said).toHaveLength(4));
+    await act(async () => {});
+    expect(said).toEqual(['start qmark:q1', 'taken qmark:q1', 'start qmark:q1', 'start qmark:q1']);
   });
 });

@@ -4,10 +4,11 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
-import type { Aim, StreamAsk } from '@/conversation';
+import type { Aim, AimChanges, StreamAsk } from '@/conversation';
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the test hands the chat a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
+import { onAnswered, type Answered } from './answered';
 import { TaskChat } from './TaskPage';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -15,7 +16,7 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 // The conversation itself is tested in its own folder: here, only which one the task's chat opens.
 vi.mock('@/conversation', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
-  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null }) => (
+  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean> }) => (
     <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)}
       data-send={JSON.stringify(task ?? null)} data-compose={compose ?? ''} data-can-send={String(canSend ?? true)}
       data-aim={JSON.stringify(aim === undefined ? 'none' : aim && { ...aim, replyTo: aim.replyTo?.id })}
@@ -23,6 +24,17 @@ vi.mock('@/conversation', async (actual) => ({
       {/* what waits on the person is drawn in the stream: here, each ask's own part */}
       {asks?.map((a) => <div key={a.key}>{a.node}</div>)}
       {foot}
+      {/* the box's sends, as the real one makes them: an answer to the ❓ it names, and a restored Request changes note */}
+      {answering && (
+        <button type="button" onClick={() => (answering.start('qmark:m1'), answering.taken('qmark:m1'))}>
+          Answered in the box
+        </button>
+      )}
+      {sendChanges && (
+        <button type="button" onClick={() => void sendChanges({ requirement: 'r1', pin: 'v1' }, 'Shorter')}>
+          Note from the box
+        </button>
+      )}
     </section>
   ),
   MessageBones: () => <div role="status" aria-label="Loading messages" />,
@@ -271,7 +283,8 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     };
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
     await waitFor(async () => expect((await aimOf())?.ask).toBe('qmark:m2'));
-    expect(await aimOf()).toEqual({ key: 'ask:qmark:m2', who: 'bot:a1', words: 'Ship it on…', ask: 'qmark:m2' });
+    // who asked is not known (Needs you lists none of them): named by nothing, never a stand-in
+    expect(await aimOf()).toEqual({ key: 'ask:qmark:m2', who: '', words: 'Ship it on…', ask: 'qmark:m2' });
     // nothing asked of them: @ the owner, as its @ list writes it
     again({ ...task, assignee_id: 'bot:r2' });
     expect(await aimOf()).toEqual({ key: 'at:bot:a1', who: 'bot:a1', at: '@Birch Builder' });
@@ -281,6 +294,27 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     // their own, and theirs to do: no one
     again({ ...task, owner_id: 'human:me', assignee_id: 'human:me' });
     expect(await aimOf()).toBeNull();
+    // their own task, a ❓ to them whose asker is still being read: the ❓, never the assignee in its place
+    again({ ...task, owner_id: 'human:me', assignee_id: 'bot:r2', waits: [asked('m5', 'human:me', 'Which DSN should production use?')] });
+    await waitFor(async () => expect((await aimOf())?.ask).toBe('qmark:m5'));
+    expect(await aimOf()).toEqual({ key: 'ask:qmark:m5', who: '', words: 'Which DSN should…', ask: 'qmark:m5' });
+  });
+
+  it('goes on as after any answer once the box’s answer to a ❓ is taken, and sends a restored note as Request changes', async () => {
+    detail = { ...task, waits: [asked('m1', 'human:me', 'Which DSN should production use?')] };
+    const heard: (Answered | null)[] = [];
+    const stop = onAnswered((a) => heard.push(a));
+    try {
+      show(<TaskChat task="12" />, '/tasks/p1?task=12');
+      const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+      act(() => within(chat).getByRole('button', { name: 'Answered in the box' }).click());
+      expect(heard).toEqual([{ task: 't1', more: false }]);
+      act(() => within(chat).getByRole('button', { name: 'Note from the box' }).click());
+      await waitFor(() => expect(posted.at(-1)).toEqual({ value: 'no', note: 'Shorter' }));
+      await waitFor(() => expect(heard).toHaveLength(2));
+    } finally {
+      stop();
+    }
   });
 
   it('draws an OK waiting on the person as a row of its own in Comments, its card answering it there', async () => {

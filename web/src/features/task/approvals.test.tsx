@@ -1064,9 +1064,9 @@ describe('Request changes in a task’s Comments', () => {
         ? { body: { task: task({ to_leave: [req({ shows: [], may: ['undo'], answer: { id: 'a2', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Shorter' } })] }) } }
         : null;
     shown = task({ to_leave: [req({ shows: [] })] });
-    const aims: Aim[] = [];
+    const aims: { a: Aim; send?: (text: string) => Promise<boolean> }[] = [];
     show(
-      <AimContext value={(a) => aims.push(a)}>
+      <AimContext value={(a, send) => aims.push({ a, send })}>
         <TaskChat task="12" />
       </AimContext>,
       '/tasks/p1/12',
@@ -1077,7 +1077,10 @@ describe('Request changes in a task’s Comments', () => {
     // no second field in the card, and the box stays: it holds the note
     expect(within(box).queryByRole('textbox', { name: 'What should change?' })).toBeNull();
     expect(within(chat).getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
-    expect(aims.map(({ send: _s, ...a }) => a)).toEqual([{ key: 'changes:r1', who: 'bot:lo', words: expect.stringMatching(/^changes to /), label: 'What should change?' }]);
+    // pinned to this approval as shown (its visit), so a restored draft asks on this one and no newer one
+    expect(aims.map(({ a }) => a)).toEqual([
+      { key: 'changes:r1', who: 'bot:lo', words: expect.stringMatching(/^changes to /), label: 'What should change?', changes: { requirement: 'r1', pin: expect.any(String) } },
+    ]);
     let taken = false;
     await act(async () => void (taken = await aims[0]!.send!('Shorter')));
     expect(taken).toBe(true);

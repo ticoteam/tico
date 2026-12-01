@@ -108,6 +108,8 @@ export interface ComposerProps {
   chip?: { text: string; at?: boolean; onDrop: () => void } | null;
   /** Told the box's words as they are typed, and nothing once they are sent. */
   onText?: (text: string) => void;
+  /** Out of sight for now, its words and files kept (another box is open over it). */
+  hidden?: boolean;
 }
 
 const NOBODY: readonly string[] = [];
@@ -115,7 +117,7 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
-export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText }: ComposerProps) {
+export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(me, id));
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
@@ -285,6 +287,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     // lay out as they did without it.
     <div
       className="composer-drop"
+      hidden={hidden || undefined}
       onDragOver={attach ? (e) => carriesFiles(e) && e.preventDefault() : undefined}
       onDrop={
         attach

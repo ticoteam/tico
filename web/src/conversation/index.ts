@@ -3,7 +3,7 @@ import './conversation.css';
 
 export { Conversation, SideHead, type ConversationProps } from './Conversation';
 export { Composer, type ComposerProps } from './Composer';
-export { AimContext, aimWords, useAimBox, type Aim } from './aim';
+export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
 export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';

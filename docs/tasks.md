@@ -481,7 +481,8 @@ own; an older ❓ asking word for word what a newer one asks, with the same answ
 comment box shows whom it writes to as a chip, removed with ×: the newest ❓ to you with no buttons ("↩ QA: Which DSN
 should…", sent as a Reply to its message, naming it), else @ the task's owner, else its assignee, never you, else
 nothing. ↩ on a message aims the box there (answering that message's ❓ when it waits on you), and Request changes on
-an approval aims it at the note. With the chip removed the comment is plain and answers nothing. A ❓ answered
+an approval opens a box of its own for the note (the comment's words and files wait under it). With the chip removed
+the comment is plain and answers nothing. Where the box was aimed is kept with its draft. A ❓ answered
 elsewhere while you typed takes your words as a Reply that answers nothing (`no_answer`). The
 task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
 agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
