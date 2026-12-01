@@ -179,7 +179,7 @@ def send_trailing(c, roots=None):
     return wrote
 
 
-# The roots of the wakes on task ?1 whose run stopped, of bot ?2's runs only when it is given: each run's own job's
+# The roots that may hold a stopped wake on task ?1, of bot ?2's runs only when it is given: each stopped run's own job's
 # message, and the messages steered into it (read from the task's runs, attempts_task), and with no bot the task's own
 # threads. A message on the task by its refs, in another chat, is found by its run, which carries the task.
 _STOPPED_ROOTS_SQL = (
@@ -194,16 +194,30 @@ _STOPPED_ROOTS_SQL = (
 )
 
 
-def send_for_task(c, task_id, bot_id=None):
-    """One `bot_status` change for each root where the task's end (no `bot_id`) or a turn of `bot_id` on it that
-    completed clears a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says: the roots
-    of its stopped wakes (_STOPPED_ROOTS_SQL), and on its end its own threads. Returns how many it wrote."""
-    return c.execute(
-        "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
-        "SELECT DISTINCT 'threads','bot_status',r,r,strftime('%Y-%m-%dT%H:%M:%fZ','now') "
-        f"FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL",
-        (task_id, bot_id),
-    ).rowcount
+def send_for_task(c, task_id, bot_id=None, attempt_id=None):
+    """One `bot_status` change for each root where the task's end (no `bot_id`) or `bot_id`'s turn `attempt_id` on it,
+    just completed, cleared a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says. Only
+    a wake that stood until this event and no longer does counts: one an earlier turn, reply or newer wake already
+    cleared changes nothing, so a task with an old stopped run writes no change on each later turn. Returns how many
+    it wrote."""
+    event = "task_ended" if bot_id is None else attempt_id
+    bot = None if bot_id is None else f"bot:{bot_id}"
+    wrote = 0
+    for (root,) in c.execute(f"SELECT r FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL", (task_id, bot_id)).fetchall():
+        newest, wakes = wake_retry.stopped_wakes(c, root)
+        if not any(
+            (bot is None or w["recipient"] == bot)
+            and wake_retry.moved_on(c, w, newest) is not None
+            and wake_retry.moved_on(c, w, newest, before=event) is None
+            for w in wakes
+        ):
+            continue
+        wrote += c.execute(
+            "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
+            "VALUES ('threads','bot_status',?1,?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            (root,),
+        ).rowcount
+    return wrote
 
 
 def _root(c, root):

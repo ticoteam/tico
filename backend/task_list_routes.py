@@ -416,10 +416,12 @@ def tasks(
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
 
-        def candidates_of(restrict=None):
-            """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s):
-            [(id, title, number, status)] in the list's order."""
+        def candidates_of(restrict=None, more=()):
+            """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
+            and the WHERE fragments `more` too: [(id, title, number, status)] in the list's order."""
             kw = {k: v for k, v in filters.items() if k not in ("visible_sql", "narrow", "order", "after")}
+            if more:
+                kw["match"] = [*kw.get("match", ()), *more]
             if restrict is not None:
                 chosen = set(restrict)
                 kw["ids"] = [t for t in kw["ids"] if t in chosen] if "ids" in kw else list(restrict)
@@ -446,10 +448,36 @@ def tasks(
             """rank=search's page (task_match.ranked): Waiting on first narrows the rows, then the search ranks them."""
             from . import thread_search, threads
 
-            rows = candidates_of()
-            if match.turn is not None:
-                waited = set(task_match.kept(c, replace(match, words=[]), rows, visible_sql))
-                rows = [row for row in rows if str(row[0]) in waited]
+            requests = thread_search.Requests(c, search)
+
+            def group(done, *more):
+                # Waiting on keeps open tasks alone (its `status='open'` is in match.sql).
+                if done and match.turn is not None:
+                    return []
+                rows = candidates_of(
+                    more=(("tasks.status IS NOT 'open'" if done else "tasks.status='open'", []), *more)
+                )
+                if match.turn is not None:
+                    waited = set(task_match.kept(c, replace(match, words=[]), rows, visible_sql))
+                    rows = [row for row in rows if str(row[0]) in waited]
+                return rows
+
+            class Groups:
+                """The palette's rows a group at a time, Done and Closed read only when Open leaves the page room, and
+                each narrowed in SQL first: by the words (task_match.text_sql), and to the tasks whose request matches
+                when the index says which (thread_search.Requests.tasks)."""
+
+                def texts(self, done):
+                    return group(done, task_match.text_sql(c, match.words))
+
+                def rest(self, done):
+                    found = requests.tasks()
+                    if found is None:
+                        return group(done)
+                    if not found:
+                        return []
+                    return group(done, ("tasks.id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(found))]))
+
             viewer = threads.viewer(auth, who)
 
             def readable(message_id):
@@ -462,9 +490,7 @@ def tasks(
                     and threads.message_readable(c, viewer, dict(row))
                 )
 
-            ranked = task_match.ranked(
-                c, match, search, rows, limit, requests=thread_search.Requests(c, search), readable=readable
-            )
+            ranked = task_match.ranked(c, match, search, Groups(), limit, requests=requests, readable=readable)
             if not ranked:
                 return []
             filters["ids"] = ranked

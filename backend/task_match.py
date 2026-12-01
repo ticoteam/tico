@@ -89,44 +89,74 @@ class Requests(Protocol):
     def hits(self, task_ids: list[str]) -> Iterator[tuple[str, list[str]]]: ...
 
 
+Row = Sequence[Any]  # (id, title, number, status), as hubdb_reads.tasks(keys_only=True) answers it
+
+
+class Candidates(Protocol):
+    """A palette's rows, one group at a time (`done`: Done and Closed, else Open), each in the list's order."""
+
+    def texts(self, done: bool) -> Sequence[Row]:
+        """The group's rows that may hold every word in the title, number or labels: at least each one `text_hit`
+        keeps (`text_sql`)."""
+        ...
+
+    def rest(self, done: bool) -> Sequence[Row]:
+        """The group's rows whose request may match: at least each one `requests` finds."""
+        ...
+
+
+@dataclass
+class Listed:
+    """Candidates from one list of rows already read."""
+
+    rows: Sequence[Row]
+
+    def texts(self, done: bool) -> Sequence[Row]:
+        return self.rows
+
+    def rest(self, done: bool) -> Sequence[Row]:
+        return self.rows
+
+
 def ranked(
     c: sqlite3.Connection,
     m: "Match",
     search: str,
-    candidates: Sequence[Sequence[Any]],
+    candidates: Sequence[Row] | Candidates,
     limit: int,
     *,
     requests: Requests,
     readable: Callable[[str], bool],
 ) -> list[str]:
     """The palette's page of `candidates` ([(id, title, number, status)] in the list's order, the rows the reader's
-    visibility and the other filters leave): up to `limit` ids, Open tasks (snoozed ones too) before Done and Closed,
-    within each by tier (exact #number, exact title, title prefix, word match, request only), then the list's order.
-    Ranked before the page is cut, so the best match is never on a page not read.
+    visibility and the other filters leave, or a Candidates that reads them a group at a time): up to `limit` ids, Open
+    tasks (snoozed ones too) before Done and Closed, within each by tier (exact #number, exact title, title prefix,
+    word match, request only), then the list's order. Ranked before the page is cut, so the best match is never on a
+    page not read.
 
     A group's request-only tasks are asked of `requests` (thread_search.Requests) only while the page has room after its
     title, number and label hits, in the list's order, and taken as the page fills: a task counts once
     `readable(message_id)` admits one of its matching requests, oldest first, so a later unreadable request never
     hides a readable one."""
     found, phrase = m.words, _phrase(search)
+    groups: Candidates = Listed(candidates) if isinstance(candidates, Sequence) else candidates
     labels = _labels_with(c, found)
     out: list[str] = []
     for done in (False, True):
         # Done and Closed tasks are not read at all once the open ones fill the page.
         hits: list[tuple[int, int, str]] = []
-        rest: list[str] = []
-        for place, row in enumerate(candidates):
+        for place, row in enumerate(groups.texts(done)):
             if (row[3] != "open") != done:
                 continue
             tid = str(row[0])
             t = tier(found, phrase, row[1], row[2], labels.get(tid, []))
-            if t is None:
-                rest.append(tid)
-            else:
+            if t is not None:
                 hits.append((t, place, tid))
         out += [tid for _, _, tid in heapq.nsmallest(limit - len(out), hits)]
-        if len(out) < limit and rest:
-            for tid, message_ids in requests.hits(rest):
+        if len(out) < limit:
+            taken = {tid for _, _, tid in hits}
+            rest = [str(row[0]) for row in groups.rest(done) if (row[3] != "open") == done and str(row[0]) not in taken]
+            for tid, message_ids in requests.hits(rest) if rest else ():
                 if any(readable(mid) for mid in message_ids):
                     out.append(tid)
                     if len(out) == limit:
@@ -134,6 +164,23 @@ def ranked(
         if len(out) == limit:
             break
     return out
+
+
+def text_sql(c: sqlite3.Connection, found: Sequence[str]) -> tuple[str, list[Any]]:
+    """A WHERE fragment over the task's columns that keeps every task `text_hit` keeps for `found`, and few others: for
+    each word, the title holds it (SQLite lowers ASCII alone, so a title with any other character is kept for Python to
+    decide), the number does, or a label that holds it is on the task."""
+    tags = [(str(i), str(key).lower()) for i, key in c.execute("SELECT id, key FROM tags")]
+    parts: list[str] = []
+    args: list[Any] = []
+    for w in dict.fromkeys(w for w in found if w):
+        parts.append(
+            "(instr(lower(tasks.title), ?)>0 OR length(CAST(tasks.title AS BLOB))<>length(tasks.title) "
+            "OR instr(CAST(tasks.number AS TEXT), ?)>0 OR tasks.id IN (SELECT task_id FROM task_tags "
+            "WHERE tag_id IN (SELECT value FROM json_each(?))))"
+        )
+        args += [w, w, json.dumps([i for i, key in tags if w in key])]
+    return " AND ".join(parts) or "1", args
 
 
 def _labels_with(c: sqlite3.Connection, found: Sequence[str]) -> dict[str, list[str]]:

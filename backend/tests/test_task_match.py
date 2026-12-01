@@ -324,6 +324,39 @@ def test_the_palette_ranks_open_tasks_first_then_number_title_prefix_words_and_r
     assert palette(api, f"#{number}")[:2] == palette(api, str(number))[:2] == ["Target task", f"Error {number} again"]
 
 
+def test_the_palette_narrows_done_tasks_in_sql_and_reads_none_once_open_ones_fill_the_page(api, monkeypatch):
+    """Done and Closed tasks are read only while the open ones leave the page room, and then narrowed in SQL first: a
+    label, a number, a request, and a title SQLite cannot lower (a Kelvin sign Python lowers to k) still match."""
+    from backend import task_match
+
+    product(api)
+
+    def task(title, body=None, status=None, **more):
+        made = post(
+            api,
+            "tasks",
+            {"title": title, "owner": "ben", "pipeline": "product", **more, **({"body": body} if body else {})},
+        )
+        if status:
+            post(api, f"tasks/{made['id']}/move", {"to": status, "why": "Finished."})
+        return made
+
+    task("Kelvin open")
+    task("\u212aelvin chart", status="done")
+    task("Tidy up", status="closed", labels=["kelvinish"])
+    numbered(api, task("Numbers", status="done"), 777)
+    task("Something else", body="Kelvinator spec", status="done")
+    task("Unrelated", status="done")
+    assert palette(api, "kelvin") == ["Kelvin open", "\u212aelvin chart", "Tidy up", "Something else"]
+    assert palette(api, "777") == ["Numbers"]
+    asked = []
+    monkeypatch.setattr(
+        task_match, "text_sql", lambda c, found, real=task_match.text_sql: asked.append(1) or real(c, found)
+    )
+    assert [t["title"] for t in read(api, "rank=search&limit=1&search=kelvin")["tasks"]] == ["Kelvin open"]
+    assert len(asked) == 1, "the done group is never read"
+
+
 def test_the_board_search_keeps_its_queue_order_and_pages_without_rank(api):
     """Without rank the search is the board's: title, number and labels only, snoozed hidden by default, queue order
     and keyset pages unchanged."""

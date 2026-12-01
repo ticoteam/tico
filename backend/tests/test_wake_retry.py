@@ -9,7 +9,7 @@ import pytest
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import thread_bot_status, threads, wake_retry
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, headers, post, ready, restrict, runner  # noqa: F401  (fixture)
+from backend.tests.helpers.api import assign, claim, get, headers, post, ready, restrict, runner  # noqa: F401  (fixture)
 from backend.tests.helpers.thread_halfway import bot_status, new_thread, say
 from backend.tests.helpers.threads_delivery import bot_post
 
@@ -343,6 +343,42 @@ def test_a_stopped_wake_on_a_task_in_another_chat_clears_live_when_a_turn_comple
     post(api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=machine["token"])
     assert changes() > before
     assert bot_status(api, chat["id"]) == []
+
+
+def test_a_stopped_wake_already_cleared_writes_no_status_change_on_later_turns_or_the_tasks_end(api):
+    """Only a wake that stood until the event says so: a task whose stopped run an earlier turn superseded writes no
+    `bot_status` change on each later turn, and its end writes none for chats with no stopped wake standing."""
+    machine = machine_for(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Close the month", "body": "Reconcile May."})
+    with api.app.state.store.transaction() as c:
+        owner_wake = c.execute("SELECT id FROM jobs WHERE state='queued'").fetchone()[0]
+        c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
+    chat = new_thread(api)
+    asked, attempt = stopped_wake(api, machine, chat["id"])
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET refs=json_set(COALESCE(refs,'{}'),'$.task',?) WHERE id=?", (task["id"], asked["id"])
+        )
+        c.execute("UPDATE attempts SET task_id=? WHERE id=?", (task["id"], attempt["id"]))
+
+    def changes(root):
+        return one(api, "SELECT count(*) FROM changes WHERE kind='bot_status' AND subject_id=?", root)[0][0]
+
+    def turn():
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE jobs SET state='queued' WHERE id=?", (owner_wake,))
+        run = claim(api, machine)
+        post(api, f"attempts/{run['id']}/started", {"thread_id": "t-" + run["id"]}, token=machine["token"])
+        post(api, f"attempts/{run['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=machine["token"])
+
+    before = changes(chat["id"])
+    turn()
+    assert changes(chat["id"]) == before + 1  # the turn that superseded it
+    turn()
+    assert changes(chat["id"]) == before + 1, "a later turn clears nothing"
+    room = changes(task["conversation_id"])
+    post(api, f"tasks/{task['id']}/done", {"version": get(api, f"tasks/{task['id']}")["task"]["version"]})
+    assert (changes(chat["id"]), changes(task["conversation_id"])) == (before + 1, room)
 
 
 def test_a_newer_wake_dropped_as_moot_does_not_supersede(api):

@@ -396,7 +396,8 @@ def moved(
         from . import thread_bot_status
 
         statuses: Any = thread_bot_status
-        statuses.send_for_task(conn, after["id"])  # a wake its run left stopped stops saying so
+        if old not in ("done", "closed"):  # a task that had ended already has no stopped wake left standing
+            statuses.send_for_task(conn, after["id"])  # a wake its run left stopped stops saying so
         _tell_requester(conn, after, actor, why)
         _tell_people(conn, after, actor, why)
         _report_back(conn, after, by, why, revision)
