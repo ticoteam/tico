@@ -52,6 +52,14 @@ def test_an_automations_task_for_a_person_is_not_routine_and_its_bot_turn_is(api
     assert get(api, f"tasks/{housekeeping['id']}")["task"]["routine"] is True
 
 
+def test_a_persons_own_assistant_turn_is_theirs_and_not_routine(api):
+    auto = automation(api)
+    with api.app.state.store.transaction() as c:
+        turn = AA.start_turn(c, auto, "run_1", "turn", "assistant:ana", "Sort my inbox.", "assistant")
+    row = task(api, turn["ref"])
+    assert (row["owner_id"], row["requester_id"], row["routine"]) == ("bot:assistant", "human:ana", 0)
+
+
 def test_a_routine_task_a_person_comes_to_own_is_no_longer_routine(api):
     auto = automation(api)
     with api.app.state.store.transaction() as c:

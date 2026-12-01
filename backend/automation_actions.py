@@ -958,7 +958,9 @@ def start_turn(
         stage=where[1],
         private=private,
         routine=True,
-        housekeeping=True,  # Tico's upkeep: Tico is its requester and it is routine; `actor` still files and runs it
+        # A bot's turn is Tico's upkeep: Tico is its requester and it is routine, while `actor` still files and runs it.
+        # A person's own Assistant turn is their work, not housekeeping: they stay its requester and it is not routine.
+        housekeeping=kind != "assistant",
         # The person a message routine works for keeps its private turn the Assistant's (hubdb.refuse_shared_assistant).
         routine_for=_routine_person(c, auto, actor) if H.bot_actor(bot) == H.assistant_actor(c) else None,
         trigger="other",
