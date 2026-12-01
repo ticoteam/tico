@@ -8,7 +8,7 @@ import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
 import * as copy from './copy';
-import { loadProviders, providers, type Lead, type SearchHit } from './providers';
+import { loaded, loadProviders, providers, type Lead, type SearchHit } from './providers';
 import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
 import './search.css';
 import { caught, closeSearch, released, useSearchState } from './state';
@@ -98,11 +98,17 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     return () => app?.classList.remove('is-search');
   }, []);
 
-  // People and pages answer at once; the features' providers load on the first open and are kept after.
+  // People and pages answer at once; the features' providers load on the first open and are kept after. Until they
+  // are in, the results are still on their way: Tasks shows its bars and an Enter waits, never adding a task early.
   const [from, setFrom] = useState(() => providers);
+  const [ready, setReady] = useState(() => loaded);
   useEffect(() => {
     let live = true;
-    void loadProviders().then((all) => live && setFrom(all));
+    void loadProviders().then((all) => {
+      if (!live) return;
+      setFrom(all);
+      setReady(true);
+    });
     return () => {
       live = false;
     };
@@ -120,7 +126,7 @@ function Palette({ n, opened }: { n: number; opened: string }) {
 
   const words = q.trim();
   const groups = results.query === q ? results.groups : [];
-  const loading = results.query !== q || !results.done;
+  const loading = !ready || results.query !== q || !results.done;
   const ask = words && registry.has('tico.ask') ? words : '';
 
   // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the

@@ -52,7 +52,7 @@ describe('task reads by operation', () => {
   it('searches by words in the server’s search ranking, and by the number a board shows', async () => {
     answer = () => page;
     await queryClient.fetchQuery(taskHitsQuery('E-12', 5));
-    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true&rank=search', 'GET /api/v2/tasks?search=12&limit=5&brief=true']);
+    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true&rank=search', 'GET /api/v2/tasks?number=12&limit=1&brief=true']);
   });
 
   it('reads requesters without an offset on the first page and with it after', async () => {

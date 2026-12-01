@@ -49,17 +49,18 @@ describe('tasks search', () => {
     expect(await pipelinesSearch.find('', sig())).toEqual([]);
   });
 
-  it('finds a task by the id its board shows (G35001), first, and by the words as well', async () => {
+  it('finds a task by the id its board shows (G35001), by its exact number, first, and by the words as well', async () => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [pipeline]);
     const asked: string[] = [];
     vi.stubGlobal('fetch', async (url: string) => {
-      const words = new URL(url, 'http://x').searchParams.get('search') ?? '';
+      const params = new URL(url, 'http://x').searchParams;
+      const words = params.get('search') ?? `number=${params.get('number')}`;
       if (url.startsWith('/api/v2/tasks?')) asked.push(words);
-      const tasks = words === '35001' ? [{ id: 't1', number: 35001, title: 'Frost dates', pipeline_id: 'p1', stage_id: 's1', owner_id: null }] : [];
+      const tasks = params.get('number') === '35001' ? [{ id: 't1', number: 35001, title: 'Frost dates', pipeline_id: 'p1', stage_id: 's1', owner_id: null }] : [];
       return new Response(JSON.stringify({ tasks }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     const hits = await tasksSearch.find('G35001', sig());
-    expect(asked.sort()).toEqual(['35001', 'G35001']);
+    expect(asked.sort()).toEqual(['G35001', 'number=35001']);
     expect(hits.map((h) => [h.title, h.name])).toEqual([['Frost dates', 'G35001']]);
     // words that only look like an id ("v2") are words
     asked.length = 0;

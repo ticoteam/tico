@@ -153,6 +153,23 @@ describe('New task', () => {
     expect(posts).toHaveLength(1);
   });
 
+  it('opens with words longer than a task takes, whole, and files nothing until they are cut', async () => {
+    serve(() => ({ status: 200, body: { task: made() } }));
+    const long = 'word '.repeat(70).trim();
+    openNew({ initialTitle: long });
+    const dialog = await screen.findByRole('dialog');
+    const title = within(dialog).getByLabelText('Title') as HTMLInputElement;
+    expect(title.value).toBe(long);
+    expect(within(dialog).getByText('At most 300 characters')).toBeTruthy();
+    const add = within(dialog).getByRole('button', { name: 'Add' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.submit(title.closest('form')!);
+    expect(posts).toEqual([]);
+    fireEvent.change(title, { target: { value: long.slice(0, 300) } });
+    expect(add.disabled).toBe(false);
+    expect(within(dialog).queryByText('At most 300 characters')).toBeNull();
+  });
+
   it('filed but not moved to its stage: closes, so Add never files it twice', async () => {
     serve((url) =>
       url === '/api/v2/tasks'

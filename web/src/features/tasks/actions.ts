@@ -86,7 +86,8 @@ export const composeTask = defineAction({
   kind: 'view',
   input: z.strictObject({
     pipeline: z.optional(pipeline),
-    title: z.optional(z.string().check(z.maxLength(300), z.describe('the title the New task box opens with'))),
+    // not capped here: the words searched for open the box whole, and the box says when a title is too long to file
+    title: z.optional(z.string().check(z.describe('the title the New task box opens with'))),
   }),
   run: async ({ router, queryClient }, { pipeline: chosen, title }) => {
     const to = chosen ?? firstPipeline(await queryClient.ensureQueryData(pipelinesQuery));

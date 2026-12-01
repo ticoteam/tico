@@ -5,7 +5,7 @@ import type { AnyAction, Ctx } from '@/actions';
 // The pieces, not the index, so this test does not load the whole registry.
 import { defineAction } from '@/actions/types';
 import { defineSearch, type SearchHit } from './providers';
-import { forgetRecentViews, forgetTask, noteView, setRecentHere } from '@/data';
+import { forgetRecentViews, forgetTask, forgetView, noteView, setRecentHere } from '@/data';
 import { actionHits, empty, gather, highlight, isExact, pillsOf, rank, readRecent, remember, REMOTE_WAIT_MS, score, sharedTitles, shownTitle, type Group } from './results';
 
 const ctx: Ctx = { router: {} as AnyRouter, queryClient: {} as Ctx['queryClient'], via: 'search' };
@@ -99,12 +99,32 @@ describe('search', () => {
   });
 
   it('opens on what was used last, newest first, once each', async () => {
+    setRecentHere('Tico Team\u0000human:chris', '');
     remember({ key: 'task:7', title: 'Frost dates', run: { id: 'task.open', input: { task: 7 } } });
     remember({ key: 'page:/settings', title: 'Settings', run: { id: 'shell.goTo', input: { to: '/settings' } } });
     remember({ key: 'task:7', title: 'Frost dates', run: { id: 'task.open', input: { task: 7 } } });
     expect(readRecent().map((h) => h.key)).toEqual(['task:7', 'page:/settings']);
     const groups = await gather('', [tasks], [goTo], ctx, new AbortController().signal);
     expect(groups.map((g) => g.name)).toEqual(['Recent']);
+    // before the app knows who is signed in, nothing stored is shown, and nothing is kept
+    setRecentHere('', '');
+    expect(readRecent()).toEqual([]);
+    remember({ key: 'page:/x', title: 'X', run: { id: 'shell.goTo', input: { to: '/x' } } });
+    setRecentHere('Tico Team\u0000human:chris', '');
+    expect(readRecent().map((h) => h.key)).toEqual(['task:7', 'page:/settings']);
+    setRecentHere('', '');
+  });
+
+  it('drops a Recent row whose view the app learned is gone, by the view it opens: a doc by its library page', () => {
+    setRecentHere('Tico Team\u0000human:chris', '');
+    remember({ key: 'doc:d1', title: 'Pricing (private)', run: { id: 'docs.open', input: { doc: 'd1' } } });
+    remember({ key: 'thread:th1', title: 'Launch', run: { id: 'threads.open', input: { thread: 'th1' } } });
+    remember({ key: 'doc:d2', title: 'Roadmap', run: { id: 'docs.open', input: { doc: 'd2' } } });
+    forgetView('page:/library/d1');
+    forgetView('page:/threads/th1');
+    expect(readRecent().map((h) => h.key)).toEqual(['doc:d2']);
+    forgetRecentViews();
+    setRecentHere('', '');
   });
 
   it('opens with nothing typed on Recent views, the open view left out, then its own Recent items not already there', async () => {
@@ -180,6 +200,15 @@ describe('search', () => {
       for (const q of ['fix', 'login fix', '41', '#4120', '']) expect(isExact(t, q)).toBe(false);
       // the id its board shows, which the provider names the hit by
       expect(isExact(task(35001, 'Frost dates', { name: 'G35001' }), 'g35001')).toBe(true);
+    });
+
+    it('drops leading tags from tasks only: a file, a comment or a person keeps its whole name', () => {
+      for (const key of ['file:f1', 'thread:t1', 'bot:b']) {
+        const h: SearchHit = { key, title: '(B) Fix login', run: { id: 'shell.goTo', input: { to: '/x' } } };
+        expect(isExact(h, 'fix login')).toBe(false);
+        expect(isExact(h, '(b) fix login')).toBe(true);
+        expect(shownTitle(h, 'login')).toEqual({ title: '(B) Fix login' });
+      }
     });
 
     it('shows a leading tag and the number only when they are what was searched for', () => {

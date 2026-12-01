@@ -112,6 +112,10 @@ export const finishedLast = (hits: SearchHit[]): SearchHit[] => [...hits.filter(
 const norm = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
 const numberOf = (q: string) => norm(q).replace(/^#/, '');
 
+/** A task's row: only a task's title carries leading filing tags ("(B)") to drop. */
+const isTask = (h: SearchHit): boolean => /^task:\d+$/.test(h.key);
+const bareTitle = (h: SearchHit): string => (isTask(h) ? stripTitleTags(h.title) : h.title);
+
 /** The words are a task's number ("412", "#412", or the id its board shows, which its provider names it by). */
 const numberHit = (h: SearchHit, q: string): boolean =>
   h.number !== undefined && !!norm(q) && (numberOf(q) === String(h.number) || (!!h.name && norm(h.name) === norm(q)));
@@ -121,13 +125,13 @@ const numberHit = (h: SearchHit, q: string): boolean =>
 export function isExact(h: SearchHit, q: string): boolean {
   const w = norm(q);
   if (!w) return false;
-  return numberHit(h, q) || [h.title, stripTitleTags(h.title), h.name].some((t) => t !== undefined && norm(t) === w);
+  return numberHit(h, q) || [h.title, bareTitle(h), h.name].some((t) => t !== undefined && norm(t) === w);
 }
 
 /** A row's title as Search draws it: a task's leading tags ("(B)") only when a searched word is found in them and not
     in the rest, and its number only when the number is what was searched for. */
 export function shownTitle(h: SearchHit, q: string): { title: string; number?: string } {
-  const bare = stripTitleTags(h.title);
+  const bare = bareTitle(h);
   const tags = bare === h.title ? '' : h.title.slice(0, h.title.lastIndexOf(bare)).toLowerCase();
   const inTags = words(q).some((w) => {
     const t = w.replace(/^\(|\)$/g, '');
@@ -280,19 +284,30 @@ export function empty(views: RecentView[], recent: SearchHit[]): Group[] {
   return [...(views.length ? [{ name: VIEWS, hits: views.map(viewHit) }] : []), ...(own.length ? [{ name: RECENT, hits: own }] : [])];
 }
 
-/** Search's own Recent: the person's who is signed in now (another account on this device never sees it), without a
-    thing the app has learned is gone or no longer theirs to see (a task's no-access answer forgets its view). */
+/** A Recent row the app has learned is gone or no longer this person's to see: by its own key (`task:<n>`) or by the
+    view it opens (a doc's `page:/library/<id>`, a thread's, a pipeline's). */
+const gone = (h: SearchHit): boolean => {
+  if (isGoneView(h.key)) return true;
+  const v = viewOf(h);
+  return !!v && isGoneView(v);
+};
+
+/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
+    sees it), without a thing the app has learned is gone or no longer theirs to see. */
 export function readRecent(): SearchHit[] {
+  const who = recentWho();
+  if (!who) return [];
   try {
     const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? 'null') as { who?: unknown; hits?: unknown } | null;
-    if (!v || v.who !== recentWho() || !Array.isArray(v.hits)) return [];
-    return (v.hits as SearchHit[]).filter((h) => typeof h?.key === 'string' && typeof h.run?.id === 'string' && !isGoneView(h.key));
+    if (!v || v.who !== who || !Array.isArray(v.hits)) return [];
+    return (v.hits as SearchHit[]).filter((h) => typeof h?.key === 'string' && typeof h.run?.id === 'string' && !gone(h));
   } catch {
     return [];
   }
 }
 
 export function remember(hit: SearchHit): void {
+  if (!recentWho()) return;
   try {
     const hits = [hit, ...readRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
     localStorage.setItem(RECENT_KEY, JSON.stringify({ who: recentWho(), hits }));

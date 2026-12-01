@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { registry, type AnyAction } from '@/actions';
 import { bind } from '@/actions/bind';
+import * as providers from './providers';
 import * as results from './results';
 import type { Group } from './results';
 import { SearchDialog } from './SearchDialog';
@@ -11,6 +12,11 @@ import { closeSearch, openSearch } from './state';
 // Enter in the field opens an exact match, or a row the arrows picked; any other words open the New task box with them
 // as its title. Words reach Tico only through the foot's Ask Tico button.
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
+// the features' providers (Tasks among them) load on the first open: a test can hold them back
+vi.mock('./providers', async (importOriginal) => {
+  const original = await importOriginal<typeof providers>();
+  return { ...original, loaded: false, loadProviders: vi.fn(original.loadProviders) };
+});
 vi.mock('./results', async (importOriginal) => {
   const original = await importOriginal<typeof results>();
   return { ...original, gather: vi.fn(), remember: vi.fn() };
@@ -96,6 +102,33 @@ describe('Search Enter opens an exact match, else adds a task, and never hands t
     await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
     expect(added.mock.calls[0]?.[1]).toEqual({ title: 'zzz' });
     expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('hands the New task box words longer than a task takes, whole, for it to say so', async () => {
+    gather.mockResolvedValue([]);
+    const long = 'word '.repeat(70).trim();
+    const field = await open(long);
+    await screen.findByText(/Nothing for/);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: long });
+    expect((registry.get('tasks.compose') as AnyAction).input.safeParse({ title: long }).success).toBe(true);
+  });
+
+  it('on a cold open shows Tasks’ bars and holds an Enter until the features’ providers have searched too', async () => {
+    let land!: () => void;
+    vi.mocked(providers.loadProviders).mockReturnValueOnce(new Promise((done) => (land = () => done([]))));
+    gather.mockResolvedValue([]);
+    const field = await open('zzz');
+    expect(await screen.findByRole('status', { name: 'Searching' })).toBeTruthy();
+    expect(screen.queryByText(/Nothing for/)).toBeNull();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await act(async () => {});
+    expect(added).not.toHaveBeenCalled();
+    await act(async () => land());
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(added.mock.calls[0]?.[1]).toEqual({ title: 'zzz' });
+    expect(gather.mock.calls.length).toBeGreaterThan(1);
   });
 
   it('opens a row the arrows picked, exact or not', async () => {
