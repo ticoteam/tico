@@ -1016,19 +1016,30 @@ def test_an_untouched_preset_made_before_its_sign_offs_were_people_only_gets_the
 
 
 @pytest.mark.parametrize(
-    ("pipeline", "before", "past"),
+    ("pipeline", "before", "destinations"),
     [
         (
             "engineering",
             ("on-deck", "build", "review-1", "fixes-1", "review-2", "fixes-2"),
-            ("merge", "release", "done"),
+            (
+                ("merge", "task_needs_person"),
+                ("release", "task_no_push_past"),
+                ("done", "task_no_push_past"),
+            ),
         ),
-        ("product", ("ideas",), ("in-development", "validate", "done")),
+        (
+            "product",
+            ("ideas",),
+            (
+                ("in-development", "task_needs_person"),
+                ("validate", "task_needs_person"),
+                ("done", "task_needs_person"),
+            ),
+        ),
     ],
 )
-def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline, before, past):
-    """A forward move counts every stage it jumps as not met, so a bot's jump over QA or Spec meets the
-    people-only OK and is refused: no merge is queued, and no Engineering task is filed without the spec OK."""
+def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline, before, destinations):
+    """Bots cannot jump the QA or Spec sign-off. Jumps beyond Merge hit the PR requirement first."""
     _team(c)
     _answers(c, software="yes")
     _pair(c)
@@ -1039,14 +1050,15 @@ def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline,
         if E.task(c, row["id"])["stage_id"] != f"{pipeline}-{stage}":
             E.move(c, row["id"], f"{pipeline}-{stage}", ANA, "Here for this test")
         for bot in bots:
-            # Each bot as the task's owner, so only the sign-off stands in its way.
+            # Give each bot ownership so the move reaches the stage requirements.
             E.reassign(c, row["id"], bot, ANA)
             effects = c.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
             tasks = c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-            for to in past:
+            for to, expected_rule in destinations:
                 seen = E.task(c, row["id"])["version"]
-                with pytest.raises(H.Refused, match="task_needs_person"):
+                with pytest.raises(H.Refused) as refused:
                     TC.task_move(c, bot, row["id"], f"{pipeline}-{to}", "Ship it", seen)
+                assert refused.value.rule == expected_rule, (stage, to, bot)
             assert E.task(c, row["id"])["stage_id"] == f"{pipeline}-{stage}"
             assert c.execute("SELECT COUNT(*) FROM effects").fetchone()[0] == effects
             assert c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == tasks
