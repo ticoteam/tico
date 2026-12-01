@@ -179,6 +179,23 @@ describe('Usage › Set limit', () => {
   });
 });
 
+describe('Usage › a hold’s Fix', () => {
+  it('opens the agent’s limit for the period that holds it, saves that field alone, and leaves the address after', async () => {
+    serve();
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: { ...LIM, daily_usd: 1, own_daily_usd: 1 } }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: null });
+    const router = show(<UsagePage search={{ view: 'limits', open: 'builder', limit: 'daily' }} />, '/company/usage?view=limits&open=builder&limit=daily');
+    const dlg = await screen.findByRole('dialog', { name: 'Daily limit for builder' });
+    expect((within(dlg).getByLabelText('Dollars a day') as HTMLInputElement).value).toBe('1');
+    fireEvent.change(within(dlg).getByLabelText('Dollars a day'), { target: { value: '20' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/usage/limits/builder', method: 'PUT', body: { daily_usd: 20 } }));
+    expect(Object.keys(sent[0]!.body as object)).toEqual(['daily_usd']);
+    await waitFor(() => expect((router.state.location.search as Record<string, unknown>).limit).toBeUndefined());
+    // Tico may lower that limit, never raise it
+    expect(await run('usage.setLimit', { agent: 'builder', monthly: 500, period: 'daily' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+  });
+});
+
 describe('Usage › Spend: a filter', () => {
   it('the filter narrows the read by a team or a model, nothing else @s1086', async () => {
     serve(() => ok({ from: '', to: '', totals: FIG, rows: [], departments: ['Eng', 'Ops'], dimensions: { model: ['haiku', 'opus'], harness: ['claude', 'codex'] }, dimension_labels: {} }));

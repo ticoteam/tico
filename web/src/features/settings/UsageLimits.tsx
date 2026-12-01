@@ -19,6 +19,7 @@ import { refusal } from '@/actions';
 import { Section, SidePanel } from '@/pagekinds';
 import { Foot, Meter, SwitchLine, Verb, Word, act, dollars, useEveryone, useFaces, usd } from './parts';
 import { agentUsageQuery, limitsQuery, monthSpent, poolsOf, taskCapsQuery, type UsagePool } from './queries';
+import type { LimitPeriod } from './routing';
 import type { UsageSearch } from './Usage';
 
 /* Usage › Limits (pages/8-settings/more.js; the old Strategy › Budget, ui/app/strategy-budget.ts). Monthly limits only:
@@ -29,19 +30,28 @@ import type { UsageSearch } from './Usage';
 export const POOL = 'pool:';
 const COMPANY = 'company';
 
-type Editing = { who: string; now: number | null; agent?: string; scope?: string } | null;
+type Editing = { who: string; now: number | null; agent?: string; scope?: string; period?: LimitPeriod } | null;
+
+/** A limit's period as its dialog names it, and the span it waits out. */
+const PERIOD: Record<LimitPeriod, [string, string]> = {
+  per_30m: ['30-minute', 'half hour'],
+  hourly: ['Hourly', 'hour'],
+  daily: ['Daily', 'day'],
+  weekly: ['Weekly', 'week'],
+  monthly: ['Monthly', 'month'],
+};
 
 /** Where a limit row opens: an agent's slug, or `pool:company` / `pool:<group id>`. */
 const openOf = (search: UsageSearch, id: string) => ({ ...search, open: search.open === id ? undefined : id });
 
-export function LimitDialog({ who, now, agent, scope, onClose }: NonNullable<Editing> & { onClose: () => void }) {
+export function LimitDialog({ who, now, agent, scope, period = 'monthly', onClose }: NonNullable<Editing> & { onClose: () => void }) {
   const [value, setValue] = useState(now != null ? String(now) : '');
   const n = Number(value);
   const ok = value.trim() !== '' && Number.isFinite(n) && n >= 0;
   const save = () => {
     onClose();
     void (agent
-      ? act('usage.setLimit', { agent, monthly: n })
+      ? act('usage.setLimit', { agent, monthly: n, ...(period !== 'monthly' && { period }) })
       : scope
         ? act('usage.setPoolLimit', { scope, monthly: n })
         : act('usage.setDefaultLimit', { monthly: n }));
@@ -50,8 +60,8 @@ export function LimitDialog({ who, now, agent, scope, onClose }: NonNullable<Edi
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Monthly limit for ${who}`}
-      description="When it is reached, new work waits until the month turns over."
+      title={`${PERIOD[period][0]} limit for ${who}`}
+      description={`When it is reached, new work waits until the ${PERIOD[period][1]} turns over.`}
       actions={
         <>
           <Button variant="quiet" onClick={onClose}>
@@ -63,7 +73,7 @@ export function LimitDialog({ who, now, agent, scope, onClose }: NonNullable<Edi
         </>
       }
     >
-      <Field label="Dollars a month" type="number" value={value} onValueChange={setValue} autoFocus />
+      <Field label={`Dollars a ${PERIOD[period][1]}`} type="number" value={value} onValueChange={setValue} autoFocus />
     </Dialog>
   );
 }
@@ -361,18 +371,30 @@ function Figure({ spent, limit, blocked, percent }: { spent: number | null; limi
 export function LimitPanel({ search }: { search: UsageSearch }) {
   const id = search.open ?? '';
   const close = () => void run('usage.open', { ...search, open: undefined }, { via: 'click' });
-  return id.startsWith(POOL) ? <PoolPanel scope={id.slice(POOL.length)} search={search} onClose={close} /> : <AgentPanel slug={id} onClose={close} />;
+  // a hold's Fix (`?limit=`) opens the agent's limit for its period; closing that dialog leaves the address
+  const done = () => void run('usage.open', { ...search, limit: undefined }, { via: 'click' });
+  return id.startsWith(POOL) ? (
+    <PoolPanel scope={id.slice(POOL.length)} search={search} onClose={close} />
+  ) : (
+    <AgentPanel key={`${id}:${search.limit ?? ''}`} slug={id} period={search.limit} onClose={close} onEdited={done} />
+  );
 }
 
-function AgentPanel({ slug, onClose }: { slug: string; onClose: () => void }) {
+function AgentPanel({ slug, period, onClose, onEdited }: { slug: string; period?: LimitPeriod; onClose: () => void; onEdited: () => void }) {
   const limits = useQuery(limitsQuery);
   const faces = useFaces();
   const used = useQuery(agentUsageQuery('month', slug));
   const [editing, setEditing] = useState<Editing>(null);
+  // the period the address asks to change, opened once the limits are read, for one who may change them
+  const [asked, setAsked] = useState(period);
   const l: UsageLimitView | undefined = limits.data?.bots?.[slug];
-  if (!l) return null;
   const who = faces[slug] ?? faces[`bot:${slug}`];
   const name = who?.name ?? slug;
+  if (l && asked) {
+    setAsked(undefined);
+    if (l.may_edit) setEditing({ who: name, now: l[`own_${asked}_usd`] ?? l[`${asked}_usd`], agent: slug, period: asked });
+  }
+  if (!l) return null;
   const u = used.data;
   const tasks = (u?.tasks ?? []).filter((t) => t.value);
   const models = u?.models ?? [];
@@ -435,7 +457,15 @@ function AgentPanel({ slug, onClose }: { slug: string; onClose: () => void }) {
         </div>
       )}
       <TaskCaps slug={slug} name={name} />
-      {editing && <LimitDialog {...editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <LimitDialog
+          {...editing}
+          onClose={() => {
+            setEditing(null);
+            if (editing.period) onEdited();
+          }}
+        />
+      )}
     </SidePanel>
   );
 }

@@ -264,6 +264,12 @@ def save_limit(c, auth, who, bot, body, via=None):
     before, saved = _caps_of(stored), {**stored, **wanted}
     usage_limits.save_own(c, bot, saved, who.actor)
     H.event(c, who.actor, "usage.limit-set", H.bot_actor(bot), wanted)
+    # A cap raised or lowered starts or lifts its hold: the operator's For you and Tico chat read again.
+    operator = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
+    if operator and operator["owner_id"]:
+        from . import events
+
+        events.needs_moved(c, [H.human_actor(operator["owner_id"])], "notice")
     _audit(c, who, "spend:" + bot, before, _caps_of(usage_limits.own(c, bot)), via)
     return default, allowed
 

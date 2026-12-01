@@ -1463,9 +1463,20 @@ def needs_cards(c, actor):
             except (TypeError, ValueError, AttributeError):
                 paths = []
         linked = [list(m.groups()[:2]) for p in paths if (m := LINKED_ASK.fullmatch(normalize_path(p) or ""))]
+        # the card's own message in its chat, written as it was proposed: a range of the room from then on
+        shown = (
+            c.execute(
+                "SELECT id FROM messages WHERE conversation_id=? AND created_at>=? "
+                "AND json_extract(refs,'$.action')=? ORDER BY created_at LIMIT 1",
+                (row["conversation_id"], row["created_at"], row["id"]),
+            ).fetchone()
+            if row["conversation_id"]
+            else None
+        )
         out.append(
             {
                 "id": row["id"],
+                "message_id": shown["id"] if shown else None,
                 "summary": row["summary"],
                 "description": row["description"] or "",
                 "proposer": row["proposer"] or "assistant",

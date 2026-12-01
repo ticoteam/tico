@@ -92,7 +92,22 @@ def say(
     H.check_message_refs(refs, make_page=make_page)
     on_task = H.message_task_id({"refs": refs}, H.conversation(conn, conversation_id) if conversation_id else None)
     with H.refusal_task(on_task):
-        return H._say(conn, actor, to_actor, body, conversation_id, kind, refs, in_reply_to, wait_s)
+        written = H._say(conn, actor, to_actor, body, conversation_id, kind, refs, in_reply_to, wait_s)
+    if kind == "notice":
+        notice_moved(conn, written)
+    return written
+
+
+def notice_moved(conn: Any, message: Any):
+    """A notice to a person came or went: a `needs` row for them alone (events.needs_moved), so their open Tico chat
+    reads its feed again (backend/tico_feed.py)."""
+    H = _H()
+    row: dict[str, Any] = dict(message or {})
+    to = row.get("recipient_id")
+    if row.get("kind") == "notice" and H.is_human(to):
+        from . import events
+
+        cast(Any, events).needs_moved(conn, [to], "notice")
 
 
 def _say(

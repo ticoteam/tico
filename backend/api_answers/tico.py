@@ -61,6 +61,8 @@ class TicoFeedBlocker(TypedDict):
     from_id: str | None
     bot: str | None
     """The held bot's slug, whose limit the caller raises"""
+    period: str | None
+    """The limit that holds it (per_30m, hourly, daily, weekly or monthly): the field Fix opens"""
 
 
 @answer

@@ -8,7 +8,7 @@ from fastapi import Query, Request
 from . import api_routing
 from . import tico_feed
 from .api_answers.tico import TicoFeed
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .deps import Injected
 from .store import Problem
 
@@ -27,6 +27,11 @@ router = api_routing.router()
             "days": "Days back from today, today included (1 to 31, 14 by default)",
             "tz": "The caller's time zone, an IANA name (UTC by default): where each day starts",
         },
+        responses={
+            "403": error(
+                "identity: not a person; forbidden: their Assistant or a personal API token, not the person's session"
+            ),
+        },
     ),
 )
 def assistant_feed(
@@ -36,11 +41,12 @@ def assistant_feed(
     tz: str | None = None,
 ) -> dict[str, Any]:
     who: Any = request.state.identity
-    # The person's own chat, as GET /api/v2/assistant: not an agent's, and not read for them by their Assistant.
+    # The person's own chat, in their own session: not an agent's, not read for them by their Assistant, and not by a
+    # personal API token, which is that person on every other route but never their private chat.
     if who.role not in ("owner", "human"):
         raise Problem("identity", "Tico's chat is for people", 403)
-    if who.via:
-        raise Problem("forbidden", "Only the person can read their own Tico chat", 403)
+    if who.via or who.via_token:
+        raise Problem("forbidden", "Only the person, signed in, reads their own Tico chat", 403)
     auth: Any = deps.auth
     store: Any = deps.store
     with store.read() as c:

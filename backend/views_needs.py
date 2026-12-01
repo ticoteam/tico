@@ -525,6 +525,7 @@ def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
             "since": card["created_at"],
             "expires_at": card["expires_at"],
             **({"conversation_id": card["conversation_id"]} if card["conversation_id"] else {}),
+            **({"message_id": card["message_id"]} if card.get("message_id") else {}),
             "tico_ok": card,
         }
         for card in cast("list[dict[str, Any]]", assistant.needs_cards(c, who.actor))  # pyright: ignore[reportUnknownMemberType] - untyped assistant.needs_cards

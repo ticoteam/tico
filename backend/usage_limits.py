@@ -714,7 +714,7 @@ def after_run(c, bot, owner_email="", at=None):
                         (who, period, reached, H.now()),
                     )
             if who == bot:
-                notify(c, bot, level, name, amount, cap, owner_email)
+                notify(c, bot, level, name, amount, cap, owner_email, window=start)
             else:
                 notify_pool(c, who[1:], level, name, amount, cap, owner_email, default)
 
@@ -729,7 +729,8 @@ def recipients(c, bot, owner_email=""):
     return person
 
 
-def notify(c, bot, level, label_, amount, cap, owner_email=""):
+def notify(c, bot, level, label_, amount, cap, owner_email="", window=""):
+    """Tell the bot's operator it reached `level`% of its `label_` limit in the period that began at `window`."""
     person = recipients(c, bot, owner_email)
     found = H.bot(c, bot) or {}
     name = found.get("display_name") or found.get("slug") or bot
@@ -741,8 +742,8 @@ def notify(c, bot, level, label_, amount, cap, owner_email=""):
         else f"{name} reached its {word} limit ({money}, estimated) and takes no new work until it resets or the limit is raised."
     )
     if person:
-        # what it is about, so Tico's chat draws it as the hold while the hold is live (backend/tico_feed.py)
-        refs = {"notice": "usage_limit", "bot": bot, "level": level}
+        # what it is about, so Tico's chat draws only this period's 100% alert as the live hold (backend/tico_feed.py)
+        refs = {"notice": "usage_limit", "bot": bot, "level": level, "period": label_, "window": window}
         H.say(c, H.TICO_ACTOR, H.human_actor(person["id"]), text, kind="notice", refs=refs)
     H.event(
         c,

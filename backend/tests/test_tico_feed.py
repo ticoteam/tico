@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import tico_feed, usage_limits
+from backend import personal_tokens, tico_feed, usage_limits
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -15,7 +15,14 @@ from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.usage_limits import finish, fleet, start
 from backend.tests.helpers.usage_limits import put as put_limit
 
-ANA = "human:ana"
+ANA, CARA = "human:ana", "human:cara"
+
+
+def needs_rows(api, person):
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM changes WHERE topic='needs' AND kind='notice' AND subject_id=?", (person,)
+        ).fetchone()[0]
 
 
 def asked(api, title, done_at, owner="ops", token="ana-test", **extra):
@@ -82,9 +89,46 @@ def test_notices_reach_only_their_person_and_count_by_day(api):
     assert day["notices"]["count"] == 3 and [n["line"] for n in day["notices"]["items"]][-1] == "GitHub disconnected 2"
     assert day["notices"]["at"] == day["notices"]["items"][-1]["at"]
     assert get(api, "assistant/feed", "cara-test")["days"] == [], "a notice is its person's alone"
-    # Only the person reads their own chat's feed, not their Assistant reading it for them.
+    assert needs_rows(api, ANA) == 3, "each notice tells its person's open chat to read its feed again"
+
+
+def test_only_the_person_signed_in_reads_the_feed_never_their_assistant_or_a_personal_token(api):
     api.app.state.store.settings.test_identities["ana-via-test"] = Identity(ANA, "owner", via="assistant")
     assert get(api, "assistant/feed", "ana-via-test", expected=403)["error"]["code"] == "forbidden"
+    with api.app.state.store.transaction() as c:
+        token = personal_tokens.mint(c, "ana", "Laptop", 30, ANA)["token"]
+    assert get(api, "needs-you", token)["items"] is not None, "the token is Ana on another route"
+    assert get(api, "assistant/feed", token, expected=403)["error"]["code"] == "forbidden"
+
+
+@pytest.mark.usefixtures("inside_one_half_hour")
+def test_a_notice_naming_a_task_the_person_may_not_read_is_neither_shown_nor_counted(api):
+    private = post(api, "tasks", {"owner": "ops", "title": "Payroll review", "body": "Please.", "private": True})
+    with api.app.state.store.transaction() as c:
+        H.notice(c, H.TICO_ACTOR, CARA, "Payroll review is stuck", refs={"task": private["id"]})
+        H.notice(c, H.TICO_ACTOR, CARA, "GitHub disconnected")
+        assert not H.task_private_readable(c, CARA, H.task(c, private["id"]))
+    [day] = get(api, "assistant/feed", "cara-test")["days"]
+    assert day["notices"]["count"] == 1 and [n["line"] for n in day["notices"]["items"]] == ["GitHub disconnected"]
+    # Ana reads her own task: the notice would be hers to read, were it hers.
+    with api.app.state.store.transaction() as c:
+        H.notice(c, H.TICO_ACTOR, ANA, "Payroll review is stuck", refs={"task": private["id"]})
+    assert get(api, "assistant/feed", "ana-test")["days"][0]["notices"]["count"] == 1
+
+
+def test_each_days_reads_seek_their_partial_index_without_a_sort(api):
+    with api.app.state.store.read() as c:
+        done = c.execute(
+            f"EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE {tico_feed._DONE} ORDER BY done_at, id LIMIT 3",
+            (ANA, ANA, "dream", "a", "b"),
+        ).fetchall()
+        notices = c.execute(
+            f"EXPLAIN QUERY PLAN SELECT m.id {tico_feed._NOTICES} ORDER BY m.created_at DESC, m.id DESC LIMIT 9",
+            (ANA, "a", "b"),
+        ).fetchall()
+    plan = lambda rows: " | ".join(str(r["detail"]) for r in rows)  # noqa: E731
+    assert "tasks_requested_done" in plan(done) and "TEMP B-TREE" not in plan(done), plan(done)
+    assert "messages_live_notices" in plan(notices) and "TEMP B-TREE" not in plan(notices), plan(notices)
 
 
 @pytest.mark.usefixtures("inside_one_half_hour")
@@ -95,16 +139,25 @@ def test_a_spending_hold_is_a_blocker_while_it_holds_then_its_notice_is_news(api
     with api.app.state.store.transaction() as c:  # Cara, a member, operates ops
         c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
     post(api, "tasks", {"owner": "ops", "title": "Draft the summary", "body": "Please.", "private": False})
+    before = needs_rows(api, CARA)
     put_limit(api, "usage/limits/ops", {"daily_usd": 1})  # held at once
+    assert needs_rows(api, CARA) > before, "a cap change tells the operator's open chat"
+    day = usage_limits.bounds()["daily"][1]
     with api.app.state.store.transaction() as c:
-        usage_limits.notify(c, "ops", 100, "daily", 5.0, 1.0)
+        usage_limits.notify(c, "ops", 100, "daily", 5.0, 1.0, window=day)
+        # the same bot's other news: its 80% alert, and yesterday's 100% alert of the same limit
+        usage_limits.notify(c, "ops", 80, "daily", 0.8, 1.0, window=day)
+        usage_limits.notify(c, "ops", 100, "daily", 5.0, 1.0, window="2000-01-01T00:00:00")
     held = get(api, "assistant/feed", "cara-test")
-    assert [(b["id"], b["bot"]) for b in held["blockers"]] == [("notice:usage_limit:ops", "ops")]
+    assert [(b["id"], b["bot"], b["period"]) for b in held["blockers"]] == [("notice:usage_limit:ops", "ops", "daily")]
     assert held["blockers"][0]["until"]
-    assert all(d["notices"] is None for d in held["days"]), "the hold is drawn once, as the blocker"
+    [day_held] = [d for d in held["days"] if d["notices"]]
+    assert day_held["notices"]["count"] == 2, "only this hold's own alert is drawn as the blocker"
+    lines = [n["line"] for n in day_held["notices"]["items"]]
+    assert sum("at 80%" in line for line in lines) == 1 and sum("reached" in line for line in lines) == 1
     assert get(api, "assistant/feed", "ana-test")["blockers"] == [], "only the operator lifts it"
     put_limit(api, "usage/limits/ops", {"daily_usd": 50})  # raised: it clears by itself
     after = get(api, "assistant/feed", "cara-test")
     assert after["blockers"] == []
-    [day] = [d for d in after["days"] if d["notices"]]
-    assert day["notices"]["count"] == 1 and "reached its daily limit" in day["notices"]["items"][0]["line"]
+    [news] = [d for d in after["days"] if d["notices"]]
+    assert news["notices"]["count"] == 3, "cleared, its alert is news with the others"

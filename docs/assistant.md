@@ -300,10 +300,11 @@ Beside its messages, your Assistant chat shows each day (in your time zone) the 
 finished: the day's first three get a line each ("<title> — done"), the rest are one line that opens to them ("14 done
 today"). Housekeeping you never asked for (a routine's own task, or a task labelled `dream`) never shows. Notices sent
 where there is no chat (a spending limit, a stuck setup, GitHub) are one line a day that opens to them ("3 notices
-today"), except a hold you can lift now, such as a bot of yours stopped by its own spending limit: that shows with Fix
-until it clears, and is in For you too. The dots by Tico's name are what waits on you, the same items in the same order
-as For you, up to eight with "+N" for the rest; tapping them opens the list. Every message reaches the Assistant, so its
-box has no @ list, nor does your own chat with any agent.
+today"), except a hold you can lift now, such as a bot of yours stopped by its own spending limit: that shows with Fix,
+which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in For you too. The
+dots by Tico's name are what waits on you, the same items in the same order as For you, up to eight with "+N" for the
+rest; tapping them opens the list. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
+with any agent.
 
 ## Undo
 
@@ -432,7 +433,7 @@ own session, not a personal token.
 | Request | Answer |
 |---|---|
 | `GET /api/v2/assistant` | `{"available", "state", "bot", "name", "can_turn_on", "room_id", "messages": [...], "has_more", "next_before", "execution", "actions": {id: action}, "pending": [...]}`. Creates your DM the first time. `execution` is the assistant's current run (null when idle): show a thinking state while it is set and poll again. A message whose `refs.action` names an id in `actions` is a Confirm / Cancel card; `refs.links` lists what it linked. |
-| `GET /api/v2/assistant/feed?days=&tz=` | `{"tz", "days": [{"day", "mine": [task], "done": {"count", "at", "tasks"} \| null, "notices": {"count", "at", "items"} \| null}], "blockers": [{"id", "line", "since", "until", "bot"}]}`: what your chat shows beside its messages, newest day first (`days` 1 to 31, 14 by default; `tz` an IANA name, UTC by default). Counts are the whole day; each list holds at most 50. Your own session only. |
+| `GET /api/v2/assistant/feed?days=&tz=` | `{"tz", "days": [{"day", "mine": [task], "done": {"count", "at", "tasks"} \| null, "notices": {"count", "at", "items"} \| null}], "blockers": [{"id", "line", "since", "until", "bot", "period"}]}`: what your chat shows beside its messages, newest day first (`days` 1 to 31, 14 by default; `tz` an IANA name, UTC by default). Counts are the whole day; each list holds at most 50. Only notices you may read are listed or counted. Your own signed-in session only: not your Assistant, not a personal API token (`403`). |
 | `POST /api/v2/assistant/messages` `{"text", "place"}` | `{"message"}` (with `held` or `rule_warning` when the org rule check has something to say). The bot is working on it: poll `GET /api/v2/assistant`. `"place": "updates"` always takes a turn, handed the recent updates you may read. `409 assistant_off` when it is off. |
 | `POST /api/v2/assistant/turn-on` | Owner only. `{"bot", "state", "restored", "placed"}`. |
 | `POST /api/v2/assistant/actions` `{"summary", "method", "path", "body"}` | A proposal `{"action": {...}}` (what the assistant's tool calls). |

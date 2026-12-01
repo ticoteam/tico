@@ -30,6 +30,7 @@ import { configQuery, keys, pageOwnersQuery, queryClient, quietRoot, QUIET_STALE
 import type { TaskCaps } from '@/api/schema';
 import type { BotAccessView, ListedModelSubscription, ProductRepositoryPreview, Repository, RepositoryList } from '@/api/schema';
 import type { Restored } from './leaving';
+import type { LimitPeriod } from './routing';
 
 /* Settings and Usage have no live topic: both are read again after the person's own writes, on reconnect, and when a
    section opens with data older than a minute. Model sign-ins and provider holds also refresh while they wait.
@@ -946,17 +947,24 @@ export const limitsQuery = queryOptions({
 });
 
 /** An agent's monthly limit in dollars; null takes it off (the company's default then holds). */
-export const setLimit = (bot: string, monthly: number | null) =>
+/** An agent's own limit for one period (a month's unless `period` says), null to follow the company default. Only
+    that field is sent: the others keep theirs. */
+export const setLimit = (bot: string, amount: number | null, period: LimitPeriod = 'monthly') =>
   write({
     key: limitsQuery.queryKey,
     optimistic: (v: UsageLimits | undefined) => {
       const cur = v?.bots[bot];
       if (!v || !cur) return v;
-      const shown = monthly ?? v.default.monthly_usd;
+      if (period !== 'monthly') {
+        const shown = amount ?? v.default[`${period}_usd`] ?? null;
+        return { ...v, bots: { ...v.bots, [bot]: { ...cur, [`own_${period}_usd`]: amount, [`${period}_usd`]: shown } } };
+      }
+      const shown = amount ?? v.default.monthly_usd;
       const percent = shown ? Math.round((monthSpent(cur) / shown) * 100) : 0;
-      return { ...v, bots: { ...v.bots, [bot]: { ...cur, own_monthly_usd: monthly, monthly_usd: shown, percent } } };
+      return { ...v, bots: { ...v.bots, [bot]: { ...cur, own_monthly_usd: amount, monthly_usd: shown, percent } } };
     },
-    send: (idempotencyKey) => operation('PUT /api/v2/usage/limits/{bot}', { path: { bot }, body: { monthly_usd: monthly } }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      operation('PUT /api/v2/usage/limits/{bot}', { path: { bot }, body: { [`${period}_usd`]: amount } }, { idempotencyKey }),
   });
 
 export const setDefaultLimit = (monthly: number | null) =>

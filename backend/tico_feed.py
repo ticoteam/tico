@@ -8,10 +8,13 @@ counted, never drawn. Of the rest, the first MINE_PER_DAY of a day get their own
 folds into the day's group (T4, "✓ 14 done today ›"), counted here, not from what a client happened to read. A notice
 is a group of its own per day (T4, "3 notices today ›"), except the one that stands for a hold the person can lift
 now: that is a blocker (T2, a card with Fix, also in For you), read from the live state (views_needs.notice_items),
-never from the message, so it clears by itself when the period turns over or the limit is raised.
+never from the message, so it clears by itself when the period turns over or the limit is raised. Only the 100% alert of
+that very hold (its bot, period and window) is drawn as the blocker; every other notice about the bot stays news.
 
-Only what the caller may read: tasks through auth.task_sql, and notices addressed to them. Every list is capped
-(ITEMS_PER_GROUP), its count is the whole day."""
+Only what the caller may read: tasks through auth.task_sql, and notices addressed to them that pass the message read
+check (thread_api.require_message_read: the thread, and any private task or page the notice names). Every list is
+capped (ITEMS_PER_GROUP); a task count is the whole day, a notice count the readable among its newest NOTICE_SCAN.
+Both reads seek a partial index by date (migration 20261201023205_tico_feed_indexes)."""
 
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, cast
@@ -25,6 +28,7 @@ DAYS = 14  # days read when the caller does not say
 MAX_DAYS = 31
 MINE_PER_DAY = 3  # a day's finished tasks that get their own line (T3); the rest fold into its group
 ITEMS_PER_GROUP = 50  # a group's rows sent; its count is all of them
+NOTICE_SCAN = 200  # a day's newest notices read and checked one by one; its count is the readable among them
 TITLE_CHARS = 200
 NOTICE_CHARS = 400
 DREAM = "dream"  # backend/dream.py LABEL
@@ -35,12 +39,16 @@ _DONE = (
     "AND NOT EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id=tt.tag_id WHERE tt.task_id=tasks.id AND g.key=?) "
     "AND done_at>=? AND done_at<?"
 )
-# A notice to the person in a room with no chat of its own: a notice room, whoever sent it.
+# A live notice to the person in a room with no chat of its own: a notice room, whoever sent it. The terms on `m` are
+# the partial index's (messages_live_notices), so a day is one range seek on it.
 _NOTICES = (
     "FROM messages m JOIN conversations cv ON cv.id=m.conversation_id "
-    "WHERE m.recipient_id=? AND cv.kind='notice' AND m.deleted_at IS NULL AND m.hidden_at IS NULL "
-    "AND m.superseded_at IS NULL AND m.created_at>=? AND m.created_at<?"
+    "WHERE m.recipient_id=? AND m.kind='notice' AND m.deleted_at IS NULL AND m.hidden_at IS NULL "
+    "AND m.superseded_at IS NULL AND m.created_at>=? AND m.created_at<? AND cv.kind='notice'"
 )
+
+# A hold drawn as a blocker: (bot, period, window), the window being the period's first moment, as the alert records it.
+Hold = tuple[str, str, str]
 
 
 def zone(name: str | None) -> ZoneInfo:
@@ -82,13 +90,22 @@ def _task(row: Any) -> dict[str, Any]:
     }
 
 
-def _blocked(blockers: list[dict[str, Any]]) -> set[str]:
-    """The bots whose spending hold is a blocker now: their limit notice is drawn as the blocker, not as news."""
-    return {str(b["notice"]["bot"]) for b in blockers if isinstance(b.get("notice"), dict)}
+def _holds(blockers: list[dict[str, Any]]) -> set[Hold]:
+    """The spending holds that are blockers now, each by its bot, period and window (`since`, the period's start)."""
+    out: set[Hold] = set()
+    for b in blockers:
+        notice = b.get("notice")
+        if isinstance(notice, dict):
+            held = cast("dict[str, Any]", notice)
+            out.add((str(held.get("bot") or ""), str(held.get("period") or ""), str(b.get("since") or "").rstrip("Z")))
+    return out
 
 
-def _blocker_notice(refs: dict[str, Any], blocked: set[str]) -> bool:
-    return refs.get("notice") == "usage_limit" and str(refs.get("bot") or "") in blocked
+def _held_notice(refs: dict[str, Any], holds: set[Hold]) -> bool:
+    """Whether a notice is the 100% alert of a hold drawn as its blocker now: the same bot, period and window."""
+    if refs.get("notice") != "usage_limit" or refs.get("level") != 100:
+        return False
+    return (str(refs.get("bot") or ""), str(refs.get("period") or ""), str(refs.get("window") or "")) in holds
 
 
 def _blocker(item: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +117,7 @@ def _blocker(item: dict[str, Any]) -> dict[str, Any]:
         "until": item.get("until") or "",
         "from_id": item.get("from_id"),
         "bot": notice.get("bot"),
+        "period": notice.get("period"),
     }
 
 
@@ -130,26 +148,32 @@ def _done(
     return mine, [_task(r) for r in reversed(newest)], finished - len(mine)
 
 
-def _notices(c: Any, me: str, begin: str, end: str, blocked: set[str]) -> tuple[list[dict[str, Any]], int]:
-    """A day's notices to the person, the newest ITEMS_PER_GROUP oldest first, and how many: all but a spending
-    limit's that stands for a blocker now (drawn as the blocker)."""
-    args = (me, begin, end)
-    total = c.execute(f"SELECT count(*) {_NOTICES}", args).fetchone()[0]
-    if not total:
-        return [], 0
-    limits = c.execute(f"SELECT m.id, m.refs {_NOTICES} AND json_extract(m.refs,'$.notice')='usage_limit'", args)
-    hidden = [r["id"] for r in limits.fetchall() if _blocker_notice(_refs(r["refs"]), blocked)]
-    marks = ",".join("?" * len(hidden))
+def _readable(c: Any, auth: Any, who: Any, message_id: str) -> bool:
+    """Whether `who` reads the stored message as GET /api/v2/messages/{id} would let them: its thread, and any private
+    task or page it names. Losing access to either hides the notice."""
+    from . import thread_api
+
+    route: Any = thread_api
+    try:
+        route.require_message_read(c, auth, who, H.message(c, message_id))
+    except Problem:
+        return False
+    return True
+
+
+def _notices(c: Any, auth: Any, who: Any, begin: str, end: str, holds: set[Hold]) -> tuple[list[dict[str, Any]], int]:
+    """A day's notices to the person that they read, the newest ITEMS_PER_GROUP oldest first, and how many: all but the
+    alert that stands for a blocker now (drawn as the blocker), among the day's newest NOTICE_SCAN."""
     rows = c.execute(
-        f"SELECT m.id, m.body, m.created_at, m.sender_id {_NOTICES} AND m.id NOT IN ({marks}) "
-        "ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
-        (*args, *hidden, ITEMS_PER_GROUP),
+        f"SELECT m.id, m.body, m.created_at, m.sender_id, m.refs {_NOTICES} ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+        (str(who.actor), begin, end, NOTICE_SCAN),
     ).fetchall()
+    kept = [r for r in rows if not _held_notice(_refs(r["refs"]), holds) and _readable(c, auth, who, r["id"])]
     notes = [
         {"id": r["id"], "line": _clip(r["body"], NOTICE_CHARS), "at": r["created_at"], "from_id": r["sender_id"]}
-        for r in reversed(rows)
+        for r in reversed(kept[:ITEMS_PER_GROUP])
     ]
-    return notes, total - len(hidden)
+    return notes, len(kept)
 
 
 def feed(
@@ -162,11 +186,11 @@ def feed(
     me = str(who.actor)
     visible = auth.task_sql(c, who)
     blockers = views_needs.notice_items(c, auth, who)
-    blocked = _blocked(blockers)
+    holds = _holds(blockers)
     out: list[dict[str, Any]] = []
     for day, begin, end in _days(place, max(1, min(MAX_DAYS, days)), now or datetime.now(timezone.utc)):
         mine, rest, folded = _done(c, visible, me, begin, end)
-        notes, noted = _notices(c, me, begin, end, blocked)
+        notes, noted = _notices(c, auth, who, begin, end, holds)
         if not (mine or rest or notes):
             continue
         out.append(
