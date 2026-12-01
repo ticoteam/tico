@@ -5,6 +5,8 @@ its links names, its end, and the status maps between a pipeline's stages and a 
     POST   /api/v2/tasks/{tid}/links/{lid}/sync   {dry_run, consent_hash?, title_only?}  preview, or consent
     DELETE /api/v2/tasks/{tid}/links/{lid}/sync                                          stop syncing
     GET    /api/v2/issue-sync/maps?pipeline_id=                                          a pipeline's status maps
+    GET    /api/v2/issue-sync/connections                                                what a map can be saved for
+    GET    /api/v2/issue-sync/statuses?pipeline_id=&provider=&connection_id=&scope=      a tracker's statuses, read now
     POST   /api/v2/issue-sync/maps                {pipeline_id, provider, connection_id, scope, rows}
     PUT    /api/v2/issue-sync/maps/{mid}          {rows}
     DELETE /api/v2/issue-sync/maps/{mid}
@@ -22,7 +24,7 @@ from . import api_routing
 from . import issue_sync as S
 from . import issue_sync_doorbell as D
 from . import models as M
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .deps import Injected
 from .models import Contract
 from .store import H as _H
@@ -151,6 +153,36 @@ def list_maps(request: Request, pipeline_id: str, deps: Injected) -> Any:
     auth.domain(who)
     with store.read() as c:
         return {"maps": S.maps(c, pipeline_id)}
+
+
+@router.get(
+    "/api/v2/issue-sync/connections",
+    **api_v2("Tasks", "listIssueSyncConnections", "The connections each outside tracker syncs through. People only"),
+)
+def list_connections(request: Request, deps: Injected) -> Any:
+    """Every connection a status map can be saved for."""
+    store: Any = deps.store
+    S.person(request.state.identity)
+    with store.read() as c:
+        return {"connections": S.connections(c)}
+
+
+@router.get(
+    "/api/v2/issue-sync/statuses",
+    **api_v2(
+        "Tasks",
+        "listIssueSyncStatuses",
+        "The statuses an outside tracker offers in one scope (a Jira project's key, a Linear team's key, or '' for "
+        "all of it), read from the tracker now: for someone who may change the pipeline the status map is for",
+        responses={"502": error("statuses_unreadable: the tracker did not answer with its statuses")},
+    ),
+)
+def list_statuses(
+    request: Request, pipeline_id: str, provider: str, connection_id: str, deps: Injected, scope: str = ""
+) -> Any:
+    """The statuses a status map may name."""
+    store: Any = deps.store
+    return {"statuses": S.statuses(store, request.state.identity, pipeline_id, provider, connection_id, scope)}
 
 
 @router.post(

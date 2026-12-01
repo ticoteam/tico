@@ -17,6 +17,7 @@ import { Section as Group } from '@/kit/SectionHead';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
 import { meQuery, useActor } from '@/data';
+import { LinkSync, SyncBanners } from '@/features/sync/exports';
 import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
 import { EditKv, Inline, Kv, saved } from './Fact';
@@ -252,6 +253,8 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
 
   return (
     <PageBody className="dt">
+      {/* a synced Jira or Linear issue that waits on a person: held, both changed, unsure, refused, paused */}
+      <SyncBanners task={t.id} pipeline={t.pipeline_id ?? ''} links={web} />
       {criteria.length > 0 && (
         <Section name="Done looks like" count={criteria.length}>
           {criteria.map((c, i) => (
@@ -473,14 +476,18 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
         <Section name="Links" count={web.length || undefined} actions={plus('Add a link', () => onAdding('link'))} open={linksOpen} onOpenChange={setLinksOpen} target={`task-links:${t.id}`}>
           {web.map((l) => (
             <ContextMenu key={l.id} items={<MenuItem label="Remove" icon="close" onSelect={() => void run('task.removeLink', { task: t.id, link: l.id }, { via: 'click' }).then((r) => r.ok || toast(failedToast(r)))} />}>
-              <a className="row dt-link" href={l.url} target="_blank" rel="noreferrer" title={l.title || l.url}>
-                <span className="row-mark">
-                  <Icon name="link" />
-                </span>
-                <span className="row-title">{l.title || l.url}</span>
-                <span className="row-stage">{domainOf(l.url)}</span>
-                {l.created_at ? <Ago at={l.created_at} className="row-age" /> : <span className="row-age" />}
-              </a>
+              <div className="sync-linkrow">
+                <a className="row dt-link" href={l.url} target="_blank" rel="noreferrer" title={l.title || l.url}>
+                  <span className="row-mark">
+                    <Icon name="link" />
+                  </span>
+                  <span className="row-title">{l.title || l.url}</span>
+                  <span className="row-stage">{domainOf(l.url)}</span>
+                  {l.created_at ? <Ago at={l.created_at} className="row-age" /> : <span className="row-age" />}
+                </a>
+                {/* Jira and Linear issues: two-way sync of the title and status (features/sync) */}
+                <LinkSync task={t.id} pipeline={t.pipeline_id ?? ''} link={l} />
+              </div>
             </ContextMenu>
           ))}
           {adding === 'link' && (
