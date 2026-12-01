@@ -76,6 +76,9 @@ SWEEP = 60.0  # the longest the worker sleeps: recovery and reconciling run at m
 MAX_SAFE_RETRIES = 10  # safe rejections (rate limits) before a row is failed
 SUBJECT = "outbound:"
 RESERVED = "closeout:"  # occurrence keys only Tico itself queues (backend/release_closeout.py), so none can suppress it
+# Two-way issue sync's writes (backend/issue_sync.py): `sync:{pair}:{generation}:{field}:{hash of the value}`, Tico's
+# own too. Each is checked again at its final permit (`issue_sync.permit_stale`) and canceled when stale.
+SYNC = "sync:"
 ENDED = ("done", "failed", "canceled")  # terminal: the payload is wiped
 OPEN = ("waiting_approval", "queued", "blocked")  # a person may cancel these; an unknown one may have gone
 AUDIENCES = ("internal", "external")
@@ -194,6 +197,8 @@ def _mod(name: str) -> Any:
         from . import ask_ingest as found
     elif name == "api_tools":
         from . import api_tools as found
+    elif name == "issue_sync":
+        from . import issue_sync as found
     else:
         raise KeyError(name)
     return found
@@ -447,8 +452,9 @@ def enqueue(
     ):
         if len(str(value or "")) > most:
             raise Problem("validation", f"{name} is at most {most} characters", 422)
-    if key.startswith(RESERVED) and actor != H.TICO_ACTOR:
-        raise Problem("validation", f"Occurrence keys starting {RESERVED!r} are Tico's own", 422)
+    for reserved in (RESERVED, SYNC):
+        if key.startswith(reserved) and actor != H.TICO_ACTOR:
+            raise Problem("validation", f"Occurrence keys starting {reserved!r} are Tico's own", 422)
     if channel == outbound_email.CHANNEL:
         raise Problem("validation", "Queue email through /api/v2/email/sends", 422)
     own = ADAPTERS.get(channel)
@@ -790,7 +796,9 @@ def reconcile_pass(store: Any, limit: int = 100) -> int:
             dict(r)
             for r in c.execute(
                 f"SELECT * FROM outbound_actions WHERE state='unknown' AND channel IN ({','.join('?' * len(channels))}) "
-                "AND coalesce(json_extract(metadata, '$._tico.looked'), '') < ? ORDER BY updated_at LIMIT ?",
+                "AND coalesce(json_extract(metadata, '$._tico.looked'), '') < ? "
+                # A superseded sync write (issue_sync.supersede) stays unknown, audited, and is never looked up again.
+                "AND json_extract(metadata, '$._tico.superseded') IS NULL ORDER BY updated_at LIMIT ?",
                 (*channels, H.shift(H.now(), seconds=-UNKNOWN_LOOK_S), limit),
             )
         ]
@@ -936,6 +944,13 @@ def _permit(
             stopped = bot_stopped(c, row["actor"])
             if stopped:
                 raise Problem("bot_inactive", stopped, 409)
+            if str(row["occurrence_key"]).startswith(SYNC):
+                # A sync write goes only while its pair, generation, link, owner's key and value still stand: a stale
+                # one is canceled with its ask, never sent.
+                stale = _mod("issue_sync").permit_stale(c, row)
+                if stale:
+                    settle(c, row, "canceled", error=stale, token=claimed.token)
+                    return "canceled"
             if adapter.prepare is None:
                 assert gateway is not None
                 check: GatewayCheck = gateway.check_post(c, row, evidence)
@@ -1592,6 +1607,46 @@ def confirm_sent(request: Request, oid: str, deps: Injected, body: OutboundConfi
         return {"action": public(c, get(c, oid)), "created": False}
 
     return mutate(request, body if slack_ts else Empty(), work, durable=True)
+
+
+class OutboundSupersede(Contract):
+    winner: Literal["tico", "external"]  # the side whose value the field takes
+
+
+@router.post(
+    "/api/v2/outbound-actions/{oid}/superseded",
+    **api_v2(
+        "Outbound actions",
+        "supersedeOutboundAction",
+        "A sync write whose outcome is unknown: its owner picks the side that wins. The row stays unknown, marked superseded; a new generation's write goes, or the issue's side is taken",
+        OutboundActionResult,
+    ),
+)
+def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Injected) -> Any:
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    if who.role not in ("owner", "human") or who.via or who.task_actor or getattr(who, "support", None):
+        raise Problem("forbidden", "Only a person, as themselves, picks the side that wins", 403)
+
+    def work(c: Any) -> Any:
+        found = get(c, oid)
+        if found and found["channel"] != outbound_email.CHANNEL and str(found["occurrence_key"]).startswith(SYNC):
+            # A sync write is Tico's own: whoever may work its task answers it (issue_sync.supersede checks that),
+            # though no ask names them.
+            row = found
+            _mod("issue_sync").may_supersede(c, who, row)
+        else:
+            row = _one(auth, c, who, oid)
+        if not str(row["occurrence_key"]).startswith(SYNC):
+            raise Problem("validation", "Only a sync write is superseded: confirm this one went instead", 422)
+        if row["state"] != "unknown":
+            raise Problem("state", f"This action is {row['state']}, not unknown", 409)
+        _mod("issue_sync").supersede(c, who, auth.settings, row, body.winner)
+        H.event(c, who.actor, "outbound.superseded", oid, {"winner": body.winner})
+        return {"action": public(c, get(c, oid)), "created": False}
+
+    return mutate(request, body, work, durable=True)
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.

@@ -608,6 +608,13 @@ def task_reach(conn: Any, actor: Any, row: Any, person: Any):
 def _task_private_writer(conn: Any, actor: Any, row: Any):
     # Tico performs internal maintenance; it is never an authenticated task reader.
     H = _H()
+    if H.actor_kind(actor) == "integration":
+        from . import issue_sync
+
+        # Two-way issue sync's integration writes only the task its active pair syncs, which its owner consented to.
+        if not issue_sync.integration_task(conn, actor, row["id"]):
+            H.refuse(conn, actor, "not-found", "Task not found")
+        return
     if actor != H.TICO_ACTOR and not H.task_private_readable(conn, actor, row):
         H.refuse(conn, actor, "not-found", "Task not found")
 

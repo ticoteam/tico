@@ -708,9 +708,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         if timers:
             # The outbound gate's worker (backend/outbound_actions.py): rung by each commit that queues an action. A
             # rehearsal copy never runs it, and a dev copy empties its table.
-            from . import outbound_actions
+            from . import issue_sync, outbound_actions
 
             outbound_actions.start(store)
+            # Two-way issue sync's engine (backend/issue_sync.py): the change log, the gate's finished writes and the
+            # sweep of every active pair. Its writes go through the outbound gate above.
+            issue_sync.start(store)
         # Outgoing webhooks (backend/webhook_delivery.py): a rehearsal copy runs the workers too, only to mark what is
         # due as withheld, so nothing queued there ever waits for a send that cannot happen.
         if webhooks_on:

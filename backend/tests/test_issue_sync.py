@@ -3,6 +3,7 @@ the refusals before any pair is made, and the changes that end a pair in their o
 a Counsel scrub, an HTML file published as a page under a Counsel read, a removed connection) and pass it on when its
 owner is gone."""
 
+import json
 import sqlite3
 
 import pytest
@@ -192,7 +193,9 @@ def test_with_a_status_map_both_fields_sync_and_a_starting_difference_waits_on_t
     assert pair["consent_hash"] == view["consent_hash"] and pair["consented_at"] and pair["map_id"] == view["map_id"]
     fields = {f["field"]: f for f in pair["fields"]}
     assert fields["title"]["state"] == "conflict" and fields["title"]["needs_owner"] == 1
-    assert fields["status"]["state"] == "synced" and fields["status"]["base"] == "To Do"
+    # The status's baseline is both sides that agreed: the stage, and the status by id (this read named none).
+    assert fields["status"]["state"] == "synced" and fields["status"]["shown"] == "matching"
+    assert json.loads(fields["status"]["base"]) == {"stage": "eng-build", "status": ""}
 
 
 def test_a_status_mapped_by_id_alone_starts_the_same_as_jira_s_status_with_that_id(api, jira):
@@ -258,6 +261,9 @@ def test_title_only_is_its_own_preview_and_keeps_the_status_off(api, jira):
         "state": "off",
         "reason": "title_only",
         "needs_owner": 0,
+        "action_id": None,
+        "shown": "off",
+        "line": "",
     }
 
 
