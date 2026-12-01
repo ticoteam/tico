@@ -1621,6 +1621,8 @@ def test_a_plan_naming_tools_is_format_0_5_and_keeps_every_0_4_field_through_the
     # The chat setting the tool categories keeps the names; with none named the plan is 0.4 as before.
     kept, results = run(draft, ("tools_set", {"connect": ["mail"]}))
     assert results[0]["ok"] and kept["tools"] == {"mode": "custom", "connect": ["mail"], "named": NAMED}
+    kept, results = run(draft, ("rules_use_defaults", {}))
+    assert results[0]["ok"] and kept["tools"]["named"] == NAMED and kept["tools"]["mode"] == "defaults"
     draft["tools"]["named"] = []
     assert "version: 0.4\n" in C.to_yaml(draft, CREATED) and "\n  named:" not in C.to_yaml(draft, CREATED)
 

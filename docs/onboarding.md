@@ -87,7 +87,7 @@ in the file, `goal` one of its goals, `kind` one of `email`, `post`, `list`, `pa
 `status` `waiting`, `approved` or `skipped`; at most 300, a title up to 120 characters and a body up to 2000. `said`
 lists the rules the visitor said in their own words as `{id, text, by}` (`by` a person in the file; at most 40, each up
 to 200 characters). A person may carry the `email` the visitor typed for them. Tico reads `email`, `drafts` and `said`
-only under a `version: 0.4` header. The file is written as 0.4 only when one
+only under a `version: 0.4` or `0.5` header. The file is written as 0.4 only when one
 of these is present; any other plan is written as 0.3 or 0.2 byte for byte, as before. Drafts come into the plan only
 from the swarm (`company_file.add_drafts`); the setup chat decides on them (`mark_draft`, `edit_draft`) and keeps or
 takes back what was said (`add_said_rule`, `remove_said_rule`). A draft's title is one line. An edit that changes an

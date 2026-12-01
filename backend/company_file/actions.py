@@ -809,7 +809,8 @@ def rules_set_review(draft, args, today, notes):
 
 def rules_use_defaults(draft, args, today, notes):
     blank = D.blank()
-    draft["rules"], draft["tools"] = blank["rules"], blank["tools"]
+    named = {"named": draft["tools"]["named"]} if draft["tools"].get("named") else {}  # the visitor's own tools stay
+    draft["rules"], draft["tools"] = blank["rules"], {**blank["tools"], **named}
     return "Back to Tico's default rules and tools."
 
 
