@@ -65,7 +65,7 @@ export function useMove(t: TaskData) {
   const dialogs = held && (
     <MoveAnyway t={t} held={held} onClose={() => setHeld(null)} />
   );
-  return { move, dialogs };
+  return { move, dialogs, holding: !!held };
 }
 
 /** "Reopen it?": a finished task opens again only with a reason. */

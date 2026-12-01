@@ -16,7 +16,7 @@ import { taskDetailQuery, taskRefQuery } from './queries';
 import { loadTask } from './routing';
 import { TaskList } from './TaskLists';
 import { TaskChat, TaskPage } from './TaskPage';
-import { viewOf, type View } from './shell';
+import { COMMENTS, viewOf, type View } from './shell';
 import { TaskHead } from './TaskHead';
 import './modal.css';
 
@@ -77,7 +77,8 @@ export function TaskModal() {
   // Comments or Details, as the address says (`tab`): a phone shows one of them, switched by a tap on its tab; a
   // computer shows both, Comments beside Details. A page, a file or an email named by the address opens in the preview
   // sheet over Comments (TaskPage).
-  const on = viewOf(words?.tab).view;
+  // Until the task is read neither is chosen: its column shows it loading, or why it can't (gone, no access).
+  const on = t ? viewOf(words?.tab).view : undefined;
   const navigate = useNavigate();
   const pick = (view: View) =>
     void navigate({ to: '.', search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (view === DETAILS ? { ...rest, tab: DETAILS } : rest)) as never, replace: true });
@@ -161,11 +162,11 @@ export function TaskModal() {
       {shown ? (
         <DockSlot value={cards ? dock : null}>
           <div ref={setBox} className={['tmd', listUp && 'is-list-up', cards && typing && 'is-typing'].filter(Boolean).join(' ')} data-pane={on}>
-            {cards ? (
-              <div className="tmd-panes" inert={under}>
-                <TaskHead t={t} view={on} onView={pick} onClose={() => close()} compact={typing} />
-              </div>
-            ) : (
+            {/* the task's head over both columns: on a phone it carries Comments | Details; on a computer both show */}
+            <div className="tmd-panes" inert={under}>
+              <TaskHead t={t} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
+            </div>
+            {cards ? null : (
               <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={under} onClick={() => setListUp(true)}>
                 <Icon name="list" />
               </button>
@@ -179,7 +180,7 @@ export function TaskModal() {
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
             <div className="tmd-task" inert={under}>
-              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} />
+              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare />
             </div>
             {cards ? (
               <>

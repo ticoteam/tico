@@ -46,15 +46,18 @@ export function StageSheet({ t, onClose }: { t: TaskData; onClose: () => void })
   const stages = useStages(t);
   const pipelines = useQuery(pipelinesQuery).data ?? [];
   const others = pipelines.filter((p) => p.id !== t.pipeline_id);
-  const { move, dialogs } = useMove(t);
+  const { move, dialogs, holding } = useMove(t);
   const [reopening, setReopening] = useState(false);
   const [moving, setMoving] = useState<{ pipeline: string; name: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // A move shows at once, before the server takes it: the sheet stays until it settles, so a refusal can still ask
+  // "Move anyway" (or say why) here; once nothing is in flight or asked, a changed place means it is done.
   const [from] = useState(() => standing(t));
   const now = standing(t);
+  const settled = !busy && !holding && !reopening && !moving;
   useEffect(() => {
-    if (now !== from) onClose();
-  }, [now, from, onClose]);
+    if (settled && now !== from) onClose();
+  }, [settled, now, from, onClose]);
   const open = t.status === 'open';
   const one = singleStage(stages);
   const { back, next } = stepsOf(stages, t);

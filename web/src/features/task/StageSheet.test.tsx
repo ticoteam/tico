@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pipeline } from '@/features/tasks/routing';
 import { Details } from './Details';
@@ -80,6 +80,8 @@ describe('what the address opens', () => {
     expect(viewOf('chat')).toEqual({ view: 'comments' });
     expect(viewOf('details')).toEqual({ view: 'details' });
     expect(viewOf('release-report')).toEqual({ view: 'comments', preview: 'release-report' });
+    // a page called "Comments" keeps its slug: its preview, and its approval, stay reachable
+    expect(viewOf('comments')).toEqual({ view: 'comments', preview: 'comments' });
   });
 });
 
@@ -133,6 +135,29 @@ describe('the stage sheet', () => {
     fireEvent.change(within(held).getByRole('textbox'), { target: { value: 'Signed off in the call' } });
     fireEvent.click(anyway);
     await waitFor(() => expect(run).toHaveBeenLastCalledWith('task.moveAnyway', { task: 't1', to: 'ready', why: 'Signed off in the call' }, { via: 'click' }));
+  });
+
+  it('a move shown at once and refused later still asks Move anyway: the sheet stays until the move settles', async () => {
+    let refuse!: (r: { ok: boolean; error?: string }) => void;
+    run.mockImplementationOnce(() => new Promise((done) => (refuse = done)));
+    const closed = vi.fn();
+    // the task as its cache has it: the move shows at once, and the refusal puts it back
+    function Moving() {
+      const [t, setT] = useState(task());
+      moved = setT;
+      return <StageSheet t={t} onClose={closed} />;
+    }
+    let moved!: (t: TaskData) => void;
+    wrap(<Moving />);
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Next: Release ready' }));
+    act(() => moved(task({ stage_id: 'ready', stage: { id: 'ready', name: 'Release ready' } as TaskData['stage'] })));
+    expect(closed).not.toHaveBeenCalled();
+    await act(async () => {
+      refuse({ ok: false, error: 'task_not_met: Not met: QA report.\n- QA report: not approved' });
+      moved(task());
+    });
+    expect(await screen.findByRole('dialog', { name: 'Move to Release ready?' })).toBeTruthy();
+    expect(closed).not.toHaveBeenCalled();
   });
 
   it('a requirement that cannot be pushed past stays blocked: Move anyway goes', async () => {

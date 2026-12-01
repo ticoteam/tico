@@ -170,6 +170,14 @@ describe('on a phone', () => {
     expect(open(router)?.words.session).toBe('bot:a1');
   });
 
+  it('a task that is gone says so in its column, before Comments or Details is chosen', async () => {
+    deleted = true;
+    show('/tasks?task=12');
+    await waitFor(() => expect(modal()).toBeTruthy());
+    expect(await within(modal()!).findByRole('heading', { name: 'This task is gone' })).toBeTruthy();
+    expect(modal()!.hasAttribute('data-pane')).toBe(false);
+  });
+
   it('rides the keyboard while something in it is typed in: its bottom kept above the keys', async () => {
     const vv = Object.assign(new EventTarget(), { height: 768, scale: 1, offsetTop: 0 });
     vi.stubGlobal('visualViewport', vv);
@@ -208,6 +216,25 @@ describe('on a phone', () => {
     act(() => box.focus());
     expect(layer.style.getPropertyValue('--kb')).toBe('300px');
     outside.remove();
+  });
+});
+
+describe('on a computer', () => {
+  it('heads both columns with the same crumb, ⋯ and ✕, and no tab row: Comments and Details side by side', async () => {
+    show('/tasks?task=12');
+    await waitFor(() => expect(modal()).toBeTruthy());
+    const head = await waitFor(() => {
+      const found = modal()!.querySelector<HTMLElement>('.tmd-panes .th');
+      if (!found?.querySelector('.th-crumb')) throw new Error('no head yet');
+      return found;
+    });
+    expect(within(head).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/tasks/p1');
+    expect(within(head).getByRole('button', { name: 'Close' })).toBeTruthy();
+    expect(within(head).queryByRole('tablist')).toBeNull();
+    // the page under it draws no second crumb
+    expect(modal()!.querySelectorAll('[data-target="task-stage:t1"]')).toHaveLength(1);
+    fireEvent.click(within(head).getByRole('button', { name: 'Stage: Pack' }));
+    expect(await screen.findByRole('dialog', { name: 'Ops' })).toBeTruthy();
   });
 });
 

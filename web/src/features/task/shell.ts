@@ -5,17 +5,18 @@ import type { TaskData } from './queries';
 /* The open task's shell (paradigms v3.2, task view): two tabs, Comments and Details, and a preview sheet over Comments
    for one of its pages, files or emails. Plain rules the task's page, its modal and their tests read. */
 
-/** Comments, the task's tab with no word in the address. */
+/** Comments, the task's tab with no word in the address: the name never reaches it, so a page called "Comments"
+    keeps its own slug. */
 export const COMMENTS = 'comments';
 
 export type View = typeof COMMENTS | typeof DETAILS;
 
-/** What the address's `tab` opens: Details by its name; nothing, Comments or the chat (an old link) Comments; any
-    other slug (a page, a file, an email: an old tab link, or Review on what waits on the person) Comments with that
-    thing in the preview sheet over it. */
+/** What the address's `tab` opens: Details by its name; nothing, or the chat (an old link), Comments; any other slug
+    (a page, a file, an email: an old tab link, or Review on what waits on the person) Comments with that thing in the
+    preview sheet over it. */
 export function viewOf(tab: string | undefined): { view: View; preview?: string } {
   if (tab === DETAILS) return { view: DETAILS };
-  if (!tab || tab === COMMENTS || tab === CHAT) return { view: COMMENTS };
+  if (!tab || tab === CHAT) return { view: COMMENTS };
   return { view: COMMENTS, preview: tab };
 }
 
