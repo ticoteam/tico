@@ -1525,6 +1525,7 @@
             ],
             "requirement_id": "<pending_ask>",
             "since": "<time>",
+            "snoozable": true,
             "task": {
               "assignee_id": "bot:ops",
               "due_at": null,

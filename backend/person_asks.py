@@ -95,6 +95,7 @@ def ask(
     *,
     bot: str | None = None,
     asker: str | None = None,
+    refs: Row | None = None,
     **create: Any,
 ) -> Row:
     """File `title` as a task owned by `bot` (when it is here, else by `person`) and ask `person` `question` on it, with
@@ -111,7 +112,7 @@ def ask(
     if not writer:
         log.warning("No bot here to ask %s about task %s; it stays in their Tasks", target, made["id"])
         return made
-    ask_on(conn, writer, made, target, question, why)
+    ask_on(conn, writer, made, target, question, why, refs=refs)  # `refs`: more marks on the ❓'s message
     return H.task(conn, made["id"]) or made
 
 
@@ -122,6 +123,8 @@ def ask_on(
     person: str,
     question: str,
     why: str,
+    *,
+    refs: Row | None = None,
 ) -> str:
     """`asker`, a bot, asks `person` `question` on `task`, with `why` it matters: its message on the task's chat, marked
     ❓ (backend/question_marks.py). A person who may not read a private task is let in first, as an OK filed for a
@@ -131,7 +134,7 @@ def ask_on(
     if not is_bot(asker):
         raise ValueError("only bots write questions")  # Tico never does (`author`)
     line, said = shaped(question, why)
-    asked: Row = question_marks.ask(conn, asker, str(task["id"]), person, f"{line}\n\n{said}", checked=False)
+    asked: Row = question_marks.ask(conn, asker, str(task["id"]), person, f"{line}\n\n{said}", checked=False, refs=refs)
     return str(asked["id"])
 
 

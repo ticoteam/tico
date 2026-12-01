@@ -1437,6 +1437,54 @@ def pending_on_task(c, task_id):
     return False
 
 
+NEEDS_CARDS = 50  # the most Confirm cards one person's Needs you lists, newest kept
+# A step that only settles an ask on a task (an OK, an answer, a give): that ask is in the person's Needs you already.
+LINKED_ASK = re.compile(r"/api/v2/tasks/([^/]+)/asks/([^/]+)/(?:answer|ok|give)")
+
+
+def needs_cards(c, actor):
+    """The Confirm cards that wait for `actor`'s own click, as Needs-you rows (kind `tico_ok`, views_needs): pending
+    and proposed within CONFIRM_TTL_H, as a card older than that never runs (action_confirm), each with `expires_at`.
+    `asks` is the (task, requirement) of every step when each step only settles an ask on a task, else None: such a
+    card stands for those asks, and is listed only when they are not. Only the owner's: nobody else's card is read."""
+    if not H._has_table(c, "assistant_actions"):
+        return []
+    rows = c.execute(
+        "SELECT id, conversation_id, summary, description, path, body, proposer, created_at FROM assistant_actions "
+        "WHERE owner=? AND status='pending' AND created_at>=? ORDER BY created_at DESC LIMIT ?",
+        (actor, H.shift(H.now(), hours=-CONFIRM_TTL_H), NEEDS_CARDS),
+    ).fetchall()
+    out = []
+    for row in rows:
+        paths = [row["path"]]
+        if row["path"] == BATCH_PATH:
+            try:
+                paths = [str(s.get("path") or "") for s in json.loads(row["body"] or "{}").get("actions") or ()]
+            except (TypeError, ValueError, AttributeError):
+                paths = []
+        linked = [list(m.groups()[:2]) for p in paths if (m := LINKED_ASK.fullmatch(normalize_path(p) or ""))]
+        out.append(
+            {
+                "id": row["id"],
+                "summary": row["summary"],
+                "description": row["description"] or "",
+                "proposer": row["proposer"] or "assistant",
+                "conversation_id": row["conversation_id"],
+                "created_at": row["created_at"],
+                "expires_at": H.shift(row["created_at"], hours=CONFIRM_TTL_H),
+                "asks": linked if paths and len(linked) == len(paths) else None,
+            }
+        )
+    return out
+
+
+def _needs_moved(c, *people):
+    """A `needs` row for each card owner: a Confirm card came, or was settled, in their Needs you."""
+    from . import events
+
+    events.needs_moved(c, people, "tico_ok")
+
+
 def batch_steps(body, proposer="assistant"):
     """The steps of a bulk card, checked, or a 422. A page chat's card (`page:<page>`) holds only its page's one route
     (backend/page_chat_cards.py)."""
@@ -1744,6 +1792,7 @@ def create_proposal(
         ":method,:path,:body,:status,:proposed_via,:created_at,:description,:diff,:proposer)",
         row,
     )
+    _needs_moved(c, who.actor)  # it waits in their Needs you (`tico_ok`) until they click or it expires
     bot = speaker(c, settings, room, proposer)
     card = H._write_message(
         c,
@@ -1881,6 +1930,7 @@ def move_strategy_room(c, actor, to):
         "AND status='pending'",
         (H.now(), room["id"], before),
     )
+    _needs_moved(c, before)
     H.event(c, actor, "strategy_bot.chat_moved", room["id"], {"from": before, "to": to})
     return H.conversation(c, room["id"])
 
@@ -2665,6 +2715,7 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
         if row["status"] != "pending":
             raise Problem("state", "This proposal is already " + row["status"], 409)
         c.execute("UPDATE assistant_actions SET status='canceled', decided_at=? WHERE id=?", (H.now(), aid))
+        _needs_moved(c, who.actor)
         H.event(c, who.actor, "assistant.action.canceled", aid, {})
         return {"action": action_view(_load(c, who, aid), c)}
 
@@ -2702,6 +2753,7 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
             or who.actor.removeprefix("bot:")
         )
         c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), aid))
+        _needs_moved(c, row["owner"])
         H.event(
             c,
             who.actor,
@@ -2811,6 +2863,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 "confirm_hash=? WHERE id=?",
                 (H.now(), H.now(), digest(secret), aid),
             )
+            _needs_moved(c, who.actor)
             H.event(
                 c,
                 who.actor,

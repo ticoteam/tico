@@ -8,6 +8,12 @@ snooze holds only while the ask was asked at the moment it was snoozed (`asked_a
 same (`ask_version`: its words and each page it shows at the same version, as Flow's opinion names it). A
 bot's ❓ (backend/question_marks.py) snoozes the same way, keyed on its mark (`qmark:<mark id>`): a new ❓ is a new mark.
 
+A row without a task snoozes the same way, in the same table with no task (`task_id` ""), keyed on its Needs-you id
+(`<kind>:<id>`: `visit_id` the kind, `requirement_id` the rest): an access request, a key card, a key proposal, a goal's
+decision and a Confirm card (TASKLESS). It holds only while the row is the same occurrence (`occurrence`: when it was
+asked, and what it asks), so a request asked again, a goal decision filed again or a new card is never hidden; one
+settled, expired or now someone else's is not listed, snoozed or not, so Unsnooze brings nothing of it back.
+
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. Only a person the ask waits on snoozes it, for themselves
 (or their own Assistant, with their rights); no one reads or changes another person's snoozes, and a bot never does.
@@ -17,7 +23,7 @@ snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. Only a person the a
     GET  /api/v2/needs-you/snoozed                the caller's snoozed asks, as Needs you lists them, each with its end
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -32,6 +38,7 @@ from .api_contract import api_v2
 
 Item = dict[str, Any]
 _is_human = cast(Callable[[object], bool], H.is_human)
+_parse_ts = cast(Callable[[object], datetime | None], H.parse_ts)
 
 
 def _needs(c: Any, auth: Any, who: Any, **how: Any) -> list[Item]:
@@ -43,6 +50,10 @@ def _needs(c: Any, auth: Any, who: Any, **how: Any) -> list[Item]:
 
 MAX_DAYS = 366  # the latest a snooze may end: a year on (a leap year's day included)
 NOT_YOURS = "Only a person this ask waits on snoozes it, for themselves"
+# The Needs-you rows without a task a person snoozes for themselves, and every kind they may snooze. A task they must
+# share, a Paused cause and a notice are not snoozed here: each clears only when its cause does.
+TASKLESS = ("access", "key", "key_drop", "goal", "tico_ok")
+SNOOZABLE = ("ask", "question", *TASKLESS)
 
 
 def person(who: Any) -> str:
@@ -62,6 +73,51 @@ def person(who: Any) -> str:
     return str(who.actor)
 
 
+def earliest(ends: Iterable[object]) -> str | None:
+    """The earliest of these moments (as the server writes them), as given, or None: one that is empty or does not
+    read as a moment is left out."""
+    best: tuple[datetime, str] | None = None
+    for end in ends:
+        at = _parse_ts(end) if end else None
+        if at is not None and (best is None or at < best[0]):
+            best = (at, str(end))
+    return best[1] if best else None
+
+
+def may_snooze(who: Any) -> bool:
+    """Whether the caller may snooze rows of their own list (`person`): each row's `snoozable` says so."""
+    try:
+        person(who)
+    except Problem:
+        return False
+    return True
+
+
+def occurrence(item: Item) -> tuple[str, str]:
+    """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A goal's
+    decision is the one filed at its ask's `created_at` (the row's `since`), and the Why lines the pending Why proposals
+    of theirs it bundles now (sorted ids); a Confirm card is its own card id; a
+    request is its words (`line`), which name the level, key or rows it asks for."""
+    since = str(item.get("since") or "")
+    if item["kind"] == "goal":
+        goal = cast(Item, item.get("goal") or {})
+        if goal.get("kind") == "why":  # the bundle as it is now: a Why added or decided is another bundle
+            return since, ",".join(cast("list[str]", goal.get("proposals") or []))
+        return since, since
+    if item["kind"] == "tico_ok":
+        return since, str(cast(Item, item.get("tico_ok") or {}).get("id") or item["id"])
+    from hashlib import sha1
+
+    return since, sha1(str(item.get("line") or "").encode()).hexdigest()[:16]
+
+
+def held(snoozes: dict[tuple[str, str], tuple[str, str, str]], person: str, item: Item) -> str | None:
+    """When `person`'s snooze of this row without a task ends, or None: only while the row is the occurrence they
+    snoozed (`occurrence`). `snoozes` is waiting_on.ask_snoozes's."""
+    found = snoozes.get((person, str(item["id"])))
+    return found[2] if found and (found[0], found[1]) == occurrence(item) else None
+
+
 def until_of(value: object) -> str:
     """`value` as the stored end: a moment to come, at most MAX_DAYS on."""
     from .task_moves_routes import parse_until
@@ -79,7 +135,8 @@ def _ask(c: Any, auth: Any, who: Any, ask_id: str) -> dict[str, Any]:
     """The ask `ask_id` in the caller's Needs you, snoozed or not: refused when it is not an ask that waits on them
     (another person's, one they may not read, one answered or gone)."""
     for item in _needs(c, auth, who, count_only=True, snoozed="keep"):
-        if item["kind"] in ("ask", "question") and str(item["id"]) == ask_id:  # a ❓ too (backend/question_marks.py)
+        # a ❓ too (backend/question_marks.py), and a row without a task (TASKLESS)
+        if item["kind"] in SNOOZABLE and str(item["id"]) == ask_id:
             return item
     raise Problem("not_found", "No such ask waits on you", 404)
 
@@ -90,6 +147,8 @@ def _version(c: Any, item: Item) -> str:
 
     if item["kind"] == "question":
         return ""  # a ❓ asks what its message says: a new one is a new mark, so it is back
+    if item["kind"] in TASKLESS:
+        return occurrence(item)[1]
     row = cast(Callable[..., Item | None], task_engine.task)(c, item["task_id"])
     waits: list[waiting_on.Wait] = waiting_on.of(c, row) if row else []
     wait = next((w for w in waits if w.ask and str(w.requirement_id) == str(item["requirement_id"])), None)
@@ -101,6 +160,7 @@ def snooze(c: Any, auth: Any, who: Any, ask_id: str, until: str) -> dict[str, An
     me = person(who)
     item = _ask(c, auth, who, ask_id)
     visit_id, _, requirement_id = ask_id.partition(":")
+    taskless = item["kind"] in TASKLESS
     now = H.now()
     c.execute(
         "INSERT INTO ask_snoozes (person_id, visit_id, requirement_id, task_id, asked_at, ask_version, snoozed_until, "
@@ -111,8 +171,8 @@ def snooze(c: Any, auth: Any, who: Any, ask_id: str, until: str) -> dict[str, An
             me,
             visit_id,
             requirement_id,
-            str(item["task_id"] or ""),
-            str(item.get("since") or ""),
+            "" if taskless else str(item["task_id"] or ""),
+            occurrence(item)[0] if taskless else str(item.get("since") or ""),
             _version(c, item),
             until,
         )
@@ -210,5 +270,6 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
     with store.read_transaction() as c:
         items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
-        # nothing it held comes back.
-        return {"items": items, "count": len(items), "next": min((i["snoozed_until"] for i in items), default=None)}
+        # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.
+        first = earliest(end for i in items for end in (i["snoozed_until"], i.get("expires_at")))
+        return {"items": items, "count": len(items), "next": first}

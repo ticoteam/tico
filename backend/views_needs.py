@@ -11,6 +11,7 @@ moved ones too) through `_V()` when it runs, typed as the views module itself, s
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any, cast
 
 from . import task_privacy as privacy
@@ -28,6 +29,16 @@ __all__ = [
     "_needs_items",
     "REQUEST_KINDS",
     "request_items",
+    "TASKLESS_KINDS",
+    "goal_items",
+    "tico_items",
+    "notice_items",
+    "needs_wake",
+    "needs_taskless_still",
+    "NOTICE_TASKS",
+    "_settles_asks",
+    "_waits_on",
+    "_taskless_mark",
     "_asked_page",
     "needs_lines",
     "needs_shown",
@@ -274,9 +285,16 @@ def needs_items(
     The requests (access, key, key_drop: `request_items`) are read for each caller and never shared: who may settle
     them follows the credential administrators in the server's settings and the tools' and keys' rows, none of which
     moves the share's change mark, so a kept list would list a request its reader just lost. So is each Help task's
-    Directory link (_hide_help_links)."""
+    Directory link (_hide_help_links).
+
+    So are the rows without a task (TASKLESS_KINDS), each only the caller's own to act on: a goal's decision filed for
+    them (`goal`, goal_items), which stands in place of the ask on its Strategy Owner task, so one decision is listed
+    once; a Confirm card of theirs still in its day (`tico_ok`, tico_items), unless it only settles asks they have here
+    already; and a bot of theirs held by its own spending limit (`notice`, notice_items). A person snoozes the requests,
+    goal decisions and cards for themselves as they do an ask (backend/ask_snoozes.py, TASKLESS). Every row says whether
+    the caller may snooze it (`snoozable`)."""
     V = _V()
-    from . import ask_snoozes, needs_cache, needs_share
+    from . import ask_snoozes, needs_cache, needs_share, waiting_on
 
     if not H.is_human(who.actor):
         return []
@@ -289,10 +307,27 @@ def needs_items(
         wakes=lambda: ask_snoozes.next_end(c, who),
     )
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
-    if snoozed == "only":
-        return items
-    # Sorted again with the requests in: the same order as one sort over the whole list (a stable sort).
-    return sorted(items + V.request_items(c, auth, who), key=V.needs_key)
+    me = str(who.actor)
+    snoozes = waiting_on.ask_snoozes(c, me)
+    goals = V.goal_items(c, auth, who, count_only)
+    # Only the ❓ each decision was filed with: another ask or a later question on its task stays.
+    filed = {str(g["goal"]["mark_id"]) for g in goals if g["goal"].get("mark_id")}
+    items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
+    # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
+    asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
+    cards = [card for card in V.tico_items(c, who) if not V._settles_asks(c, auth, who, card, asked)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
+    taskless: list[dict[str, Any]] = []
+    for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
+        until = ask_snoozes.held(snoozes, me, it) if it["kind"] in ask_snoozes.TASKLESS else None
+        if (snoozed == "hide" and until) or (snoozed == "only" and not until):
+            continue
+        taskless.append({**it, "snoozed_until": until} if until else it)
+    may = ask_snoozes.may_snooze(who)
+    # Sorted again with the rows without a task in: the same order as one sort over the whole list (a stable sort).
+    out = sorted(items + taskless, key=V.needs_key)
+    for it in out:
+        it["snoozable"] = may and it["kind"] in ask_snoozes.SNOOZABLE
+    return out
 
 
 def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> list[dict[str, Any]]:
@@ -433,6 +468,192 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
 
 
 REQUEST_KINDS = ("access", "key", "key_drop")
+# Every row read for each caller and never shared (needs_items): the requests, a goal's decision, a Confirm card, a notice.
+TASKLESS_KINDS = (*REQUEST_KINDS, "goal", "tico_ok", "notice")
+
+
+def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, Any]]:
+    """The decisions the Goals page filed for the caller that still wait on them (goal_asks.asked_of: a proposal or
+    recovery to decide, the Why lines to confirm), as Needs-you rows (`kind` goal), each on the Strategy Owner task
+    that asks it, which it stands in place of: one decision, one row. Only a task the caller reads; `since` is when it
+    was filed, which a snooze holds it at."""
+    V = _V()
+    from . import goal_asks, waiting_on
+
+    asked = cast(
+        "list[dict[str, Any]]",
+        goal_asks.asked_of(c, who.actor, auth.owner_id(c), goal_asks.readers(c, auth)),  # pyright: ignore[reportUnknownMemberType] - untyped goal_asks.asked_of, readers
+    )
+    if not asked:
+        return []
+    visible = auth.task_sql(c, who)
+    readable = V._readable_task_ids(c, visible, [a["task_id"] for a in asked])  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids, read through V so a patch of views reaches it
+    briefs: dict[str | None, dict[str, Any]] = (
+        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
+    )
+    return [
+        {
+            "kind": "goal",
+            "id": f"goal:{a['kind']}:{a['ref']}",
+            "task_id": a["task_id"],
+            "line": a["title"],
+            "since": a["created_at"],
+            "task": briefs.get(a["task_id"]),
+            "goal": {
+                "kind": a["kind"],
+                "ref": a["ref"],
+                "mark_id": a["mark_id"],
+                **({"proposals": a["proposals"]} if a["kind"] == "why" else {}),
+            },
+        }
+        for a in asked
+        if a["task_id"] in readable
+    ]
+
+
+def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
+    """The caller's own Confirm cards that may still run (assistant.needs_cards: proposed within CONFIRM_TTL_H), as
+    Needs-you rows (`kind` tico_ok): confirmed in its chat (`conversation_id`) by the person's own click."""
+    V = _V()
+    from . import assistant
+
+    return [
+        {
+            "kind": "tico_ok",
+            "id": "tico_ok:" + card["id"],
+            "line": V._clip(card["summary"], 200),  # pyright: ignore[reportPrivateUsage] - views' own _clip, read through V so a patch of views reaches it
+            "since": card["created_at"],
+            "expires_at": card["expires_at"],
+            **({"conversation_id": card["conversation_id"]} if card["conversation_id"] else {}),
+            "tico_ok": card,
+        }
+        for card in cast("list[dict[str, Any]]", assistant.needs_cards(c, who.actor))  # pyright: ignore[reportUnknownMemberType] - untyped assistant.needs_cards
+    ]
+
+
+NOTICE_TASKS = 20  # the open tasks of a held bot read for work that waits on it
+
+
+def _settles_asks(c: Any, auth: Any, who: Any, card: dict[str, Any], asked: set[tuple[str, str]]) -> bool:
+    """Whether a Confirm card only settles asks that wait on the caller now, listed or snoozed (their list in
+    snoozed="keep"): each step's task, by its canonical id, read by the caller, with an ask of that requirement waiting
+    on them as their Needs you lists it (waiting_on.listed). Such a card is those asks, listed once."""
+    from . import task_engine, waiting_on
+
+    steps = cast("list[list[str]] | None", card["tico_ok"].get("asks"))
+    if not steps:
+        return False
+    me = str(who.actor)
+    visible = auth.task_sql(c, who)
+    for task_ref, requirement_id in steps:
+        tid = str(task_ref)
+        if tid.lstrip("#").isdigit():  # a task named by its number: its canonical id
+            found = c.execute("SELECT id FROM tasks WHERE number=?", (int(tid.lstrip("#")),)).fetchone()
+            tid = str(found[0]) if found else tid
+        row = task_engine.task(c, tid)
+        if row is None:
+            return False
+        tid = str(row["id"])
+        if (tid, str(requirement_id)) in asked:
+            continue
+        if not _V()._readable_task_ids(c, visible, [tid]) or row["status"] != "open":  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids
+            return False
+        waits = waiting_on.listed(waiting_on.of(c, row), row)
+        if not any(
+            w.state == waiting_on.PERSON and w.ask and w.who == me and str(w.requirement_id) == str(requirement_id)
+            for w in waits
+        ):
+            return False
+    return True
+
+
+def _waits_on(c: Any, task_id: str, actor: str) -> bool:
+    """Whether the open task's work waits on this bot now: its turn, or held because the bot cannot run."""
+    from . import task_engine, waiting_on
+
+    row = task_engine.task(c, task_id)
+    if not row or row["status"] != "open":
+        return False
+    return any(w.state in (waiting_on.BOT, waiting_on.PAUSED) and w.who == actor for w in waiting_on.of(c, row))
+
+
+def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
+    """The caller's bots held from new work by a spending limit set on the bot itself, while it holds
+    (usage_limits.over, read at one moment, so it clears by itself when the period turns over or the limit is raised),
+    as Needs-you rows (`kind` notice): the person is the bot's operator (usage_limits.recipients), who raises the
+    limit, and a task the caller reads has work waiting on the bot now. Read for each operated bot with a cap of its
+    own, whether or not a notice was sent (a cap lowered below what is spent holds at once). A cap the bot inherits
+    from the company default, a pool's and a budget's are the company's, not one person's: not here."""
+    from . import usage_limits
+
+    me = H.actor_id(who.actor)  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
+    bots = [str(r[0]) for r in c.execute("SELECT bot FROM bot_config WHERE owner_id=?", (me,)).fetchall()]
+    if not bots:
+        return []
+    own = cast("dict[str, dict[str, Any]]", usage_limits.own_many(c, bots))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.own_many
+    capped = [bot for bot in bots if any(own.get(bot, {}).values())]
+    if not capped:
+        return []
+    visible = auth.task_sql(c, who)
+    default = usage_limits.company(c)  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.company
+    # One moment for every bot here, the one over() reads each at.
+    at = cast("datetime", usage_limits.moment(None, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.moment
+    V = _V()
+    out: list[dict[str, Any]] = []
+    for bot in capped:
+        actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
+        found: dict[str, Any] = H.bot(c, bot) or {}
+        if found.get("state") == "archived":
+            continue
+        tasks = [
+            str(r[0])
+            for r in c.execute(
+                f"SELECT id FROM tasks WHERE status='open' AND (owner_id=? OR assignee_id=?) AND ({visible}) "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (actor, actor, V.NOTICE_TASKS),
+            ).fetchall()
+        ]
+        if not tasks:
+            continue
+        met = cast("dict[str, Any] | None", usage_limits.over(c, bot, default=default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
+        if not met or met.get("scope") != "bot" or met.get("cap_source") != "bot":
+            continue
+        if not any(V._waits_on(c, tid, actor) for tid in tasks):  # pyright: ignore[reportPrivateUsage] - views' own _waits_on, read through V so a patch of views reaches it
+            continue
+        name = found.get("display_name") or found.get("slug") or bot
+        periods = cast("dict[str, tuple[str, str, str]]", usage_limits.bounds(at))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.bounds
+        began = periods[met["period"]][1] + "Z"
+        out.append(
+            {
+                "kind": "notice",
+                "id": f"notice:usage_limit:{bot}",
+                "from_id": actor,
+                "line": f"{name}: {usage_limits.why(met)}",  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.why
+                "since": began,
+                "until": met["until"],
+                "notice": {
+                    "cause": "usage_limit",
+                    "bot": bot,
+                    "period": met["period"],
+                    "spent": met["spent"],
+                    "limit": met["limit"],
+                    "until": met["until"],
+                },
+            }
+        )
+    return out
+
+
+def needs_wake(snooze_end: Any, items: Any) -> str | None:
+    """The next moment the caller's list changes by the clock alone, or None: a snooze of theirs ends (`snooze_end`,
+    ask_snoozes.next_end read before the list was, so a snooze that ends while it is built still wakes the page), a
+    Confirm card of theirs expires, or a notice's limit resets. The page reads the list again then (`snoozed_until`)."""
+    from . import ask_snoozes
+
+    ends = [snooze_end]
+    ends += [it.get("expires_at") for it in items if it.get("kind") == "tico_ok"]
+    ends += [it.get("until") for it in items if it.get("kind") == "notice"]
+    return ask_snoozes.earliest(ends)
 
 
 def request_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
@@ -564,6 +785,39 @@ def needs_requests_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
     return all(key in now and now[key] == rows for key, rows in held.items())
 
 
+def _taskless_mark(item: Any) -> tuple[str, str, str]:
+    """What a goal decision, Confirm card or notice is as listed: its id, since, and its version or end."""
+    goal = cast("dict[str, Any]", item.get("goal") or {})
+    end = item.get("expires_at") or item.get("until") or ",".join(goal.get("proposals") or ())
+    return (str(item["id"]), str(item.get("since") or ""), str(end or ""))
+
+
+def needs_taskless_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
+    """Whether every goal decision, Confirm card and notice in a held build (all of it, the rows its counts name
+    beyond the page too) still waits on the caller as it was listed (`_taskless_mark`: a decision still theirs and
+    pending, a card still pending, a notice still holding) and its deadline has not come. Else the build is dropped
+    and the list starts again from the top."""
+    V = _V()
+    held = [item for item in items if item.get("kind") in ("goal", "tico_ok", "notice")]
+    if not held:
+        return True
+    now = H.parse_ts(H.now())  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
+    for item in held:
+        end = H.parse_ts(item.get("expires_at") or item.get("until"))  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
+        if end and now and end <= now:
+            return False
+    kinds = {item["kind"] for item in held}
+    current: list[dict[str, Any]] = []
+    if "goal" in kinds:
+        current += V.goal_items(c, auth, who, True)
+    if "tico_ok" in kinds:
+        current += V.tico_items(c, who)
+    if "notice" in kinds:
+        current += V.notice_items(c, auth, who)
+    now_marks = {V._taskless_mark(item) for item in current}  # pyright: ignore[reportPrivateUsage] - views' own _taskless_mark, read through V so a patch of views reaches it
+    return all(V._taskless_mark(item) in now_marks for item in held)  # pyright: ignore[reportPrivateUsage] - views' own _taskless_mark, read through V so a patch of views reaches it
+
+
 def _rows_of(item: Any) -> list[Any]:
     """A key proposal's rows by their places on the card (`at`): a deleted tool's row leaves, and a held page with the
     old rows is built again. Other requests have none."""
@@ -689,7 +943,8 @@ def needs_actor(it: Any, me: Any) -> str | None:
     task: dict[str, Any] = it.get("task") or {}
     if it.get("kind") == "paused":
         return next(iter(it.get("bots") or ()), None)
-    if it.get("kind") == "question" or it.get("kind") in V.REQUEST_KINDS:  # a ❓'s bot; the agent a request is for
+    # a ❓'s bot; the agent a request is for; the bot a notice is about
+    if it.get("kind") in ("question", "notice") or it.get("kind") in V.REQUEST_KINDS:
         return it.get("from_id") if H.is_bot(it.get("from_id")) else None  # pyright: ignore[reportUnknownMemberType] - untyped H.is_bot
     if it.get("kind") == "ask":
         asked = cast("dict[str, Any]", it.get("ask") or {}).get("asked_by")
