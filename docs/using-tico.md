@@ -8,7 +8,9 @@ How the pieces fit is in [How Tico works](how-it-works.md). Words are defined in
 The screenshots use demo mode or synthetic examples. You can run [demo mode](demo.md) yourself.
 
 **How do I give work to a bot or a human?**
-On **Tasks**, press **+** (New task, or the C key) and pick who it is for — any human or bot. On a human's profile,
+On **Tasks**, press **+** (New task, or the C key): a title, a description if it needs one (sent as the task's first
+message), and its pipeline, stage and owner — any human or bot — as chips you tap to change, then **Add**. When the
+list you are on won't show the new task, "Added to <pipeline> ›" stays for 4 seconds to open it. On a human's profile,
 **Give a task**. On a bot, ask it in Chat. Or ask your own external agent (Grok, Muse, Claude and others) to file
 it through Tico's MCP. Each task shows who added it: you, another human, or a bot.
 

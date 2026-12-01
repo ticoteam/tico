@@ -185,3 +185,16 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .board-log-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
+
+/* The Add sheet (P9): the title, a description of one to three lines, then the defaults as chips and Add on one line.
+   Its name is read aloud only; the title field is what it shows first. */
+.new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.new-form{display:grid;gap:var(--s-2)}
+.new-about.field.is-area{min-height:0}
+.new-about.field.is-area textarea{min-height:0;max-height:3lh;overflow-y:auto}
+.new-foot{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
+.new-chips{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:var(--s-1h)}
+.new-chips .dd{margin:0;background:var(--well-2)}
+/* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
+html[data-layout="cards"] .modal.new-sheet::before{content:""}
+html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}

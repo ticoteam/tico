@@ -10,6 +10,7 @@ import { Toasts } from '@/kit/Toast';
 import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { follow, resetFollows } from '@/live/follow';
 import { forgetPlaces, hearListClicks, openTasksOver } from '@/lib';
+import { writePref } from '@/prefs';
 import { dragTo } from '@/test/drag';
 import type * as VirtualListModule from '@/kit/VirtualList';
 import { ArchivedSections } from './Archived';
@@ -626,10 +627,28 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New task in Doing' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the copy' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(posts.map((x) => x.url)).toEqual(['/api/v2/tasks', '/api/v2/tasks/n1/move']));
     expect(posts[1]?.body).toEqual({ to: 's2', version: 1 });
     await waitFor(() => expect(stageOf('n1')).toBe('s2'));
+    // it lands in sight, at the top of an open stage: no "Added to"
+    expect(document.querySelector('.toasts')?.textContent ?? '').not.toContain('Added to');
+  });
+
+  it('a stage drawn shut hides the new task: "Added to Engineering ›" says where it went', async () => {
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/tasks') return { status: 200, body: { task: task('n1', 9, 'Check the copy', 's1') } };
+      if (method === 'POST' && url === '/api/v2/tasks/n1/move') return { status: 200, body: { task: task('n1', 9, 'Check the copy', 's2', { version: 2 }) } };
+      return { status: 200, body: {} };
+    });
+    writePref('tasks.fold.v1:eng', ['s2']);
+    seed([task('a1', 7, 'Fix the export', 's2')]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'New task in Doing' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the copy' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Added to Engineering'));
   });
 
   it("the list read asks for stage counts; a column shows the server's count, 0 when its stage is not in it", async () => {
