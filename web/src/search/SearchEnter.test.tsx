@@ -131,6 +131,26 @@ describe('Search Enter opens an exact match, else adds a task, and never hands t
     expect(gather.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it('on a cold open waits for the features’ answer, not the first one, before an Enter held meanwhile acts', async () => {
+    // people and pages answer at once; once the features' providers are in, Tasks finds the exact task
+    const all: providers.SearchProvider[] = [];
+    let land!: () => void;
+    vi.mocked(providers.loadProviders).mockReturnValueOnce(new Promise((done) => (land = () => done(all))));
+    let tasksAnswer!: (groups: Group[]) => void;
+    const later = new Promise<Group[]>((resolve) => (tasksAnswer = resolve));
+    gather.mockImplementation((_q, from) => (from === all ? later : Promise.resolve([people])));
+    const field = await open('fix the login');
+    await screen.findByRole('status', { name: 'Searching' });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await act(async () => land());
+    // the answer from before the providers were in is not the whole answer: still on its way, nothing done yet
+    expect(screen.getByRole('status', { name: 'Searching' })).toBeTruthy();
+    expect(added).not.toHaveBeenCalled();
+    await act(async () => tasksAnswer([{ name: 'Tasks', hits: [tasks.hits[1]!] }, people]));
+    await waitFor(() => expect(here()).toBe('/t/7'));
+    expect(added).not.toHaveBeenCalled();
+  });
+
   it('opens a row the arrows picked, exact or not', async () => {
     gather.mockResolvedValue([tasks]);
     const field = await open('fix');

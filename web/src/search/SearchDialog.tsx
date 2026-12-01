@@ -8,7 +8,7 @@ import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
 import * as copy from './copy';
-import { loaded, loadProviders, providers, type Lead, type SearchHit } from './providers';
+import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
 import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
 import './search.css';
 import { caught, closeSearch, released, useSearchState } from './state';
@@ -71,7 +71,14 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     draft.n = n;
     draft.q = q;
   }, [n, q]);
-  const [results, setResults] = useState<{ query: string; groups: Group[]; done: boolean }>({ query: opened, groups: [], done: false });
+  // what came back, for which words and from which providers: an answer from before the features' providers were in is
+  // shown while theirs comes, never taken as the whole answer
+  const [results, setResults] = useState<{ query: string; from: readonly SearchProvider[] | null; groups: Group[]; done: boolean }>({
+    query: opened,
+    from: null,
+    groups: [],
+    done: false,
+  });
   // the row the pointer or the arrows are on; only one the arrows moved to is Enter's
   const [selected, setSelected] = useState<{ key: string; keys: boolean }>();
   // the pill picked; none follows the results (Tasks first)
@@ -118,7 +125,7 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     const stop = new AbortController();
     const show = (g: Group[], done: boolean) => {
       if (stop.signal.aborted) return;
-      setResults({ query: q, groups: g, done });
+      setResults({ query: q, from, groups: g, done });
     };
     void gather(q, from, registry.values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
     return () => stop.abort();
@@ -126,7 +133,7 @@ function Palette({ n, opened }: { n: number; opened: string }) {
 
   const words = q.trim();
   const groups = results.query === q ? results.groups : [];
-  const loading = !ready || results.query !== q || !results.done;
+  const loading = !ready || results.query !== q || results.from !== from || !results.done;
   const ask = words && registry.has('tico.ask') ? words : '';
 
   // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the
