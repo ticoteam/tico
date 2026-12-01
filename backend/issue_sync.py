@@ -792,6 +792,53 @@ def maps(c: Any, pipeline_id: str) -> list[Row]:
     return [map_view(c, i) for i in ids]
 
 
+def connections(c: Any) -> list[Row]:
+    """Every connection a tracker syncs through, by tracker then name: what a status map is saved for."""
+    out: list[Row] = []
+    for name in P.names():
+        provider = P.get(name)
+        assert provider is not None  # names() lists registered ones
+        for connection_id, tenant in provider.connections(c).items():
+            if not provider.writable(c, connection_id):
+                continue
+            tool = _one(c, "SELECT name FROM tools WHERE id=?", (connection_id,))
+            out.append(
+                {
+                    "provider": name,
+                    "label": provider.label,
+                    "connection_id": connection_id,
+                    "name": str((tool or {}).get("name") or connection_id),
+                    "tenant": tenant,
+                }
+            )
+    return sorted(out, key=lambda r: (r["provider"], r["name"].lower(), r["connection_id"]))
+
+
+def statuses(store: Any, who: Any, pipeline_id: str, provider_name: str, connection_id: str, scope: str) -> list[Row]:
+    """The statuses a status map for `pipeline_id` may name, read now from the tracker (`Sync.statuses`, outside every
+    transaction): for someone who may change that pipeline, through a connection sync goes through."""
+    actor = person(who)
+    provider = P.get(provider_name)
+    with store.read() as c:
+        _may_map(c, actor, pipeline_id)
+        if provider is None:
+            raise Problem("provider", f"Sync knows these trackers: {', '.join(P.names())}", 422)
+        if not provider.writable(c, connection_id):
+            raise Problem("record_integration", f"A status map is for a {provider.label} record integration", 422)
+    sync = sync_of(provider.name)
+    if sync is None:
+        raise Problem("state", f"{provider.label} cannot be read yet", 409)
+    try:
+        listed = cast("list[Row]", sync.statuses(Connection(store, connection_id), scope.strip()))
+    except Exception as exc:
+        # A tracker's own refusal (Jira's Unreadable, Linear's Retry) is said in its words; anything else is a bug.
+        if not type(exc).__module__.startswith("backend.item_sources"):
+            raise
+        said = f"{provider.label}'s statuses could not be read: {str(exc)[:300]}"
+        raise Problem("statuses_unreadable", said, 502) from None
+    return [{"id": str(s["id"]), "name": str(s["name"]), "category": str(s.get("category") or "")} for s in listed]
+
+
 # ============================================================================= the engine
 #
 # A provider plugs in with two registered parts, both found by its name and never imported here by name: its item
