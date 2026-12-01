@@ -686,14 +686,25 @@ def ensure_own_mailboxes(c, wanted, *, connection="workspace", created_by="syste
     Google grant or the Workspace key covers the address, so the server watches it (backend/gmail_watch.py `due`) with
     no message bot. Only a person on the team, and only their own email: another address is a message bot's to declare
     (`message_bot_changed`). An existing row is left as it is: a stopped one stays stopped, and one awaiting its person
-    waits for `link_person`. Returns the rows."""
+    waits for `link_person`. A legacy shared row with no person at an active person's own email is repaired to personal.
+    Returns the rows."""
     facts, out = _Facts(c), []
     for person_id, address in wanted:
         person = facts.person(H.actor_id(person_id))
         address = _addr(address)
         if not person or "@" not in address or _addr(person.get("email")) != address:
             continue
-        out.append(ensure_mailbox(c, address, person_id=person["id"], connection=connection, created_by=created_by))
+        row = ensure_mailbox(c, address, person_id=person["id"], connection=connection, created_by=created_by)
+        if row and row["kind"] == "shared" and not row.get("person_id"):
+            now = H.now()
+            c.execute(
+                "UPDATE mailboxes SET kind='personal', person_id=?, shared_by=NULL, shared_at=NULL, updated_at=? "
+                "WHERE id=? AND kind='shared' AND person_id IS NULL",
+                (person["id"], now, row["id"]),
+            )
+            H.event(c, H.human_actor(person["id"]), "mailbox.claimed", row["id"], {"address": address})
+            row = _row(c, address)
+        out.append(row)
     return out
 
 

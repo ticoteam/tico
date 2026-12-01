@@ -488,3 +488,36 @@ def test_its_own_reads_are_exactly_those_two_gets():
         assert not RP.reads(method, path, bound), (method, path)
     assert not RP.reads("GET", RP.AUTOMATION, "")
     assert RP.allowed("POST", "/api/v2/mail/lint") and not RP.allowed("GET", "/api/v2/mail/lint")
+
+
+# ------------------------------------------------------------------- legacy shared row repaired to personal
+
+
+def test_a_legacy_shared_mailbox_at_a_persons_own_email_once_repaired_is_accessible_as_their_routine(
+    api, fake_gmail, monkeypatch
+):
+    """A pre-P1 mailbox row for a person's own email was kind='shared', person_id=NULL. After the startup backfill
+    repairs it, the person's assistant routine can read and organize that mailbox, while a genuine shared inbox and
+    another person's mailbox are still refused."""
+    monkeypatch.setattr(google_tokens, "covered", lambda c, mailbox: True)
+    monkeypatch.setattr(gmail_watch, "watched", lambda c, mailbox: True)
+    with api.app.state.store.transaction() as c:
+        legacy = MA.ensure_mailbox(c, ANA, kind="shared", created_by="legacy")
+        MA.give(c, legacy, "bot", "ops", "read", "human:ana")
+        MA.ensure_mailbox(c, SUPPORT, kind="shared", created_by="human:ana")
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT kind, person_id FROM mailboxes WHERE address=?", (ANA,)).fetchone()
+    assert (row["kind"], row["person_id"]) == ("shared", None)
+    with api.app.state.store.transaction() as c:
+        MA.ensure_own_mailboxes(c, [("ana", ANA)])
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT kind, person_id FROM mailboxes WHERE address=?", (ANA,)).fetchone()
+    assert (row["kind"], row["person_id"]) == ("personal", "ana")
+    fake_gmail.add(ANA, "m1", thread="t1", sender=SENDER, subject="Invoice m1", body="Please pay m1")
+    _, task_id, attempt = routine_turn(api)
+    token = attempt["token"]
+    listed = mail_boxes(api, token)
+    assert set(listed) == {ANA}
+    assert listed[ANA]["may"]["read"] and listed[ANA]["may"]["organize"]
+    access = get(api, "mail/access?mailbox=" + ANA, token)
+    assert access["principal"] == "person:ana"
