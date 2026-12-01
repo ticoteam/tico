@@ -192,6 +192,7 @@ describe('Search Enter opens an exact match, else adds a task, and never hands t
     gather.mockResolvedValue([people]);
     const field = await open('QA Owner');
     const ask = await askButton();
+    await screen.findByRole('option', { name: /QA Owner/ });
     const add = screen.getByRole('button', { name: '＋ New' });
     for (const b of [ask, add]) {
       fireEvent.pointerMove(b);
