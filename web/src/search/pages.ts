@@ -1,5 +1,6 @@
 // The menu's list itself, not the actions index (that one loads this folder).
 import { pages as menuPages } from '@/actions/copy';
+import { configQuery, modulesOff, pageShown, queryClient } from '@/data';
 import type { IconName } from '@/kit/Icon';
 import { defineSearch } from './define';
 import { HITS } from './helpers';
@@ -14,14 +15,16 @@ const ICONS: Record<string, IconName> = {
   library: 'library',
 };
 
-/* The main menu's pages by name: "finance" finds Company, Finance. Settings' own sections are their group. */
+/* The main menu's pages by name: "finance" finds Company, Finance (not where the company runs Finance off). Settings'
+   own sections are their group. */
 export const pages = defineSearch({
   group: 'Pages',
   order: 80,
   find: (q) => {
     if (!q.trim()) return [];
+    const shown = pageShown(modulesOff(queryClient.getQueryData(configQuery.queryKey)));
     return menuPages
-      .filter(([to, title]) => to !== '/settings' && matches(title, q))
+      .filter(([to, title]) => to !== '/settings' && shown(to.slice(1)) && matches(title, q))
       .slice(0, HITS)
       .map(([to, title]) => {
         const icon = ICONS[to.split('/')[1] ?? ''];

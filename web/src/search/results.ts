@@ -1,6 +1,6 @@
 import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
-import { isGoneView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
+import { isGoneView, isOffView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
 import { stripTitleTags } from '@/lib/titleTags';
 import type { SearchHit, SearchProvider } from './providers';
 
@@ -292,9 +292,13 @@ const gone = (h: SearchHit): boolean => {
   return !!v && isGoneView(v);
 };
 
-/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
-    sees it), without a thing the app has learned is gone or no longer theirs to see. */
-export function readRecent(): SearchHit[] {
+/** A Recent row of a module this company runs off: kept on the device, listed again once the module is on. */
+const off = (h: SearchHit): boolean => {
+  const v = viewOf(h);
+  return !!v && isOffView(v);
+};
+
+function storedRecent(): SearchHit[] {
   const who = recentWho();
   if (!who) return [];
   try {
@@ -306,10 +310,16 @@ export function readRecent(): SearchHit[] {
   }
 }
 
+/** Search's own Recent: only once it is known who is signed in, and only theirs (another account on this device never
+    sees it), without a thing the app has learned is gone or no longer theirs to see. */
+export function readRecent(): SearchHit[] {
+  return storedRecent().filter((h) => !off(h));
+}
+
 export function remember(hit: SearchHit): void {
   if (!recentWho()) return;
   try {
-    const hits = [hit, ...readRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
+    const hits = [hit, ...storedRecent().filter((h) => h.key !== hit.key)].slice(0, RECENT_MAX);
     localStorage.setItem(RECENT_KEY, JSON.stringify({ who: recentWho(), hits }));
   } catch {
     // private window or blocked storage: Recent just stays empty

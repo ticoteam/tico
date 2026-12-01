@@ -34,7 +34,17 @@ Finance is per store (backend/store_hooks.py): the process registers its Finance
 Finance differently (Off) registers its own with `register_finance(area, store=...)`, for its database alone. Each call
 through `finance()` reaches the Finance of the store its connection is on, or the process's when that store registered
 none, so two apps in one process never turn off or overwrite each other's Finance. A hook that is handed no connection
-(the Finance Owner's slug) reads the process's; the bills drain reads its store's."""
+(the Finance Owner's slug) reads the process's; the bills drain reads its store's.
+
+A store that boots Finance off (backend/module_state.py) registers `FinanceOff` (backend/api_routing.py `boot_store`):
+every hook answers as a company without Finance, never a LookupError. A run's hold and the CI day's dollar budget do
+nothing (the ticket's VM-minutes cap is Core's, backend/ci_runs.py, and still refuses), nobody sees a book's contacts
+through Finance (the Directory's read rule), Growth's ad spend is UNAVAILABLE, and what the books keep from an erase is
+still kept: Finance's tables stay as they were.
+
+Other modules reach Finance here too, never by importing it (scripts/landmines.py `module-imports-finance`): Growth's ad
+spend source (`ad_spend`, `after_ad_import`), Mail's outcome of an invoice Finance sent (`mail_outcome`) and the Demo's
+books (`demo_books`)."""
 
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
@@ -56,6 +66,49 @@ class FinanceReader(Protocol):
 
     def names_shown(self, contact_ids: Sequence[str]) -> dict[str, bool]:
         """Whether each contact's name shows to the reader, from every line the book holds for it."""
+        ...
+
+
+class Unavailable:
+    """Finance is off for this company: what Finance would read is not there, which is not the same as nothing."""
+
+    def __repr__(self) -> str:
+        return "UNAVAILABLE"
+
+
+UNAVAILABLE = Unavailable()
+
+
+class AdSpend(Protocol):
+    """Finance's imported ad spend (Google Ads and Meta), as Growth's ad spend source reads it, in one transaction."""
+
+    @property
+    def currency(self) -> str:
+        """The book's currency: every amount is in it."""
+        ...
+
+    def accounts(self) -> list[Any]:
+        """The counting ad accounts: `.platform`, `.external_id`, `.currency`, `.name` each."""
+        ...
+
+    def campaign_months(self, start: str, end: str) -> list[Any]:
+        """Each campaign's spend per month over the days [start, end]."""
+        ...
+
+    def campaign_days(self, start: str, end: str) -> list[Any]:
+        """Each campaign's spend per day over the days [start, end]."""
+        ...
+
+    def sees_all(self, actor: str) -> bool:
+        """Whether `actor` sees every connected ad account (a finance admin, or a reader with everything in view)."""
+        ...
+
+    def platform_label(self, platform: str) -> str:
+        """A platform's name ("Google Ads", "Meta")."""
+        ...
+
+    def account_label(self, platform: str, external_id: str) -> str:
+        """An ad account as people read it."""
         ...
 
 
@@ -182,6 +235,23 @@ class Finance(Protocol):
 
     def run_ended(self, c: Any, job_id: str, turn_id: str, at: str) -> None:
         """Settle the job's run hold at the run's priced cost, or release it. Raises Refused for Finance's own refusal."""
+        ...
+
+    def ad_spend(self, c: Any) -> AdSpend | Unavailable | None:
+        """Finance's imported ad spend for Growth: None while Finance is not set up, UNAVAILABLE where it is off."""
+        ...
+
+    def after_ad_import(self, refresh: Any) -> None:
+        """Call `refresh(store, at)` after each good ad spend import (once a process, however often it is asked)."""
+        ...
+
+    def mail_outcome(self, c: Any, row: dict[str, Any], status: str, detail: str) -> None:
+        """What became of an email Finance sent (an invoice): Mail's delivery row, its status and detail."""
+        ...
+
+    def demo_books(self, c: Any) -> Any:
+        """The Finance actions the Demo builds its books with (act, post_entry, ensure_setup, grant_defaults,
+        seed_bot_payment_rule, grant_view, book_view), or None where Finance is off."""
         ...
 
 
@@ -420,8 +490,144 @@ class _StoreFinance:
     def run_ended(self, c: Any, job_id: str, turn_id: str, at: str) -> None:
         finance_of(c).run_ended(c, job_id, turn_id, at)
 
+    def ad_spend(self, c: Any) -> AdSpend | Unavailable | None:
+        return finance_of(c).ad_spend(c)
+
+    def after_ad_import(self, refresh: Any) -> None:
+        _found(None).after_ad_import(refresh)
+
+    def mail_outcome(self, c: Any, row: dict[str, Any], status: str, detail: str) -> None:
+        finance_of(c).mail_outcome(c, row, status, detail)
+
+    def demo_books(self, c: Any) -> Any:
+        return finance_of(c).demo_books(c)
+
 
 _STORE_FINANCE = _StoreFinance()
+
+
+class _NoCutoffs:
+    """No budget at its cutoff: Finance holds no bot."""
+
+    def of(self, bot: str) -> None:
+        del bot
+        return None
+
+
+class FinanceOff:
+    """Finance where a company runs it Off (backend/module_state.py): each hook answers as a company without Finance,
+    explicitly, and never reaches Finance's code or falls back to the process's Finance. What the books keep from an
+    erase is still kept (`kept`, Finance's own reader, handed in by its registration): Finance's records stay whole
+    while it is off, so a contact on a retained bill or invoice is never erased under them."""
+
+    def __init__(self, kept: Any) -> None:
+        self._kept = kept
+
+    def is_set_up(self, c: Any) -> bool:
+        return False
+
+    def events_waiting(self, c: Any) -> bool:
+        return False
+
+    def books_check(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
+        return {"words": OFF_WORDS, "items": []}
+
+    def books_watch(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
+        return {"words": OFF_WORDS, "items": []}
+
+    def rules_digest(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
+        return {"words": OFF_WORDS, "items": []}
+
+    def ensure_owner(self, c: Any, onboarding: Any, auth: Any) -> Any:
+        return None
+
+    def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
+        return None, None
+
+    def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
+        return None
+
+    def bills_drain(self, service: Any, store: Any, blobs: Any, files: Any) -> None:
+        return None
+
+    def ci_book(self, c: Any) -> Any:
+        return None  # no book: the CI day's dollar budget neither refuses nor holds (backend/ci_runs.py)
+
+    def ci_budget(self, c: Any, book: Any) -> Any:
+        return None
+
+    def ci_day_share(self, c: Any, at: str) -> tuple[Any, int | None]:
+        return None, None
+
+    def ci_day_spent(self, c: Any, book: Any, budget: Any, at: str) -> int:
+        return 0
+
+    def ci_reserve(
+        self, c: Any, budget: Any, book: Any, remote_id: str, cents: int, at: str, expires_at: str
+    ) -> tuple[bool, str]:
+        return True, ""
+
+    def ci_release(self, c: Any, hold_id: str, at: str) -> None:
+        return None
+
+    def ci_post_run(
+        self, c: Any, book: Any, at: str, *, github_run_id: str, kind: str, cost_cents: int, hold_id: str
+    ) -> str:
+        return ""
+
+    def turn_brief(self, c: Any, reader: str) -> Any:
+        return None
+
+    def cutoffs(self, c: Any, at: str | None) -> Any:
+        return _NoCutoffs()
+
+    def video_cutoff(self, c: Any, actor: str) -> Any:
+        return None
+
+    def hook_admin(self, c: Any, viewer: str) -> bool:
+        return False
+
+    def reader(self, c: Any, actor: str) -> FinanceReader | None:
+        return None  # the Directory then grants nothing through a book's contacts (backend/entities/visible.py)
+
+    def link_self(self, c: Any) -> None:
+        return None
+
+    def kept_for_books(self, c: Any, entity_ids: Sequence[str], handled: Iterable[str]) -> list[str]:
+        return list(self._kept(c, entity_ids, handled))
+
+    def owner_active(self, c: Any) -> bool:
+        return False
+
+    def owner_slug(self) -> str:
+        return _found(None).owner_slug() if _finance is not None else ""
+
+    def revalidate_org(self, c: Any) -> None:
+        return None
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        return False
+
+    def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
+        return False  # no hold, no refusal: the run is not held on a Finance budget
+
+    def run_ended(self, c: Any, job_id: str, turn_id: str, at: str) -> None:
+        return None
+
+    def ad_spend(self, c: Any) -> AdSpend | Unavailable | None:
+        return UNAVAILABLE
+
+    def after_ad_import(self, refresh: Any) -> None:
+        return None
+
+    def mail_outcome(self, c: Any, row: dict[str, Any], status: str, detail: str) -> None:
+        return None
+
+    def demo_books(self, c: Any) -> Any:
+        return None
+
+
+OFF_WORDS = "Finance is off for this company"
 
 
 def register_market(area: Market) -> None:

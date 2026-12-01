@@ -35,13 +35,18 @@ from backend import templating, webhook_hooks
 
 from . import bills_address, bookkeeper
 from .finance import actions as finance_actions
+from .finance import ad_import as finance_ad_import
 from .finance import brief as finance_brief
 from .finance import ci as finance_ci
 from .finance import context as finance_context
 from .finance import custody as finance_custody
+from .finance import delivery as finance_delivery_mod
 from .finance import directory as finance_directory
 from .finance import reads as finance_reads
 from .finance import visible as finance_visible
+from .finance.core import errors as finance_errors
+from .finance.core import rights as finance_rights
+from .finance.store import ads as finance_ads
 
 _bookkeeper: Any = bookkeeper  # untyped or loosely typed modules, used with the types they have
 _finance_reads: Any = finance_reads
@@ -52,6 +57,11 @@ _finance_context: Any = finance_context
 _finance_visible: Any = finance_visible
 _finance_directory: Any = finance_directory
 _finance_actions: Any = finance_actions
+_finance_ad_import: Any = finance_ad_import
+_finance_delivery: Any = finance_delivery_mod
+_finance_rights: Any = finance_rights
+_finance_ads: Any = finance_ads
+_finance_errors: Any = finance_errors
 _templating: Any = templating
 _rules: Any = rules
 
@@ -69,6 +79,62 @@ class FinanceReader:
 
     def names_shown(self, contact_ids: Sequence[str]) -> dict[str, bool]:
         return _finance_visible.named_all_time(self._ctx, self._view, contact_ids)
+
+
+class AdSpend:
+    """Finance's imported ad spend in one transaction, for Growth's ad spend source (area_hooks.AdSpend)."""
+
+    def __init__(self, c: Any, ctx: Any) -> None:
+        self._c = c
+        self._ctx = ctx
+
+    @property
+    def currency(self) -> str:
+        return str(self._ctx.book.base_currency)
+
+    def accounts(self) -> list[Any]:
+        return list(_finance_ads.counting_accounts(self._c))
+
+    def campaign_months(self, start: str, end: str) -> list[Any]:
+        return list(_finance_ads.campaign_months(self._c, start, end))
+
+    def campaign_days(self, start: str, end: str) -> list[Any]:
+        return list(_finance_ads.campaign_days(self._c, start, end))
+
+    def sees_all(self, actor: str) -> bool:
+        ctx = self._ctx
+        return bool(_finance_rights.is_admin(ctx.org, actor, ctx.rights(actor)) or ctx.view(actor).everything)
+
+    def platform_label(self, platform: str) -> str:
+        return str(_finance_ads.LABEL.get(platform, platform))
+
+    def account_label(self, platform: str, external_id: str) -> str:
+        return str(_finance_ads.account_label(platform, external_id))
+
+
+class DemoBooks:
+    """The Finance actions the Demo builds its books with (backend/modules/demo/demo_sections/finance.py)."""
+
+    def act(self, c: Any, who: str, kind: str, payload: dict[str, Any], key: str, *, at: Any) -> Any:
+        return _finance_actions.act(c, who, kind, payload, key, at=at)
+
+    def post_entry(self, c: Any, *args: Any, **kwargs: Any) -> Any:
+        return _finance_actions.post_entry(c, *args, **kwargs)
+
+    def ensure_setup(self, c: Any, owner_email: str, at: Any) -> Any:
+        return _finance_actions.ensure_setup(c, owner_email, at)
+
+    def grant_defaults(self, c: Any) -> Any:
+        return _bookkeeper.grant_defaults(c)
+
+    def seed_bot_payment_rule(self, c: Any, at: Any) -> Any:
+        return _bookkeeper.seed_bot_payment_rule(c, at)
+
+    def grant_view(self, c: Any, who: str, at: Any) -> Any:
+        return _bookkeeper.grant_view(c, who, at)
+
+    def book_view(self, c: Any, at: Any) -> Any:
+        return _finance_reads.book_view(c, at)
 
 
 class Finance:
@@ -173,6 +239,23 @@ class Finance:
             _finance_actions.run_ended(c, job_id, turn_id, at)
         except _finance_actions.FinanceError as exc:
             raise area_hooks.Refused(str(exc)) from exc
+
+    def ad_spend(self, c: Any) -> AdSpend | None:
+        try:
+            ctx = _finance_context.load(c)
+        except _finance_errors.FinanceError:
+            return None  # Finance is not set up
+        return AdSpend(c, ctx)
+
+    def after_ad_import(self, refresh: Any) -> None:
+        if refresh not in _finance_ad_import.AFTER_RUN:
+            _finance_ad_import.AFTER_RUN.append(refresh)
+
+    def mail_outcome(self, c: Any, row: dict[str, Any], status: str, detail: str) -> None:
+        _finance_delivery.outcome(c, row, status, detail)
+
+    def demo_books(self, c: Any) -> DemoBooks:
+        return DemoBooks()
 
 
 def finance_ok(conn: Any, grant: dict[str, Any], ctx: Any) -> object:
@@ -286,6 +369,26 @@ def register() -> None:
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
     module_lifespans.register("finance", _finance_lifespan)
+
+
+# Finance where a company runs it Off: its hooks answer as Off, keeping what the books keep from an erase.
+def _kept_for_books(c: Any, ids: Any, handled: Any) -> Any:
+    return _finance_directory.kept_for_books(c, ids, handled)
+
+
+FINANCE_OFF = area_hooks.FinanceOff(kept=_kept_for_books)
+
+
+def off(store: Any) -> None:
+    """`store`'s company runs Finance Off (backend/api_routing.py `boot_store`): only Finance's custody, registered for
+    the process in `register`, still acts on its database. Its hooks answer as Off, its triggers' calls and HQ's relay
+    are acked and kept by nobody, a Finance action's OK is refused and its rule actions fail as "Finance is off"; its
+    org-chart subscriber reaches the Off hooks and does nothing. Nothing here changes another store or the process."""
+    area_hooks.register_finance(FINANCE_OFF, store=store)
+    webhook_hooks.bind(store, "finance", None)
+    for action in FINANCE_RULE_ACTIONS:
+        _rules.register_event_action(action, None, label="Finance", store=store)
+    task_asks.register_on_ok("finance", None, store=store)
 
 
 def mount(app: FastAPI) -> None:

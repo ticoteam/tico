@@ -19,10 +19,13 @@ A state moves one step at a time (NEXT): `on` -> `turning_off` -> `off`, and bac
 `on` clears who asked, who confirmed and `off_at_restart` (unless the same change sets it): a cancelled turn-off
 leaves nothing pending.
 
-Every start reads the states once (Store.initialize, `boot`) and keeps the mode each module runs in on the store
-(`store.module_boot`; backend/app.py copies it to `app.state.module_boot`). Every module boots `on` whatever is
-stored (`boot_mode`): the code that lets Finance stop branches there. GET /api/v2/modules shows the stored
-state beside the running mode, and POST /api/v2/modules/{module_id} lets an owner or an admin move it.
+Every start reads the states once per Store (`Store.boot_modules`, from create_app before it adds routes and from
+Store.initialize, `boot`) and keeps the mode each module runs in on the store (`store.module_boot`; backend/app.py
+copies it to `app.state.module_boot`). A module whose stored state is `off` boots `off` (`boot_mode`); `on` and
+`turning_off` boot `on`. A store that boots Finance off keeps only Finance's custody: backend/api_routing.py
+`boot_store` binds Finance Off for that store, create_app adds none of Finance's routes, and its workers do not start
+(backend/module_lifespans.py). GET /api/v2/modules shows the stored state beside the running mode, and POST
+/api/v2/modules/{module_id} lets an owner or an admin move it: the running mode changes at the next start.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ KEY = "modules"  # registry_metadata
 MODULES = ("finance",)  # the modules a company may turn off, by id
 STATES = ("on", "turning_off", "off")
 State = Literal["on", "turning_off", "off"]
-Mode = Literal["on"]  # how a module runs from this start: only `on` so far
+Mode = Literal["on", "off"]  # how a module runs from this start
 # Where each state may go next. Staying in the same state only changes `off_at_restart`.
 NEXT: dict[str, frozenset[str]] = {
     "on": frozenset({"turning_off"}),
@@ -221,10 +224,9 @@ def change(
 
 
 def boot_mode(entry: Entry) -> Mode:
-    """How a module with this stored entry runs when the server starts. Every module runs `on` so far: the code that
-    lets Finance stop (custody-only, then off) branches here."""
-    del entry
-    return "on"
+    """How a module with this stored entry runs when the server starts: `off` once its state is `off` (confirmed), else
+    `on`. A module turning off still runs until it is confirmed off and the server starts again."""
+    return "off" if entry["state"] == "off" else "on"
 
 
 def boot(c: sqlite3.Connection) -> dict[str, str]:

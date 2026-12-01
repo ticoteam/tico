@@ -49,9 +49,12 @@ def names() -> list[str]:
 
 
 def start(run: Run) -> None:
-    """Each registered module's start, in the order they registered. A start that raises fails the lifespan's start, as
-    a worker Core started itself did; the way out then ends whatever had started."""
+    """Each registered module's start, in the order they registered, except a module the run's store boots off
+    (`store.module_boot`, backend/module_state.py): its workers and upkeep never start there. A start that raises fails
+    the lifespan's start, as a worker Core started itself did; the way out then ends whatever had started."""
     if not _STARTS:
         raise LookupError("no module registered its lifespan: call backend.api_routing.register_modules() first")
-    for module_start in list(_STARTS.values()):
-        module_start(run)
+    boot: dict[str, str] = getattr(run.store, "module_boot", None) or {}
+    for name, module_start in list(_STARTS.items()):
+        if boot.get(name) != "off":
+            module_start(run)

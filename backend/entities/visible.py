@@ -60,7 +60,9 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
 
 
 def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | None:
-    """What this reader sees of Finance's book when Finance is set up, else None."""
+    """What this reader sees of Finance's book when Finance is set up, else None. None too where the company runs
+    Finance off (backend/area_hooks.py `FinanceOff`): `_finance_book` then grants nothing, so a contact a reader saw
+    only through Finance's book is hidden while Finance's records stay kept."""
     return area_hooks.finance().reader(c, actor)
 
 

@@ -1,6 +1,7 @@
 """A company's optional modules (backend/module_state.py): Finance's state is kept in the company's own database
 (registry_metadata `modules`), read once at start, and changed by an owner or an admin through
-POST /api/v2/modules/{module_id}. Finance runs On whatever is stored, until boot_mode says otherwise."""
+POST /api/v2/modules/{module_id}. A start runs Finance off when its stored state is off (backend/tests/test_finance_off_mode.py
+for what that start keeps), and On for `on` and `turning_off`."""
 
 import json
 import sqlite3
@@ -143,47 +144,44 @@ def test_unknown_modules_bad_states_and_skipped_steps_are_refused(api):
     assert stored(api.app.state.store.settings.db_path) is None
 
 
-def following_the_state(monkeypatch):
-    """A boot rule that runs each module as stored: with it, a start shows that it read the database."""
-    monkeypatch.setattr(module_state, "boot_mode", lambda entry: entry["state"])
-
-
-def test_every_start_reads_the_state_and_finance_still_boots_on(tmp_path, monkeypatch):
+def test_every_start_reads_the_state_once_and_finance_set_off_boots_off_at_the_next(tmp_path):
     settings = api_settings(tmp_path)
     app = create_app(settings)
-    with TestClient(app):
+    with TestClient(app) as api:
         with app.state.store.transaction() as c:
             seed(c)
         assert app.state.module_boot == {"finance": "on"}
         app.state.store.update_module_state("finance", "human:ana", state="turning_off")
         app.state.store.update_module_state("finance", "human:ana", state="off")
+        (finance,) = api.get("/api/v2/modules", headers=headers("ana-test")).json()["modules"]
+        assert finance["running"] == "on" and finance["restart_pending"] is True  # a restart would boot it off
+        assert app.state.store.boot_modules() == {"finance": "on"}  # read once: this start runs as it began
     again = create_app(settings)
     with TestClient(again) as api:
         assert again.state.store.module_state("finance")["state"] == "off"
-        assert again.state.module_boot == {"finance": "on"}  # read at start, run On
-        following_the_state(monkeypatch)  # the running mode stays what the start read
+        assert again.state.module_boot == {"finance": "off"}
         (finance,) = api.get("/api/v2/modules", headers=headers("ana-test")).json()["modules"]
-        assert finance["running"] == "on" and finance["restart_pending"] is True  # a restart would boot it off
-    third = create_app(settings)
-    with TestClient(third):
-        assert third.state.module_boot == {"finance": "off"}
+        assert finance["running"] == "off" and finance["restart_pending"] is False
 
 
-def test_manage_initialize_reports_the_modules_it_read(tmp_path, capsys, monkeypatch):
+def test_manage_initialize_reports_the_modules_it_read(tmp_path, capsys):
     database = tmp_path / "hub.sqlite"
     store = Store(Settings(db_path=database, registry_dir=tmp_path))
     store.initialize()
     store.update_module_state("finance", "human:ana", state="turning_off")
+    store.update_module_state("finance", "human:ana", state="off")
     store.close()
     registry = tmp_path / "registry"
     registry.mkdir()
     (registry / "employees.yaml").write_text("defaults: {}\nemployees: []\n")
     (registry / "people.yaml").write_text("people: []\n")
-    following_the_state(monkeypatch)
     manage.main(["initialize", str(database), "--registry", str(registry), "--projects", str(tmp_path)])
-    assert json.loads(capsys.readouterr().out)["modules"] == {"finance": "turning_off"}
+    assert json.loads(capsys.readouterr().out)["modules"] == {"finance": "off"}
 
 
-def test_the_boot_mode_is_on_for_every_stored_state():
-    for state in module_state.STATES:
-        assert module_state.boot_mode({**ON, "state": state}) == "on"
+def test_a_module_boots_off_only_when_its_stored_state_is_off():
+    assert {state: module_state.boot_mode({**ON, "state": state}) for state in module_state.STATES} == {
+        "on": "on",
+        "turning_off": "on",
+        "off": "off",
+    }

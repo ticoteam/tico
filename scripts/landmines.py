@@ -257,6 +257,20 @@ def core_imports_module(path, text):
     return imports_matching(path, text, module_package)
 
 
+FINANCE = "finance"
+
+
+def module_outside_finance(path):
+    """Shipped Python under backend/modules/ that is not Finance's own package (backend/modules/finance/)."""
+    parts = path.split("/")
+    return len(parts) >= 3 and parts[:2] == ["backend", MODULES] and parts[2] != FINANCE and py_prod(path)
+
+
+def module_imports_finance(path, text):
+    """Each import of Finance's package (backend/modules/finance/ or anything in it), eager or inside a function."""
+    return imports_matching(path, text, lambda parts: FINANCE if parts[:3] == ["backend", MODULES, FINANCE] else None)
+
+
 def runner_support_imports(path, text):
     return imports_matching(path, text, lambda parts: parts[0] if parts[0] == "runner_support" else None)
 
@@ -1062,6 +1076,17 @@ RULES = [
         "(backend/demo/__main__.py), which may import every module but Growth.",
         "L37",
         find=core_imports_module,
+    ),
+    Rule(
+        "module-imports-finance",
+        "ban",
+        module_outside_finance,
+        [],
+        "A module imports Finance (backend/modules/finance/). Finance can be off for a company, so another module "
+        "(Growth, Mail, the Demo, ...) never imports it, eagerly or inside a function: it calls the store's Finance "
+        "through backend/area_hooks.py `finance()`, which answers as Off where the company runs Finance off.",
+        "L37",
+        find=module_imports_finance,
     ),
     Rule(
         "no-flight-in-hub",

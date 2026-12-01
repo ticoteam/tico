@@ -433,12 +433,16 @@ def running_in_docker():
 def client_features(app):
     """What this server can do that a client draws differently: in GET /api/me's config and GET /api/v2/config alike,
     so a page drawn at start already knows. tico_meet: whether this server runs Tico Meet (backend/modules/channels/calls/calls.py), the only
-    calls a bot can join."""
-    return {
+    calls a bot can join. finance: false only where the company runs Finance off (backend/module_state.py), so the web
+    app, the CLI and the MCP list hide it; a server running Finance answers as it always did, without the key."""
+    features = {
         "task_files_multipart": True,
         "file_media_stream": True,
         "tico_meet": getattr(app.state, "call_media", None) is not None,
     }
+    if (getattr(app.state, "module_boot", None) or {}).get("finance") == "off":
+        features["finance"] = False
+    return features
 
 
 def config_view(c, settings, who=None):

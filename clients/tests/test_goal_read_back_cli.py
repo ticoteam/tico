@@ -25,6 +25,8 @@ class Api:
         return {'goal': {'id': 'new-goal'}, 'kpi': {}, 'proposal': {}}
 
     def get(self, path, **kw):
+        if path == 'config':  # the tool list asks which modules are off: none, on a server running Finance
+            return {'features': {}}
         assert path == 'me'
         return {'actor': 'human:owner', 'role': 'owner'}
 

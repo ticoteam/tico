@@ -128,6 +128,9 @@ def create_app(settings=None):
     # upgraded one its pending migrations, so install-time code and every commit's hooks find the tables they name, and
     # a database below the floor is refused before anything writes to it. Startup's store.initialize does the rest.
     store.migrate()
+    # How each optional module runs from this start, read before any route is added: a store that boots Finance off
+    # gets none of Finance's routes and only its custody (backend/module_state.py, Store.boot_modules).
+    store.boot_modules()
     census = Census(store, settings)
     releases.CHECKER.bind(census)
     auth = Auth(store)
@@ -150,7 +153,7 @@ def create_app(settings=None):
         openapi_url=None,
     )
     app.state.store, app.state.auth, app.state.execution = store, auth, execution
-    app.state.module_boot = dict(store.module_boot)  # how each optional module runs; the lifespan reads it again
+    app.state.module_boot = dict(store.module_boot)  # how each optional module runs, read once (Store.boot_modules)
     app.state.onboarding = onboarding  # tests build a picked team as bots
     screen_sessions = _configure_app(
         app,
@@ -2581,8 +2584,10 @@ def _install_features(
     from .modules.finance import registration as finance_module
 
     # Finance: budgets, P&L, expenses and actions, ad spend import settings on ad tools' pages, and the bills address
-    # (emailed bills become draft bills), all under /api/v2/finance/ (backend/modules/finance/registration.py).
-    finance_module.mount(app)
+    # (emailed bills become draft bills), all under /api/v2/finance/ (backend/modules/finance/registration.py). None of
+    # them when the store boots Finance off: the served OpenAPI document then lists no /api/v2/finance path.
+    if store.module_boot.get("finance") != "off":
+        finance_module.mount(app)
     from .entities import routes as entity_routes
 
     api_routing.include(app, entity_routes.router)  # Contacts: `tico contacts` (backend/entities/routes.py)

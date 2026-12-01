@@ -21,7 +21,7 @@ from backend.credentials import (
     key_files_retired,
     kms_context,
 )
-from backend.store import Problem
+from backend.store import Problem, Store
 
 KMS_KEY = "arn:aws:kms:eu-west-1:000000000000:key/synthetic"
 PEM = "synthetic-pem-not-a-key"
@@ -145,6 +145,43 @@ def all_open(store, kms):
             "entra": directory.credentials(c, "entra")["client_secret"],
             "details_hash": c.execute("SELECT details_hash FROM fin_recipients WHERE id='r1'").fetchone()[0],
         }
+
+
+def test_a_company_that_runs_finance_off_still_rekeys_its_payees(company):
+    """Finance off keeps its custody (backend/modules/finance/registration.py): the step reseals a retained payee's
+    fingerprint with the fresh key, and its sealed bank details still open, though no Finance route or worker runs."""
+    from backend import api_routing, area_hooks
+    from backend.modules.finance import registration as finance_reg
+    from backend.modules.finance.finance.core.feeds import details_hash
+    from backend.modules.finance.finance.store import tico
+
+    fill(company)
+    company.update_module_state("finance", "human:ana", state="turning_off")
+    company.update_module_state("finance", "human:ana", state="off")
+    api_routing.register_modules()  # as backend/manage.py does before vault-rotate
+    off = Store(company.settings)  # the company started again, now running Finance off
+    off.initialize()
+    try:
+        with off.read() as c:
+            assert off.module_boot == {"finance": "off"} and area_hooks.finance_of(c) is finance_reg.FINANCE_OFF
+        kms = ContextKMS()
+        report, code = vault_rotate.run(kms_settings(company), kms)
+    finally:
+        off.close()
+    assert (code, report["status"], report["failed"]) == (0, "done", {})
+    assert report["resealed"]["fin_recipients.details_hash"] == 1
+    opened = all_open(company, kms)
+    details = {"accountNumber": "000123456789", "routingNumber": "000000001"}
+    kept = company.credential_vault
+    vault = server_vault(company, kms)
+    tico.bind_vault(company, vault)
+    try:
+        with company.read() as c:
+            assert opened["details_hash"] == tico.fingerprint(c, "payee", details_hash("ach", details))
+            row = c.execute("SELECT * FROM credentials WHERE id='fin-details'").fetchone()
+            assert json.loads(vault.cipher.open_service(c, row)) == details
+    finally:
+        tico.bind_vault(company, kept)
 
 
 def test_a_migrated_company_keeps_every_secret_and_loses_both_key_files(company):

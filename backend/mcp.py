@@ -363,7 +363,8 @@ async def mcp(request: Request):
     profile = None
     if kind == "bot" and message.get("method") == "tools/list":
         profile = await asyncio.to_thread(_profile_of, app, who)
-    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile)
+    off = frozenset(m for m, mode in (getattr(app.state, "module_boot", None) or {}).items() if mode == "off")
+    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off)
     started = time.monotonic()
     reply = await asyncio.to_thread(protocol.handle, message)
     if reply is None:
