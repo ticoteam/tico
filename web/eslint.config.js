@@ -35,6 +35,27 @@ export default defineConfig(
       ...ban(),
     },
   },
+
+  // Type-aware async and runtime bug rules on production TypeScript.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts', '**/*.test.tsx', 'src/test/**'],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-for-in-array': 'error',
+      '@typescript-eslint/no-implied-eval': 'error',
+      '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: { attributes: false } }],
+      '@typescript-eslint/restrict-plus-operands': 'error',
+      '@typescript-eslint/return-await': ['error', 'error-handling-correctness-only'],
+    },
+  },
   { files: ['scripts/**', 'vite.config.ts', '*.config.js', 'e2e/**', 'parity/**'], languageOptions: { globals: globals.node } },
   { files: ['public/boot.js'], languageOptions: { sourceType: 'script' } },
   { files: ['public/sw.js'], languageOptions: { sourceType: 'script', globals: globals.serviceworker } },

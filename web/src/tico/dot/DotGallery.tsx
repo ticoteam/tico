@@ -264,7 +264,7 @@ const SCENES: Scene[] = [
       c.at(1000, () => {
         const to = findTarget('page', 'page-fin');
         if (!to) return;
-        flight(head(c), to, {
+        void flight(head(c), to, {
           kind: 'open',
           onLand: () => {
             c.q('[data-pg="tasks"]').classList.remove('on');
@@ -282,7 +282,7 @@ const SCENES: Scene[] = [
     script(c) {
       c.at(1000, () => {
         const to = findTarget('field', 'edit-bd');
-        if (to) flight(head(c), to, { onLand: () => c.q('[data-target="row:edit-bd"]').classList.add('ch') });
+        if (to) void flight(head(c), to, { onLand: () => c.q('[data-target="row:edit-bd"]').classList.add('ch') });
       });
     },
   },
@@ -306,7 +306,7 @@ const SCENES: Scene[] = [
           const to = findTarget('field', `edits-${k}`);
           const row = findTarget('row', `edits-${k}`);
           if (!to || !row) continue;
-          flight(from, to, { wash: row, label: row.querySelector('span')?.textContent ?? k, onLand: () => row.classList.add('ch') });
+          void flight(from, to, { wash: row, label: row.querySelector('span')?.textContent ?? k, onLand: () => row.classList.add('ch') });
         }
       });
     },
@@ -319,12 +319,12 @@ const SCENES: Scene[] = [
       c.at(1000, () => {
         const fo = findTarget('agent', 'fo');
         if (!fo) return;
-        flight(head(c), fo, { kind: 'ask', onLand: () => after(200, () => fo.classList.add('live')) });
+        void flight(head(c), fo, { kind: 'ask', onLand: () => after(200, () => fo.classList.add('live')) });
       });
       c.at(3400, () => {
         const fo = c.q('[data-target="agent:fo"]');
         fo.classList.remove('live');
-        flight(fo, head(c), { kind: 'answer' });
+        void flight(fo, head(c), { kind: 'answer' });
       });
     },
   },
@@ -336,9 +336,11 @@ const SCENES: Scene[] = [
       c.at(1000, () => {
         const row = findTarget('agent', 'wr');
         const stack = row?.querySelector('.stack');
-        if (row && stack) flight(head(c), stack, { kind: 'ask', pop: FLIGHT.popStack, wash: row });
+        if (row && stack) void flight(head(c), stack, { kind: 'ask', pop: FLIGHT.popStack, wash: row });
       });
-      c.at(3500, () => flight(c.q('[data-target="team:growth"] .stack'), head(c), { kind: 'answer' }));
+      c.at(3500, () => {
+        void flight(c.q('[data-target="team:growth"] .stack'), head(c), { kind: 'answer' });
+      });
     },
   },
   {
@@ -362,7 +364,7 @@ const SCENES: Scene[] = [
     script(c) {
       c.at(1000, () => {
         const to = findTarget('field', 'far-soft', { label: 'Software changed' });
-        if (to) flight(head(c), to);
+        if (to) void flight(head(c), to);
       });
     },
   },
