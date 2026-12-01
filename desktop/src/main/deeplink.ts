@@ -49,7 +49,7 @@ export function parseDeepLink(
   if (/%2f|%5c/i.test(path) || path.split('/').some((s) => s === '..' || s === '.')) return { kind: 'focus' };
   let target: URL;
   try {
-    target = new URL(APP_PATH + path + link.search, active.origin);
+    target = new URL(APP_PATH + path + link.search + link.hash, active.origin);
   } catch {
     return { kind: 'focus' };
   }

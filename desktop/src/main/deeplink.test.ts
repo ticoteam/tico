@@ -12,3 +12,18 @@ describe('tico://open links', () => {
     expect(parseDeepLink(`tico://Open?u=${u}`, companies, 'cacme')).toEqual(want);
   });
 });
+
+describe('tico://<path> links', () => {
+  it('preserves hash fragments alongside path and query', () => {
+    expect(parseDeepLink('tico://next/docs/123?tab=comments#section-2', companies, 'cacme')).toEqual({
+      kind: 'open',
+      companyId: 'cacme',
+      url: 'https://acme.example/next/docs/123?tab=comments#section-2',
+    });
+    expect(parseDeepLink('tico://next/tasks#item-9', companies, 'cacme')).toEqual({
+      kind: 'open',
+      companyId: 'cacme',
+      url: 'https://acme.example/next/tasks#item-9',
+    });
+  });
+});

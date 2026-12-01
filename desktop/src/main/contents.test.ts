@@ -98,3 +98,26 @@ describe('the macOS camera and microphone prompt', () => {
     await expect(answered).resolves.toBe(false);
   });
 });
+
+describe('permission check handler', () => {
+  it('falls back to requestingOrigin when Electron passes an empty requestingUrl', () => {
+    const ses = {
+      setUserAgent: vi.fn(),
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(),
+      setDisplayMediaRequestHandler: vi.fn(),
+    };
+    hardenSession(ses as unknown as Session, ORIGIN, 'TicoDesktop/3');
+    const handler = ses.setPermissionCheckHandler.mock.calls[0]![0] as (
+      wc: unknown,
+      permission: string,
+      requestingOrigin: string,
+      details: { requestingUrl?: string; isMainFrame?: boolean; mediaType?: string },
+    ) => boolean;
+
+    expect(handler({}, 'notifications', ORIGIN, { requestingUrl: '', isMainFrame: true })).toBe(true);
+    expect(handler({}, 'notifications', 'https://evil.example', { requestingUrl: '', isMainFrame: true })).toBe(false);
+    expect(handler({}, 'notifications', ORIGIN, { requestingUrl: 'https://evil.example/page', isMainFrame: true })).toBe(false);
+  });
+});

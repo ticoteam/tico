@@ -37,7 +37,11 @@ function loadCompanies(dataDir: string): C.CompaniesFile {
       return C.parseCompanies(JSON.parse(fs.readFileSync(file, 'utf8')));
     } catch {
       log('error', 'companies.json is not readable; it is kept as companies.json.corrupt');
-      fs.renameSync(file, `${file}.corrupt`);
+      try {
+        fs.renameSync(file, `${file}.corrupt`);
+      } catch {
+        log('warn', 'could not move corrupt companies.json aside');
+      }
       return C.emptyFile();
     }
   }
