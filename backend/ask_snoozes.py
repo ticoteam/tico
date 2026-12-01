@@ -23,7 +23,7 @@ snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. Only a person the a
     GET  /api/v2/needs-you/snoozed                the caller's snoozed asks, as Needs you lists them, each with its end
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -38,6 +38,7 @@ from .api_contract import api_v2
 
 Item = dict[str, Any]
 _is_human = cast(Callable[[object], bool], H.is_human)
+_parse_ts = cast(Callable[[object], datetime | None], H.parse_ts)
 
 
 def _needs(c: Any, auth: Any, who: Any, **how: Any) -> list[Item]:
@@ -70,6 +71,17 @@ def person(who: Any) -> str:
     ):
         raise Problem("forbidden", NOT_YOURS, 403)
     return str(who.actor)
+
+
+def earliest(ends: Iterable[object]) -> str | None:
+    """The earliest of these moments (as the server writes them), as given, or None: one that is empty or does not
+    read as a moment is left out."""
+    best: tuple[datetime, str] | None = None
+    for end in ends:
+        at = _parse_ts(end) if end else None
+        if at is not None and (best is None or at < best[0]):
+            best = (at, str(end))
+    return best[1] if best else None
 
 
 def may_snooze(who: Any) -> bool:
@@ -259,6 +271,5 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
         items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
         # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.
-        ends = [(H.parse_ts(e), e) for i in items for e in (i["snoozed_until"], i.get("expires_at")) if e]
-        first = min((e for e in ends if e[0]), key=lambda e: e[0], default=(None, None))[1]
+        first = earliest(end for i in items for end in (i["snoozed_until"], i.get("expires_at")))
         return {"items": items, "count": len(items), "next": first}

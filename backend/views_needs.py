@@ -544,7 +544,7 @@ def _settles_asks(c: Any, auth: Any, who: Any, card: dict[str, Any], asked: set[
         if tid.lstrip("#").isdigit():  # a task named by its number: its canonical id
             found = c.execute("SELECT id FROM tasks WHERE number=?", (int(tid.lstrip("#")),)).fetchone()
             tid = str(found[0]) if found else tid
-        row = cast("dict[str, Any] | None", task_engine.task(c, tid))  # pyright: ignore[reportUnknownMemberType] - untyped task_engine.task
+        row = task_engine.task(c, tid)
         if row is None:
             return False
         tid = str(row["id"])
@@ -565,7 +565,7 @@ def _waits_on(c: Any, task_id: str, actor: str) -> bool:
     """Whether the open task's work waits on this bot now: its turn, or held because the bot cannot run."""
     from . import task_engine, waiting_on
 
-    row = cast("dict[str, Any] | None", task_engine.task(c, task_id))  # pyright: ignore[reportUnknownMemberType] - untyped task_engine.task
+    row = task_engine.task(c, task_id)
     if not row or row["status"] != "open":
         return False
     return any(w.state in (waiting_on.BOT, waiting_on.PAUSED) and w.who == actor for w in waiting_on.of(c, row))
@@ -612,7 +612,8 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
         if not any(_waits_on(c, tid, actor) for tid in tasks):
             continue
         name = found.get("display_name") or found.get("slug") or bot
-        began = usage_limits.bounds(at)[met["period"]][1] + "Z"  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.bounds
+        periods = cast("dict[str, tuple[str, str, str]]", usage_limits.bounds(at))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.bounds
+        began = periods[met["period"]][1] + "Z"
         out.append(
             {
                 "kind": "notice",
@@ -638,11 +639,12 @@ def needs_wake(snooze_end: Any, items: Any) -> str | None:
     """The next moment the caller's list changes by the clock alone, or None: a snooze of theirs ends (`snooze_end`,
     ask_snoozes.next_end read before the list was, so a snooze that ends while it is built still wakes the page), a
     Confirm card of theirs expires, or a notice's limit resets. The page reads the list again then (`snoozed_until`)."""
+    from . import ask_snoozes
+
     ends = [snooze_end]
     ends += [it.get("expires_at") for it in items if it.get("kind") == "tico_ok"]
     ends += [it.get("until") for it in items if it.get("kind") == "notice"]
-    stamped = [(H.parse_ts(e), e) for e in ends if e]  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
-    return min((s for s in stamped if s[0]), key=lambda s: s[0], default=(None, None))[1]
+    return ask_snoozes.earliest(ends)
 
 
 def request_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
