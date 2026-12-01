@@ -215,7 +215,14 @@ describe("Tico's head", () => {
 
   it('says a page’s first-visit intro as one of its own messages in the chat, nothing pinned over its box', async () => {
     serve(0, false);
-    onTestFinished(() => act(() => resetIntros()));
+    // jsdom lays nothing out: a box tall enough for the chat's virtual list to draw its rows
+    const tall = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    const row = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(35);
+    onTestFinished(() => {
+      tall.mockRestore();
+      row.mockRestore();
+      act(() => resetIntros());
+    });
     const page = await show(() => <TicoSheet />, false, 'room1');
     await screen.findByLabelText('Message Tico');
     act(() => play('rules'));
