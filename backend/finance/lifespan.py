@@ -128,15 +128,14 @@ class Upkeep:
     def __init__(self, store: Any, onboarding: Any = None, auth: Any = None) -> None:
         self.store, self.onboarding, self.auth = store, onboarding, auth  # the Finance Owner is built once set up
         self.checked: dict[str, datetime] = {}  # Finance job -> its last start in this run
+        self.rest = UPKEEP_SECONDS  # the rest before the next pass, read at the end of each (`tick`)
 
     def periodic(self, on_error: Callable[[Exception], object] | None = None) -> Periodic:
         return Periodic("finance_upkeep", self.tick, every=self.seconds, on_error=on_error or _logged("finance_upkeep"))
 
     def seconds(self) -> float:
-        """The rest before the next pass, read after each: the Heartbeat's beat (5 to 60 s), at least UPKEEP_SECONDS."""
-        from .. import heartbeat
-
-        return max(float(heartbeat.interval(self.store)), UPKEEP_SECONDS)
+        """The rest before the next pass, as the last pass read it: the loop asks on the event loop, never the database."""
+        return self.rest
 
     def due(self, key: str, at: datetime, every: timedelta) -> bool:
         last = self.checked.get(key)
@@ -149,8 +148,14 @@ class Upkeep:
         """One pass; the steps that failed, each `{step: kind}` (each also on the pass's "finance_upkeep" run)."""
         at = at or datetime.now(timezone.utc)
         failures: list[dict[str, str]] = []
-        self.jobs(at, failures)
-        self.approvals(at, failures)
+        try:
+            self.jobs(at, failures)
+            self.approvals(at, failures)
+        finally:
+            from .. import heartbeat
+
+            # In the pass's own thread: the Heartbeat's beat (5 to 60 s, read each pass), at least UPKEEP_SECONDS.
+            self.rest = max(float(heartbeat.interval(self.store)), UPKEEP_SECONDS)
         if failures:
             log.warning("Finance upkeep: %s", ", ".join(f"{k} {v}" for f in failures for k, v in f.items()))
         return failures

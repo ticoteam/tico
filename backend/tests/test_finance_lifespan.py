@@ -186,17 +186,24 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
 
 
 # ------------------------------------------------------------------------------------------------ Finance upkeep
-def test_the_upkeep_follows_the_heartbeat_with_the_schedulers_ten_second_floor(api):
-    """Upkeep ran on the scheduler's pass: every Automations > Heartbeat seconds, never more often than every 10."""
+def test_the_upkeep_follows_the_heartbeat_with_the_schedulers_ten_second_floor(api, monkeypatch):
+    """Upkeep ran on the scheduler's pass: every Automations > Heartbeat seconds, never more often than every 10. The
+    beat is read in the pass's own thread; the loop's rest, on the event loop, never waits on the database."""
     from backend import heartbeat
 
     store = api.app.state.store
-    periodic = lifespan.Upkeep(store).periodic()
+    upkeep = lifespan.Upkeep(store)
+    periodic = upkeep.periodic()
+    monkeypatch.setattr(upkeep, "jobs", lambda *_: None)
+    monkeypatch.setattr(upkeep, "approvals", lambda *_: None)
     assert periodic.interval() == 10, "the default beat"
     for beat, every in ((30, 30), (5, 10), (60, 60)):
         with store.transaction() as c:
             heartbeat.save_interval(c, "test", beat)
-        assert periodic.interval() == every, f"a {beat} s beat, read at each pass"
+        periodic.work()
+        with monkeypatch.context() as no_reads:
+            no_reads.setattr(store, "read", lambda *_, **__: pytest.fail("the rest read the database"))
+            assert periodic.interval() == every, f"a {beat} s beat, read at each pass"
 
 
 def test_the_upkeep_sweeps_approvals_hourly_in_a_durable_transaction(api, monkeypatch):
