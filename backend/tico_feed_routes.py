@@ -49,5 +49,6 @@ def assistant_feed(
         raise Problem("forbidden", "Only the person, signed in, reads their own Tico chat", 403)
     auth: Any = deps.auth
     store: Any = deps.store
-    with store.read() as c:
+    # One snapshot, so the notices' read checks find their rooms, tasks and pages read together (read_cache).
+    with store.read_transaction() as c:
         return tico_feed.feed(c, auth, who, days, tz)

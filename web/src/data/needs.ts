@@ -15,11 +15,14 @@ export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[
 }
 
 /** needsYouItems, in Tico's order, with whether Tico is sorting the list in the background (`sorting`, until
-    `sortingUntil`): a `needs` event follows with the new order. */
-export async function needsYouRead(signal?: AbortSignal): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null }> {
+    `sortingUntil`): a `needs` event follows with the new order. `nextWake` is when a snooze, Confirm card or notice in
+    it next ends, on this page's clock (`performance.now()`), counted from the server's `snooze_refresh_in_ms` so the
+    browser's own clock never moves it; null when nothing ends. */
+export async function needsYouRead(signal?: AbortSignal): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null; nextWake: number | null }> {
   let items: NeedsYouItem[] = [];
   let sorting = false;
   let sortingUntil: string | null = null;
+  let wakeAt: number | null = null;
   let cursor: string | null | undefined = null;
   for (let read = 0; read < PAGES; read++) {
     const r: NeedsYou = await api.get<NeedsYou>(`/api/v2/needs-you?limit=${PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
@@ -28,16 +31,21 @@ export async function needsYouRead(signal?: AbortSignal): Promise<{ items: Needs
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
       sortingUntil = r.sorting_until ?? null;
+      wakeAt = r.snooze_refresh_in_ms == null ? null : performance.now() + r.snooze_refresh_in_ms;
     }
     cursor = r.next;
     if (!cursor) break;
   }
-  return { items, sorting, sortingUntil };
+  return { items, sorting, sortingUntil, nextWake: wakeAt };
 }
 
 /** Needs-you items gone (`ids`): a reply sent in a chat, or the live `needs` event's `removed` (answered in another tab,
-    taken back by its agent). Their asks leave the Agent bar now (Flow's list, under ['flow']), before it is read again. */
+    taken back by its agent). Their asks leave the Agent bar now (Flow's list, under ['flow']), before it is read again.
+    Only a list holding one is written: any write, the same object too, clears a mark to read it again, and the list
+    (read only on such marks, never for age) would then keep its old rows and snooze timer when next shown. */
 export function asksGone(ids: readonly string[]): void {
   if (!ids.length) return;
-  queryClient.setQueryData<{ asks?: { id: string }[] }>(['flow'], (f) => (f?.asks?.some((a) => ids.includes(a.id)) ? { ...f, asks: f.asks.filter((a) => !ids.includes(a.id)) } : f));
+  const f = queryClient.getQueryData<{ asks?: { id: string }[] }>(['flow']);
+  if (!f?.asks?.some((a) => ids.includes(a.id))) return;
+  queryClient.setQueryData(['flow'], { ...f, asks: f.asks.filter((a) => !ids.includes(a.id)) });
 }

@@ -20,6 +20,7 @@ export {
   patchTaskList,
   taskMatches,
   listSeq,
+  statusOnly,
   upsertMessage,
   removeMessage,
   inView,

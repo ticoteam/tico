@@ -2,7 +2,7 @@ import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keepTop, keptOrder, type ListRow } from '@/lib';
-import { flowCountQuery, flowQuery, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
+import { flowCountQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
@@ -98,16 +98,19 @@ const hearFlowList = (on: () => void) =>
   });
 const flowListInvalidated = () => !!queryClient.getQueryState(flowQuery.queryKey)?.isInvalidated;
 
-/** What waits on the person, counted as For you draws it (one row per item): from the list while it is current (read
-    no earlier than the count and not marked for a read again, as where it is drawn), so the two never differ; else the
-    server's count of its items (`count=true`, read again at a snooze's end). A list kept from a page left behind goes
-    stale without being read again, and never stands over a newer count. The menu's Tasks row, the company mark's Dot
-    and the desktop's badge read it. */
+/** What waits on the person, counted as For you draws it (one row per item): from the list while something on screen
+    keeps it read (useFlowListLive: Tico's ask strip does on every page), with no count read of its own; else from the
+    list while it is current (read no earlier than the count and not marked for a read again, as where it is drawn), so
+    the two never differ; else the server's count of its items (`count=true`, read again at a snooze's end). A list
+    kept from a page left behind goes stale without being read again, and never stands over a newer count. The menu's
+    Tasks row, the company mark's Dot and the desktop's badge read it. */
 export function useForYouCount(enabled = true): number | undefined {
-  const server = useQuery({ ...flowCountQuery, enabled });
+  const live = useFlowListLive();
+  const server = useQuery({ ...flowCountQuery, enabled: enabled && !live });
   const listed = useQuery({ ...flowQuery, enabled: false, select: (flow) => forYouCount(flow) });
   const invalidated = useSyncExternalStore(hearFlowList, flowListInvalidated);
-  const current = listed.data !== undefined && !invalidated && listed.dataUpdatedAt >= server.dataUpdatedAt;
+  // a live list marked for a read again is being read: its rows stand until the answer, as where it is drawn
+  const current = listed.data !== undefined && (live || (!invalidated && listed.dataUpdatedAt >= server.dataUpdatedAt));
   return current ? listed.data : server.data;
 }
 

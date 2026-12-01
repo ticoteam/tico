@@ -145,7 +145,8 @@ def test_it_comes_back_at_its_time_with_nothing_run(api):
     assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
 
 
-def test_count_reports_the_next_expiry_in_server_time(api, monkeypatch):
+def test_count_and_list_report_the_next_expiry_in_server_time(api, monkeypatch):
+    # the web app times its next read from these (never its own clock), the list's alone while the list is open
     _, item = ask_ben(api)
     now = at()
     until = H.shift(now, seconds=60)
@@ -153,10 +154,12 @@ def test_count_reports_the_next_expiry_in_server_time(api, monkeypatch):
     post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
     read = get(api, "needs-you?count=true", token="ben-test")
     assert read["snooze_refresh_in_ms"] == 60_000
+    assert get(api, "needs-you?limit=50", token="ben-test")["snooze_refresh_in_ms"] == 60_000
     assert get(api, "needs-you?count=true", token="ana-test")["snooze_refresh_in_ms"] is None
     monkeypatch.setattr(H, "now", lambda: until)
     after = get(api, "needs-you?count=true", token="ben-test")
     assert after["snooze_refresh_in_ms"] is None and after["flow_count"] == read["flow_count"] + 1
+    assert get(api, "needs-you?limit=50", token="ben-test")["snooze_refresh_in_ms"] is None
 
 
 def test_given_to_someone_else_the_ask_is_in_their_list(api):

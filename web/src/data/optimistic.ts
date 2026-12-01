@@ -56,12 +56,12 @@ const quiet = new Set<string>();
 /**
  * Mark a key root as having no live topic (goals, KPIs, budgets, finance, records: README). Its keys are read
  * again after the person's own writes (below), when the stream is back after being down (live/stream.ts), and on
- * page open when older than QUIET_STALE_MS. Nothing polls. A query's own staleTime still wins (a version never
- * changes: Infinity).
+ * page open when older than `staleTime` (QUIET_STALE_MS unless a live signal of its own keeps it current). Nothing
+ * polls. A query's own staleTime still wins (a version never changes: Infinity).
  */
-export function quietRoot(root: string): void {
+export function quietRoot(root: string, staleTime = QUIET_STALE_MS): void {
   quiet.add(root);
-  queryClient.setQueryDefaults([root], { staleTime: QUIET_STALE_MS });
+  queryClient.setQueryDefaults([root], { staleTime });
 }
 
 export const isQuiet = (key: QueryKey): boolean => typeof key[0] === 'string' && quiet.has(key[0]);
