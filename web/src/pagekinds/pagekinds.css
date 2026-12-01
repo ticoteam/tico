@@ -13,6 +13,15 @@
 .pk .pk-head{height:var(--head-h)}
 .pk-title{min-width:0;display:flex;flex-direction:column;justify-content:center}
 .pk-title h1{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* the one-line crumb head: every part one size, the page brighter than the step above it */
+.pk-crumb{min-width:0;display:flex;align-items:center;gap:var(--s-1h);font-size:var(--t-md);font-weight:var(--w-strong);line-height:var(--lh-tight);white-space:nowrap}
+.pk-crumb>h1{min-width:0;overflow:hidden;text-overflow:ellipsis;font:inherit;letter-spacing:var(--track-text);color:var(--ink)}
+.pk-crumb-up{flex:0 1 auto;min-width:var(--s-4);overflow:hidden;text-overflow:ellipsis;color:var(--muted);text-decoration:none;border-radius:var(--r-chip)}
+.pk-crumb-up:hover{color:var(--ink)}
+.pk-crumb-up:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.pk-crumb-sep{flex:none;color:var(--faint)}
+/* the frame's own trail names the steps above */
+.has-trail .pk-crumb :is(.pk-crumb-up,.pk-crumb-sep){display:none}
 .pk-acts{display:contents}
 /* the head's search gives way first: it takes only the room the head has left (up to its own 208, parts.css .search),
    down to its magnifier in a control-sized well, so the title loses no letter until the search is an icon. Its

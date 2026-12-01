@@ -47,6 +47,14 @@ export interface HeadProps {
    * under the title.
    */
   sub?: ReactNode;
+  /**
+   * The head is one crumb line, "Parent › Current", every part one size and the current one brighter. Parent is the
+   * trail's step above and goes back there (no Back arrow). `true` names the current part by `title`; a node (a
+   * pick) stands in for it. Where the frame draws its trail (a wide window), Parent is left to it.
+   */
+  crumb?: true | ReactNode;
+  /** The crumb's step above when it is not the trail's (Archived's is its pipeline). */
+  crumbUp?: { label: string; to: string };
   /** 'large': the title at figure size, for a page that stands as a column beside its chat (an agent's own page). */
   size?: 'large';
   /** Back (and ✕ when opened from a thread) go here instead of up the trail: an open task closes, back to where it was

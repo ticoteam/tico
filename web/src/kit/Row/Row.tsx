@@ -4,6 +4,7 @@ import { Count } from '@/kit/Count';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { LatePill } from '@/kit/Pill';
+import { stripTitleTags } from '@/lib/titleTags';
 
 type Base = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'title' | 'children' | 'className'> & {
   /** The row's words: shown once, ellipsed, and in full on hover. Rows are title-only (R10). */
@@ -53,12 +54,13 @@ export type TaskRowProps = Base & {
   at: Date | string;
 };
 
-/** A task: mark, title, pills, who, age (parts-kit.js taskRow). */
+/** A task on one line: mark, title, pills, who, age (parts-kit.js taskRow). The title shows without its leading tags
+    ("(B) (SHIP ASAP) –"); hovering it shows the stored title whole. */
 export function TaskRow({ mark, late, pills, avatar, at, title, ...rest }: TaskRowProps) {
   return (
     <Row className="task" title={title} {...rest}>
       <span className="row-mark">{mark}</span>
-      <Title>{title}</Title>
+      <Title>{stripTitleTags(title)}</Title>
       <span className="row-pills">
         {late && <LatePill />}
         {pills}

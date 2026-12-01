@@ -282,7 +282,7 @@ describe('Pipeline editor @s138', () => {
       return { status: 200, body: {} };
     });
     show(<TasksPage pipeline="ops" search={{}} />, '/tasks/ops');
-    await screen.findByRole('heading', { level: 1, name: 'Tasks' });
+    await screen.findByRole('heading', { level: 1, name: 'Orders' });
     const stages = [{ id: 'o1', name: 'Inbox', side: false }];
     expect(await run('tasks.savePipeline', { pipeline: 'ops', stages, move_to: { pipeline: 'ops', stage: 'o1' } }, { via: 'tico' })).toMatchObject({
       ok: false,

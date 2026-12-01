@@ -127,9 +127,9 @@ it('the menu’s count, the board’s Dots and Tico’s status dots agree on wha
   const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
   await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length)));
 
-  // Tico's dots: of the tasks she asked for that someone else holds, the same two are amber
-  expect(await screen.findByRole('button', { name: '3 open tasks, 2 need you' })).toBeTruthy();
-  const amber = [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot.is-ask')].map((d) => d.dataset.id);
+  // Tico's dots: of the tasks she asked for that someone else holds, only the same two, amber
+  expect(await screen.findByRole('button', { name: '2 tasks wait on you' })).toBeTruthy();
+  const amber = [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot')].map((d) => d.dataset.id);
   expect(amber).toEqual(['a1', 'a3']);
 }, 20_000);
 

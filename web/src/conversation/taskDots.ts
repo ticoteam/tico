@@ -1,13 +1,6 @@
 import type { DotTask } from './queries';
 import type { ChatMessage } from './types';
 
-/** A dot's look, in priority order: waits on the viewer (amber), the agent is running on it (pulsing blue), untouched
-    past the stale hours (hollow grey), open (blue). */
-export type DotKind = 'ask' | 'run' | 'stale' | 'open';
-
-/** The team rule's default (team_rules.NUMBERS task_stale_hours) while the config does not say. */
-export const STALE_HOURS = 6;
-
 /** Whether a set keeps a task: a person's (Tico's dots) leaves out the ones they hold; unowned ones stay. */
 const kept = (t: DotTask, who: string) => !who.startsWith('human:') || t.owner_id !== who;
 
@@ -26,32 +19,13 @@ function merged(lists: readonly (readonly DotTask[] | undefined)[], who: string,
   return [...byId.values()].filter((t) => t.status === status);
 }
 
-/** The tasks that get a dot: open ones only, so a row patched to done never shows a dot and a ✓ line at once. */
+/** The open tasks, the only ones a dot may go on, so a row patched to done never shows a dot and a ✓ line at once. */
 export const openOf = (lists: readonly (readonly DotTask[] | undefined)[], who: string) => merged(lists, who, 'open');
 
-export function dotOf(t: DotTask, needs: ReadonlySet<string>, now: number, staleMs: number): DotKind {
-  if (needs.has(t.id)) return 'ask';
-  if (t.turn?.running) return 'run';
-  // stale from the moment the timer for it fires (nextStale), not a tick later
-  if (now - time(t.updated_at) >= staleMs) return 'stale';
-  return 'open';
-}
-
-/** Needs you first, then the newest change, then id. */
-export function ordered(rows: readonly DotTask[], needs: ReadonlySet<string>): DotTask[] {
-  return [...rows].sort(
-    (a, b) => Number(needs.has(b.id)) - Number(needs.has(a.id)) || time(b.updated_at) - time(a.updated_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  );
-}
-
-/** When the next of these goes stale; null for none. One timer waits for it. */
-export function nextStale(rows: readonly DotTask[], now: number, staleMs: number): number | null {
-  let next: number | null = null;
-  for (const t of rows) {
-    const at = time(t.updated_at) + staleMs;
-    if (at > now && (next === null || at < next)) next = at;
-  }
-  return next;
+/** The tasks that get a dot: only the ones waiting on the viewer (one mark, one meaning), newest change first, then id.
+    Running, stale and someone else's turn show only inside the task. */
+export function yourTurn(rows: readonly DotTask[], needs: ReadonlySet<string>): DotTask[] {
+  return rows.filter((t) => needs.has(t.id)).sort((a, b) => time(b.updated_at) - time(a.updated_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export const DOT_PX = 8;

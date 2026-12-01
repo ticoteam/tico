@@ -216,7 +216,32 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(card.getAttribute('href')).toBe('/tasks/eng/7');
     expect(within(card).queryByText('Late')).toBeNull();
     expect(within(screen.getByTitle('Write the notes')).getByText('Late')).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeTruthy();
+  });
+
+  it('the head is one crumb line ending in the pipeline as its pick, then only ＋ and "⋯" @P1', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed([task('a1', 7, 'Fix the export', 's1')]);
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    await screen.findByTitle('Fix the export');
+    const head = document.querySelector('header.pk-head') as HTMLElement;
+    const crumb = within(head).getByRole('navigation', { name: 'Breadcrumb' });
+    // the pipeline's name once, as the pick to another pipeline, in the h1: no second title under the head
+    expect(within(crumb).getByRole('heading', { level: 1 }).textContent).toBe('Engineering');
+    expect(within(head).getAllByText('Engineering')).toHaveLength(1);
+    expect(document.querySelectorAll('h1')).toHaveLength(1);
+    // the right side: ＋ (an icon, its name read aloud only) and "⋯"; Filter and the view switch are in "⋯"
+    const buttons = within(head).getAllByRole('button').filter((b) => !crumb.contains(b));
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['New task', 'More']);
+    expect(within(head).getByRole('button', { name: 'New task' }).textContent).toBe('');
+    expect(within(head).queryByRole('button', { name: 'Filter' })).toBeNull();
+    expect(within(head).queryByRole('radiogroup')).toBeNull();
+    // Search is in "⋯" too: no field in the head until it is asked for
+    expect(within(head).queryByRole('textbox', { name: 'Search tasks' })).toBeNull();
+    fireEvent.click(within(head).getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Search' }));
+    expect(await within(head).findByRole('textbox', { name: 'Search tasks' })).toBeTruthy();
+    // no Back arrow: Tasks is the way back
+    expect(within(head).queryByRole('link', { name: /^Back/ })).toBeNull();
   });
 
   it('a plain press on a board card opens its task over the board, with the board as its list', async () => {
@@ -240,6 +265,27 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
     const row = await screen.findByTitle('Fix the export');
     expect(row.closest('a')?.getAttribute('href')).toBe('/tasks/eng/7');
+  });
+
+  it('a list row is one line: the amber dot only where it waits on you, its title without leading tags, its face and age @P2 @P3', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed([
+      task('a1', 7, '(B) (SHIP ASAP) - Fix the export', 's1'),
+      task('a2', 8, '(B) [SEC-004] Remove credentials', 's1', { stuck: true, late: { level: 'told', since: ago(60) }, blocks: [{ id: 'b1', number: 613, label: 'E613' }] }),
+    ]);
+    queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a1'] });
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    const mine = (await screen.findByTitle('(B) (SHIP ASAP) - Fix the export')).closest('a') as HTMLElement;
+    const other = screen.getByTitle('(B) [SEC-004] Remove credentials').closest('a') as HTMLElement;
+    await waitFor(() => expect(within(mine).getByRole('img', { name: 'Waits on you' })).toBeTruthy());
+    expect(mine.querySelector('.row-title')?.textContent).toBe('Fix the export');
+    expect(other.querySelector('.row-title')?.textContent).toBe('[SEC-004] Remove credentials');
+    // one mark, still and amber: no glint, no stopped mark, no Late or Blocks words in the row
+    const dot = within(mine).getByRole('img', { name: 'Waits on you' });
+    expect(dot.className).toBe('dot flow');
+    expect([...dot.children].map((c) => c.tagName)).toEqual(['I']);
+    expect(other.querySelector('.row-mark')?.childElementCount).toBe(0);
+    expect(within(other).queryByText(/Late|Blocks|Stopped/)).toBeNull();
   });
 
   it('a list row sits in the board’s list, so a press on it opens its task with that list', async () => {
@@ -404,7 +450,7 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(within(await screen.findByTitle('Fix the export')).getByText('Blocks E613, #633')).toBeTruthy();
   });
 
-  it("a phone's head keeps \"⋯\": New task, Search, Filter and the other view are in it", async () => {
+  it("a phone's head keeps ＋ and \"⋯\": Search, Filter and the other view are in it", async () => {
     document.documentElement.dataset.layout = 'cards';
     try {
       serve(() => ({ status: 200, body: {} }));
@@ -414,7 +460,8 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
       expect(screen.queryByRole('link', { name: 'Flow' })).toBeNull();
       expect(screen.queryByRole('textbox', { name: 'Search tasks' })).toBeNull();
       fireEvent.click(document.querySelector('[data-target="tasks:more"]') as HTMLElement);
-      for (const name of ['New task', 'Search', 'List', 'Archived', 'Select']) expect(await screen.findByRole('menuitem', { name })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'New task' }).hasAttribute('data-phone')).toBe(true);
+      for (const name of ['Search', 'List', 'Archived', 'Select']) expect(await screen.findByRole('menuitem', { name })).toBeTruthy();
       expect(screen.getByText('Filter')).toBeTruthy();
       fireEvent.click(screen.getByRole('menuitem', { name: 'Search' }));
       expect(await screen.findByRole('textbox', { name: 'Search tasks' })).toBeTruthy();
@@ -436,7 +483,8 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     serve(() => ({ status: 200, body: { tasks: [], cursor: 'c1' } }));
     seed([]);
     const router = show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
-    fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Filter' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Late' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ late: true }));
   });
@@ -447,7 +495,8 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     serve(get);
     seed([]);
     show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
-    const filter = await screen.findByRole('button', { name: 'Filter' });
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    const filter = await screen.findByRole('menuitem', { name: 'Filter' });
     expect(get).not.toHaveBeenCalledWith(expect.stringContaining('/api/v2/tags?'), 'GET');
     fireEvent.click(filter);
     expect(await screen.findByRole('menuitem', { name: 'Tag' })).toBeTruthy();
@@ -472,6 +521,10 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     seed([]);
     show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
     expect(await screen.findByRole('heading', { level: 1, name: 'Archived' })).toBeTruthy();
+    // one crumb line back to the pipeline's open tasks; no search field until "⋯" › Search
+    const head = document.querySelector('header.pk-head') as HTMLElement;
+    expect(within(within(head).getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Engineering' }).getAttribute('href')).toBe('/tasks/eng');
+    expect(within(head).queryByRole('textbox', { name: 'Search tasks' })).toBeNull();
     const done = await screen.findByRole('region', { name: 'Done' });
     const row = within(done).getByTitle('Ship the price page');
     expect(row.getAttribute('href')).toBe('/tasks/eng/2');
@@ -1548,22 +1601,14 @@ describe('A board owner on the board (board settings, part 2)', () => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm', boardOwner: 'human:dana', ...p }]);
   };
 
-  it('the head names the board owner beside its manager', async () => {
+  it('the head names no board owner or manager: one crumb line, names only in details @P14', async () => {
     serve(() => ({ status: 200, body: {} }));
     named();
     seedAs({});
     show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
-    expect(await screen.findByText('Owner: Dana Ito')).toBeTruthy();
-    expect(screen.getByText('Manager: Product Manager')).toBeTruthy();
-  });
-
-  it('a board with no owner set shows no owner line', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    named();
-    seedAs({ boardOwner: null });
-    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
     await screen.findByTitle('Fix the export');
-    expect(screen.queryByText(/^Owner:/)).toBeNull();
+    expect(screen.queryByText(/Dana Ito/)).toBeNull();
+    expect(screen.queryByText(/^Manager:/)).toBeNull();
   });
 
   it('Rename in a column menu edits the name in its head; Enter saves it and every task keeps its stage', async () => {
@@ -1795,8 +1840,9 @@ describe("a pipeline's pills", () => {
   // each shelf's total, as its one-row read answers it
   let totals: Record<'snoozed' | 'done' | 'closed', number>;
   let asked: string[];
+  // the page is titled by its pipeline, so its pill row is named for it
   const pills = () =>
-    within(screen.getByRole('navigation', { name: 'Tasks pages' }))
+    within(screen.getByRole('navigation', { name: 'Engineering pages' }))
       .getAllByRole('link')
       .map((a) => [a.querySelector('[data-t]')?.textContent, a.querySelector('.count')?.textContent ?? '']);
   const open = (search: Parameters<typeof TasksPage>[0]['search']) => {
@@ -1874,12 +1920,18 @@ describe("a pipeline's pills", () => {
     open({ view: 'list', pill: 'done' });
     expect(await screen.findByTitle('done 2')).toBeTruthy();
     await waitFor(() => expect(pills().find(([name]) => name === 'Done')).toEqual(['Done', '3']));
-    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    // Search and Filter are in "⋯"
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('menuitem', { name: 'Filter' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Search' })).toBeTruthy();
     cleanup();
     queryClient.setQueryData(keys.tasks.list(listParams('eng', { owner: 'bot:qa' })), { tasks: [], cursor: 'c1' });
     open({ view: 'list', pill: 'for-you', owner: 'bot:qa' });
     await waitFor(() => expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(2));
-    expect(screen.queryByRole('button', { name: 'Filter' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('menuitem', { name: 'Archived' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Filter' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Search' })).toBeNull();
     expect(screen.queryByRole('searchbox')).toBeNull();
     expect(screen.queryByLabelText('Search tasks')).toBeNull();
   });

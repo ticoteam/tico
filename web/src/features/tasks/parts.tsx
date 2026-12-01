@@ -17,10 +17,10 @@ export function Face({ actor, size = 22 }: { actor: string | null | undefined; s
   return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={who?.working} size={size} />;
 }
 
-/** What hangs in a row's margin: the Flow mark when it waits on you (Needs you names it), else the stopped mark. */
-export function markOf(t: Pick<TaskItem, 'id' | 'stuck'>, needs: ReadonlySet<string> | undefined): ReactNode {
-  if (waitsOnMe(t, needs)) return <FlowMark />;
-  return t.stuck ? <StoppedMark /> : null;
+/** What hangs in a row's margin: the amber Flow mark when it waits on you (Needs you names it), else nothing. A
+    stopped agent, someone else's turn and work going on show inside the task. */
+export function markOf(t: Pick<TaskItem, 'id'>, needs: ReadonlySet<string> | undefined): ReactNode {
+  return waitsOnMe(t, needs) ? <FlowMark /> : null;
 }
 
 /** The ladder brought the task to a person: stopped. */

@@ -241,7 +241,8 @@ The product favours getting going fast, and the owner tightens it later. Setting
 Only the Owner changes them, directly in Settings or by asking Agent Ops to act with the Owner's rights.
 
 `task_stale_hours` (6 by default, 1 to 168) is a number the owner sets the same way, through `PUT /api/v2/access/rules`
-or Agent Ops: an open task with no update for that many hours shows as stale in an agent's status dots. Every member reads
+or Agent Ops: an open task with no update for that many hours counts as stale. An agent's status dots no longer show
+it: they are amber and show only the tasks that wait on you. Every member reads
 it in `GET /api/v2/config`. A task's update is any change to it, including a new comment that shows on the task.
 
 **Groups.** A group is a sub-team of humans and bots, and groups nest ([the team chart](org-chart.md)). Owners and admins add, rename, move

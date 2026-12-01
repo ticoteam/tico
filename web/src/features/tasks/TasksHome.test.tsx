@@ -185,6 +185,26 @@ describe('Tasks', () => {
     expect(reads.filter((path) => path.startsWith('/api/v2/oks/') || /^\/api\/v2\/tasks\/[^/]+$/.test(path))).toEqual([]);
   });
 
+  it('the head is one line, "Tasks" once with ＋ as its only button, and the rows all yours carry no dot @P1 @P3', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    show('/tasks');
+    await opens();
+    const head = document.querySelector('header.pk-head') as HTMLElement;
+    expect(within(head).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
+    expect(document.querySelectorAll('h1')).toHaveLength(1);
+    expect(within(head).getAllByText('Tasks')).toHaveLength(1);
+    // ＋ is an icon with its name read aloud, kept on a phone; no "New" words, no Back arrow
+    const plus = within(head).getByRole('button', { name: 'New task' });
+    expect(within(head).getAllByRole('button')).toEqual([plus]);
+    expect(plus.textContent).toBe('');
+    expect(plus.hasAttribute('data-phone')).toBe(true);
+    expect(within(head).queryByText(/New/)).toBeNull();
+    // every row of For you waits on you: none carries the dot
+    expect(document.querySelector('.ny-list')?.querySelector('.dot')).toBeNull();
+    fireEvent.click(plus);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
   it('on a phone, the same pills over the same list', async () => {
     document.documentElement.dataset.layout = 'cards';
     show('/tasks');
