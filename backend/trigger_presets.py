@@ -22,6 +22,11 @@ Unix seconds. Nothing here touches the database, so each can be tested with a pu
 - `intuit`: `intuit-signature: <base64>`, base64 of HMAC-SHA256 over the raw body with the app's verifier token. Finance's
   (QuickBooks, spec §10); a relayed delivery from Tico HQ was checked there and carries no signature here.
 - `xero`: `x-xero-signature: <base64>`, base64 of HMAC-SHA256 over the raw body with the app's webhook key. Finance's.
+- `jira`: a Jira Cloud admin webhook's `X-Hub-Signature: sha256=<hex>`, HMAC-SHA256 over the raw body with the secret the
+  admin typed into Jira. Jira signs no timestamp. Only an issue sync doorbell (backend/issue_sync_doorbell.py) has it.
+- `linear`: Linear's `Linear-Signature: <hex>`, HMAC-SHA256 over the raw body with the webhook's signing secret, and the
+  body's own `webhookTimestamp` (Unix milliseconds, so signed with it) within LINEAR_TOLERANCE of now, so a captured
+  call cannot be sent again later. Only an issue sync doorbell has it.
 """
 
 import base64
@@ -207,6 +212,35 @@ def slack_challenge(body):
     return None
 
 
+def _jira(headers, body, secret, now):
+    if not headers.get("x-hub-signature"):
+        return False, "This doorbell needs Jira's X-Hub-Signature header: give the Jira webhook this doorbell's secret"
+    if not _hex_ok(headers, ("x-hub-signature",), secret, body):
+        return False, "The signature does not match the body and this trigger's signing secret"
+    return True, ""
+
+
+LINEAR_TOLERANCE = 60  # seconds: Linear asks receivers to refuse a webhookTimestamp more than a minute from now
+
+
+def _linear(headers, body, secret, now):
+    sent = str(headers.get("linear-signature") or "").strip()
+    if not sent:
+        return False, "This doorbell needs Linear's Linear-Signature header"
+    want = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    if not _constant(sent.lower(), want):
+        return False, "The signature does not match the body and this trigger's signing secret"
+    try:
+        stamp = json.loads(body.decode("utf-8", "replace")).get("webhookTimestamp")
+    except (ValueError, AttributeError):
+        stamp = None
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return False, "Linear's call has no webhookTimestamp"
+    if abs(now - stamp / 1000) > LINEAR_TOLERANCE:
+        return False, "The webhookTimestamp is more than a minute from now"
+    return True, ""
+
+
 VERIFY = {
     "hmac": _hmac,
     "github": _github,
@@ -217,6 +251,8 @@ VERIFY = {
     "stripe_finance": _stripe,
     "intuit": _intuit,
     "xero": _xero,
+    "jira": _jira,
+    "linear": _linear,
 }
 
 
