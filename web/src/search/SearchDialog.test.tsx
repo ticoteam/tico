@@ -221,4 +221,22 @@ describe('Search @s1209', () => {
       },
     );
   });
+
+  it('restores focus to the real pre-catcher opener element on close instead of dropping to body or catcher', async () => {
+    render(
+      <>
+        <button type="button">Open search trigger</button>
+        <SearchDialog />
+      </>,
+    );
+    const opener = screen.getByRole('button', { name: 'Open search trigger' });
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+    act(() => openSearch());
+    const field = await screen.findByRole('combobox', { name: 'Search' });
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  });
 });

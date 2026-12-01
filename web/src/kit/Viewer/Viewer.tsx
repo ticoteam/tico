@@ -47,10 +47,11 @@ const LET_GO = 96;
  */
 export function Viewer({ open, onClose, onClosed, title, meta, actions, look = 'sheet', onKeyDown, className, children }: ViewerProps) {
   const [pull, setPull] = useState(0);
+  const [pulling, setPulling] = useState(false);
   // the toasts' host, held once as it mounts and in its place among the layers, however often this draws
   const depth = useContext(Depth) + 1;
   const hold = useCallback((el: HTMLDivElement | null) => (el ? holdToasts(el, depth) : undefined), [depth]);
-  const from = useRef<number | null>(null);
+  const gesture = useRef<{ pointerId: number; startY: number; dy: number } | null>(null);
   const [covers, setCovers] = useState(0);
   const cover = useCallback((on: boolean) => setCovers((n) => n + (on ? 1 : -1)), []);
   const under = useContext(Cover);
@@ -61,24 +62,51 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
   }, [open, under]);
   const down = (e: PointerEvent<HTMLDivElement>) => {
     // a mouse drags nothing here; a finger or pen pulls the layer down from its bar
-    if (e.pointerType === 'mouse' || (e.target as Element).closest('button, a')) return;
-    from.current = e.clientY;
+    if (gesture.current || e.pointerType === 'mouse' || (e.target as Element).closest('button, a')) return;
+    gesture.current = { pointerId: e.pointerId, startY: e.clientY, dy: 0 };
+    setPulling(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
-    if (from.current !== null) setPull(Math.max(0, e.clientY - from.current));
+    const g = gesture.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    const dy = Math.max(0, e.clientY - g.startY);
+    g.dy = dy;
+    setPull(dy);
   };
-  const up = () => {
-    if (from.current === null) return;
-    from.current = null;
-    if (pull > LET_GO) onClose();
+  const up = (e: PointerEvent<HTMLDivElement>) => {
+    const g = gesture.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    gesture.current = null;
+    setPulling(false);
+    const dy = Math.max(0, e.clientY - g.startY);
+    if (dy > LET_GO) {
+      // keep the pulled offset while closing so it fades out from here instead of snapping upward
+      setPull(dy);
+      onClose();
+    } else {
+      setPull(0);
+    }
+  };
+  const cancel = (e: PointerEvent<HTMLDivElement>) => {
+    const g = gesture.current;
+    if (!g || (e.pointerId !== undefined && g.pointerId !== e.pointerId)) return;
+    gesture.current = null;
+    setPulling(false);
     setPull(0);
   };
   return (
     <BaseDialog.Root
       open={open}
       onOpenChange={(next, d) => !next && onClose(d.reason === 'escape-key' ? (d.event as KeyboardEvent) : undefined)}
-      onOpenChangeComplete={(now) => !now && onClosed?.()}
+      onOpenChangeComplete={(now) => {
+        if (!now) {
+          gesture.current = null;
+          setPulling(false);
+          setPull(0);
+          onClosed?.();
+        }
+      }}
     >
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="scrim kit-scrim vw-scrim" />
@@ -87,11 +115,11 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
             className={`vw is-${look}${className ? ` ${className}` : ''}`}
             aria-label={title}
             onKeyDown={onKeyDown}
-            data-pulled={pull > 0 || undefined}
+            data-pulled={(pulling && pull > 0) || undefined}
             data-covered={covers > 0 || undefined}
             style={pull ? { transform: `translateY(${pull}px)` } : undefined}
           >
-            <div className="vw-bar" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
+            <div className="vw-bar" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}>
               <span className="vw-grab" aria-hidden="true" />
               <BaseDialog.Title className="vw-title">{title}</BaseDialog.Title>
               {meta && <span className="vw-meta">{meta}</span>}

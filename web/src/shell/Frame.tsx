@@ -114,10 +114,6 @@ function useWindowMode() {
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
-  // before the first paint: what reads it (useCards: a phone's dock, its sheets) draws the phone from the first frame
-  useLayoutEffect(() => {
-    document.documentElement.dataset.layout = s.mode;
-  }, [s.mode]);
   return s;
 }
 
@@ -141,12 +137,7 @@ interface Placed {
 
 function Sheets(p: FrameProps & { arr: Arrangement }) {
   const win = useWindowMode();
-  // what the shell draws reads its mode in render (useCards), not the html attribute it writes after
-  return (
-    <CardsContext value={win.mode === 'cards'}>
-      <Drawn {...p} win={win} />
-    </CardsContext>
-  );
+  return <Drawn {...p} win={win} />;
 }
 
 function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWindowMode> }) {
@@ -177,9 +168,27 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
      bar a card over the page, so opening it never squeezes the page. */
   const cramped = !!bar && !!stretch && find('chat')?.state === 'open' && stretch.width < C.FLOOR;
   const cards = mode === 'cards' || L.mode === 'cards' || !stretch || cramped;
-  useEffect(() => {
+  // before the first paint: html[data-layout] stays in lockstep with CardsContext (including narrow-desktop cramped fallback)
+  useLayoutEffect(() => {
     document.documentElement.dataset.layout = cards ? 'cards' : 'sheets';
-  }, [cards, mode]);
+  }, [cards]);
+  // never leave body.is-dragging (pointer-events: none) behind on unmount or if the frame switches to cards mid-drag
+  useEffect(() => {
+    if (!cards) return;
+    if (drag.current || dragging) {
+      drag.current = null;
+      setDraft(null);
+      setDragging(null);
+    }
+    document.body.classList.remove('is-dragging');
+  }, [cards, dragging]);
+  useEffect(
+    () => () => {
+      drag.current = null;
+      document.body.classList.remove('is-dragging');
+    },
+    [],
+  );
 
   /* a fold control, a shortcut, or a tucked sheet's edge (layout.md 5; plan/layers.html) */
   const onPress = (id: SheetId) => {
@@ -260,9 +269,13 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
 
   /* shortcuts (layout.md 5.1): Cmd/Ctrl+J Tico, [ the menu, ] widgets or a call's side, Escape */
   const onKey = useEffectEvent((e: globalThis.KeyboardEvent) => {
-    if (mode === 'cards' || L.mode !== 'sheets') return;
-    // a layer over the sheets (a task, a file) holds the keys: nothing behind it folds or takes the focus
-    if (e.target instanceof Element && e.target.closest('.vw')) return;
+    if (cards || L.mode !== 'sheets') return;
+    // a layer over the sheets (a task, a file, a dialog, search) holds the keys: nothing behind it folds or takes the focus
+    if (
+      (e.target instanceof Element && e.target.closest('.vw, [role="dialog"]:not(.ly), [role="alertdialog"]')) ||
+      document.querySelector('.vw, [role="dialog"]:not(.ly), [role="alertdialog"]')
+    )
+      return;
     const ticoEl = places.current.get('tico');
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'j') {
       e.preventDefault();
@@ -276,6 +289,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       return;
     }
     if (e.key === 'Escape') {
+      if (e.defaultPrevented) return;
       // an Escape the sheets take is marked taken, so a wider way out does not also run
       const t = e.target;
       const inChat = places.current.get('chat')?.contains(t as Node);
@@ -370,7 +384,12 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     // other's chat waits behind the Agent icon, so the page shows, unless the address asks for the chat.
     const tucked = p.arr === 'agent';
     const bar = { faces: { company: p.marks?.menu, chat: p.marks?.chat }, onSearch: p.onSearch } as const;
-    if (p.arr === 'agent' && p.widgets) return <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} {...bar} />;
+    if (p.arr === 'agent' && p.widgets)
+      return (
+        <CardsContext value={cards}>
+          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} {...bar} />
+        </CardsContext>
+      );
     // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a
     // phone is never wide). While the window is a phone's (`mode`, held to 800 coming back from one) an ask from them
     // does not raise it: it waits on a task or their Home, and the page stays up. A computer's window here (narrow, the
@@ -386,18 +405,20 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       else if (next === 'none' && was === 'chat' && !lip) owner.onFold(true);
     };
     return (
-      <PhoneCards
-        page={p.page}
-        tico={p.tico}
-        menu={p.menu}
-        chat={p.arr === 'call' ? undefined : p.chat}
-        tucked={tucked || lip}
-        chatKey={owner?.address}
-        onCardChange={onCard}
-        labels={owner ? { chat: owner.name } : undefined}
-        faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
-        onSearch={p.onSearch}
-      />
+      <CardsContext value={cards}>
+        <PhoneCards
+          page={p.page}
+          tico={p.tico}
+          menu={p.menu}
+          chat={p.arr === 'call' ? undefined : p.chat}
+          tucked={tucked || lip}
+          chatKey={owner?.address}
+          onCardChange={onCard}
+          labels={owner ? { chat: owner.name } : undefined}
+          faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
+          onSearch={p.onSearch}
+        />
+      </CardsContext>
     );
   }
 
@@ -425,6 +446,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   const openIds = sheets.filter(s => s.state === 'open').map(s => s.id).join(' ');
 
   return (
+    <CardsContext value={cards}>
     <OpenSheetsContext value={openIds}>
     <div className={p.trail ? 'app-tico shell-frame has-trail' : 'app-tico shell-frame'} data-arrangement={p.arr}>
       {p.trail ? <Trail parts={p.trail} /> : null}
@@ -528,5 +550,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         })}
     </div>
     </OpenSheetsContext>
+    </CardsContext>
   );
 }

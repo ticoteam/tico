@@ -275,7 +275,14 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
           <div className="ph-dock" data-slot="dock" ref={setDock} />
           <div className="ph-offline offbar-slot" ref={setOffSlot} />
           <nav className="tabbar" aria-label="Bar">
-            <Tab name="search" label="Search" onClick={() => onSearch?.()}>
+            <Tab
+              name="search"
+              label="Search"
+              onClick={() => {
+                if (card !== 'none') tuck();
+                onSearch?.();
+              }}
+            >
               <Icon name="search" />
             </Tab>
             <Tab name="tico" label="Tico" on={card === 'tico'} onClick={typeToTico}>

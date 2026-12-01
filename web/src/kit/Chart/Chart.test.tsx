@@ -67,4 +67,22 @@ describe('Chart', () => {
     expect(svg.querySelector('text.now')?.textContent).toBe('$20');
     expect(Array.from(svg.querySelectorAll('text')).map((t) => t.textContent)).toEqual(['$40', '$20', 'Sep 28', 'Nov 16']);
   });
+
+  it('returns null for BarChart with empty points', () => {
+    const { container } = render(<BarChart points={[]} width={300} max={100} ticks={[0, 100]} fmt={String} xLabels={[]} label="Empty" />);
+    expect(container.querySelector('svg')).toBeNull();
+  });
+
+  it('handles BarChart with max <= 0 and negative values without NaN, Infinity, or negative rect heights', () => {
+    const { rerender } = render(<BarChart points={[0, 0]} width={300} max={0} ticks={[0]} fmt={String} xLabels={[]} label="Zero max" />);
+    const svgZero = screen.getByRole('img', { name: 'Zero max' });
+    expect(svgZero.innerHTML).not.toMatch(/NaN|Infinity/);
+
+    rerender(<BarChart points={[-20, 40]} width={300} max={50} ticks={[0, 50]} fmt={String} xLabels={[]} each label="Negative bar" />);
+    const svgNeg = screen.getByRole('img', { name: 'Negative bar' });
+    expect(svgNeg.innerHTML).not.toMatch(/NaN|Infinity/);
+    for (const rect of svgNeg.querySelectorAll('rect')) {
+      expect(Number(rect.getAttribute('height'))).toBeGreaterThanOrEqual(0);
+    }
+  });
 });

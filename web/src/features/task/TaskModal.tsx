@@ -20,6 +20,27 @@ import { COMMENTS, viewOf, type View } from './shell';
 import { TaskHead } from './TaskHead';
 import './modal.css';
 
+const NARROW = '(width < 1100px)';
+
+function useNarrow() {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window.matchMedia === 'function' ? window.matchMedia(NARROW).matches : window.innerWidth < 1100,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia(NARROW);
+      const sync = () => setNarrow(mq.matches);
+      sync();
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    const onResize = () => setNarrow(window.innerWidth < 1100);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return narrow;
+}
+
 /**
  * A task open over the page you are on (plan: the task modal), whenever the address names one (`?task=`, lib
  * taskAddress): the list it was opened from, the agent's chat on it, and the task. ×, Esc or Back closes it and the page
@@ -83,8 +104,11 @@ export function TaskModal() {
   const pick = (view: View) =>
     void navigate({ to: '.', search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (view === DETAILS ? { ...rest, tab: DETAILS } : rest)) as never, replace: true });
   // the list pulled up (a phone) or out (a narrow window) for this task: a task picked from it folds it again
+  const narrow = useNarrow();
+  const canPull = narrow || cards;
   const [upFor, setUpFor] = useState<string | null>(null);
-  const listUp = upFor === task;
+  if (!canPull && upFor !== null) setUpFor(null);
+  const listUp = canPull && upFor === task;
   const setListUp = (up: boolean) => setUpFor(up ? task : null);
   // the list over the rest, which is out of reach meanwhile; folded, back to what pulled it out
   const pull = useRef<HTMLButtonElement>(null);

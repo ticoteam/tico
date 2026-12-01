@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { run } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
 import { Ago } from '@/kit/Ago';
@@ -191,6 +191,44 @@ function Roles({ t }: { t: TaskData }) {
   );
 }
 
+function DueEdit({ t, onDone }: { t: TaskData; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const save = async (due: string | null) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const err = await saved('task.setDue', { task: t.id, due });
+      if (err) toast({ text: err, kind: 'failed' });
+      else onDone();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="dt-in is-row">
+      <DatePick
+        label="Due"
+        labelHidden
+        withTime={false}
+        disabled={busy}
+        value={t.due_at ? new Date(t.due_at) : null}
+        onValueChange={(d) => void save(day(d))}
+      />
+      {t.due_at && (
+        <button type="button" className="dt-act" disabled={busy} aria-busy={busy} onClick={() => void save(null)}>
+          Clear
+        </button>
+      )}
+      <button type="button" className="dt-act" disabled={busy} onClick={onDone}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
 /** A page, a file or an email of the task in Details' gallery: it opens in the preview sheet over Comments. */
 function ThingRow({ t, x }: { t: TaskData; x: Tab }) {
   return (
@@ -310,25 +348,7 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
                 <small>None</small>
               )
             }
-            edit={(done) => (
-              <span className="dt-in is-row">
-                <DatePick
-                  label="Due"
-                  labelHidden
-                  withTime={false}
-                  value={t.due_at ? new Date(t.due_at) : null}
-                  onValueChange={(d) => void saved('task.setDue', { task: t.id, due: day(d) }).then(done)}
-                />
-                {t.due_at && (
-                  <button type="button" className="dt-act" onClick={() => void saved('task.setDue', { task: t.id, due: null }).then(done)}>
-                    Clear
-                  </button>
-                )}
-                <button type="button" className="dt-act" onClick={done}>
-                  Cancel
-                </button>
-              </span>
-            )}
+            edit={(done) => <DueEdit t={t} onDone={done} />}
           />
         <Kv k="Requester">{t.requester_id === me ? <span className="dt-person">You</span> : <Person id={t.requester_id} />}</Kv>
         <Roles t={t} />
