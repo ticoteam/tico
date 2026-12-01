@@ -535,9 +535,12 @@ each later failed run adds one comment with its run link there. Once the automat
 it behaves as before), the task lasts until main is green again: when it was done or closed before main recovered, a
 later failure of the same break reopens it, unless a person closed it. A task filed before the last green run ended,
 or before a later task's newer green run, belongs to an earlier break and is never matched, so the first red run after
-main recovers files a new task, even at the same version, when its green run is read. With no green run read, the
-alarm (which may still be the last break's) and then the release decide, the release for open tasks only: such a run
-can land on the last break's task if that task is still open at the same version. Close it to start a separate task.
+main recovers files a new task, even at the same version, when its green run is read. A late failure of an earlier
+break (a re-run of an old run) names that break's green run, so it adds its link to that break's task without
+reopening it. With no green run read, the alarm (which may still be the last break's) and then the release decide, the
+release for open tasks only: such a run can land on the last break's task, even a closed one that holds the same
+alarm, and closing that task does not stop it. The next failure whose green run is read files the new break's task,
+and from then on the last break's task takes no other break's failures.
 
 The bot decides what it is and acts the same day. A flaky test is fixed at its cause or deleted, never retried,
 quarantined or given a longer wait. A real break is fixed, or sent to the pull request's author with the failing test

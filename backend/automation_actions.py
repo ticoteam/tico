@@ -364,7 +364,7 @@ def _create_task(c, auto, run_id, args, values, step=None):
         return {"ok": True, "detail": f"already on task {seen}", "task": seen, "reused": True}
     twin = _twin(c, auto, owner, actor, reuse) if reuse else None
     if twin:
-        return _join(c, auto, actor, twin, reuse, _text(args, "body") or title)
+        return _join(c, auto, actor, twin[0], reuse, _text(args, "body") or title, over=twin[1])
     due, marker, refs = _occurrence(c, auto, args, values)
     from . import person_asks
 
@@ -466,8 +466,9 @@ def _took(c, auto, reuse):
 
 
 def _twin(c, auto, owner, actor, reuse):
-    """The task this automation filed for the same break, never one filed before `since` or one a later task's green run
-    ended: an open one, or an ended one
+    """The task this automation filed for the same break, and whether a later break has begun since (`over`), never one
+    filed before `since`, nor one a later task's green run ended unless this call names its green run: an open one, or
+    an ended one
     matched on a `through` kind or filed after `since`; else an open one filed before the step had keys. A match on a
     stronger kind wins (the same green run over an older task that shares only the release); among equals, the
     oldest."""
@@ -494,14 +495,15 @@ def _twin(c, auto, owner, actor, reuse):
     best = None
     for task_id, theirs in held.items():
         found = _same_break(reuse["keys"], theirs)
-        if found is None or task_id in earlier or task_id in over:
+        # An over task still takes a late failure that names its own green run: it is that break's, not a new one.
+        if found is None or task_id in earlier or (task_id in over and found[1] != GREEN):
             continue
         if task_id in ended and found[1] not in reuse["through"] and not since:
             continue
         if best is None or found[0] < best[0]:
             best = (found[0], task_id)
     if best:
-        return best[1]
+        return best[1], best[1] in over
     if not reuse["title_has"].strip():
         return None
     for row in c.execute(
@@ -511,17 +513,18 @@ def _twin(c, auto, owner, actor, reuse):
     ):
         filed = _instant(row["created_at"])
         if not since or (filed is not None and filed >= since):
-            return row["id"]
+            return row["id"], False
     return None
 
 
-def _join(c, auto, actor, task_id, reuse, said):
+def _join(c, auto, actor, task_id, reuse, said, over=False):
     """One comment on the break's task for this call (`_took` has ruled out an event it already took). The comment
     wakes nobody: an open task's owner is already at work on it. A task ended before the break did is reopened first,
     which puts it back in front of its owner, unless a person closed it (a bot never reopens that) or the automation's
-    owner may not work it; then the comment alone keeps the run link on it."""
+    owner may not work it; then the comment alone keeps the run link on it. A late failure of a break main has
+    recovered from since (`over`) only leaves its link."""
     row = H.task(c, task_id) or {}
-    if row.get("status") in ("done", "closed") and _may_reopen(c, actor, row):
+    if not over and row.get("status") in ("done", "closed") and _may_reopen(c, actor, row):
         _reopen(c, actor, row)
     H.task_comment(c, actor, task_id, reuse["comment"] or said, wake=False, extra_refs=_chain_refs(auto))
     _keep(c, auto, task_id, reuse)

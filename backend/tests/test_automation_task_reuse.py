@@ -209,6 +209,24 @@ def test_a_stale_alarm_never_joins_a_new_break_to_the_last_breaks_task(api, clos
     assert comments(api, old["id"]) == [] and comments(api, new["id"]) == [f"Failed again: {RUNS}3/attempts/1"]
 
 
+def test_a_late_failure_of_the_last_break_stays_on_its_task_and_never_splits_the_new_one(api):
+    """CodeRabbit: an older break's failure delivered after the new break's task exists (a re-run of an old failed run,
+    a delayed delivery) named a green run no open task held, so it filed a task, and that task's older green run then
+    ended the new break's task by filing order: the next failure filed a third. Its own green run names its break."""
+    automation(api)
+    deliver(api, "1-1-validation-red", red(1, alarm="5721"))
+    [last] = tasks(api)
+    close(api, last["id"])
+    after, ended = RUNS + "200", H.now()
+    deliver(api, "2-1-validation-red", red(2, green=after, green_at=ended))
+    deliver(api, "9-1-validation-red", red(9, alarm="5721"))  # the last break's, late
+    deliver(api, "3-1-validation-red", red(3, alarm="5730", green=after, green_at=ended))
+    old, new = tasks(api)
+    assert old["status"] == "closed" and reopened(api, old["id"]) == 0  # main recovered since: a link, not a reopen
+    assert comments(api, old["id"]) == [f"Failed again: {RUNS}9/attempts/1"]
+    assert new["status"] == "open" and comments(api, new["id"]) == [f"Failed again: {RUNS}3/attempts/1"]
+
+
 def test_a_task_filed_before_the_last_green_run_ended_never_takes_a_later_failure(api):
     """A task whose green run could not be read holds only the release, and its owner left it open. Main recovered;
     the next break at the same version names when its green run ended, after that task was filed."""
