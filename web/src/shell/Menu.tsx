@@ -305,7 +305,13 @@ export function Menu(p: MenuProps) {
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)
   const pick = dropIf(
     pickRows,
-    <button className="co-pick" type="button" aria-haspopup="menu" onClick={pickRows ? undefined : p.onPickCompany}>
+    <button
+      className="co-pick"
+      type="button"
+      aria-haspopup="menu"
+      aria-label={p.company.name ? `${p.company.name}${p.me.name ? `, ${p.me.name}` : ''}` : 'Account and company menu'}
+      onClick={pickRows ? undefined : p.onPickCompany}
+    >
       <span className="co-mark" aria-hidden="true">
         {mark}
       </span>

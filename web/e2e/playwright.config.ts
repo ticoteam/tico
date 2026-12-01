@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: '.',
-  testMatch: 'journeys.ts',
+  testMatch: ['journeys.ts', 'ui-health.ts'],
   // one server and one browser at a time: light on the machine, and nothing shared between journeys
   workers: 1,
   fullyParallel: false,
