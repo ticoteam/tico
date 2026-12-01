@@ -155,16 +155,17 @@ class Protocol:
         self._kind, self._profile, self._me, self._off = kind, profile, None, off
 
     def off(self):
-        """The optional modules this company runs off (MODULE_TOOLS): given by the server that binds this protocol,
-        else read once from `GET /config` (`features.<module>` is false only where it is off). None are off when it
-        cannot be read; the server still refuses every call to a module that is off."""
-        if self._off is None:
-            try:
-                features = (self.api.get("config") or {}).get("features") or {}
-            except (self.api_error, APIError, OSError, ValueError):
-                features = {}
-            self._off = frozenset(m for m in MODULE_TOOLS if isinstance(features, dict) and features.get(m) is False)
-        return self._off
+        """The optional modules this company runs off (MODULE_TOOLS): given by the server that binds this protocol to
+        its running app, else read afresh from `GET /config` (`features.<module>` is false only where it is off) at each
+        ask, so a session left open across a restart that turns a module off or on lists what the company runs now.
+        None are off when it cannot be read; the server still refuses every call to a module that is off."""
+        if self._off is not None:
+            return self._off
+        try:
+            features = (self.api.get("config") or {}).get("features") or {}
+        except (self.api_error, APIError, OSError, ValueError):
+            features = {}
+        return frozenset(m for m in MODULE_TOOLS if isinstance(features, dict) and features.get(m) is False)
 
     def me(self):
         """`GET /me`, read once; {} when it cannot be read."""
@@ -236,11 +237,13 @@ class Protocol:
         if not entry:
             return self._error(rid, -32602, f"Unknown tool: {name}")
         module = module_of(entry)
-        if module is not None and module in self.off():  # only a module's own tool reads what is off
-            return self._tool_error(
-                rid,
-                {"error": "module_off", "detail": f"{module.title()} is off for this company", "retryable": False},
-            )
+        module_off = {
+            "error": "module_off",
+            "detail": f"{(module or '').title()} is off for this company",
+            "retryable": False,
+        }
+        if module is not None and self._off is not None and module in self._off:  # the server knows its own mode
+            return self._tool_error(rid, module_off)
         if not isinstance(args, dict):
             return self._error(rid, -32602, "arguments must be an object")
         kind = self.kind()
@@ -268,6 +271,8 @@ class Protocol:
         except ValueError as exc:
             return self._tool_error(rid, {"error": "usage", "detail": str(exc), "retryable": False})
         except (self.api_error, APIError) as exc:  # a refusal the tool itself raises reads like the API's
+            if module is not None and getattr(exc, "status", 0) == 404 and module in self.off():
+                return self._tool_error(rid, module_off)  # its routes are not mounted: asked only after the refusal
             return self._tool_error(rid, error_payload(exc))
         return self._result(
             rid,

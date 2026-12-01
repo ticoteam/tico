@@ -1735,16 +1735,16 @@ MODULE_COMMANDS = ("finance",)
 
 def modules_off(argv, profile=None, refused=False):
     """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
-    line that lists commands (no command, or help) or a module's command the hub `refused` as not found (its routes are
+    line that lists commands (no command, help, or a module's bare group) or a module's command the hub `refused` as not found (its routes are
     not mounted where the module is off): a command it answers, or refuses for another reason, makes
     no extra request, so a company running Finance sees the same calls as before. The company is the one the command
     runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py `company`). None are off
     when it cannot be read: the hub still refuses each call itself."""
     words = [a for a in argv if not a.startswith("-")]
-    listing = not words or "-h" in argv or "--help" in argv
-    if not (
-        listing and (not words or words[0] in MODULE_COMMANDS) or refused and words and words[0] in MODULE_COMMANDS
-    ):
+    helping = not argv or "-h" in argv or "--help" in argv
+    module = bool(words) and words[0] in MODULE_COMMANDS
+    # the whole list (no line, or help: not `--version`), a module's own list (its help, or the bare group), a refusal
+    if not (helping and not words or module and (helping or len(words) == 1 or refused)):
         return frozenset()
     from clients import profiles
     from clients.tico import APIError, Client

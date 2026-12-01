@@ -35,11 +35,12 @@ from backend.store_hooks import OFF
 from backend.tests.helpers.api import api_settings, get, headers, post
 from backend.tests.helpers.company import seed
 from backend.tests.helpers.finance_ad_spend import setup_import, tool
-from backend.tests.helpers.finance_fixtures import AT, OWNER, act, budget, books, finance_template, store  # noqa: F401
+from backend.tests.helpers.finance_fixtures import AT, OWNER, act, books, budget, finance_template, store  # noqa: F401
 from backend.tests.helpers.tool_visibility import bank, finance_source
 from clients import hubcli
 from clients.commands import _mcp
 from clients.commands._access import listing
+from clients.tico import APIError
 
 FINANCE = "/api/v2/finance"
 ENTITY = "organization/secret-holdings"
@@ -78,7 +79,8 @@ def served_paths(client):
 def finance_routes():
     """Every path Finance adds (backend/modules/finance/registration.py `mount`): /api/v2/finance and the estimates,
     items, locations and projects its routes serve."""
-    from backend.modules.finance import bills_address, finance_ads_routes, finance_routes as routes
+    from backend.modules.finance import bills_address, finance_ads_routes
+    from backend.modules.finance import finance_routes as routes
 
     return {r.path for made in (routes.router, finance_ads_routes.router, bills_address.router) for r in made.routes}
 
@@ -320,10 +322,43 @@ def test_the_mcp_list_hides_finance_tools_and_refuses_a_call_to_one_where_financ
     finance = {name for name in on if name.startswith("tico_finance_")}
     assert finance and off == on - finance
     assert on == {t["name"] for t in listing(kind="owner")}  # On lists what it always listed
+    # one stdio session left open while the company restarts with Finance off, then on again, lists what it runs now
+    hub = Api({})
+    session = _mcp.Protocol(hub, kind="owner")
+    assert tools(session) == on
+    hub.features = {"finance": False}
+    assert tools(session) == off
+    hub.features = {}
+    assert tools(session) == on
     called = _mcp.Protocol(Api({}), kind="owner", off=frozenset({"finance"})).handle(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": sorted(finance)[0], "arguments": {}}}
     )
     assert "module_off" in str(called["result"]) and called["result"].get("isError") is True
+
+    # A client session calls a Finance tool as it always did; only the hub's not found makes it ask what is off.
+    name = "tico_finance_brief"  # needs no argument
+    reads = []
+
+    class Hub(Api):  # Finance's routes are not mounted: every request but config is not found
+        def get(self, path, **kw):
+            reads.append(path)
+            if path == "config":
+                return super().get(path)
+            raise APIError("not_found", "Not Found", 404)
+
+        def call(self, *a, **kw):
+            raise APIError("not_found", "Not Found", 404)
+
+        post = call
+
+    def call(hub):
+        result = _mcp.Protocol(hub, kind="owner").handle(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+        )["result"]["structuredContent"]
+        return result["error"], reads.count("config")
+
+    assert call(Hub({"finance": False})) == ("module_off", 1)
+    assert call(Hub({})) == ("not_found", 2)  # a hub running Finance: its own refusal stands
 
 
 def test_the_server_tells_clients_finance_is_off_only_where_it_is(company):
@@ -341,6 +376,9 @@ def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, cap
     monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
     monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
     assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["finance", "-h"]) == frozenset({"finance"})
+    assert hubcli.modules_off(["--version"]) == frozenset() and asked == [1, 1]  # a version is printed here
+    assert hubcli.modules_off(["finance"]) == frozenset({"finance"})  # the bare group lists Finance's commands
+    asked.pop()
     # a command line asks nothing before its call: a company running Finance sees no extra request
     assert hubcli.modules_off(["finance", "budgets"]) == hubcli.modules_off(["tasks", "list"]) == frozenset()
     assert hubcli.modules_off(["tasks", "list"], refused=True) == frozenset() and asked == [1, 1]
