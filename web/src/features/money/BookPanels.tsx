@@ -9,7 +9,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { toast } from '@/kit/Toast';
 import { ReadFault, Section, SidePanel, type FailedRead } from '@/pagekinds';
-import { DocDecide, LimitDialog, PaidDialog, ScheduleDialog, VoidDialog, WriteOffDialog } from './BillForms';
+import { DocDecide, LimitDialog, PaidDialog, ScheduleDialog, UnscheduleDialog, VoidDialog, WriteOffDialog } from './BillForms';
 import { useMay, useRun } from './dialogs';
 import { cash } from './model';
 import { Pfig, Prow, usePress, useViewAs, Who } from './parts';
@@ -41,8 +41,9 @@ const STATUS: Record<string, string> = {
   paid: 'Paid',
   void: 'Void',
 };
-// A payment on its way: the bill moves to another day only before one is (finance-docs.ts FIN_PAY_LIVE).
-const LIVE = new Set(['queued', 'sending', 'awaiting_bank_approval', 'submitted']);
+// A payment on its way, or one the bank has not answered for: the bill moves to another day or off its schedule only
+// before one is (the server's LIVE_PAYMENT).
+const LIVE = new Set(['queued', 'sending', 'awaiting_bank_approval', 'submitted', 'unknown']);
 const FROM: Record<string, string> = { payment: 'Payment', feed: 'Bank', credit: 'Credit', account: 'Account', expected: 'Expected' };
 
 function Unread({ what, reads }: { what: string; reads: readonly FailedRead[] }) {
@@ -55,7 +56,7 @@ function Unread({ what, reads }: { what: string; reads: readonly FailedRead[] })
   );
 }
 
-type DocOpen = 'approve' | 'send' | 'schedule' | 'paid' | 'void' | 'writeoff';
+type DocOpen = 'approve' | 'send' | 'schedule' | 'unschedule' | 'paid' | 'void' | 'writeoff';
 
 /** A bill or an invoice: what it is, its lines and payments, and the decisions its status allows (finance-docs.ts finDocActs). */
 export function DocPanel({ kind, id }: { kind: DocKind; id: string }) {
@@ -87,6 +88,8 @@ export function DocPanel({ kind, id }: { kind: DocKind; id: string }) {
           ? [['writeoff', 'Write off'], ['paid', 'Mark paid']]
           : [];
   const voids = !!d && right && bill && ['draft', 'open', 'scheduled'].includes(st);
+  // Off its schedule, unpaid: only before a payment for it is on its way (cancel that first).
+  const unschedules = !!d && right && bill && st === 'scheduled' && !LIVE.has(d.payment?.status ?? '');
   const asked = (d?.actions ?? []).filter((a) => a.approval_id || a.status === 'needs_approval');
   const from = typeof d?.schedule?.money_account_id === 'string' ? d.schedule.money_account_id : undefined;
   return (
@@ -95,9 +98,10 @@ export function DocPanel({ kind, id }: { kind: DocKind; id: string }) {
       target={`${kind}:${id}`}
       onClose={() => void press('finance.closePanel', {})}
       actions={
-        voids && (
+        (voids || unschedules) && (
           <Menu trigger={<IconButton icon="more" label={`More for ${title}`} size="sm" quiet />}>
-            <MenuItem label="Void" onSelect={() => setOpen('void')} />
+            {unschedules && <MenuItem label="Unschedule" onSelect={() => setOpen('unschedule')} />}
+            {voids && <MenuItem label="Void" onSelect={() => setOpen('void')} />}
           </Menu>
         )
       }
@@ -166,6 +170,7 @@ export function DocPanel({ kind, id }: { kind: DocKind; id: string }) {
       )}
       {d && open === 'schedule' && <ScheduleDialog doc={d} from={from} onOpenChange={close} />}
       {d && open === 'paid' && <PaidDialog kind={kind} doc={d} onOpenChange={close} />}
+      {d && open === 'unschedule' && <UnscheduleDialog doc={d} onOpenChange={close} />}
       {d && open === 'void' && <VoidDialog doc={d} onOpenChange={close} />}
       {d && open === 'writeoff' && <WriteOffDialog doc={d} onOpenChange={close} />}
     </SidePanel>

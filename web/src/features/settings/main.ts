@@ -2,6 +2,7 @@ import { isCancelledError, type FetchQueryOptions, type QueryClient } from '@tan
 import { lazyRouteComponent, type AsyncRouteComponent } from '@tanstack/react-router';
 import { configQuery, meQuery } from '@/data';
 import { agentsQuery, computersQuery } from '@/features/team/routing';
+import { modulesQuery } from '@/features/modules/routing';
 import { syncConnectionsQuery } from '@/features/sync/routing';
 import {
   accessQuery,
@@ -71,6 +72,8 @@ export function mainQuery(section: SectionId) {
       return askQuery;
     case 'issue-sync':
       return syncConnectionsQuery;
+    case 'modules':
+      return modulesQuery;
     case 'contacts':
       return contactTypesQuery;
     case 'security':

@@ -367,6 +367,9 @@ const lostAnswer = (err: unknown) => isNetworkError(err) || (err instanceof ApiE
 export async function decide(kind: string, payload: Payload): Promise<Decided> {
   const out = await post(kind, payload);
   void queryClient.invalidateQueries({ queryKey: ['finance'] });
+  // Any Finance decision can open or settle a turn-off blocker (a payment, a card, a bill's schedule): Settings >
+  // Modules reads its list again (features/modules/queries.ts).
+  void queryClient.invalidateQueries({ queryKey: ['modules'] });
   if (out.status === 'committed' || out.status === 'needs_approval') return out;
   throw Object.assign(new Error(out.reason || out.status), { code: out.code || out.status });
 }

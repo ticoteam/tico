@@ -79,10 +79,11 @@ def served_paths(client):
 def finance_routes():
     """Every path Finance adds (backend/modules/finance/registration.py `mount`): /api/v2/finance and the estimates,
     items, locations and projects its routes serve."""
-    from backend.modules.finance import bills_address, finance_ads_routes
+    from backend.modules.finance import bills_address, finance_ads_routes, turn_off_routes
     from backend.modules.finance import finance_routes as routes
 
-    return {r.path for made in (routes.router, finance_ads_routes.router, bills_address.router) for r in made.routes}
+    made = (routes.router, finance_ads_routes.router, bills_address.router, turn_off_routes.router)
+    return {r.path for router in made for r in router.routes}
 
 
 def spend(client, month):

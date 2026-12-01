@@ -342,6 +342,24 @@ export function VoidDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: O
   );
 }
 
+export function UnscheduleDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: Open }) {
+  const [reason, setReason] = useState('');
+  const decision = (): Decision => {
+    const r = reason.trim();
+    return {
+      kind: 'bill_unschedule',
+      payload: { bill_id: doc.id, ...(r ? { reason: r } : {}) },
+      action: 'finance.unscheduleBill',
+      input: { bill: doc.id, ...(r ? { reason: r } : {}) },
+    };
+  };
+  return (
+    <Decide title="Unschedule bill" submit="Unschedule" decision={decision} onOpenChange={onOpenChange}>
+      <Field label="Reason" value={reason} onValueChange={(v) => setReason(v.slice(0, 200))} autoComplete="off" />
+    </Decide>
+  );
+}
+
 export function WriteOffDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: Open }) {
   const [amount, setAmount] = useState(() => dollars(doc.remaining));
   const [memo, setMemo] = useState('');
