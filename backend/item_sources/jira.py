@@ -10,8 +10,9 @@ keeps it (a second task filed for the new key shows as a duplicate to merge).
 
 Metadata (docs/dev/pipelines-v3.md "Outside items"): one `item_metadata` row per issue and connection. `fields` hold
 `state` (open, or closed when Jira's status category is done), `status` (its name), `category` (Jira's status category
-key: new, indeterminate or done), `updated` (Jira's own stamp) and `connection_id`; no summary is fetched. An issue can
-always be reopened, so it is never final.
+key: new, indeterminate or done), `updated` (Jira's own stamp) and `connection_id`. The issue's summary is the row's
+`title` (`title_of`): what two-way sync (backend/issue_sync.py) compares with the task's title. An issue can always be
+reopened, so it is never final.
 
 Background reads go only through a record integration (`integration`): an API tool for everyone that an administrator
 marked as holding records (`tools.record_owner`), not one a bot keeps for itself, with a shared company API key (no
@@ -65,7 +66,7 @@ RETRY_S = 300  # a read Jira refused, or that could not be made, is tried again 
 PER_CONNECTION = 10  # reads of one connection's issues in one pass
 PASS_BUDGET_S = 30.0  # no read starts after a pass has spent this long reading
 HTTP = http.Pool(NAME)
-FIELDS = "status,updated"
+FIELDS = "summary,status,updated"
 CATEGORIES = ("new", "indeterminate", "done")  # Jira's status categories
 TRANSPORT: Any = None  # tests: an httpx.MockTransport at the network edge
 LOG = logging.getLogger("tico.jira_source")
@@ -283,13 +284,14 @@ def _call(
 
 def fields_of(answer: object, connection_id: str) -> Row | None:
     """The metadata fields of Jira's answer to an issue read, or None when it is not one: `fields.status` an object with
-    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text."""
+    a name and `statusCategory.key` one of Jira's three, and `fields.updated` text; `status_id` when Jira names it."""
     got = cast("dict[str, object]", answer).get("fields") if isinstance(answer, dict) else None
     status = cast("dict[str, object]", got).get("status") if isinstance(got, dict) else None
     category = cast("dict[str, object]", status).get("statusCategory") if isinstance(status, dict) else None
     key = cast("dict[str, object]", category).get("key") if isinstance(category, dict) else None
     name = cast("dict[str, object]", status).get("name") if isinstance(status, dict) else None
     updated = cast("dict[str, object]", got).get("updated") if isinstance(got, dict) else None
+    status_id = cast("dict[str, object]", status).get("id") if isinstance(status, dict) else None
     if key not in CATEGORIES or not isinstance(name, str) or not isinstance(updated, str):
         return None
     return {
@@ -298,16 +300,30 @@ def fields_of(answer: object, connection_id: str) -> Row | None:
         "category": key,
         "updated": updated,
         "connection_id": connection_id,
+        **({"status_id": status_id} if isinstance(status_id, str) and status_id else {}),
     }
 
 
+def title_of(answer: object) -> str | None:
+    """The issue's summary in Jira's answer to a read, or None when it has none."""
+    got = cast("dict[str, object]", answer).get("fields") if isinstance(answer, dict) else None
+    summary = cast("dict[str, object]", got).get("summary") if isinstance(got, dict) else None
+    return summary[:500] if isinstance(summary, str) and summary else None
+
+
 def save_issue(
-    conn: "sqlite3.Connection", key: str, connection_id: str, fields: Row, version: int, due_seen: str = ""
+    conn: "sqlite3.Connection",
+    key: str,
+    connection_id: str,
+    fields: Row,
+    version: int,
+    due_seen: str = "",
+    title: str | None = None,
 ) -> bool:
-    """Save the issue's read and clear the due mark the read began under."""
+    """Save the issue's read (its summary as `title`, when it had one) and clear the due mark the read began under."""
     from .. import item_metadata as IM
 
-    return IM.save_read(conn, (SOURCE, ISSUE, key, connection_id), fields, version, due_seen)
+    return IM.save_read(conn, (SOURCE, ISSUE, key, connection_id), fields, version, due_seen, title)
 
 
 def failed(conn: "sqlite3.Connection", key: str, connection_id: str, why: str, version: int) -> bool:
@@ -378,7 +394,7 @@ def refresh(
                 why = "Jira's answer has no status" if 200 <= status < 300 else _refused(status)
                 if failed(conn, key, connection_id, why, version) and status == 404:
                     RC.watch(conn, key, connection_id, gone=True)
-            elif save_issue(conn, key, connection_id, fields, version, due_seen):
+            elif save_issue(conn, key, connection_id, fields, version, due_seen, title_of(answer)):
                 changed += 1
                 RC.watch(conn, key, connection_id)
     return changed

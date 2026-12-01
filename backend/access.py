@@ -519,6 +519,9 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
 
     # Their endpoints delivered what they could read: they go off, and what waited is canceled.
     webhooks.owner_gone(c, H.human_actor(row["id"]), "Its owner left")
+    from . import issue_sync
+
+    issue_sync.owner_gone(c, H.human_actor(row["id"]))  # a sync they answered for passes to someone still here
     # Their reports move up to their manager rather than falling off the chart.
     for j, other in enumerate(people):
         if other.get("reports_to") == row["id"]:
@@ -611,6 +614,9 @@ def edit_person(c, actor, roster, pid, body, access, owner_email):
 
             # As when someone leaves: their endpoints go off and what waited is canceled (turned on again by hand).
             webhooks.owner_gone(c, H.human_actor(pid), "Its owner's sign-in was turned off")
+            from . import issue_sync
+
+            issue_sync.owner_gone(c, H.human_actor(pid))
     role = (
         body.role
         if body.role is not None

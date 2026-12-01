@@ -159,6 +159,9 @@ def remove(c, actor, roster, person):
     )
     c.execute("DELETE FROM plan_exits WHERE person_id=?", (pid,))
     c.execute("DELETE FROM humans WHERE id=?", (pid,))
+    from . import issue_sync
+
+    issue_sync.owner_gone(c, "human:" + pid)  # a sync they answered for passes to someone still here
     sent = invites.sent(c)
     if pid in sent:
         sent.pop(pid)

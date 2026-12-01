@@ -670,6 +670,9 @@ def task_unlink(conn: Any, actor: Any, task_id: Any, link_id: Any, mover: Any = 
         H._task_event(conn, task_id, actor, 'link', have['url'], None, 'cleanup requested')
         H.event(conn, actor, 'task.unlink', task_id, {'url': have['url'], 'cleanup': True})
         return have
+    from . import issue_sync
+
+    issue_sync.detach_link(conn, link_id, "unlinked", actor)  # a sync consented on this link ends with it
     conn.execute("DELETE FROM task_links WHERE id=?", (link_id,))
     if have.get("is_primary") and have.get("source") == "close":
         from . import release_closeout

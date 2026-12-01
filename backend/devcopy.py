@@ -87,6 +87,9 @@ EMPTY = (
     "webhook_sends",
     "webhook_attempts",  # outgoing: a copy never sends an event out
     "outbound_actions",  # the outbound gate's queue: a copy sends nothing and keeps none of its payloads
+    # A task paired with an outside issue (backend/issue_sync.py) and each field's baseline: a copy syncs nothing.
+    "issue_sync_pairs",
+    "issue_sync_fields",
     "schedules",
     "schedule_config",
     "schedule_occurrences",
@@ -624,6 +627,9 @@ KEEP = (
             "snoozes",
             "links",
             "task_move_guards",
+            # How a pipeline's stages map to an outside provider's statuses (backend/issue_sync.py): settings.
+            "issue_sync_maps",
+            "issue_sync_map_rows",
             # What Product and Engineering read (backend/item_sources/github.py, backend/task_pages.py): saved copies of PRs and
             # releases, pages attached to a requirement and Jev's verdicts on them.
             "item_metadata",

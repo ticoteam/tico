@@ -86,6 +86,7 @@ from . import access_requests
 from . import tool_templates
 from . import default_read
 from . import reconnect_tasks
+from . import issue_sync
 from . import tool_access as TA
 from .credentials import CredentialWrite, administrator, effective_grant, may_remove, owned, set_grant_level
 from .models import AccessAudience, Contract
@@ -1621,6 +1622,7 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
     if merged["delivery"] == "computer" and _field(tool, "mcp_oauth"):
         raise Problem("delivery", f"{tool['name']} signs in: its tokens stay with Tico, so it stays on the proxy", 422)
     if merged == tool:
+        issue_sync.connection_changed(c, tool_id, who.actor)  # its record owner or audience may have changed
         return _tool_view(tool_row(c, tool_id))
     keep_sites(c, tool, merged["base_url"], _field(tool, "sites"))
     c.execute(
@@ -1643,6 +1645,7 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
         tool_id,
         {k: merged[k] for k in fields if k != "name"} | ({"name": merged["name"]} if "name" in fields else {}),
     )
+    issue_sync.connection_changed(c, tool_id, who.actor)  # a sync needs a record integration it can still write to
     return _tool_view(tool_row(c, tool_id))
 
 
@@ -1684,6 +1687,7 @@ def key_gone(c, who, key, grants):
     H.event(c, who.actor, "credential.deleted", key["id"], detail)
     if tool is not None:
         H.event(c, who.actor, "tool.key_deleted", tool["id"], {"credential": key["id"], "name": key["name"]})
+        issue_sync.connection_changed(c, tool["id"], who.actor)
 
 
 def set_audience(c, who, tool, value, admins, auth=None):
@@ -1738,6 +1742,7 @@ def delete_tool(c, who, tool_id, admins, kind="api"):
     tool = _readable(c, who, tool_id, admins, kind=kind)
     keys = [k["id"] for k in _keys(c, tool_id)]
     refuse_finance_key(c, keys)  # before anything goes
+    issue_sync.detach_connection(c, tool_id, "connection_removed", who.actor)  # before its keys, which would say less
     for key_id in keys:
         _drop_key(c, who, key_id)
     tool_settings.drop_tool(c, tool_id)
@@ -1972,6 +1977,7 @@ def update_key(c, who, vault, tool_id, key_id, body):
         tool_id,
         {"credential": key_id, "access_level": level, "value_changed": body.value is not None},
     )
+    issue_sync.connection_changed(c, tool_id, who.actor)  # a key lowered to Read leaves a sync nothing to write with
     if body.value is not None:
         reconnect_tasks.replaced(c, tool_id)  # its Reconnect task, if one is open, is done
     elif body.expires_on is not None:

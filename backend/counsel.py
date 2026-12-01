@@ -636,6 +636,9 @@ def scrub_page_task(c, tid):
         "UPDATE tasks SET title=?,body=?,note=?,checkpoint=NULL,acceptance='[]',updated_at=? WHERE id=?",
         (REMOVED_PAGE, REMOVED_PAGE, REMOVED_PAGE, H.now(), tid),
     )
+    from . import issue_sync
+
+    issue_sync.detach_task(c, tid, "counsel_scrub")  # in this transaction: nothing syncs the scrubbed task out
     # Workflow changes keep their old/new identities; free text and arbitrary notes/data cannot keep page copies.
     c.execute(
         "UPDATE history_events SET old=CASE WHEN kind IN ('body','title','note','checkpoint','resume','acceptance') "
