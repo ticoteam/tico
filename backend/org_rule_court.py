@@ -239,8 +239,10 @@ def _default_ask_member(store, tier: str, payload: dict[str, Any]) -> dict[str, 
     }
     ans = engine(payload, questions, label=f"rule-court@{tier}")
     answers = ans.get("answers") or {}
-    p_val = float((answers.get("permit") or {}).get("value") or 0.0)
-    c_val = float((answers.get("constitutional_invalid") or {}).get("value") or 0.0)
+    p_ans = answers.get("permit") or {}
+    c_ans = answers.get("constitutional_invalid") or {}
+    p_val = float(p_ans.get("noul") if p_ans.get("noul") is not None else (p_ans.get("value") or 0.0))
+    c_val = float(c_ans.get("noul") if c_ans.get("noul") is not None else (c_ans.get("value") or 0.0))
     cost = float((ans.get("usage") or {}).get("cost_usd") or 0.0)
     decision = "permit" if p_val >= 0.5 else "uphold"
     return {
