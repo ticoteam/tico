@@ -682,3 +682,51 @@ def for_person(conn, actor, items):
         title, body = _ask(conn, item, strategy_bot.name(conn))
         out.append(needs_shape.goal_item(view, title, body, task["created_at"] if task else None))
     return out
+
+
+# The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items), in place of the
+# ask on the Strategy Owner task filed for them, so one decision is listed once: a proposal or a recovery to decide, and
+# the Why lines the Strategy Owner proposed.
+FOR_YOU = ("proposal", "recovery", "why")
+
+
+def asked_of(conn, person):
+    """[{kind, ref, task_id, title, created_at}] of the decisions filed for `person` (goal_asks) that still wait on them:
+    the task that asks it open, a proposal or recovery still pending, the Why ask while any Why waits. Only `person`'s
+    own: a decision asked of a teammate is theirs."""
+    if not H.is_human(person):
+        return []
+    rows = conn.execute(
+        "SELECT g.kind, g.ref, g.task_id, g.created_at, t.title FROM goal_asks g JOIN tasks t ON t.id = g.task_id "
+        "WHERE g.owner=? AND g.kind IN (?,?,?) AND t.status='open' ORDER BY g.created_at",
+        (person, *FOR_YOU),
+    ).fetchall()
+    if not rows:
+        return []
+    refs = [r["ref"] for r in rows if r["kind"] != "why"]
+    pending = {
+        r[0]
+        for part in H.chunks(refs)
+        for r in conn.execute(
+            "SELECT id FROM goal_proposals WHERE status='pending' AND id IN (%s)" % ",".join("?" * len(part)), part
+        )
+    }
+    whys = any(r["kind"] == "why" for r in rows) and bool(
+        conn.execute("SELECT 1 FROM goal_proposals WHERE status='pending' AND kind='goal_why' LIMIT 1").fetchone()
+    )
+    return [
+        {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
+        for r in rows
+        if (whys if r["kind"] == "why" else r["ref"] in pending)
+    ]
+
+
+def decided(conn, proposal):
+    """A `needs` row for each person whose Needs you lists this proposal's decision: it leaves as it is decided, before
+    `sync` closes the task that asked it."""
+    from . import events
+
+    owners = conn.execute(
+        "SELECT owner FROM goal_asks WHERE ref=? OR (kind='why' AND ?='goal_why')", (proposal["id"], proposal["kind"])
+    ).fetchall()
+    events.needs_moved(conn, [r[0] for r in owners], "goal")

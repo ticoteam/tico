@@ -1847,7 +1847,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller (kind task, ask, paused or question), in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items and `flow_count` for distinct Flow task rows plus requests), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items and `flow_count` for distinct Flow task rows plus requests), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -1881,7 +1881,7 @@ async def needs(
 
 
 def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
-    from . import ask_snoozes, needs_order
+    from . import needs_order
 
     held = needs_cache.of(app)
     viewer = needs_cache.viewer(who)
@@ -1902,11 +1902,11 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
     began = needs_cache.begin()
     with store.read_transaction() as c:
         if count:
-            # Both reads treat a snooze as active only until its deadline. Sample before either
-            # read so a deadline reached during the count still leaves time to refresh it.
+            # Both reads treat a snooze (or a Confirm card, or a notice) as active only until its deadline. Sample
+            # before either read so a deadline reached during the count still leaves time to refresh it.
             at = H.parse_ts(H.now())
-            end = H.parse_ts(ask_snoozes.next_end(c, who))
             items = needs_items(c, auth, who, count_only=True)
+            end = H.parse_ts(needs_wake(c, who, items))
             return {
                 "actor": who.actor,
                 "count": len(items),
@@ -1916,8 +1916,9 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
         order = needs_order.saved(c, who)
         items = needs_shown(c, auth, who, order=order)
         current = needs_marks(items)[1]
-        # When an ask this person snoozed comes back: the page reads the list again then (backend/ask_snoozes.py).
-        woken: dict[str, Any] = {"snoozed_until": ask_snoozes.next_end(c, who), **needs_order.state(order)}
+        # When an ask this person snoozed comes back (backend/ask_snoozes.py), a Confirm card of theirs expires or a
+        # notice clears: the page reads the list again then.
+        woken: dict[str, Any] = {"snoozed_until": needs_wake(c, who, items), **needs_order.state(order)}
     counts = {}  # the page counts, worked out by the first page, kept for the next ones
     held.keep(viewer, current, items, woken["snoozed_until"], began, counts)
     if version and version == current and not cursor:
@@ -2159,6 +2160,11 @@ from .views_needs import (
     _needs_items as _needs_items,
     REQUEST_KINDS as REQUEST_KINDS,
     request_items as request_items,
+    TASKLESS_KINDS as TASKLESS_KINDS,
+    goal_items as goal_items,
+    tico_items as tico_items,
+    notice_items as notice_items,
+    needs_wake as needs_wake,
     _asked_page as _asked_page,
     needs_lines as needs_lines,
     needs_shown as needs_shown,
