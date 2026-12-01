@@ -1356,7 +1356,7 @@ class Onboarding:
         return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on")
 
     def ensure_bookkeeper(self, c):
-        """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/bookkeeper.py `ensure`
+        """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/modules/finance/bookkeeper.py `ensure`
         checks that and adds its defaults). A helper outside the org chart, like the General Manager."""
         return self._ensure_builtin(c, "finance-owner", "Finance Owner", "bookkeeper.turned_on")
 

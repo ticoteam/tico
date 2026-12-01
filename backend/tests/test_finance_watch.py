@@ -4,9 +4,9 @@ card's bot facts from the hub store."""
 
 from datetime import date
 
-from backend.finance import reads as FR
-from backend.finance.core import watch as W
-from backend.finance.store import tico as ST
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import watch as W
+from backend.modules.finance.finance.store import tico as ST
 from backend.tests.helpers.finance_fixtures import OWNER, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_watch import PRIOR_MONTHS, WATCH_AT, _bot_card_charges
 

@@ -331,7 +331,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's budget crossings (backend/finance/jobs.py): ids only, so whoever acts reads the budget in their own view.
+    # Finance's budget crossings (backend/modules/finance/finance/jobs.py): ids only, so whoever acts reads the budget in their own view.
     add(
         "finance.budget.warn",
         "A Finance budget reached its warning level this period.",
@@ -348,7 +348,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's bank feed, payments, cards and sync (backend/finance/banking.py, payments.py, sync.py): ids only too.
+    # Finance's bank feed, payments, cards and sync (backend/modules/finance/finance/banking.py, payments.py, sync.py): ids only too.
     add(
         "finance.feed.new",
         "A new bank or card transaction arrived in Finance.",
@@ -397,7 +397,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's payables, receivables, cash alert and close (backend/finance/documents.py, jobs.py): ids only.
+    # Finance's payables, receivables, cash alert and close (backend/modules/finance/finance/documents.py, jobs.py): ids only.
     add(
         "finance.bill.received",
         "A bill was recorded in Finance (by hand, upload or the bills address).",

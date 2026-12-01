@@ -141,7 +141,7 @@ def test_tokens_are_sealed_never_returned_and_never_logged(api, caplog, tmp_path
         assert res.status_code == 404 and BOT not in res.text, (res.request.url, res.text)
     # Any path that opens a credential by an id it was handed: a service row opens only through `open_service`.
     from backend.credentials import Vault
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.store import tico
     from backend.store import Problem
 
     vault = api.app_state.vault

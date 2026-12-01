@@ -1035,7 +1035,7 @@ class Store:
 
                 register_modules()
                 # Each module's schema compatibility step (backend/custody_hooks.py `on_init`), whether or not it runs
-                # for this company: Finance's org-chart triggers (backend/finance/store/tico.py watch_org).
+                # for this company: Finance's org-chart triggers (backend/modules/finance/finance/store/tico.py watch_org).
                 from . import custody_hooks
 
                 custody_hooks.on_init(c)
@@ -1249,7 +1249,7 @@ class Store:
         c.credential_cipher = (  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
             self.credential_vault.cipher if self.credential_vault else None
         )
-        # The vault itself, for what needs more than its cipher (Finance's sealing, backend/finance/store/tico.py).
+        # The vault itself, for what needs more than its cipher (Finance's sealing, backend/modules/finance/finance/store/tico.py).
         c.credential_vault = self.credential_vault  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.read_cache = {}
         c.provenance_cache = self.provenance_cache

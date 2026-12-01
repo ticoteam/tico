@@ -655,7 +655,7 @@ FINANCE_FAULTS = (ValueError, LookupError, TypeError, ArithmeticError, Attribute
 
 def finance_run_hold(c, bot, job_id):
     """Hold the run's likely Gateway cost on the Finance budget that covers the bot, in the claim's transaction
-    (backend/finance/runs.py, through the Finance of the claim's store: backend/area_hooks.py). True when a budget at its
+    (backend/modules/finance/finance/runs.py, through the Finance of the claim's store: backend/area_hooks.py). True when a budget at its
     cutoff refuses the run. A fault in Finance holds nothing and refuses nothing; a storage error fails the claim as any
     other does."""
     c.execute("SAVEPOINT finance_hold")
@@ -1977,7 +1977,7 @@ class Execution:
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
                     "learned": {} if relationship else learned.for_turn(c, self.store.settings, conv, row["bot_id"]),
                     # What changed in Finance for whoever this turn is for: the person in their own Assistant turn, else the
-                    # bot (backend/finance/brief.py). Standing lines in the prompt, so a resumed thread gets them when they change.
+                    # bot (backend/modules/finance/finance/brief.py). Standing lines in the prompt, so a resumed thread gets them when they change.
                     "finance": None if relationship else area_hooks.finance().turn_brief(c, (acting or bot_who).actor),
                     "task_context": task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task),
                     # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,

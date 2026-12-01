@@ -1,12 +1,12 @@
 """Bookkeeper rehearsal, checks 1-6 (scripts/finance_bookkeeper_rehearsal.py): in-process against the built-in
-Bookkeeper (backend/bookkeeper.py) and the instructions it ships (templates/catalog/finance-owner). A known gap is an
+Bookkeeper (backend/modules/finance/bookkeeper.py) and the instructions it ships (templates/catalog/finance-owner). A known gap is an
 xfail with strict=True that names it: the run shows it, and the script counts it as not passed. Synthetic fixtures."""
 
 import uuid
 
-from backend import bookkeeper as BK
-from backend.finance import actions as FA
-from backend.finance import reads as FR
+from backend.modules.finance import bookkeeper as BK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
 from backend.store import H
 from backend.tests.helpers.bookkeeper import DEFAULT_RIGHTS, built, check, checks, ensure
 from backend.tests.helpers.mcp import call, rpc
@@ -79,7 +79,7 @@ def test_bookkeeper_rehearsal_setup_and_guards(environment):
 def _c6_a_failed_sync_reaches_the_owner_without_agent_ops(api, token):
     """A bank connection whose sync fails tells its owner what failed, once for the failure run: one finance.sync.failed
     event and one Tico notice to the owner. A retry that still fails says nothing more. No Agent Ops task is involved."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     store = api.app.state.store
     with store.transaction() as c:

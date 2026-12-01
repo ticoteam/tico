@@ -514,7 +514,6 @@ MOVED += (
 MOVED += (
     "assistant",
     "automations",
-    "bills_address",
     "bot_settings_routes",
     "browser_commands",
     "browser_exit",
@@ -534,6 +533,12 @@ MOVED += (
 )
 
 
+# Finance's three route modules, moved into backend/modules/finance/ (A-4): the bills address was already a router, and
+# finance_routes and finance_ads_routes left their install closures. backend/modules/finance/registration.py mounts them.
+FINANCE = ("modules.finance.finance_routes", "modules.finance.finance_ads_routes", "modules.finance.bills_address")
+MOVED += FINANCE
+
+
 def test_moved_route_modules_answer_from_module_handlers(api):
     """Every route a moved module serves is one of its module-level handlers, added from its router: none is a
     function built inside an install closure (its qualified name would read `install.<locals>.handler`)."""
@@ -545,6 +550,84 @@ def test_moved_route_modules_answer_from_module_handlers(api):
             served[module].append(endpoint.__qualname__)
     assert {name: found for name, found in served.items() if not found} == {}
     assert {name: [q for q in found if "<locals>" in q] for name, found in served.items()} == {n: [] for n in MOVED}
+
+
+# Every route Finance serves, in the order create_app added them on main before A-4 (finance_routes.install, then
+# finance_ads_routes.install, then the bills address's router). Literal on purpose: a reorder inside a router, which
+# can change which handler answers a request, has to change this list too.
+FINANCE_ROUTES = (
+    ("/api/v2/finance/budgets", "GET", "finance_routes.finance_budgets"),
+    ("/api/v2/finance/subscriptions", "GET", "finance_routes.finance_subscriptions_list"),
+    ("/api/v2/finance/brief", "GET", "finance_routes.finance_brief"),
+    ("/api/v2/finance/pnl", "GET", "finance_routes.finance_pnl"),
+    ("/api/v2/finance/balance-sheet", "GET", "finance_routes.finance_balance_sheet"),
+    ("/api/v2/finance/transactions", "GET", "finance_routes.finance_transactions"),
+    ("/api/v2/finance/cards", "GET", "finance_routes.finance_cards"),
+    ("/api/v2/finance/sources", "GET", "finance_routes.finance_sources"),
+    ("/api/v2/finance/access", "GET", "finance_routes.finance_access"),
+    ("/api/v2/finance/transfers", "GET", "finance_routes.finance_transfers"),
+    ("/api/v2/finance/mercury-users", "GET", "finance_routes.finance_mercury_users"),
+    ("/api/v2/finance/statements/preview", "POST", "finance_routes.finance_statement_preview"),
+    ("/api/v2/finance/attribution-rules", "GET", "finance_routes.finance_attribution_rules"),
+    ("/api/v2/finance/attribution/dimensions", "GET", "finance_routes.finance_attribution_dimensions"),
+    ("/api/v2/finance/lines/{line_id}/attribution", "GET", "finance_routes.finance_line_attribution"),
+    ("/api/v2/finance/bills", "GET", "finance_routes.finance_bills"),
+    ("/api/v2/finance/bills/{bill_id}", "GET", "finance_routes.finance_bill"),
+    ("/api/v2/estimates", "GET", "finance_routes.finance_estimates"),
+    ("/api/v2/locations", "GET", "finance_routes.finance_locations"),
+    ("/api/v2/items", "GET", "finance_routes.finance_items"),
+    ("/api/v2/items/{item_id}", "GET", "finance_routes.finance_item"),
+    ("/api/v2/projects", "GET", "finance_routes.finance_projects"),
+    ("/api/v2/projects/{project_id}", "GET", "finance_routes.finance_project"),
+    ("/api/v2/finance/invoices", "GET", "finance_routes.finance_invoices"),
+    ("/api/v2/finance/invoices/{invoice_id}", "GET", "finance_routes.finance_invoice"),
+    ("/api/v2/finance/contacts", "GET", "finance_routes.finance_contacts"),
+    ("/api/v2/finance/chart", "GET", "finance_routes.finance_chart"),
+    ("/api/v2/finance/pay-from", "GET", "finance_routes.finance_pay_from"),
+    ("/api/v2/finance/feed/{feed_id}/expected", "GET", "finance_routes.finance_feed_expected"),
+    ("/api/v2/finance/inbox", "GET", "finance_routes.finance_inbox"),
+    ("/api/v2/finance/reports/{kind}", "GET", "finance_routes.finance_report"),
+    ("/api/v2/finance/tax/sales-tax", "GET", "finance_routes.finance_sales_tax"),
+    ("/api/v2/finance/tax/sales-tax.csv", "GET", "finance_routes.finance_sales_tax_csv"),
+    ("/api/v2/finance/tax/1099", "GET", "finance_routes.finance_form_1099"),
+    ("/api/v2/finance/tax/1099.csv", "GET", "finance_routes.finance_form_1099_csv"),
+    ("/api/v2/finance/search", "GET", "finance_routes.finance_search"),
+    ("/api/v2/finance/metrics/{name}", "GET", "finance_routes.finance_metric"),
+    ("/api/v2/finance/unattributed", "GET", "finance_routes.finance_unattributed"),
+    ("/api/v2/finance/close/{month}", "GET", "finance_routes.finance_close"),
+    ("/api/v2/finance/action-kinds", "GET", "finance_routes.finance_action_kinds"),
+    ("/api/v2/finance/connections", "POST", "finance_routes.finance_connect"),
+    ("/api/v2/finance/books/connect", "POST", "finance_routes.finance_books_connect"),
+    ("/api/v2/finance/books/return/{flow}", "GET", "finance_routes.finance_books_return"),
+    ("/api/v2/finance/books/{connection_id}/disconnect", "POST", "finance_routes.finance_books_disconnect"),
+    ("/api/v2/finance/lines/{account_id}", "GET", "finance_routes.finance_line"),
+    ("/api/v2/finance/receipts", "GET", "finance_routes.finance_receipts"),
+    ("/api/v2/finance/actions", "POST", "finance_routes.finance_act"),
+    ("/api/v2/finance/actions/{action_id}", "GET", "finance_routes.finance_action"),
+    ("/api/v2/finance/ad-accounts", "GET", "finance_ads_routes.finance_ad_accounts"),
+    ("/api/v2/finance/campaigns", "GET", "finance_ads_routes.finance_campaigns_month"),
+    ("/api/v2/finance/ad-imports", "POST", "finance_ads_routes.finance_ad_import_save"),
+    ("/api/v2/finance/ad-imports/run", "POST", "finance_ads_routes.finance_ad_import_run"),
+    ("/api/v2/finance/ad-accounts/{ad_account_id}", "PATCH", "finance_ads_routes.finance_ad_account_patch"),
+    ("/api/v2/finance/bills-address", "PUT", "bills_address.bills_address_set"),
+)
+
+
+def test_finance_mounts_its_three_routers_in_their_old_order_and_serves_nothing_else(api):
+    """create_app adds Finance's routes through its registration's `mount` (A-4): each route at a Finance path and
+    method is served once, by its Finance handler, in the order before the move, whichever module adds it."""
+    from backend.modules.finance import finance_ads_routes, finance_routes
+
+    wanted = {(path, methods) for path, methods, _ in FINANCE_ROUTES}
+    served = []
+    for route in api.app.routes:
+        methods = ",".join(sorted(getattr(route, "methods", None) or ()))
+        if (getattr(route, "path", ""), methods) in wanted:
+            endpoint = route.endpoint
+            where = endpoint.__module__.removeprefix("backend.modules.finance.")
+            served.append((route.path, methods, f"{where}.{endpoint.__name__}"))
+    assert len(FINANCE_ROUTES) == 54 and served == list(FINANCE_ROUTES)
+    assert not hasattr(finance_routes, "install") and not hasattr(finance_ads_routes, "install")
 
 
 def test_the_factory_manager_route_stays_on_a_router_nothing_includes(api):

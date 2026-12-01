@@ -140,7 +140,7 @@ async def keep_alive(store, stop):
     """What a real install's scheduler and a runner's heartbeat would keep true: the computers look
     online, the scheduler looks alive, and a message to a bot is answered (once) that this is a demo. Finance's demo
     work (its bank worker and short jobs against a local fake Mercury) is Finance's own, started with the lifespan
-    (backend/finance/lifespan.py)."""
+    (backend/modules/finance/finance/lifespan.py)."""
     while not stop.is_set():
         try:
             await asyncio.to_thread(tick, store)

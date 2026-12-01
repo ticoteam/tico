@@ -10,11 +10,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from backend import company_server, hook_relay
-from backend.finance import actions as FA
-from backend.finance import books_link
-from backend.finance.store import banking as SK
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import books_link
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.hook_relay import hq, service  # noqa: F401
 from backend.tests.helpers.finance_fixtures import AT, OWNER, act, books, finance_template, store  # noqa: F401

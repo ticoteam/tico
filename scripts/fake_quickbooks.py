@@ -1,5 +1,5 @@
 """A stand-in for QuickBooks Online's API for end-to-end runs on a developer's computer: stdlib only, on 127.0.0.1, in
-memory. It answers the calls backend/finance/qbo.py makes (query paging, WHERE and counts, CDC, creates and updates by
+memory. It answers the calls backend/modules/finance/finance/qbo.py makes (query paging, WHERE and counts, CDC, creates and updates by
 RequestId and Id, deletes and voids with SyncToken), in the shapes that client parses. Point Tico at it with TICO_QUICKBOOKS_BASE=http://127.0.0.1:<port>.
 Nothing here reaches the network.
 

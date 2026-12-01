@@ -8,12 +8,12 @@ import sqlite3
 
 import pytest
 
-from backend.finance import reads as FR
-from backend.finance import tab
-from backend.finance.core import attribution as CA
-from backend.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_FOUND, FinanceError
-from backend.finance.store import attribution as ATT
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tab
+from backend.modules.finance.finance.core import attribution as CA
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_FOUND, FinanceError
+from backend.modules.finance.finance.store import attribution as ATT
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_fixtures import (
     AT,
     OWNER,

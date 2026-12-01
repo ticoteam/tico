@@ -1,4 +1,4 @@
-"""Invoice emails (backend/finance/delivery.py): a reminder or an invoice reaches the customer only under an OK of its
+"""Invoice emails (backend/modules/finance/finance/delivery.py): a reminder or an invoice reaches the customer only under an OK of its
 frozen send (backend/task_asks.py, `email_send:<id>`) that Finance asks for when the action commits, for these
 recipients and this exact text. The
 Bookkeeper sends it; Finance never does. A bot cannot issue or decide one; a failed send raises one Needs-you, and so does
@@ -16,10 +16,10 @@ from backend import bot_settings as BS
 from backend import hubdb as H
 from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_asks
-from backend.finance import actions as FA
-from backend.finance import delivery
-from backend.finance import jobs
-from backend.finance.core.errors import CONFLICT, DENIED, NOT_AVAILABLE, FinanceError
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import delivery
+from backend.modules.finance.finance import jobs
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, NOT_AVAILABLE, FinanceError
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_oks import give
 

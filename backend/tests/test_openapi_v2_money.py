@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.finance_fixtures import AT, OWNER, _seed, account, act, open_views, spend
 from backend.tests.helpers.finance_tab import _bank

@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance.core import feeds as F
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.core import feeds as F
 from backend.tests.helpers.api import headers, post  # noqa: F401
 from backend.tests.helpers.triggers import hook
 from backend.tests.helpers.finance_fixtures import AT, MERCURY, OWNER, act
@@ -117,7 +117,7 @@ BOOKS_ADDRESS = "books-addr-secret-0123456789"
 def _books_trigger(api):
     """A QuickBooks books connection and the Finance trigger for it: an `intuit` trigger with an address secret and a
     signing secret the install may hold, which must not make a call count here."""
-    from backend.finance.store import mirror as SX
+    from backend.modules.finance.finance.store import mirror as SX
     from backend.triggers import digest
 
     store = api.app.state.store

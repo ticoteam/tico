@@ -94,7 +94,7 @@ def run_invariants(store, auth, at, failures=None):
 
 
 def run_bookkeeper_check(store, auth, at, failures=None):
-    # The Finance Owner's Finance work queue, read in plain code (backend/bookkeeper.py). Nothing new is a quiet run: no task
+    # The Finance Owner's Finance work queue, read in plain code (backend/modules/finance/bookkeeper.py). Nothing new is a quiet run: no task
     # and no model call. Something new opens or updates one "Books check" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_check", failures, "bookkeeper") as run:
         from . import area_hooks
@@ -105,7 +105,7 @@ def run_bookkeeper_check(store, auth, at, failures=None):
 
 
 def run_bookkeeper_watch(store, auth, at, failures=None):
-    # The Finance Owner's Watch (backend/bookkeeper.py watch): runway, unusual spend, duplicate charges and price increases,
+    # The Finance Owner's Watch (backend/modules/finance/bookkeeper.py watch): runway, unusual spend, duplicate charges and price increases,
     # read in plain code. Nothing new is a quiet run; something new opens or updates one "Watch" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_watch", failures, "bookkeeper") as run:
         from . import area_hooks
@@ -116,7 +116,7 @@ def run_bookkeeper_watch(store, auth, at, failures=None):
 
 
 def run_bookkeeper_rules_digest(store, auth, at, failures=None):
-    # The weekly digest of posting rules made that week (backend/bookkeeper.py rules_digest). No new rule is a quiet run.
+    # The weekly digest of posting rules made that week (backend/modules/finance/bookkeeper.py rules_digest). No new rule is a quiet run.
     with SR.recording(store, "bookkeeper_rules_digest", failures, "bookkeeper") as run:
         from . import area_hooks
 

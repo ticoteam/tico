@@ -15,8 +15,8 @@ import time
 import pytest
 
 from backend import hook_relay, hubdb as H, rules, triggers, webhook_hooks
-from backend.finance import actions as FA
-from backend.finance.core import feeds as F
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.core import feeds as F
 from backend.store_hooks import StoreHooks
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.finance_fixtures import AT, MERCURY, OWNER

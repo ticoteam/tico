@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
-from backend.finance import qbo as QC
-from backend.finance import reads as FR
-from backend.finance.core.errors import NOT_AVAILABLE
+from backend.modules.finance.finance import qbo as QC
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core.errors import NOT_AVAILABLE
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_mirror import _connection, _drain, _mirror
 from backend.tests.helpers.wait import wait_for

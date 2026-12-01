@@ -44,7 +44,7 @@ def bank(api, audience=ONLY):
 
 
 def finance_source(api, credential, name=""):
-    """A Finance source (fin_connections, as backend/finance/store/schema.py makes it) reading `credential`."""
+    """A Finance source (fin_connections, as backend/modules/finance/finance/store/schema.py makes it) reading `credential`."""
     with api.app.state.store.transaction() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS fin_connections (
           id TEXT PRIMARY KEY, provider TEXT NOT NULL,

@@ -8,21 +8,21 @@ from typing import Any
 import pytest
 
 from backend import hook_relay
-from backend.finance import actions as FA
-from backend.finance import books_link, books_sync, documents, mirror
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo as Q
-from backend.finance.core.ledger import Account
-from backend.finance.core.errors import CONFLICT, NOT_AVAILABLE
-from backend.finance.setup import CHART as DEFAULT_CHART
-from backend.finance.store import access as SA
-from backend.finance.store import ap as SAP
-from backend.finance.store import banking as SK
-from backend.finance.store import ledger as SL
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import books_link, books_sync, documents, mirror
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.core.ledger import Account
+from backend.modules.finance.finance.core.errors import CONFLICT, NOT_AVAILABLE
+from backend.modules.finance.finance.setup import CHART as DEFAULT_CHART
+from backend.modules.finance.finance.store import access as SA
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_ap import _bill as _native_bill
 from backend.tests.helpers.finance_ap import _ingest, _txn
 from backend.tests.helpers.finance_ap import _vendor as _native_vendor

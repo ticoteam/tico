@@ -6,12 +6,12 @@ import json
 
 import pytest
 
-from backend.finance.actions import FinanceError
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance import tab as TB
-from backend.finance.core.org import Org, Team
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance.actions import FinanceError
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tab as TB
+from backend.modules.finance.finance.core.org import Org, Team
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_tab import _bank
 from backend.tests.helpers.api import get  # noqa: F401
 from backend.tests.helpers.finance_fixtures import (

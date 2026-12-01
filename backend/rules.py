@@ -1361,7 +1361,7 @@ def _run_create_task(conn, rule_id, by, params, values, *, event, subject, revis
 
 # The event actions: `wake_bot {bot, text}`, `send_webhook {webhook, type, data}`, `create_task {owner, title, body}`,
 # `forward {webhook}`, and each module's, registered by the module (register_event_action: Finance's three,
-# backend/modules/areas/registration.py). Each returns its result row.
+# backend/modules/finance/registration.py). Each returns its result row.
 EVENT_RUNNERS = {
     "wake_bot": _run_wake_bot,
     "send_webhook": _run_send_webhook,

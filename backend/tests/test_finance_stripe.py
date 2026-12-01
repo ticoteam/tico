@@ -13,13 +13,13 @@ import pytest
 
 from backend import trigger_presets as P
 from backend import webhook_hooks
-from backend.finance import actions as FA
-from backend.finance import banking, documents, stripe_post, stripe_sync, sync
-from backend.finance.context import load
-from backend.finance.store import banking as store_banking
-from backend.finance.core import feeds as F
-from backend.finance.core.errors import FinanceError
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import banking, documents, stripe_post, stripe_sync, sync
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.store import banking as store_banking
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.mercury import Answer
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.finance_fixtures import (
     AT,

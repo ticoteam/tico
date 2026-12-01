@@ -5,9 +5,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from collections.abc import Mapping
 from typing import Any
-from backend.finance import mirror
-from backend.finance.core import mirror as M
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import mirror
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account
 
 

@@ -281,7 +281,7 @@ def permitted(c, who, credential, admins):
 
 def usable(c, who, credential, admins):
     """Whether `who` may put this credential to use, so that Tico sends its value somewhere for them (a Finance
-    connection, backend/finance/store/tico.py `may_use_credential`). It is the rule GET /api/v2/credentials lists by.
+    connection, backend/modules/finance/finance/store/tico.py `may_use_credential`). It is the rule GET /api/v2/credentials lists by.
     A person may use a credential they may reveal (`permitted`: a grant, or a credential administrator) or one they
     stored for a bot (`owned`), never a key of a tool they may not see. A bot may use what it holds a grant to
     (`effective_grant`), not a default read: the proxy holds those to reads, and this sends the key itself. A website

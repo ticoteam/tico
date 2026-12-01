@@ -4,9 +4,9 @@ freezes its cards) is listed read-only beside the rules; the cutoff code paths e
 
 from datetime import date
 
-from backend.finance import tab_money
-from backend.finance.core import gates as G
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import tab_money
+from backend.modules.finance.finance.core import gates as G
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_fixtures import OWNER, act, books, finance_template, store  # noqa: F401
 
 DAY = date(2026, 10, 31)

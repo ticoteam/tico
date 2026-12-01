@@ -99,10 +99,11 @@ def big_t(match):
 
 
 # Product areas outside Tico's Core. Core backend code may not import them; they may import Core and each other. Matched
-# against the first name under backend/ (a module or a package). finance.actions is Finance like the rest of it: Core
-# reaches Finance through backend/area_hooks.py and the registries Finance fills (webhook_hooks, rules, custody_hooks).
-# The channel names (calendar_ to gcal_) moved to backend/modules/channels/ (C-4c) and stay here, so a new file
-# under one of them at the top of backend/ is Non-Core too; Core imports of the moved ones are core-imports-module, a ban.
+# against the first name under backend/ (a module or a package). Core reaches Finance through backend/area_hooks.py and
+# the registries Finance fills (webhook_hooks, rules, custody_hooks). Finance (finance, finance_routes,
+# finance_ads_routes, bookkeeper, bills_address; A-4) moved to backend/modules/finance/ and the channel names (calendar_
+# to gcal_) to backend/modules/channels/ (C-4c). Their names stay here, so a new file under one of them at the top of
+# backend/ is Non-Core too; Core imports of the moved ones are core-imports-module, a ban.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
     r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp|gcal_\w+"

@@ -8,7 +8,7 @@ import pytest
 from backend import auth as auth_mod
 from backend import channel_hooks as CH
 from backend import execution, model_subscriptions
-from backend.finance import actions as FA
+from backend.modules.finance.finance import actions as FA
 from backend.models import Completion
 from backend.run_diagnostics import HANDED_BACK
 from backend.store import H, Problem

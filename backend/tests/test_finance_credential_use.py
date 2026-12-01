@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import banking, sync
-from backend.finance.store import tico as FT
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import banking, sync
+from backend.modules.finance.finance.store import tico as FT
 from backend.store import Store
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.finance_fixtures import (  # noqa: F401
@@ -184,7 +184,7 @@ def test_a_sync_reads_the_key_while_its_connector_may_use_it_and_refuses_once_th
     with books.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=? WHERE id=?", (AT, gid))
         c.execute("UPDATE fin_connections SET next_sync_at=NULL WHERE id=?", (cid,))
-    with caplog.at_level(logging.WARNING, logger="backend.finance.key_use"):
+    with caplog.at_level(logging.WARNING, logger="backend.modules.finance.finance.key_use"):
         assert sync.connection(books, vault, cid, make=make, at=AT) == "refused"
     assert tokens == ["mercury-secret-0001"]  # never read again
     with books.read() as c:

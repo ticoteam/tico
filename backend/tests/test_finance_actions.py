@@ -10,8 +10,8 @@ import pytest
 from backend import hubdb as H
 from backend import task_asks
 from backend.config import Settings
-from backend.finance import actions as FA
-from backend.finance import reads as FR
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import open_views, AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_oks import give, send_back, withdraw

@@ -10,10 +10,10 @@ from pathlib import Path
 
 from backend import hubdb as H
 from backend import usage_limits
-from backend.finance import actions as FA
-from backend.finance import gateway_sync
-from backend.finance import reads as FR
-from backend.finance.store import tico as finance_tico
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import gateway_sync
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import tico as finance_tico
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -427,7 +427,7 @@ def test_a_repeated_late_report_never_settles_a_hold_the_posting_freed(books):
 
 
 def test_a_bots_own_allocation_is_its_to_spend(books):
-    from backend.finance import jobs
+    from backend.modules.finance.finance import jobs
 
     with books.transaction() as c:
         ai = budget(c, "AI services")
@@ -759,7 +759,7 @@ def test_a_claim_fits_what_is_left_along_the_whole_budget_path(books):
 
 
 def test_a_quarter_budgets_gateway_cut_is_made_again_each_month(books, monkeypatch, caplog):
-    from backend.finance import jobs
+    from backend.modules.finance.finance import jobs
 
     monkeypatch.setattr(usage_limits, "LOGGED", set())
     with books.transaction() as c:

@@ -1,13 +1,14 @@
 # pyright: strict
-"""How Core reaches Finance, Market and the lenses, the Non-Core areas still at the top of backend/, without importing
-them (scripts/landmines.py `core-imports-app`). Each area registers here what Core calls of it
-(backend/modules/areas/registration.py, called by backend/api_routing.py register_modules), and Core reads it with
+"""How Core reaches Finance, Market and the lenses, Non-Core areas, without importing them (scripts/landmines.py
+`core-imports-app`, and `core-imports-module` for Finance under backend/modules/finance/). Each area registers here what
+Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/areas/registration.py for Market
+and the lenses, each called by backend/api_routing.py register_modules), and Core reads it with
 `finance()`, `market()` or `lenses()`. Only backend/app.py and backend/store.py, which build and start the app, still
 import an area themselves.
 
-- Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): Finance upkeep's reads and the Finance
+- Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
-  and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
+  and the bills address (backend/modules/finance/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
   Also the CI budget and its holds (backend/ci_runs.py), the Finance lines a bot is handed at its turn start
   (execution), the budget cutoffs that hold a bot or refuse a video (usage_limits, providers_routes), who may edit a
   Finance trigger (triggers), what a reader sees of a book's contacts (the Directory's read rule,
@@ -171,7 +172,7 @@ class Finance(Protocol):
         ...
 
     def ensure_setup(self, c: Any, owner_email: str) -> bool:
-        """Finance set up on this install (backend/finance/setup.py), at each start: idempotent, one short step."""
+        """Finance set up on this install (backend/modules/finance/finance/setup.py), at each start: idempotent, one short step."""
         ...
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:

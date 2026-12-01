@@ -2,8 +2,8 @@
 
 from pathlib import Path
 from backend import bot_settings as BS
-from backend import bookkeeper as BK
-from backend.finance import actions as FA
+from backend.modules.finance import bookkeeper as BK
+from backend.modules.finance.finance import actions as FA
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, post, ready, runner  # noqa: F401
 from backend.tests.helpers.finance_fixtures import MERCURY, OWNER, FakeMercury, account, act, connect, sync_once  # noqa: F401
@@ -15,7 +15,7 @@ CONFIG = {"template": "finance-owner", "name": "finance-owner", "runtime": "fake
 
 def hire(api):
     """The Bookkeeper as the product makes it once Finance is set up: its template, its default rights (book, ap, ar,
-    pay, cards: backend/bookkeeper.py grant_defaults), and the Everything view the owner is asked to grant. Returns a
+    pay, cards: backend/modules/finance/bookkeeper.py grant_defaults), and the Everything view the owner is asked to grant. Returns a
     run token for the bot, the credential its hub calls carry."""
     store = api.app.state.store
     with store.transaction() as c:

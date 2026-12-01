@@ -1,4 +1,4 @@
-"""Platform share (backend/finance/platform_share.py): an ad platform's charge on the platform's own vendor contact counts for
+"""Platform share (backend/modules/finance/finance/platform_share.py): an ad platform's charge on the platform's own vendor contact counts for
 each bot in proportion to the platform's spend for that bot over the charge's window. The split is exact to the cent,
 the spend no current bot owns stays unattributed, a charge's window runs from the previous charge (so two charges never
 share spend), a person's or bot's override and a vendor rule both beat it, a descriptor-only charge gets none, an import
@@ -9,14 +9,14 @@ it with its outbox untouched."""
 import sqlite3
 
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance import attribution, budgeting
-from backend.finance import platform_share as PS
-from backend.finance.context import load
-from backend.finance.core.org import SYSTEM
-from backend.finance.store import ads as SA
-from backend.finance.store import ap as SAP
-from backend.finance.store import attribution as ATT
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance import attribution, budgeting
+from backend.modules.finance.finance import platform_share as PS
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.org import SYSTEM
+from backend.modules.finance.finance.store import ads as SA
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import attribution as ATT
 from backend.store import Store
 from backend.tests.helpers.finance_ad_spend import http, meta
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, spend, store  # noqa: F401

@@ -3,8 +3,8 @@
 import sqlite3
 from backend import bot_settings as BS
 from backend import hubdb as H
-from backend.finance import ad_import as AI
-from backend.finance.store import ads as SA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance.store import ads as SA
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act
 

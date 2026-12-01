@@ -1572,7 +1572,7 @@ def _outcome(c, row, status, detail=""):
         words = "Not sent: " + (detail or "the mail service refused it") if status == "failed" else UNCONFIRMED
         task_asks.not_done(c, rid, words[:300] + ". Nothing else goes out under this OK.")
     if row["via"] == "finance":
-        from backend.finance import delivery as finance_delivery
+        from backend.modules.finance.finance import delivery as finance_delivery
 
         finance_delivery.outcome(c, dict(row), status, detail)
 

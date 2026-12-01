@@ -12,14 +12,14 @@ import pytest
 
 from backend import hubdb as H
 from backend import task_asks
-from backend.finance import actions as FA
-from backend.finance import budgeting
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core import budgets as B
-from backend.finance.core.errors import FinanceError
-from backend.finance.store import budgets as SB
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import budgets as B
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.store import budgets as SB
+from backend.modules.finance.finance.store import ledger as SL
 from backend.tests.helpers.finance_fixtures import (
     open_views,
     AT,

@@ -7,8 +7,8 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.bookkeeper import VIEW_TITLE
-from backend.finance import tab_money
+from backend.modules.finance.bookkeeper import VIEW_TITLE
+from backend.modules.finance.finance import tab_money
 from backend.modules.demo.demo_sections.finance import FINANCE_OWNER, CONTENT as C
 
 

@@ -6,11 +6,11 @@ view_as reaches lines, expenses and budgets."""
 
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance import tab as FT
-from backend.finance.actions import FinanceError
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tab as FT
+from backend.modules.finance.finance.actions import FinanceError
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.finance_fixtures import (
     open_views,
@@ -322,7 +322,7 @@ def test_the_bills_address_and_a_books_disconnect_are_actions_only_a_finance_adm
 def test_the_finance_approver_is_the_owner_until_the_owner_names_a_person(books):
     """Spec §16: the finance approver is the owner by default, with a setting to name one person. Only the owner sets it,
     and a bot can't be named."""
-    from backend.finance.context import load
+    from backend.modules.finance.finance.context import load
 
     with books.transaction() as c:
         assert load(c, AT).approver_setting() == ""
@@ -350,7 +350,7 @@ def test_budgets_read_at_a_date_show_the_version_in_effect_then(books):
 def test_view_as_reaches_lines_and_budgets_and_only_for_the_owner(api):
     store = api.app.state.store
     with store.transaction() as c:
-        from backend.finance import actions as FA
+        from backend.modules.finance.finance import actions as FA
 
         assert FA.ensure_setup(c, store.settings.owner_email)
         open_views(c)  # ben sees his own expenses, so viewing as him reads something
@@ -698,7 +698,7 @@ def test_only_a_request_that_returns_a_private_line_leaves_a_row_and_only_one(ap
     line writes nothing. Eve holds full detail of account 6900: her P&L and the line's own detail return it and leave one
     row each; a metric and a contact search do not return it and leave none. Every other route follows the same rule: a
     row exactly when the answer carries the line. The owner's requests add none."""
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
     from backend.tests.helpers.finance_fixtures import _seed
 
     store = api.app.state.store
@@ -761,7 +761,7 @@ def test_only_a_request_that_returns_a_private_line_leaves_a_row_and_only_one(ap
 def test_a_csv_export_is_recorded_for_whoever_it_was_made_for(api):
     """Spec 7.5: exports record who they were made for. The sales tax CSV the owner downloads leaves a row naming the
     owner and the export; nothing is stored, so there is no copy to expire."""
-    from backend.finance import actions as FA
+    from backend.modules.finance.finance import actions as FA
     from backend.tests.helpers.finance_fixtures import _seed
 
     store = api.app.state.store
@@ -778,8 +778,8 @@ def test_a_csv_export_is_recorded_for_whoever_it_was_made_for(api):
 def test_a_person_who_leaves_on_the_people_route_leaves_their_team_grant_at_once(api):
     """Spec 7.5: grants follow the org chart and membership. The people route writes the roster itself, not through the
     roster save, so it runs Finance's revalidation too: the team grant forgets the leaver at once."""
-    from backend.finance import actions as FA
-    from backend.finance.store import access as SA
+    from backend.modules.finance.finance import actions as FA
+    from backend.modules.finance.finance.store import access as SA
     from backend.tests.helpers.finance_fixtures import _seed
 
     store = api.app.state.store
@@ -805,9 +805,9 @@ def test_a_fault_in_the_org_revalidation_leaves_the_person_update_and_no_partial
     action runs the revalidation again."""
     import json
 
-    from backend.finance import actions as FA
-    from backend.finance import handlers
-    from backend.finance.store import access as SA
+    from backend.modules.finance.finance import actions as FA
+    from backend.modules.finance.finance import handlers
+    from backend.modules.finance.finance.store import access as SA
     from backend.tests.helpers.finance_fixtures import _seed
 
     store = api.app.state.store

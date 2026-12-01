@@ -1,6 +1,6 @@
 """A stand-in for Mercury's API for end-to-end runs on a developer's computer: stdlib only, on 127.0.0.1, in memory.
 
-It answers the endpoints backend/finance/mercury.py calls, in the shapes that client parses, starting from the recorded
+It answers the endpoints backend/modules/finance/finance/mercury.py calls, in the shapes that client parses, starting from the recorded
 answers in backend/tests/fixtures/mercury/responses.json. Point Tico at it with TICO_MERCURY_BASE=http://127.0.0.1:<port>/api/v1
 (scripts/finance_e2e.sh does this). Nothing here reaches the network.
 
@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def mercury(method: str, path: str, q: dict, body: dict) -> tuple[int, dict]:
-    """One Mercury endpoint, for the shapes backend/finance/mercury.py reads."""
+    """One Mercury endpoint, for the shapes backend/modules/finance/finance/mercury.py reads."""
     parts = path.strip("/").split("/")
     limit = int(one(q, "limit", "500") or 500)
     after = one(q, "start_after")

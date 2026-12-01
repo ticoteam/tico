@@ -2,7 +2,7 @@
 """Webhook presets and deliveries a module owns (backend/triggers.py, backend/hook_relay.py), registered by the module.
 
 A module whose provider calls a Tico trigger (Finance: Mercury's bank events, Stripe's balance events, QuickBooks' and
-Xero's changes) registers here once a process (backend/modules/areas/registration.py, called from backend/api_routing.py
+Xero's changes) registers here once a process (backend/modules/finance/registration.py, called from backend/api_routing.py
 `register_modules`):
 - `Owned`: the presets that make a trigger the module's (its `consumer`), the ones Tico HQ checks (they come only over
   the Gateway relay), each preset's default `type_from`, and the system relay trigger its HQ envelopes arrive on. How

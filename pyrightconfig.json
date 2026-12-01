@@ -11,7 +11,7 @@
     "backend/migrations/renames_data.py"
   ],
   "strict": [
-    "backend/finance",
+    "backend/modules/finance/finance",
     "backend/records"
   ],
   "pythonPlatform": "Linux",

@@ -320,7 +320,7 @@ WAVE_1 = ["cloud_machines", "directory", "docs", "hook_relay", "sleep_idle"]
 WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retention"]
 # Wave 3: screen_relay starts only with a relay URL, which a test server has none of (test_screen_relay_loop.py).
 WAVE_3 = ["granola", "inbound", "media", "timing"]
-# Finance's own (backend/finance/lifespan.py), started through its module's lifespan registration.
+# Finance's own (backend/modules/finance/finance/lifespan.py), started through its module's lifespan registration.
 MODULES = ["finance_upkeep"]
 LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3 + MODULES)
 

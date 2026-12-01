@@ -720,6 +720,25 @@ def test_a_module_under_backend_modules_is_not_core():
     assert hits(CORE, text) == {"core-imports-app": 3}
 
 
+def test_finance_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
+    """A-4 moved Finance into backend/modules/finance/. A Core import of it is core-imports-module, a ban, except in the
+    registrars; a new finance*.py, bookkeeper or bills_address at the top of backend/ is still Non-Core, so a Core
+    import of one counts, and the file itself is not Core."""
+    moved = (
+        "from .modules.finance import registration\n"
+        "from backend.modules.finance.finance import actions\n"
+        "from .modules.finance import bookkeeper\n"
+    )
+    assert hits(CORE, moved) == {"core-imports-module": 3}
+    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
+        assert hits(path, moved) == {}, path
+    assert hits(CORE, "from . import finance_extra, bookkeeper, bills_address\nfrom .finance import x\n") == {
+        "core-imports-app": 4
+    }
+    for path in ("backend/finance_extra.py", "backend/bookkeeper.py", "backend/finance/x.py"):
+        assert not landmines.core_backend(path), path
+
+
 def test_a_core_module_named_like_a_module_package_is_not_one():
     text = "from . import modules_list, support, demo, feedback\nfrom .support_notes import x\n"
     assert hits(CORE, text) == {}
@@ -1193,7 +1212,8 @@ def test_company_import_listening_librarian_and_inbound_import_no_finance_or_mar
 def test_only_the_composition_root_imports_an_app_area():
     """Every other Core file reaches Finance, the Finance Owner, Market and the lenses through backend/area_hooks.py
     (C-5e): backend/app.py and backend/store.py, which build and start the app, are the only Core files left that
-    core-imports-app counts."""
+    core-imports-app counts, and only for Market and the lenses: app.py's three Finance route imports moved under
+    backend/modules/finance/ (A-4), where a registrar's import is not counted."""
     root = Path(__file__).resolve().parents[2]
     hits = {}
     for file in sorted((root / "backend").rglob("*.py")):
@@ -1202,7 +1222,7 @@ def test_only_the_composition_root_imports_an_app_area():
             continue
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
-    assert hits == {"backend/app.py": 9, "backend/store.py": 2}
+    assert hits == {"backend/app.py": 6, "backend/store.py": 2}
 
 
 # The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).

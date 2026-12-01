@@ -429,7 +429,7 @@ def test_a_finance_oks_row_names_its_payee_and_amount_to_its_parties_only_cached
     payee may hold a "; "), without its action id; on a task of its own title too, and in the summary MCP reads.
     Handed to Ben, an Admin, he reads it as a party; made a plain member, a page cut from his held list
     (backend/needs_cache.py) is checked again and he reads only that it waits on a person's OK."""
-    from backend.finance.store.tico import OK_LINE
+    from backend.modules.finance.finance.store.tico import OK_LINE
     from backend.tests.helpers.api import as_member
 
     as_bot(api)
@@ -931,7 +931,7 @@ def test_a_finance_oks_line_says_what_it_does_and_its_tasks_chat_says_no_more_th
     """The walkthrough's five Finance OKs read only "OK this in Finance?". The ask's own line now says what the action
     does (only its parties read that line); the filed task's opening message, which reaches every reader of the task,
     stays the plain line."""
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.store import tico
 
     as_bot(api)
     content = {"source": "finance", "action_id": "fa9", "kind": "payment_send", "what": "Pay 540.00 USD to Acme"}

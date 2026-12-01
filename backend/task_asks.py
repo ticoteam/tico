@@ -189,7 +189,7 @@ _ON_OK_STORES: StoreHooks[Callable[..., object]] = StoreHooks()
 
 def register_on_ok(kind: str, step: Callable[..., object] | None, *, store: object = None) -> None:
     """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Growth
-    proposal: backend/modules/growth/registration.py, a Finance action: backend/modules/areas/registration.py). With
+    proposal: backend/modules/growth/registration.py, a Finance action: backend/modules/finance/registration.py). With
     `store`, that store's own step (backend/store_hooks.py), never another store's; None there is its module off in that
     store, where an OK of its kind is refused rather than handed to the process's step."""
     if store is not None:
@@ -212,7 +212,7 @@ def on_ok(conn: "sqlite3.Connection", kind: str) -> Callable[..., object] | Off 
 # is refused, never recorded with nothing done or given by whoever it was asked of.
 NEEDS_STEP = ("growth",)
 # Kinds whose OK is its module's step and nothing else, under the usual rule for who may give it: a Finance action is
-# done by Finance's step in the OK's transaction (backend/modules/areas/registration.py). With no step registered in
+# done by Finance's step in the OK's transaction (backend/modules/finance/registration.py). With no step registered in
 # the OK's store, the OK is refused and stays waiting, never recorded with its action skipped.
 STEP_REQUIRED = ("finance",)
 

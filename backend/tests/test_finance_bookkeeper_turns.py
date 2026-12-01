@@ -12,8 +12,8 @@ the gap is a test of its own (`test_gap_the_bot_can_list_accounts`)."""
 from pathlib import Path
 
 from backend import bot_settings as BS
-from backend import bookkeeper as BK
-from backend.finance import actions as FA
+from backend.modules.finance import bookkeeper as BK
+from backend.modules.finance.finance import actions as FA
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, post, ready, runner  # noqa: F401
 from backend.tests.helpers.finance_fixtures import MERCURY, OWNER, FakeMercury, account, act, connect, sync_once  # noqa: F401

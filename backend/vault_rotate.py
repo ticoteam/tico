@@ -30,7 +30,7 @@ from sealed data (`_rekey_modules`); the others are short-lived and simply stop 
   same Idempotency-Key, is refused as a conflict instead of replayed (idempotency rows expire; `compact` drops them).
 - backend/webhooks.py `destination_change`: destination fingerprints shown on a held edit and kept in its audit event; an
   edit held across the step is shown again.
-- backend/finance/store/tico.py `fingerprint` in an action still waiting for approval (a recipient's `details_fp`, a
+- backend/modules/finance/finance/store/tico.py `fingerprint` in an action still waiting for approval (a recipient's `details_fp`, a
   budget change's `raise_check`): the payload is what was approved, so it is not rewritten; see `_rekey_modules`.
 """
 

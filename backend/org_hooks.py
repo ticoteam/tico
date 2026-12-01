@@ -2,7 +2,7 @@
 """Who hears that the org chart changed: a person joined, left or moved, a bot was added, archived, or given a new
 manager or team. Core calls `changed(c)` in the transaction of the change; each module that follows the org chart
 subscribes once a process (Finance, whose view grants follow it at once, spec 7.5:
-backend/modules/areas/registration.py). With nobody subscribed, a change tells nobody."""
+backend/modules/finance/registration.py). With nobody subscribed, a change tells nobody."""
 
 from collections.abc import Callable
 from typing import Any

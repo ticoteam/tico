@@ -1,5 +1,5 @@
-"""Finance's background work as Finance's own lifespan registration (backend/finance/lifespan.py, through
-backend/module_lifespans.py), and the vault Finance seals with, bound to each store (backend/finance/store/tico.py)."""
+"""Finance's background work as Finance's own lifespan registration (backend/modules/finance/finance/lifespan.py, through
+backend/module_lifespans.py), and the vault Finance seals with, bound to each store (backend/modules/finance/finance/store/tico.py)."""
 
 import ast
 import dataclasses
@@ -16,9 +16,9 @@ from backend import background, module_lifespans
 from backend import system_routines as SR
 from backend.app import create_app
 from backend.credentials import Vault
-from backend.finance import actions as FA
-from backend.finance import ad_import, books_sync, gateway_sync, lifespan, sync
-from backend.finance.store import tico as FT
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import ad_import, books_sync, gateway_sync, lifespan, sync
+from backend.modules.finance.finance.store import tico as FT
 from backend.scheduler import Scheduler
 from backend.store import Store
 from backend.tests.helpers.api import api_settings

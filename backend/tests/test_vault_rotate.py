@@ -83,7 +83,7 @@ def github(store, settings, vault=None):
 def fill(store):
     """A company with a key file and stored secrets of each family: two vault rows (one a finance payee's bank details
     with its fingerprint), a sealed value, and the GitHub App and a directory source sealed with github-app.key."""
-    from backend.finance.core.feeds import details_hash
+    from backend.modules.finance.finance.core.feeds import details_hash
 
     cipher = file_cipher(store)
     app, directory = github(store, store.settings)
@@ -173,8 +173,8 @@ def test_a_migrated_company_keeps_every_secret_and_loses_both_key_files(company)
         assert c.execute("SELECT kms_key FROM credential_keys").fetchone()[0] == KMS_KEY
     # The payee fingerprint is the one Finance computes now, with the fresh key bound to the store: a duplicate is still
     # refused.
-    from backend.finance.core.feeds import details_hash
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.core.feeds import details_hash
+    from backend.modules.finance.finance.store import tico
 
     kept = company.credential_vault
     tico.bind_vault(company, server_vault(company, kms))

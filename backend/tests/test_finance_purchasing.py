@@ -5,16 +5,16 @@ accepted estimate becomes one invoice draft once (a declined one never does)."""
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import budgeting as BG
-from backend.finance import payments as FP
-from backend.finance import documents as DOC
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core import qbo as Q
-from backend.finance.core.errors import NOT_FOUND, FinanceError
-from backend.finance.store import ap as SAP
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting as BG
+from backend.modules.finance.finance import payments as FP
+from backend.modules.finance.finance import documents as DOC
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.core.errors import NOT_FOUND, FinanceError
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import banking as SK
 from backend.records import store as RS
 from backend.tests.helpers.finance_fixtures import (
     ACME_ADDRESS,

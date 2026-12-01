@@ -15,12 +15,12 @@ import httpx
 import pytest
 
 from backend import outbound_http
-from backend.finance import books_link, books_sync, mirror, xero
-from backend.finance.core import ledger as L
-from backend.finance.core import mirror as M
-from backend.finance.core import xero as X
-from backend.finance.store import ledger as SL
-from backend.finance.store import mirror as SX
+from backend.modules.finance.finance import books_link, books_sync, mirror, xero
+from backend.modules.finance.finance.core import ledger as L
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import xero as X
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import mirror as SX
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store
 
 LATER = "2026-10-15T13:00:00.000000Z"

@@ -761,7 +761,7 @@ class Inbound:
                     # A scan another mail provider emailed to the mail-intake inbox becomes a letter (backend/modules/channels/mail/postal_mail.py).
                     if channel_hooks.mail().scan_emailed(c, item):
                         kicked = True
-                    # A bill emailed to the bills address waits for the drain below (backend/bills_address.py).
+                    # A bill emailed to the bills address waits for the drain below (backend/modules/finance/bills_address.py).
                     area_hooks.finance().bill_emailed(c, item)
             # Keep cumulative gap summaries; the cursor commit and gap update are atomic with messages.
             old = json.loads(sync['gaps'])

@@ -466,7 +466,7 @@ CHECK, with `cancelled` mapped. NOT NULL, default `queued`.
 - `canceled`: stopped before it moved.
 - `unknown`: the send got no answer, so the outcome is not known and reconciliation is pending. Not `withheld`.
 
-Transitions (`backend/finance/payments.py`, `backend/finance/store/banking.py`): `queued` to `sending` when the send
+Transitions (`backend/modules/finance/finance/payments.py`, `backend/modules/finance/finance/store/banking.py`): `queued` to `sending` when the send
 starts (`banking.py`); a send that gets no answer goes to `unknown` (`payments.py`); the bank's answer moves it on to
 `submitted`, `awaiting_bank_approval`, `settled`, `returned` or `failed`; a rule, an owner or a bank rejection moves it to
 `canceled`. The OpenAPI v2 enum uses the same list.
@@ -482,7 +482,7 @@ CHECK, with `cancelled` mapped. NOT NULL, default `queued`.
 - `posted`: in the books.
 - `canceled`: stopped before it moved.
 
-Transitions (`backend/finance/transfers.py`, `backend/finance/store/banking.py`): `queued` to `submitted` on send
+Transitions (`backend/modules/finance/finance/transfers.py`, `backend/modules/finance/finance/store/banking.py`): `queued` to `submitted` on send
 (`banking.py`); the bank's answer or an error moves it to `posted`, `unknown` or `failed` (`transfers.py`); `unknown` is
 retried or reconciled; a stopped transfer goes to `canceled`.
 

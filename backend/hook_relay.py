@@ -10,7 +10,7 @@ Notices from Tico Team ride the same queue (backend/tico_notices.py): HQ keeps a
 `_tico`, so a Gateway key alone is enough to receive them. The loop then pulls every minute instead of every 15
 seconds. That relay is recorded only from HQ's list of relays (`system: true`, asked at most hourly, and at once when a
 delivery names a relay not recorded yet); a delivery naming `_tico` from any other relay is dropped and acked. Physical
-mail (backend/modules/channels/mail/postal_mail.py) and the QuickBooks and Xero calls (backend/finance/books_link.py) each have a system relay of
+mail (backend/modules/channels/mail/postal_mail.py) and the QuickBooks and Xero calls (backend/modules/finance/finance/books_link.py) each have a system relay of
 their own, for the triggers `_mail` and `_finance`, under the same rule.
 
 The pull follows the mail loop (backend/inbound.py): `wait=0`, a cursor kept here, an ack after the work is committed,
@@ -515,7 +515,7 @@ class HookRelay:
                 mail.kick()
             return True
         if trigger_id == FINANCE_TRIGGER:
-            # HQ's envelope for a QuickBooks or Xero call (backend/finance/books_link.py): fed only from the relay recorded
+            # HQ's envelope for a QuickBooks or Xero call (backend/modules/finance/finance/books_link.py): fed only from the relay recorded
             # for `_finance`, to what Finance registered for it (backend/webhook_hooks.py), which hands it to the books
             # connection it names. Anything else from that relay is acked and not kept. Where the company runs Finance
             # Off, the envelope is acked and recorded as "Finance is off", and nothing of it is kept.
