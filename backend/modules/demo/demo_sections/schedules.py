@@ -17,6 +17,7 @@ from datetime import timedelta, timezone
 from backend import automations, cloud_access, routines, strategy_bot
 from .. import demo_content as D
 from backend import runner_states
+from backend.execution import AWAKE_GAP
 from ..demo_seed import say_done
 from backend.scheduler import next_due
 from backend.store import H
@@ -24,10 +25,10 @@ from .automations_learnings import _hold_queued, _keep_focus, _release_held
 
 WINDOW = timedelta(days=7)
 START_LAG = timedelta(seconds=12)  # a run's start after its time: the pass fires it and the run's step starts its turn
-CLAIM_POLL = timedelta(
-    seconds=5
-)  # the gap between two claim polls on the demo clock (a computer takes work after 120 s)
-CLAIM_TRIES = 60  # polls a computer makes for a bot's job before it gives up
+# A simulated poll keeps the computer awake, so polls must be closer than the gap that starts a new waking period.
+# One halfway through the gap maintains contact without replaying every empty claim a real runner makes.
+CLAIM_POLL_SECONDS = AWAKE_GAP // 2
+CLAIM_WINDOW_SECONDS = 5 * 60
 # Occurrences this close to the build's now are not played: their runs (a few minutes each, one after another) would
 # finish after now (the three at 9:00 Los Angeles on a weekday take up to 25 minutes). Their schedule's next time is
 # still its first one after now.
@@ -252,9 +253,8 @@ def _computer(b, slug):
 
 
 def _claim(b, slug):
-    """The bot's computer's next job for the bot, polled as the runner polls: an empty claim is a pass, and the next
-    poll comes CLAIM_POLL later on the demo clock."""
-    for _ in range(CLAIM_TRIES):
+    """Claim the bot's next job through the runner API, advancing only the demo clock between polls."""
+    for _ in range(0, CLAIM_WINDOW_SECONDS, CLAIM_POLL_SECONDS):
         # A scheduled run waits on the job hold until the scheduler's release check lets it go (backend/wake_presets.py);
         # the demo has no scheduler, so its routines' runs (wait 0) are let go here as that check would, and nothing else.
         with b.store.transaction() as c:
@@ -266,7 +266,7 @@ def _claim(b, slug):
         claim = b.call("POST", "jobs/claim", {"bot": slug}, token=_computer(b, slug)["token"])["attempt"]
         if claim:
             return claim
-        b.clock.at += CLAIM_POLL
+        b.clock.at += timedelta(seconds=CLAIM_POLL_SECONDS)
     return None
 
 
