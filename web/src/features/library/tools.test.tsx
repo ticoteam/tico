@@ -1280,7 +1280,7 @@ describe('Google', () => {
     queryClient.setQueryData(googleQuery.queryKey, state);
     queryClient.setQueryData(myGoogleQuery.queryKey, UNSET);
     at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
-    expect(await screen.findByText('Not connected · needs a Google OAuth app')).toBeTruthy();
+    expect(await screen.findByText('Needs Google OAuth')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
     await pick('Google settings', 'Google OAuth app');
     const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });

@@ -85,7 +85,9 @@ elif POS[:2] == ['projects', 'create']:
     labels = dict(part.split('=', 1) for part in opt('--labels').split(','))
     state['projects'].append({'id': POS[2], 'labels': labels, 'org': opt('--organization')})
 elif POS[:2] == ['services', 'enable']:
-    pass
+    if state.get('mcp_apis_refused') and any('mcp.googleapis.com' in a for a in POS[2:]):
+        fail('ERROR: (gcloud.services.enable) PERMISSION_DENIED: Permission denied to enable service(s).')
+
 elif POS[:2] == ['iam', 'service-accounts'] and POS[2] == 'describe':
     if POS[3] not in state['sa']:
         fail('ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account')
@@ -227,6 +229,7 @@ DEFAULTS = {
     'policy_needs_role': False,
     'conditional': False,
     'set_always_denied': False,
+    'mcp_apis_refused': False,
     'upload_mode': 'ok',
     'latest': True,
     'active': None,
@@ -364,14 +367,17 @@ def test_fresh_run_makes_the_key_sends_it_and_removes_only_the_orphans(tmp_path)
     assert project.startswith('tico-mail-') and len(project.split('-')[-1]) == 6
     assert created[1:] == [f'--labels=tico-setup={INSTALL}', '--organization=111']
 
-    services = hub.gcloud('services', 'enable')[0]
+    enable_calls = hub.gcloud('services', 'enable')
+    assert len(enable_calls) == 2
     for api in [
         'gmail.googleapis.com',
         'calendar-json.googleapis.com',
         'orgpolicy.googleapis.com',
         'iam.googleapis.com',
     ]:
-        assert api in services
+        assert api in enable_calls[0]
+    for api in ['gmailmcp.googleapis.com', 'calendarmcp.googleapis.com']:
+        assert api in enable_calls[1]
 
     sa = f'tico-mail@{project}.iam.gserviceaccount.com'
     assert hub.gcloud('iam', 'service-accounts', 'create')[0][0] == 'tico-mail'
@@ -395,6 +401,17 @@ def test_fresh_run_makes_the_key_sends_it_and_removes_only_the_orphans(tmp_path)
     assert SECRET not in result.stdout + result.stderr
     assert 'BEGIN PRIVATE KEY' not in result.stdout + result.stderr
     assert list(hub.scratch.iterdir()) == []
+
+
+def test_mcp_apis_refused_prints_a_note_and_continues(tmp_path):
+    hub = Hub(tmp_path, mcp_apis_refused=True)
+    result = hub.run()
+    assert result.returncode == 0, result.stderr
+    assert 'Done. Go back to Tico.' in result.stdout
+    assert 'could not enable Gmail MCP' in result.stdout
+    assert 'Feb 1, 2027' in result.stdout
+    enable_calls = hub.gcloud('services', 'enable')
+    assert len(enable_calls) == 2
 
 
 def test_a_rerun_resumes_the_labeled_project_instead_of_making_another(tmp_path):

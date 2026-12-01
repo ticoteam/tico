@@ -21,7 +21,7 @@ Tico has its own built-in Google mail and calendar connection (worktree `docs/ma
 ## In Tico
 - Route: built-in connection for mail and calendar; on computers for anything else.
 - Settings (not keys): domain, mailbox address, user to impersonate.
-- MCP: Gmail `https://gmailmcp.googleapis.com/mcp/v1`, Drive `https://drivemcp.googleapis.com/mcp/v1` (Workspace MCP developer preview; OAuth with your own Cloud project and OAuth client; catalog, not fetched).
+- MCP: Gmail `https://gmailmcp.googleapis.com/mcp/v1`, Calendar `https://calendarmcp.googleapis.com/mcp/v1`, Drive `https://drivemcp.googleapis.com/mcp/v1` (GA; OAuth with your own Cloud project and an OAuth client with the **"Use this client for an AI-powered agent"** flag; catalog, not fetched). The Workspace AI Tools Addendum (enforced Feb 1, 2027) governs use of the MCP APIs. Whole Workspace DWD setup enables `gmailmcp.googleapis.com` and `calendarmcp.googleapis.com`; per-user Connect Google uses the AI-powered-agent OAuth client flag. `TICO_GOOGLE_MCP` (`auto` default, `on`, `off`) controls whether Tico uses them.
 
 ## Pitfalls
 - `gmail.readonly` and `gmail.modify` are restricted scopes: public apps need verification and a security assessment. `gmail.send` is sensitive.
