@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { operation } from '@/api/client';
+import { ApiError, operation } from '@/api/client';
 import { keys, queryClient } from '@/data';
 import type { MapRow, SyncPair, SyncPreview, TrackerStatus } from './model';
 
@@ -62,11 +62,17 @@ export async function stopSync(task: string, link: string): Promise<void> {
 }
 
 /** A person's answer to a field that waits on them. `why` moves the held move past what it misses. */
-export async function resolveSync(task: string, field: Field, choice: Resolution, why?: string): Promise<SyncPair> {
-  const body = { field, choice, ...(why ? { why } : {}) };
-  const r = (await operation('POST /api/v2/tasks/{tid}/sync/resolve', { path: { tid: task }, body })) as { pair: SyncPair };
-  settle(task, r.pair);
-  return r.pair;
+export async function resolveSync(task: string, field: Field, choice: Resolution, why?: string, seen?: string): Promise<SyncPair> {
+  const body = { field, choice, ...(why ? { why } : {}), ...(seen ? { seen } : {}) };
+  try {
+    const r = (await operation('POST /api/v2/tasks/{tid}/sync/resolve', { path: { tid: task }, body })) as { pair: SyncPair };
+    settle(task, r.pair);
+    return r.pair;
+  } catch (e) {
+    // The hold shows something newer than the answer was to: read it, so the person answers what it says now.
+    if (e instanceof ApiError && e.code === 'hold_changed') void queryClient.invalidateQueries({ queryKey: syncKey(task), exact: true });
+    throw e;
+  }
 }
 
 /* ---------------------------------------------------------------- status maps */

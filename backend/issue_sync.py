@@ -626,6 +626,7 @@ def sync(c: Any, who: Any, task: Row, link: Row, *, dry_run: bool, consent_hash:
                 {"local": local, "remote": remote},
             )
     H.event(c, owner, "issue_sync.paired", task["id"], {"pair": pair_id, "link": link["id"]})
+    _shown(c, str(task["id"]))  # another open view of the task shows the sync on
     return {"pair": pair_view(c, pair_id)}
 
 
@@ -665,12 +666,48 @@ def pair_view(c: Any, pair_id: str) -> Row:
             str(hold["line"]) if hold else NOT_SHOWN.format(provider=label) if f["reason"] == "not_shown" else ""
         )
         if hold:
-            f["hold"] = {**hold, "detail": json.loads(str(hold["detail"] or "{}"))}
+            detail = cast("Row", json.loads(str(hold["detail"] or "{}")))
+            f["hold"] = {**hold, "detail": detail, "seen": _seen(hold)}
+            if f["field"] == "status":
+                f["hold"]["names"] = _status_names(c, pair, detail)
         fields.append(f)
     pair["fields"] = fields
     paused = _one(c, "SELECT paused_line FROM issue_sync_audience WHERE pair_id=?", (pair_id,))
     pair["paused_line"] = (paused or {}).get("paused_line") if pair.get("state") == "paused" else None
     return pair
+
+
+def _seen(hold: Row) -> str:
+    """What a hold shows, as a short key: an answer sent with it acts only on the hold its sender saw."""
+    return hashlib.sha256(f"{hold['code']}\n{hold['detail'] or ''}".encode()).hexdigest()[:16]
+
+
+def _status_names(c: Any, pair: Row, detail: Row) -> dict[str, str]:
+    """The names a person picks between on a status hold: the stage (`local`, `target`) and the tracker's status
+    (`remote`), from the pair's map; one it cannot name is left out, and the screen says its id."""
+    from . import task_engine
+
+    out: dict[str, str] = {}
+    for side in ("local", "target"):
+        stage_id = str(detail.get(side) or "")
+        if stage_id == DONE or stage_id == _engine().DONE:
+            out[side] = "Finish task"
+        elif stage_id and (stage := task_engine.stage(c, stage_id)):
+            out[side] = str(stage["name"])
+    status_id = str(detail.get("remote") or "")
+    rule = _one(
+        c,
+        "SELECT status_name FROM issue_sync_map_rows WHERE map_id=? AND status_id=? AND status_name<>''",
+        (pair.get("map_id") or "", status_id),
+    )
+    if status_id and rule:
+        out["remote"] = str(rule["status_name"])
+    elif status_id:  # a status the map does not name: the issue's own, when Tico last read it there
+        link = _one(c, "SELECT * FROM task_links WHERE id=?", (pair.get("link_id") or "",))
+        read = _remote(c, link) if link else {}
+        if str(read.get("status_id") or "") == status_id and read.get("status"):
+            out["remote"] = str(read["status"])
+    return out
 
 
 # ----------------------------------------------------------------------------- status maps
@@ -740,7 +777,7 @@ def save_map(c: Any, who: Any, body: Row, map_id: str | None = None) -> Row:
                     body["pipeline_id"],
                     body["provider"],
                     body["connection_id"],
-                    body.get("scope") or "",
+                    provider.scope_name(str(body.get("scope") or "")),
                     actor,
                     now,
                 ),
@@ -1167,12 +1204,16 @@ def _hold(c: Any, pair: Row, field: str, code: str, line: str, detail: Row) -> b
 def _settle(c: Any, pair: Row, field: str, base: str, local: str, far: str, reason: str | None = None) -> None:
     """Both sides agree (or the field is set aside, `reason`): the baseline moves to them and nothing waits."""
     now = H.now()
+    was = _one(c, "SELECT state, reason FROM issue_sync_fields WHERE pair_id=? AND field=?", (pair["id"], field))
     c.execute(
         "UPDATE issue_sync_fields SET state='synced', base=?, base_at=?, local_seen=?, remote_seen=?, reason=?, "
         "needs_owner=0, action_id=NULL, updated_at=? WHERE pair_id=? AND field=?",
         (base, now, local, far, reason, now, pair["id"], field),
     )
-    _lift(c, str(pair["id"]), field)
+    if was and (was["state"] != "synced" or was["reason"] != reason) and not _lift(c, str(pair["id"]), field):
+        _shown(c, str(pair["task_id"]))  # a sent value landed ("sending" ends), or the field is set aside
+    else:
+        _lift(c, str(pair["id"]), field)
 
 
 def _clear(c: Any, pair_id: str, field: str) -> None:
@@ -1185,12 +1226,14 @@ def _clear(c: Any, pair_id: str, field: str) -> None:
     _lift(c, pair_id, field)
 
 
-def _lift(c: Any, pair_id: str, field: str) -> None:
-    """Let the field's hold go; a hold there was is a change its task's open view shows."""
-    if c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair_id, field)).rowcount:
-        task = _one(c, "SELECT task_id FROM issue_sync_pairs WHERE id=?", (pair_id,))
-        if task:
-            _shown(c, str(task["task_id"]))
+def _lift(c: Any, pair_id: str, field: str) -> bool:
+    """Let the field's hold go; a hold there was is a change its task's open view shows. Whether there was one."""
+    if not c.execute("DELETE FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair_id, field)).rowcount:
+        return False
+    task = _one(c, "SELECT task_id FROM issue_sync_pairs WHERE id=?", (pair_id,))
+    if task:
+        _shown(c, str(task["task_id"]))
+    return True
 
 
 def _status_base(stage: str, status: str) -> str:
@@ -1551,6 +1594,9 @@ def _observed(c: Any, pair_id: str, field: str, hold: Row, seen: Row) -> None:
         "UPDATE issue_sync_holds SET detail=? WHERE pair_id=? AND field=?",
         (json.dumps({**detail, **seen}, sort_keys=True, default=str), pair_id, field),
     )
+    task = _one(c, "SELECT task_id FROM issue_sync_pairs WHERE id=?", (pair_id,))
+    if task:  # an open view shows the newer value before anyone answers it
+        _shown(c, str(task["task_id"]))
 
 
 def _send_title(c: Any, settings: Any, pair: Row, sync: Any, local: str, remote: str | None = None) -> None:
@@ -2022,7 +2068,7 @@ def _fresh(c: Any, pair: Row) -> Row:
     return _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair["id"],)) or pair
 
 
-def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str, why: str = "") -> Row:
+def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str, why: str = "", seen: str = "") -> Row:
     """The owner's answer to a field that waits on them: "Move it as me" (the held move, as them, under every gate
     they meet), "Keep Tico's", "Keep external", "Wait" (stop asking; it stays frozen) or "Retry" (decide again)."""
     if field not in FIELDS or choice not in CHOICES:
@@ -2032,6 +2078,8 @@ def resolve(c: Any, who: Any, settings: Any, task: Row, field: str, choice: str,
     hold = _one(c, "SELECT * FROM issue_sync_holds WHERE pair_id=? AND field=?", (pair["id"], field))
     if state.get("state") != "conflict" or not hold:
         raise Problem("state", "This field does not wait on anyone", 409)
+    if seen and seen != _seen(hold):
+        raise Problem("hold_changed", "This changed since you looked. Read it again", 409)
     detail = cast("Row", json.loads(str(hold["detail"] or "{}")))
     if hold["code"] == "unknown" and choice in ("keep_tico", "keep_external"):
         row = _oa().get(c, str(detail.get("action") or ""))

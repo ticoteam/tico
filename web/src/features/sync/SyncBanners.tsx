@@ -53,7 +53,7 @@ function SyncBanner({ banner: b, pair, task, pipeline, link }: { banner: Banner;
         await stopSync(task, pair.link_id);
         toast({ text: 'Stopped syncing', kind: 'done' });
       } else if (b.field) {
-        await resolveSync(task, b.field, a.choice as Resolution, a.choice === 'move_as_me' ? why?.trim() || undefined : undefined);
+        await resolveSync(task, b.field, a.choice as Resolution, a.choice === 'move_as_me' ? why?.trim() || undefined : undefined, b.seen);
       }
     } catch (e) {
       setSaid(e instanceof Error ? e.message : "Couldn't do that");

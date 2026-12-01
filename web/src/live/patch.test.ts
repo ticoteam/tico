@@ -229,6 +229,24 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
   });
 
+  it('a sync change during the pair’s first read reads it again once that read lands: it may predate a pause @live', async () => {
+    const sync = ['tasks', 'detail', 't1', 'sync'];
+    const reads: ((v: unknown) => void)[] = [];
+    const observer = new QueryObserver(queryClient, { queryKey: sync, queryFn: () => new Promise((go) => reads.push(go)) });
+    const stop = observer.subscribe(() => {});
+    try {
+      expect(reads.length).toBe(1);
+      FakeEventSource.last.feed(taskFrame(901, task('t1'), 'sync'));
+      flushFrame();
+      await act(async () => reads[0]?.({ id: 'p1', state: 'active' }));
+      expect(reads.length).toBe(2);
+      await act(async () => reads[1]?.({ id: 'p1', state: 'paused' }));
+      expect(queryClient.getQueryData<{ state: string }>(sync)?.state).toBe('paused');
+    } finally {
+      stop();
+    }
+  });
+
   it('a ❓ event that carries the task’s row lands the row, and leaves the task owed its read: a closed task reopens fresh @live', () => {
     const detail = ['tasks', 'detail', 't1'];
     // a task read before and closed since: nothing observes it, so its read waits for the next open

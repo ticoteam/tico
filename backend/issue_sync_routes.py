@@ -11,7 +11,7 @@ its links names, its end, and the status maps between a pipeline's stages and a 
     PUT    /api/v2/issue-sync/maps/{mid}          {rows}
     DELETE /api/v2/issue-sync/maps/{mid}
     GET    /api/v2/tasks/{tid}/sync                                              the task's pair and each field
-    POST   /api/v2/tasks/{tid}/sync/resolve       {field, choice, why?}          the owner's answer to a field
+    POST   /api/v2/tasks/{tid}/sync/resolve       {field, choice, why?, seen?}  the owner's answer to a field
 """
 
 from typing import Any, Literal
@@ -67,6 +67,8 @@ class SyncResolve(Contract):
     # wait: stop asking; the field stays as it is. retry: decide again now.
     choice: Literal["move_as_me", "keep_tico", "keep_external", "wait", "retry"]
     why: str = Field(default="", max_length=2000)  # a reason, where the move needs one (a reopen, a push past)
+    # The hold's `seen` as the answer's sender read it: refused (hold_changed) when the hold shows something else now.
+    seen: str = Field(default="", max_length=64)
 
 
 def _task_link(c: Any, auth: Any, who: Any, tid: str, lid: str) -> tuple[Row, Row]:
@@ -257,6 +259,6 @@ def resolve_sync(request: Request, tid: str, body: SyncResolve, deps: Injected) 
     def work(c: Any) -> Any:
         task_id = auth.resolve_task(c, who, tid)
         task: Row = dict(auth.task(c, who, task_id))
-        return S.resolve(c, who, auth.settings, task, body.field, body.choice, body.why)
+        return S.resolve(c, who, auth.settings, task, body.field, body.choice, body.why, body.seen)
 
     return deps.mutate(request, body, work)

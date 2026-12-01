@@ -362,7 +362,8 @@ function patchTasks(batch: TaskEvent[]): void {
     // A matter's key date changed or was marked done (an `obligations` change on its task): the stream's row leaves out
     // the matter, so the task's read, with its dates, starts again.
     if (dated.has(id)) void queryClient.invalidateQueries({ queryKey: detail, exact: true }, { cancelRefetch: true });
-    if (synced.has(id)) void queryClient.invalidateQueries({ queryKey: [...detail, 'sync'], exact: true }, { cancelRefetch: true });
+    // A first read in flight may be from before the change (a pause): it reads again once that read lands.
+    if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
     if (!task) continue;
     // A file or a linked page changed: whatever the task view reads under its detail key (not the detail itself).
     if (e.kinds?.includes('files'))

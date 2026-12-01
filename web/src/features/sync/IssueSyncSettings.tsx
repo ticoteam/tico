@@ -78,12 +78,12 @@ export function IssueSyncSettings({ open }: { open?: string }) {
         <MapTable
           key={`${pipeline.id}|${provider}|${connection.connection_id}|${scope}`}
           pipelineId={pipeline.id}
-          stages={pipeline.stages.filter((s) => !s.side).map((s) => ({ id: s.id, name: s.name }))}
+          stages={pipeline.stages.map((s) => ({ id: s.id, name: s.name }))}
           mayChange={pipeline.mayChange}
           provider={provider}
           connectionId={connection.connection_id}
           scope={scope}
-          saved={saved.find((m) => m.connection_id === connection.connection_id && m.scope === scope)}
+          saved={saved.find((m) => m.connection_id === connection.connection_id && m.scope.toUpperCase() === scope.toUpperCase())}
           words={w}
         />
       )}
