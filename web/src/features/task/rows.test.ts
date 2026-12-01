@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askedAgain, askingMessage, streamLines, type StreamEvent } from './rows';
+import { askedAgain, askingMessage, inWindow, streamLines, type StreamEvent } from './rows';
 
 /* Made-up rows only. */
 const names: Record<string, string> = { 'bot:b': 'Builder', 'bot:qa': 'QA Owner', 'human:chris': 'Chris', 'human:me': 'Me' };
@@ -75,14 +75,31 @@ describe('an agent’s stored activity in Comments (R4)', () => {
   });
 });
 
+describe('the history Comments reads', () => {
+  it('keeps only what happened inside the loaded messages\u2019 time, before anything is bundled, and nothing with no window', () => {
+    const events = [ev('f0', 'file', 8, { new: 'before.md' }), ev('f1', 'file', 9, { new: 'a.md' }), ev('f2', 'file', 10, { new: 'b.md' }), ev('f3', 'file', 12, { new: 'after.md' })];
+    const kept = inWindow(events, { from: Date.parse(at(9)), to: Date.parse(at(10)) });
+    expect(kept.map((e) => e.id)).toEqual(['f1', 'f2']);
+    expect(lines(kept)[0]).toMatchObject({ text: '2 files', items: [{ key: 'f1', text: 'a' }, { key: 'f2', text: 'b' }] });
+    expect(inWindow(events, null)).toEqual([]);
+  });
+});
+
 describe('asks in Comments (R2)', () => {
-  it('folds all but the newest of the open asks with the same question', () => {
+  it('folds all but the newest of the open asks asking exactly the same, with the same answers in the same order', () => {
+    const q = 'Which DSN should production use?\n\n1. The TIDY web project\n2. A new one';
     const again = askedAgain([
-      { key: 'q1', line: '❓ Which DSN should production use?', at: at(9) },
-      { key: 'q2', line: 'Ship it today?', at: at(10) },
-      { key: 'q3', line: 'which DSN  should production use?', at: at(11) },
+      { key: 'q1', question: q, choices: ['Old', 'New'], at: at(9) },
+      { key: 'q2', question: q, choices: ['Old', 'New'], at: at(11) },
+      { key: 'q3', question: q, choices: ['New', 'Old'], at: at(12) },
+      { key: 'q4', question: 'Which DSN should production use?', choices: ['Old', 'New'], at: at(13) },
     ]);
     expect([...again]).toEqual(['q1']);
+  });
+
+  it('never folds an ask whose message is not loaded: what is not loaded is not taken for the same', () => {
+    expect([...askedAgain([{ key: 'q1', question: null, choices: [], at: at(9) }, { key: 'q2', question: 'Ship it?', choices: [], at: at(10) }])]).toEqual([]);
+    expect([...askedAgain([{ key: 'q1', question: null, choices: [], at: at(9) }, { key: 'q2', question: null, choices: [], at: at(10) }])]).toEqual([]);
   });
 
   it('finds the loaded message that asks a ❓ by its mark, never a deleted one', () => {

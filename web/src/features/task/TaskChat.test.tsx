@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -200,15 +200,46 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     await waitFor(() => expect(posted).toEqual([{ text: 'Yes', ask: 'qmark:m1' }]));
   });
 
-  it('folds an older ❓ asking the same as a newer one to "Asked again below"', async () => {
-    detail = { ...task, waits: [{ ...asked('m1', 'human:me', 'Which DSN?'), since: '2026-11-30T10:00:00Z' }, { ...asked('m2', 'human:me', 'which  dsn?'), since: '2026-11-30T11:00:00Z' }] };
+  it('folds an older ❓ asking exactly what a newer one asks to "Asked again below", only when both messages are loaded', async () => {
+    const q = 'Which DSN should production use?\n\nThe TIDY web project, or a new one.';
+    const said1 = (id: string, mark: string, body: string, at: string) => ({ id, seq: Number(id.slice(3)), sender_id: 'bot:r2', body, created_at: at, refs: { question: { id: mark, to: 'human:me' } } });
+    detail = {
+      ...task,
+      waits: [
+        { ...asked('m1', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T10:00:00Z' },
+        { ...asked('m2', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T11:00:00Z' },
+        { ...asked('m3', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T12:00:00Z' },
+      ],
+    };
+    // m1 and m2 ask the same, word for word; m3's first line is the same but the rest is not; none is not loaded
+    said = [said1('msg1', 'm1', q, '2026-11-30T10:00:00Z'), said1('msg2', 'm2', q, '2026-11-30T11:00:00Z'), said1('msg3', 'm3', 'Which DSN should production use?\n\nOnly staging.', '2026-11-30T12:00:00Z')];
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat)).toHaveLength(2));
+    await waitFor(() => expect(asksOf(chat).filter((a) => a.message)).toHaveLength(3));
     expect(asksOf(chat).map((a) => [a.key, !!a.again])).toEqual([
       ['qmark:m1', true],
       ['qmark:m2', false],
+      ['qmark:m3', false],
     ]);
+  });
+
+  it('never folds a ❓ whose message is not loaded, whatever its first line says', async () => {
+    detail = { ...task, waits: [{ ...asked('m1', 'human:me', 'Which DSN?'), since: '2026-11-30T10:00:00Z' }, { ...asked('m2', 'human:me', 'Which DSN?'), since: '2026-11-30T11:00:00Z' }] };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(asksOf(chat)).toHaveLength(2));
+    expect(asksOf(chat).some((a) => a.again)).toBe(false);
+  });
+
+  it('answers a free-text ❓ from its own reply box, which names that question alone', async () => {
+    detail = { ...task, waits: [asked('m1', 'human:me', 'Which DSN should production use?')] };
+    said = [{ id: 'msg1', seq: 4, sender_id: 'bot:r2', body: 'Which DSN should production use?', created_at: '2026-11-30T12:00:00Z', refs: { question: { id: 'm1', to: 'human:me' } } }];
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    const box = await within(chat).findByRole('textbox', { name: 'Reply' });
+    fireEvent.change(box, { target: { value: 'A new project, same as staging.' } });
+    act(() => within(chat).getByRole('button', { name: 'Send' }).click());
+    await waitFor(() => expect(posted).toEqual([{ text: 'A new project, same as staging.', ask: 'qmark:m1' }]));
   });
 
   it('draws an OK waiting on the person as a row of its own in Comments, its card answering it there', async () => {
@@ -218,6 +249,48 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
     await waitFor(() => expect(asksOf(chat)).toEqual([{ key: 'r1', who: 'bot:r2', at: '2026-11-30T09:00:00Z', bare: true }]));
     expect(await within(chat).findByRole('button', { name: /Approve/ })).toBeTruthy();
+  });
+
+  const okOn = (rid: string, more: Record<string, unknown> = {}) => ({ requirement_id: rid, kind: 'ok', line: `OK ${rid}?`, met: false, may: ['ok', 'no'], shows: [], asked_by: 'bot:r2', answer: null, standing: 'waiting', who: 'human:me', ...more });
+
+  it('draws one row per OK waiting on the person, each Review › opening its own thing with its own ask', async () => {
+    const docs = [
+      { file_id: 'f1', name: 'spec.md', title: 'Spec', kind: 'page', version: 1 },
+      { file_id: 'f2', name: 'plan.md', title: 'Plan', kind: 'page', version: 1 },
+    ];
+    detail = { ...task, documents: docs, to_leave: [okOn('r1', { shows: ['page:f1'] }), okOn('r2', { shows: ['page:f2'] }), okOn('r3')] };
+    const router = show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(asksOf(chat).map((a) => a.key)).toEqual(['r1', 'r2', 'r3']));
+    const reviews = await within(chat).findAllByRole('button', { name: 'Review ›' });
+    expect(reviews).toHaveLength(2);
+    act(() => reviews[1]!.click());
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1/12/plan-md'));
+    expect(router.state.location.search).toMatchObject({ ask: 'r2' });
+  });
+
+  it('keeps an OK’s row while its answer is on its way', async () => {
+    detail = { ...task, to_leave: [okOn('r1', { may: [], answer: { id: 'pending', value: 'ok', note: null, by: 'human:me', at: '2026-11-30T12:00:00Z' } })] };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(asksOf(chat).map((a) => a.key)).toEqual(['r1']));
+  });
+
+  it('lands a link to an OK on its own row, and one already answered nowhere', async () => {
+    detail = { ...task, to_leave: [okOn('r1'), okOn('r2'), okOn('r3', { met: true, may: [] })] };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.ask=r2');
+    expect((await screen.findByRole('region', { name: 'Chat with Birch Builder' })).getAttribute('data-focus')).toBe('r2');
+    cleanup();
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.ask=r3');
+    expect((await screen.findByRole('region', { name: 'Chat with Birch Builder' })).getAttribute('data-focus')).toBe('');
+  });
+
+  it('lands a link to one message on it, read from the router’s hash, and follows it as it changes', async () => {
+    const router = show(<TaskChat task="12" />, '/tasks/p1?task=12#msg-m42');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    expect(chat.getAttribute('data-focus')).toBe('m42');
+    await act(() => router.navigate({ to: '.', search: true as never, hash: 'msg-m43' } as never));
+    await waitFor(() => expect(chat.getAttribute('data-focus')).toBe('m43'));
   });
 
   it('lands a link to an ask on it', async () => {

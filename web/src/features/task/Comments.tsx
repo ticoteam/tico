@@ -1,17 +1,20 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
-import { rowsOf, timelineQuery, agentWords, type StreamAsk, type StreamLine } from '@/conversation';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
+import type { TaskRequirement } from '@/api/schema';
+import { rowsOf, timelineQuery, agentWords, windowOf, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
 import { meQuery, useDirectory } from '@/data';
+import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
-import { Decision } from './Answer';
+import { Asked, Decision } from './Answer';
 import { AskCard } from './AskCard';
-import { isRuleReview } from './Held';
-import { changesAskedOf, decisionOf, DETAILS, personOf, requirementOf, sendTitle, tabAddress, targetOf, thingsOf } from './model';
-import type { TaskData } from './queries';
+import { HeldDecision, isRuleReview } from './Held';
+import { answerable, decisionName, decisionOf, DETAILS, emailOf, personOf, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, thingsOf } from './model';
+import { PENDING_ANSWER, type TaskData } from './queries';
 import { QuestionCard } from './QuestionCard';
 import { useTaskWords } from './routing';
-import { askedAgain, askingMessage, streamLines, type NameOf } from './rows';
+import { askedAgain, askingMessage, inWindow, streamLines, type NameOf } from './rows';
+import { StoppedDecision } from './Stopped';
 import { useTabs, type Tab } from './tabs';
 import { questionLine, questionsFor } from './waits';
 
@@ -57,61 +60,108 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
   );
 }
 
-/** The task's history (task.events) as Comments draws it: R3 lines and R4 bundles, split by the loaded messages. */
-function useLines(t: TaskData, rows: ReturnType<typeof rowsOf>, me: string | undefined): StreamLine[] {
+/** The task's history (task.events) as Comments draws it: R3 lines and R4 bundles of what happened inside the loaded
+    messages' time (`windowOf`), split by those messages; none while no message is loaded. */
+function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string | undefined): StreamLine[] {
   const names = useDirectory((d) => d.byId);
   const name: NameOf = (actor) => {
     if (!actor) return 'Someone';
     if (actor === 'keeper' || actor === 'bot:keeper') return 'Tico';
     return names?.[actor]?.name ?? (actor.startsWith('bot:') ? agentWords(actor) : 'Someone');
   };
-  const times = rows.filter((m) => !m.hidden).map((m) => Date.parse(m.created_at ?? '')).filter((n) => !Number.isNaN(n));
-  return streamLines(t, t.events ?? [], times, name, me);
+  const events = inWindow(t.events ?? [], windowOf(rows, readAt));
+  const times = rows.filter((m) => !m.hidden && !m.pending).map((m) => Date.parse(m.created_at ?? '')).filter((n) => !Number.isNaN(n));
+  return streamLines(t, events, times, name, me);
 }
 
-/** The key the decision's row answers to (`?ask=`): the ask the address names when it is one of the task's, else the
-    first that waits. */
-const decisionKey = (t: TaskData, ask: string | undefined) => (ask && !ask.startsWith('qmark:') && requirementOf(t, ask) ? ask : (decisionOf(t)?.requirement_id ?? 'decision'));
+/** The thing a requirement is about, as the preview opens it: its email's tab, else the tab of what it is about (its
+    target, else the first thing it shows), at the version it pinned. None until the files are read. */
+function reviewSlug(t: TaskData, r: TaskRequirement, tabs: Tab[], files: Parameters<typeof tabsOf>[1]): string | undefined {
+  const send = emailOf(r);
+  if (send) return tabs.find((x) => x.email === send && !x.wait)?.slug;
+  const about = targetOf(r)?.id ?? [...thingsOf(r)][0];
+  return tabsOf(t, files, r).find((x) => !x.chat && x.slug !== DETAILS && (x.doc?.file_id ?? x.file?.id ?? x.other) === about)?.slug;
+}
 
-/** Whether anything but a question waits on the person here: an OK to give, changes they asked, a rule's hold, a
-    stopped agent to release. */
-const deciding = (t: TaskData, me: string | undefined) => !!decisionOf(t) || !!changesAskedOf(t, me) || isRuleReview(t) || (!!t.stopped_agent && t.status === 'open');
+/** Whether a requirement is about something to read first (a page, a file, an email): answered in its preview. */
+const previewed = (r: TaskRequirement) => !!emailOf(r) || !!targetOf(r) || thingsOf(r).size > 0;
 
-/** A link to one message (`#msg-<id>`), read from the address's hash. */
-const messageInHash = () => (typeof location === 'undefined' ? null : (/^#msg-(.+)$/.exec(location.hash)?.[1] ?? null));
+/** What waits on the person here besides the ❓s, each a row of its own keyed by its requirement (R2): every OK they may
+    give (one about a page, a file or an email as "Review ›" opening it with that ask, any other answered in place), an
+    email filed apart, and changes they asked. An answer on its way keeps its row (its card holds the answer being
+    sent) until the server settles it. A rule's hold or a stopped agent is one row. Review cards wait for the files. */
+function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled: boolean, files: Parameters<typeof tabsOf>[1], open: (slug: string, ask?: string) => void, onAsking: (asking: boolean) => void): { rows: StreamAsk[]; waiting: string[] } {
+  const since = (rid: string) => (t.waits ?? []).find((w) => w.requirement_id === rid)?.since ?? null;
+  const review = (name: string, slug: string | undefined, ask?: string) =>
+    settled && slug ? <AskCard name={name} label="Waits on you" target={`task-review:${slug}`} end={<Button onClick={() => open(slug, ask)}>Review ›</Button>} /> : null;
+  const out: StreamAsk[] = [];
+  // the rows still waiting on an answer (a link may land on one): not one being sent, nor changes asked
+  const waiting: string[] = [];
+  for (const r of t.to_leave ?? []) {
+    const rid = r.requirement_id;
+    const sending = r.answer?.id === PENDING_ANSWER;
+    const asked = !r.met && !sending && r.answer?.value === 'no' && !!me && r.answer.by === me;
+    if (!answerable(r) && !sending && !asked) continue;
+    const node = asked ? (
+      <Asked t={t} r={r} />
+    ) : previewed(r) ? (
+      review(emailOf(r) ? (tabs.find((x) => x.email === emailOf(r) && !x.wait)?.label ?? 'Email') : decisionName(t, r), reviewSlug(t, r, tabs, files), rid)
+    ) : (
+      <Decision t={t} email={null} requirement={rid} onAsking={onAsking} />
+    );
+    out.push({ key: rid, who: r.asked_by ?? t.owner_id, at: since(rid), node, bare: true });
+    if (answerable(r) && !sending) waiting.push(rid);
+  }
+  for (const x of tabs) {
+    if (!x.wait || !x.email || x.mark !== 'ask') continue;
+    const r = decisionOf(x.wait);
+    const key = r?.requirement_id ?? `email:${x.email}`;
+    out.push({ key, who: r?.asked_by ?? x.wait.owner_id, at: null, node: review(reviewName(x), x.slug), bare: true });
+    waiting.push(key);
+  }
+  if (isRuleReview(t)) out.push({ key: 'hold', who: t.owner_id, at: null, node: <HeldDecision t={t} />, bare: true });
+  else if (t.stopped_agent && t.status === 'open') out.push({ key: 'stopped', who: t.owner_id, at: null, node: <StoppedDecision t={t} />, bare: true });
+  return { rows: out, waiting };
+}
 
-/** What a task's Comments draws besides its messages, and the row a deep link lands on: `?ask=` names an ask (its R2),
-    `#msg-<id>` a message. Each ❓ to the person sits under the message that asks it (its answers as buttons, none for a
-    free-text one: the box answers it), else in a row of its own by who asked; an older one asking the same as a newer
-    one folds to "Asked again below". Anything else that waits on them is one row by its time. */
+/** A link to one message, `#msg-<id>`, from the address the router holds (kept as the task opens over a page). */
+function useMessageInHash(): string | null {
+  return messageOfHash(useRouterState({ select: (s) => s.location.hash }));
+}
+
+/** What a task's Comments draws besides its messages, and the row a deep link lands on: `?ask=` names an open ask (its
+    R2), `#msg-<id>` a message. Each ❓ to the person sits under the message that asks it (a reply box that answers it
+    alone, and its offered answers), else in a row of its own by who asked; an older one asking exactly what a newer one
+    asks, with the same answers, folds to "Asked again below". Anything else that waits on them is a row each. */
 export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null } {
   const me = useQuery(meQuery).data?.id;
-  const { ask } = useTaskWords();
+  const { ask, session } = useTaskWords();
+  const navigate = useNavigate();
+  const { tabs, settled, files } = useTabs(t);
   const timeline = useInfiniteQuery({ ...timelineQuery(thread ?? ''), enabled: !!thread });
   const rows = rowsOf(timeline.data);
-  const lines = useLines(t, rows, me);
+  const lines = useLines(t, rows, timeline.dataUpdatedAt, me);
   const ids = questionsFor(t, me);
   // who asked each ❓: its message's author, else as Needs you has it, else the task's owner
-  const asks = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
-  const snoozed = !!asks && ids.some((id) => !asks.some((a) => a.id === id));
+  const flow = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
+  const snoozed = !!flow && ids.some((id) => !flow.some((a) => a.id === id));
   const later = useQuery({ ...flowSnoozedAsksQuery, enabled: snoozed }).data?.items;
-  const by = (id: string) => asks?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? t.owner_id;
-  const questions = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id));
-  const again = askedAgain(questions.map((w) => ({ key: w.requirement_id!, line: w.line, at: w.since })));
-  const out: StreamAsk[] = questions.map((w) => {
+  const by = (id: string) => flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? t.owner_id;
+  const questions = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id)).map((w) => ({ w, m: askingMessage(rows, w.requirement_id!) }));
+  // the whole question only where its message is loaded: what is not loaded is never taken for the same
+  const again = askedAgain(questions.map(({ w, m }) => ({ key: w.requirement_id!, question: m ? (m.body ?? '').trim() : null, choices: w.choices ?? [], at: m?.created_at ?? w.since })));
+  const out: StreamAsk[] = questions.map(({ w, m }) => {
     const id = w.requirement_id!;
-    const m = askingMessage(rows, id);
     const who = m?.sender_id ?? by(id);
-    const node = w.choices?.length ? <QuestionCard bare id={id} task={t.id} line={w.line} choices={w.choices} who={who} /> : undefined;
+    const node = <QuestionCard bare id={id} task={t.id} line={w.line} choices={w.choices} who={who} />;
     return { key: id, ...(m && { message: m.id }), who, at: m?.created_at ?? w.since, node, ...(!m && { text: questionLine(w.line) }), ...(again.has(id) && { again: true }) };
   });
-  if (deciding(t, me)) {
-    const key = decisionKey(t, ask);
-    const r = requirementOf(t, key);
-    const since = (t.waits ?? []).find((w) => w.requirement_id === key)?.since;
-    out.push({ key, who: r?.asked_by ?? t.owner_id, at: since ?? null, node: <ChatDecision t={t} onAsking={onAsking} />, bare: true });
-  }
-  // an ask the address names lands on its row; one answered since lands where any task link does (New, else the end)
-  const named = ask && out.some((a) => a.key === ask) ? ask : null;
-  return { lines, asks: out, focus: named ?? messageInHash() };
+  const open = (slug: string, rid?: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(rid && { ask: rid }), ...(session && { session }) } as never });
+  const decisions = decisionRows(t, me, tabs, settled, files.data, open, onAsking);
+  out.push(...decisions.rows);
+  // an ask the address names lands on its row while it waits; one answered (or being answered) since lands where any
+  // task link does
+  const hash = useMessageInHash();
+  const named = ask && (ids.includes(ask) || decisions.waiting.includes(ask)) ? ask : null;
+  return { lines, asks: out, focus: named ?? hash };
 }

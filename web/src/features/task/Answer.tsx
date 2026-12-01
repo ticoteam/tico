@@ -423,7 +423,7 @@ function ActionShown({ action }: { action: BoundAction }) {
 }
 
 /** Changes asked: the request waits on the agent's new version, and is out of the person's Needs you until then. */
-function Asked({ t, r }: { t: TaskData; r: TaskRequirement }) {
+export function Asked({ t, r }: { t: TaskData; r: TaskRequirement }) {
   const { name } = useNamed(t, r);
   const at = clock(r.answer?.at);
   return <AskCard name={name} note={at ? `Changes asked, ${at}` : 'Changes asked'} who={askerOf(t, r)} asked target={`task-answer:${t.id}`} />;

@@ -474,12 +474,13 @@ reads the comments and its own session, never another agent's. Old messages are 
 
 The app's **Comments** tab reads the whole thread (no view): the comments and every agent's session as one
 conversation, each message through the same per-message check as any read, so one the reader may not read is a quiet
-hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (its answers as buttons; a
-free-text one is answered from the box), an approval or a rule's hold as a row of its own; an older ❓ asking the same
-as a newer one folds to "Asked again below". The task's history shows as quiet lines among the messages (done, closed,
-reopened, a handoff, an approval given) and an agent's files, links and sub-tasks between two messages as one bundle
-that opens in place, only for the time the loaded messages cover. Stage moves, snoozes and edits stay silent. A link
-with `?ask=<id>` lands on that ask, and `#msg-<id>` on that message.
+hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (a reply box that answers
+that question alone, and its offered answers as buttons), each approval, email to send or rule's hold as a row of its
+own; an older ❓ asking word for word what a newer one asks, with the same answers, folds to "Asked again below". The
+task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
+agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
+messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
+and `#msg-<id>` on that message.
 
 How a comment reaches the agents it addresses says how it arrives
 ([Steer, queue or defer](using-tico.md#steer-queue-or-defer)):

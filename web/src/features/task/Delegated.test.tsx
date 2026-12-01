@@ -18,6 +18,8 @@ const CHRIS = { id: 'human:chris', kind: 'person', name: 'Chris' };
 
 const okVia = (cited: AssistantOkCited | null, undone = false): HistoryEvent => ({
   id: 'e1',
+  old: null,
+  note: null,
   field: 'answer',
   new: 'ok',
   actor: CHRIS.id,
@@ -116,7 +118,7 @@ describe("the history line of an OK the person's Assistant gave", () => {
   });
 
   it('draws nothing for answers the person gave themselves', async () => {
-    const own: HistoryEvent = { id: 'e2', field: 'answer', new: 'ok', actor: CHRIS.id, created_at: '2026-11-26T14:00:00Z', source: { kind: 'person', name: 'Chris', link: null } };
+    const own: HistoryEvent = { id: 'e2', field: 'answer', old: null, new: 'ok', note: null, via: null, actor: CHRIS.id, created_at: '2026-11-26T14:00:00Z', source: { kind: 'person', name: 'Chris', link: null } };
     const { router, container } = show([own]);
     await waitFor(() => expect(router.state.status).toBe('idle'));
     expect(container.textContent).toBe('');

@@ -39,6 +39,7 @@ import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
 import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
 import { ChatDecision, useCommentRows } from './Comments';
+import { PageAnswers } from './AskCard';
 import './task.css';
 
 /** How often an open task reads itself again, as a backstop for the stream. */
@@ -542,7 +543,12 @@ export function TaskChat({ task }: TaskChatProps) {
     over the box while nothing asks the person. */
 function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
   const rows = useCommentRows(t, t.conversation_id, onAsking);
-  return <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra} card={approvalCard} rows={rows} />;
+  // its asks are rows of a list that draws only what is in view: the page hears each answer, the row there or not
+  return (
+    <PageAnswers value>
+      <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra} card={approvalCard} rows={rows} />
+    </PageAnswers>
+  );
 }
 
 /** Each ❓ on the task waiting on the person, pinned over the message box (an agent's session, or a task filed in its

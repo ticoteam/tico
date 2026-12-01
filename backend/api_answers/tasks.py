@@ -672,6 +672,19 @@ class AssistantOkDelegation(TypedDict):
 
 @answer
 class TaskDetailEvent(TypedDict):
+    """One row of the task's history (backend/hubdb_history.py TASK_EVENT_COLUMNS), as the reader may read it."""
+
+    id: str
+    field: str | None
+    """What changed: move, reassign, answer, file, link, subtask…"""
+    created_at: str | None
+    actor: str | None
+    """Who changed it"""
+    old: str | None
+    new: str | None
+    note: str | None
+    via: str | None
+    """Whose hand it went through for the actor (slack, report_manager, assistant…), or null"""
     source: MessageSource
     delegation: NotRequired[AssistantOkDelegation]
     """On an OK the person's Assistant gave on their word: their words and the message they came from"""

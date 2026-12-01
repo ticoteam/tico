@@ -1,16 +1,14 @@
-import type { ChatMessage, StreamLine } from '@/conversation';
-import type { HistoryEvent } from './Delegated';
+import type { TaskDetailEvent } from '@/api/schema';
+import type { ChatMessage, StreamLine, StreamWindow } from '@/conversation';
 import { tabLabel } from './model';
 import type { TaskData } from './queries';
-import { questionLine } from './waits';
 
 /* What a task's Comments draws of its history (task.events) among the messages: R3 event lines (done, closed,
    reopened, a handoff, an answer given) and R4 bundles (an agent's files, links, sub-tasks and merge-queue failures
-   between two messages). Stage moves alone, snoozes, label and field edits stay silent. The Conversation draws only
-   the lines inside the loaded messages' time (placedOf). */
+   between two messages). Stage moves alone, snoozes, label and field edits stay silent. Only the history inside the
+   loaded messages' time is read (`inWindow`), before anything is bundled. */
 
-/** A history row with the fields Comments reads that the contract leaves untyped. */
-export type StreamEvent = HistoryEvent & { old?: string | null; note?: string | null };
+export type StreamEvent = TaskDetailEvent;
 
 /** A name for an actor id: theirs, else what they are. */
 export type NameOf = (actor: string | null | undefined) => string;
@@ -48,6 +46,16 @@ export function eventLine(e: StreamEvent, name: NameOf, me: string | undefined):
     return { icon: '✓', who: `${who}:`, text: `${e.new === 'ok' ? 'Approved' : 'Changes asked'}${via}`, said: true };
   }
   return null;
+}
+
+/** The rows inside the loaded messages' time (`windowOf`), none when no message is loaded: a bundle is made only of
+    what is inside it. */
+export function inWindow(events: readonly StreamEvent[], win: StreamWindow | null): StreamEvent[] {
+  if (!win) return [];
+  return events.filter((e) => {
+    const at = timeOf(e.created_at);
+    return at !== null && at >= win.from && at <= win.to;
+  });
 }
 
 /** The kinds of stored activity an R4 bundle holds, each with what one of it is called. */
@@ -123,20 +131,32 @@ export function streamLines(t: Pick<TaskData, 'children'>, events: readonly Stre
   return out;
 }
 
-/** A question as two asks compare it: its words, case and spacing aside. */
-export const sameQuestion = (line: string | null | undefined) => questionLine(line).toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+/** An open ask as "Asked again below" compares it: the whole question its message says (its first line and the rest),
+    null while that message is not loaded, and the answers it offers in their order. */
+export interface AskedQuestion {
+  key: string;
+  question: string | null;
+  choices: readonly string[];
+  at?: string | null;
+}
 
-/** The keys of the asks to fold as "Asked again below": of two or more open with the same question, all but the newest. */
-export function askedAgain(asks: readonly { key: string; line?: string | null; at?: string | null }[]): Set<string> {
-  const newest = new Map<string, { key: string; at: number }>();
+/** The keys of the asks to fold as "Asked again below": of two or more open asks with exactly the same question and the
+    same answers in the same order, all but the newest. One whose message is not loaded is never folded, nor the
+    others with its first line: what loaded cannot show is the same is left open. */
+export function askedAgain(asks: readonly AskedQuestion[]): Set<string> {
+  const same = new Map<string, AskedQuestion[]>();
   for (const a of asks) {
-    const q = sameQuestion(a.line);
-    if (!q) continue;
-    const at = timeOf(a.at) ?? 0;
-    const was = newest.get(q);
-    if (!was || at >= was.at) newest.set(q, { key: a.key, at });
+    if (a.question === null) continue;
+    const k = JSON.stringify([a.question, a.choices]);
+    same.set(k, [...(same.get(k) ?? []), a]);
   }
-  return new Set(asks.filter((a) => sameQuestion(a.line) && newest.get(sameQuestion(a.line))?.key !== a.key).map((a) => a.key));
+  const out = new Set<string>();
+  for (const group of same.values()) {
+    if (group.length < 2) continue;
+    const newest = group.reduce((n, a) => ((timeOf(a.at) ?? 0) >= (timeOf(n.at) ?? 0) ? a : n));
+    for (const a of group) if (a !== newest) out.add(a.key);
+  }
+  return out;
 }
 
 /** The loaded message that asks the ❓ `qmark:<id>`, by its mirror (refs.question), while it is open. */

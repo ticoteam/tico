@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
@@ -108,14 +108,34 @@ function usePictures(m: ChatMessage) {
 
 /** Past this many characters a message is a report: Read shows it full screen as a page. */
 const LONG = 1500;
-/** Past about this many lines a message folds at that height, with "Read all ›" opening it full screen (R1). */
+/** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
 export const FOLD_LINES = 20;
-/** How many characters a line of a message holds at a phone's width, to count the lines a long paragraph wraps to. */
-const LINE_CHARS = 72;
 
-/** About how many lines the words take: each line of the text, a long one counted as the lines it wraps to. */
-export function linesOf(text: string): number {
-  return text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / LINE_CHARS)), 0);
+/** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
+    "normal"). */
+function foldHeight(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  const line = parseFloat(style.lineHeight);
+  return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
+}
+
+/** Whether the words as drawn are past FOLD_LINES lines: measured once drawn, and again as the column's width or the
+    words change (a phone turned, a message edited, a picture loaded). */
+function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boolean] {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [over, setOver] = useState(false);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => setOver(el.scrollHeight > foldHeight(el) + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    // the words' own box grows with them while the fold holds the frame's height still: both are watched
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    if (el.firstElementChild) watch.observe(el.firstElementChild);
+    return () => watch.disconnect();
+  }, [el, words]);
+  return [setEl, over];
 }
 
 /** The first web address the words name, for Open link on a long press. */
@@ -371,15 +391,19 @@ function Acts({ reply, read }: { reply: (() => void) | null; read: (() => void) 
 /** ↩ beside a message's time: Reply, always in view, on a phone too (R1). */
 const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconButton className="msg-rpl" icon="reply" label="Reply" size="sm" quiet onClick={reply} /> : null);
 
-/** Its words, folded at about FOLD_LINES lines with "Read all ›", which opens them full screen. */
-function Folded({ fold, onRead, children }: { fold: boolean; onRead: () => void; children: ReactNode }) {
-  if (!fold) return children;
+/** Its words in a frame measured as drawn: past FOLD_LINES lines it folds at that height, with "Read all ›", which
+    opens them full screen. */
+function Folded({ frame, fold, onRead, children }: { frame: (el: HTMLDivElement | null) => void; fold: boolean; onRead: () => void; children: ReactNode }) {
   return (
     <>
-      <div className="msg-fold">{children}</div>
-      <button type="button" className="msg-readall" onClick={onRead}>
-        Read all ›
-      </button>
+      <div className={fold ? 'msg-body is-folded' : 'msg-body'} ref={frame}>
+        {children}
+      </div>
+      {fold && (
+        <button type="button" className="msg-readall" onClick={onRead}>
+          Read all ›
+        </button>
+      )}
     </>
   );
 }
@@ -403,7 +427,8 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
   const reply = real && onReply ? () => onReply(m) : null;
   const quoted = quote && !m.deleted ? <Quote q={quote} me={me} onOpen={onQuote} /> : null;
-  const fold = !!words && linesOf(words) > FOLD_LINES;
+  const [frame, long] = useOverflow(words);
+  const fold = !!words && long;
   const read = fold || words.length > LONG ? () => setFull(true) : null;
   // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
   const inline = variant === 'task';
@@ -438,7 +463,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
               {shown ??
                 (text && (
                   <div className="bubble">
-                    <Folded fold={fold} onRead={() => setFull(true)}>
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
                       {md}
                     </Folded>
                   </div>
@@ -487,7 +512,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
               <>
                 {shown ??
                   (text && (
-                    <Folded fold={fold} onRead={() => setFull(true)}>
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
                       {md}
                     </Folded>
                   ))}

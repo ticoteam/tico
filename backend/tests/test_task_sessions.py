@@ -555,6 +555,9 @@ def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
     again = moves[-1]
     assert (again["from_kind"], again["to_kind"]) == ("done", "work")
     assert "data" not in again
+    # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
+    events = get(api, "tasks/" + row["id"])["events"]
+    assert all({"id", "field", "created_at", "actor", "old", "new", "note", "via", "source"} <= set(e) for e in events)
 
 
 def test_a_view_of_a_tasks_thread_filters_its_branches_too(api):

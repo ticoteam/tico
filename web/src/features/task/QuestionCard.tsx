@@ -29,8 +29,8 @@ export interface QuestionCardProps {
   choices?: readonly string[];
   /** The agent that asks. */
   who?: string | null;
-  /** In a task's Comments, under the message that asks it (R2): its answers alone, labels only, no frame and no reply
-      box (the chat's own box answers it); nothing for a free-text one. A held reply says so in one line. */
+  /** In a task's Comments, under the message that asks it (R2): no frame, its reply box and its answers alone, labels
+      only. A held reply says so in one line. */
   bare?: boolean;
 }
 
@@ -134,9 +134,11 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
   );
 }
 
-/** A question's answers under the message that asks it: at most three, labels only, the agent's pick filled and last; a
-    held reply in their place, "Held · <why>". */
+/** A question's answers under the message that asks it: a reply box, which sends what is typed as the answer to this
+    question alone, and at most three offered answers, labels only, the agent's pick filled and last, while nothing is
+    typed; a held reply in their place, "Held · <why>". */
 function Choices({ id, choices, busy, held, error, send }: { id: string; choices: readonly string[]; busy: boolean; held?: string; error: string; send: (reply: string) => Promise<void> }) {
+  const [text, setText] = useState('');
   if (held)
     return (
       <p className="ask-held" data-target={`question:${id}`}>
@@ -147,17 +149,28 @@ function Choices({ id, choices, busy, held, error, send }: { id: string; choices
   const few = choices.slice(0, 3);
   const labels = few.map(choiceLabel);
   const [pick, ...rest] = new Set(labels).size === few.length ? labels : [...new Set(few)];
-  if (!pick) return null;
+  const typed = text.trim();
   return (
     <div className="ask-choices" data-target={`question:${id}`}>
-      {rest.map((c) => (
-        <Button key={c} className="askcard-choice" disabled={busy} onClick={() => send(c)}>
-          {c}
+      <input className="askcard-reply" aria-label="Reply" placeholder="Reply…" maxLength={4000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && typed && void send(typed)} />
+      {typed ? (
+        <Button variant="primary" disabled={busy} onClick={() => send(typed)}>
+          Send
         </Button>
-      ))}
-      <Button variant="primary" className="askcard-choice" disabled={busy} onClick={() => send(pick)}>
-        {pick}
-      </Button>
+      ) : (
+        <>
+          {rest.map((c) => (
+            <Button key={c} className="askcard-choice" disabled={busy} onClick={() => send(c)}>
+              {c}
+            </Button>
+          ))}
+          {pick && (
+            <Button variant="primary" className="askcard-choice" disabled={busy} onClick={() => send(pick)}>
+              {pick}
+            </Button>
+          )}
+        </>
+      )}
       {error && (
         <p className="an-err" role="alert">
           {error}
