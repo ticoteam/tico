@@ -256,3 +256,155 @@ def test_waiting_on_a_private_blocker_matches_only_for_someone_who_may_open_it(a
     query = "pipeline=product&status=open&turn=" + urllib.parse.quote(secret["id"])
     assert [t["id"] for t in read(api, query)["tasks"]] == [blocked["id"]]
     assert [t["id"] for t in read(api, query, token="cara-test")["tasks"]] == []
+
+
+PALETTE = "rank=search&limit=50&search="
+
+
+def numbered(api, task, number):
+    """`task` numbered `number` (the test pipeline has no prefix, so it numbers none)."""
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET number=? WHERE id=?", (number, task["id"]))
+    return number
+
+
+def palette(api, words, token="ana-test"):
+    return [t["title"] for t in read(api, PALETTE + urllib.parse.quote(words), token=token)["tasks"]]
+
+
+def test_the_palette_ranks_open_tasks_first_then_number_title_prefix_words_and_request(api, monkeypatch):
+    """rank=search orders on the server before the page is cut: open (snoozed too) before done and closed, and in each
+    an exact #number, the exact title, a title prefix, a word in the title or labels, then a match in the request. A
+    query the index matches widely reads requests task by task and finds the same."""
+    from backend import thread_search
+
+    product(api)
+
+    def task(title, body=None, **more):
+        more |= {"body": body} if body else {}
+        return post(api, "tasks", {"title": title, "owner": "ben", "pipeline": "product", **more})
+
+    # Made worst match first, so the queue order alone would list them the other way round.
+    long_request = "Rotate the deploy keys before Friday " + " ".join(f"k{i}x" for i in range(11))
+    task("Unrelated chore", body=long_request)
+    task("Fix the script", labels=["deploy"])
+    task("Fix the deploy script")
+    task("Deploy the web app")
+    finished = task("Deploy")
+    post(api, f"tasks/{finished['id']}/move", {"to": "done", "why": "Shipped."})
+    closed = task("Deploy the docs")
+    post(api, f"tasks/{closed['id']}/move", {"to": "closed", "why": "Not needed."})
+    task("Deploy")
+    snoozed = task("Deploy later")
+    post(api, f"tasks/{snoozed['id']}/snooze", {"until": H.shift(H.now(), days=5)[:10]})
+
+    ranked = [
+        "Deploy",
+        "Deploy the web app",
+        "Deploy later",
+        "Fix the script",
+        "Fix the deploy script",
+        "Unrelated chore",
+        "Deploy",
+        "Deploy the docs",
+    ]
+    for broad in (thread_search.BROAD, 0):
+        monkeypatch.setattr(thread_search, "BROAD", broad)
+        assert palette(api, "deploy") == ranked
+        # A request word matches as a prefix, as message search does; the cut keeps the best.
+        assert palette(api, "rotat keys") == ["Unrelated chore"]
+        # Words past the sixteen the index is asked are checked on the request's text.
+        assert palette(api, long_request) == ["Unrelated chore"]
+        assert palette(api, long_request.replace("k10x", "k99x")) == []
+    assert len(read(api, "rank=search&limit=2&search=deploy")["tasks"]) == 2
+
+    # An exact #number comes before a title that merely holds the number.
+    number = numbered(api, task("Target task"), 4242)
+    task(f"Error {number} again")
+    assert palette(api, f"#{number}")[:2] == palette(api, str(number))[:2] == ["Target task", f"Error {number} again"]
+
+
+def test_the_board_search_keeps_its_queue_order_and_pages_without_rank(api):
+    """Without rank the search is the board's: title, number and labels only, snoozed hidden by default, queue order
+    and keyset pages unchanged."""
+    product(api)
+    made = [
+        post(api, "tasks", {"title": title, "owner": "ben", "pipeline": "product", **more})
+        for title, more in (
+            ("Fix the deploy script", {}),
+            ("Deploy", {}),
+            ("Notes", {"body": "deploy steps"}),
+            ("Deploy the web app", {}),
+        )
+    ]
+    query = "pipeline=product&status=open&sort=queue&search=deploy"
+    whole = [t["id"] for t in read(api, query + "&limit=500")["tasks"]]
+    assert whole == [made[0]["id"], made[1]["id"], made[3]["id"]]
+    got, pages = every_page(api, query, limit=1)
+    assert [t["id"] for t in got] == whole and pages == [1, 1, 1]
+    for bad in ("rank=other", "rank=search", "rank=search&search=x&after=WzBd", "rank=search&search=x&counts=stage"):
+        get(api, "tasks?" + bad, expected=422)
+
+
+def test_a_request_matches_only_where_the_reader_reads_the_task(api):
+    """auth.task_sql first: a private task's request is no hit, and no miss either, for a teammate who may not read it."""
+    product(api)
+    post(api, "tasks", {"title": "Plan", "body": "Acquire zyzzyva corp", "owner": "ben", "pipeline": "product"})
+    post(
+        api,
+        "tasks",
+        {"title": "Quiet", "body": "Acquire zyzzyva holdings", "owner": "ben", "pipeline": "product", "private": True},
+    )
+    assert sorted(palette(api, "zyzzyva")) == ["Plan", "Quiet"]
+    assert palette(api, "zyzzyva", token="cara-test") == ["Plan"]
+    assert palette(api, "zyzzyva holdings", token="cara-test") == []
+
+
+def test_a_task_counts_once_any_matching_request_is_readable_oldest_first(api):
+    """Each matching request is decided by its own read check, oldest first: a later request the reader may not read
+    never hides the readable one, and a task none of whose requests is readable is no hit."""
+    from backend import task_match
+
+    class Requests:
+        def __init__(self, found):
+            self.found = found
+
+        def hits(self, task_ids):
+            return ((tid, self.found[tid]) for tid in task_ids if tid in self.found)
+
+    candidates = [("t1", "One", 1, "open"), ("t2", "Two", 2, "open"), ("t3", "Three", 3, "done")]
+    found = {"t1": ["m-old", "m-new"], "t2": ["m-hidden"], "t3": ["m-done"]}
+    asked = []
+
+    def readable(message_id):
+        asked.append(message_id)
+        return message_id != "m-new" and message_id != "m-hidden"
+
+    with api.app.state.store.transaction() as c:
+        match = task_match.Match(words=["globex"])
+        got = task_match.ranked(c, match, "globex", candidates, 10, requests=Requests(found), readable=readable)
+        assert got == ["t1", "t3"] and asked == ["m-old", "m-hidden", "m-done"]
+        # A full page stops asking: the done task's request is never read.
+        asked.clear()
+        assert task_match.ranked(c, match, "globex", candidates, 1, requests=Requests(found), readable=readable) == [
+            "t1"
+        ]
+        assert asked == ["m-old"]
+
+
+def test_a_broad_request_search_reads_the_tasks_asked_in_order_up_to_its_budget(api, monkeypatch):
+    """Past BROAD index matches, requests are read task by task in the order asked (open first in the palette), at most
+    REQUEST_TASKS of them: chat matching the same words never takes a request's place, and the work stays bounded."""
+    from backend import thread_search
+
+    product(api)
+    made = [
+        post(api, "tasks", {"title": f"Task {i}", "body": f"Quokka plan {i}", "owner": "ben", "pipeline": "product"})
+        for i in range(3)
+    ]
+    ids = [t["id"] for t in made]
+    monkeypatch.setattr(thread_search, "BROAD", 0)
+    with api.app.state.store.transaction() as c:
+        assert [tid for tid, _ in thread_search.Requests(c, "quokka").hits(ids[::-1])] == ids[::-1]
+        monkeypatch.setattr(thread_search, "REQUEST_TASKS", 2)
+        assert [tid for tid, _ in thread_search.Requests(c, "quokka").hits(ids)] == ids[:2]

@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from .store import H
@@ -76,6 +76,7 @@ LIST_FILTERS = frozenset(
         "link",
         "entity",
         "claimable",
+        "rank",
     }
 )
 # `on_behalf_of`, read by the Agent Ops middleware (above).
@@ -232,6 +233,12 @@ router = api_routing.router()
             "`sorting_until`. `after` pages in the same sort",
             "stage": "A stage's id, or its name: within `pipeline` when given, else in every pipeline (the tasks in "
             "any stage of that name)",
+            "rank": "search: the search palette's read of `search`, one page of up to `limit`, best match first: open "
+            "tasks before done and closed, and within each an exact #number, then an exact title, a title that "
+            "starts with the search, a word match in the title, number or labels, and last a match in the task's "
+            "request (its first message, each word a prefix) that the reader may read. Snoozed tasks are included "
+            "unless `snoozed` says otherwise. No `next_after` or `next_offset`; not with after, offset, "
+            "changed_after, counts or sort=priority (422)",
             "claimable": "The person's team work and public Support work with no assignee or an off assignee. "
             "Use a full read because team membership and availability can change independently of tasks",
         },
@@ -278,6 +285,7 @@ def tasks(
     link: str | None = None,
     entity: str | None = None,
     claimable: bool = False,
+    rank: str | None = None,
 ):
     """Tasks this reader may read. `pipeline` (an id) and `stage` (an id, or a name: in `pipeline`, else in any
     pipeline) keep a pipeline's or a stage's tasks;
@@ -332,6 +340,14 @@ def tasks(
             raise Problem("counts", "counts is a full read's: not with changed_after", 422)
         if claimable and changed_after is not None:
             raise Problem("claimable", "claimable needs a full read", 422)
+        if rank not in (None, "search"):
+            raise Problem("rank", "rank is search", 422)
+        if rank and (not any(task_match.words(search)) or after is not None or offset or changed_after is not None):
+            raise Problem(
+                "rank", "rank=search is one page of a search: pass search, not after, offset or changed_after", 422
+            )
+        if rank and (counts or sort == "priority"):
+            raise Problem("rank", "rank=search is its own order: not with counts or sort=priority", 422)
         owner, requester, filters = task_filters(
             c,
             owner=owner,
@@ -345,7 +361,8 @@ def tasks(
             updated_since=updated_since,
             member=member,
             role=role,
-            snoozed=snoozed,
+            # The palette finds a snoozed task too: it is still open work, only set aside.
+            snoozed="all" if rank and snoozed is None else snoozed,
             exact=exact,
             # A snoozed task is off every list until its date unless asked for by id, number or filter.
             by_id=ids is not None or number is not None or bool(re.fullmatch(r"#\d+", q.strip())),
@@ -399,11 +416,9 @@ def tasks(
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
 
-        def matched(restrict=None):
-            """The search's and Waiting on's ids among the rows the other filters leave (all of the view's, or
-            `restrict`'s); None when neither is set."""
-            if not (match.words or match.turn is not None):
-                return None
+        def candidates_of(restrict=None):
+            """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s):
+            [(id, title, number, status)] in the list's order."""
             kw = {k: v for k, v in filters.items() if k not in ("visible_sql", "narrow", "order", "after")}
             if restrict is not None:
                 chosen = set(restrict)
@@ -418,7 +433,44 @@ def tasks(
                 keys_only=True,
                 **kw,
             )
-            return task_match.kept(c, match, candidates, visible_sql)
+            return candidates
+
+        def matched(restrict=None):
+            """The search's and Waiting on's ids among the rows the other filters leave (all of the view's, or
+            `restrict`'s); None when neither is set."""
+            if not (match.words or match.turn is not None):
+                return None
+            return task_match.kept(c, match, candidates_of(restrict), visible_sql)
+
+        def palette_rows():
+            """rank=search's page (task_match.ranked): Waiting on first narrows the rows, then the search ranks them."""
+            from . import thread_search, threads
+
+            rows = candidates_of()
+            if match.turn is not None:
+                waited = set(task_match.kept(c, replace(match, words=[]), rows, visible_sql))
+                rows = [row for row in rows if str(row[0]) in waited]
+            viewer = threads.viewer(auth, who)
+
+            def readable(message_id):
+                # The one message's row, read right before its check; words past what the index was asked are checked
+                # on its text.
+                row = c.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+                return (
+                    row is not None
+                    and thread_search.has_words(row["body"], search)
+                    and threads.message_readable(c, viewer, dict(row))
+                )
+
+            ranked = task_match.ranked(
+                c, match, search, rows, limit, requests=thread_search.Requests(c, search), readable=readable
+            )
+            if not ranked:
+                return []
+            filters["ids"] = ranked
+            found = visible_tasks(c, who, owner, requester, limit=len(ranked), **filters)[0]
+            place = {tid: i for i, tid in enumerate(ranked)}
+            return sorted(found, key=lambda row: place[row["id"]])
 
         def brief_rows(rows):
             # A board or a bot's task list polling many tasks needs neither their text nor their criteria.
@@ -475,11 +527,14 @@ def tasks(
                 who.task_actor,
                 sorted(request.query_params.multi_items()),
             )
-            kept = matched()
+            kept = None if rank else matched()
             if kept is not None:
                 filters["ids"] = [t for t in filters["ids"] if t in set(kept)] if "ids" in filters else kept
             sorting = None
-            if sort == "priority":
+            if rank:
+                rows = palette_rows()
+                last = next_offset = None
+            elif sort == "priority":
                 named = stages_named(c, stage) if pipeline is None and stage is not None else []
                 if len(named) > 1:
                     raise Problem(

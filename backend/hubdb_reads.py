@@ -607,7 +607,7 @@ def tasks(
     `exclude_owner` leaves out one owner's tasks. `limit=None` reads every match. `match` is more WHERE fragments
     over the task's own columns, each with its arguments (backend/task_match.py, the Tasks page's filters). `after` is
     a keyset start: the sort key of the last row a page gave (`task_sort_key`), so the page holds the rows after it.
-    `keys_only` answers every match's (id, title, number) in order instead, for a filter worked out in Python.
+    `keys_only` answers every match's (id, title, number, status) in order instead, for a filter worked out in Python.
     `per_stage` answers {stage_id: count} of every match instead (None for tasks in no stage), in one grouped read
     that loads no row: the same selection whatever the page, its order or its keyset start."""
     H = _H()
@@ -700,7 +700,7 @@ def tasks(
         sql += " WHERE " + " AND ".join(where)
     if keys_only:
         return conn.execute(
-            "SELECT id, title, number" + sql[len("SELECT *") :] + f" ORDER BY {ordering}", args
+            "SELECT id, title, number, status" + sql[len("SELECT *") :] + f" ORDER BY {ordering}", args
         ).fetchall()
     if per_stage_limit is not None:
         cap = max(1, int(per_stage_limit))
