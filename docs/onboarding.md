@@ -117,6 +117,11 @@ token or support reading as them), from the imported plan only the owner can rea
 never on the setup record that runners, bots and Admins read, and the import never sends to it. The kept plan holds
 no draft text. Importing the same file again makes no task or rule twice.
 
+**Unreleased:** A format 0.5 file is 0.4 plus `tools.named`, the tools the visitor named on the setup page (at most
+12, each `{id, name}`: `id` a short id, `name` up to 40 characters). The file is written as 0.5 only when a tool is
+named, and 0.4's fields read the same under either header. The import connects nothing: the setup record keeps them
+as `company_import.tools`, and setup in the app offers connecting each one.
+
 This starter import supports one owner and catalog AI employees with the default rules. The signed-in owner remains
 the owner; a file does not add sign-in accounts. A person the file names who holds a role has no seat or bot for it:
 they are kept on the setup record to invite, and a role under them reports to the owner until they are invited

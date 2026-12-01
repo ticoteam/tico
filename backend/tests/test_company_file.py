@@ -1596,6 +1596,65 @@ def test_a_plan_with_drafts_said_rules_or_an_email_is_format_0_4_and_reads_back_
     assert saved["drafts"] == draft["drafts"] and saved["said"] == draft["said"]
 
 
+NAMED = [{"id": "gmail", "name": "Gmail"}, {"id": "shopify", "name": "Shopify"}]
+
+
+def test_a_plan_naming_tools_is_format_0_5_and_keeps_every_0_4_field_through_the_file():
+    """0.5 is 0.4 plus `tools.named`: a teammate's email, the drafts, the rules said and the named tools all read back,
+    through the file and the starter plan. A 0.4 header never reads named tools."""
+    draft = swarm_draft()
+    draft["tools"] = {"mode": "custom", "connect": ["mail", "calendar"], "named": NAMED}
+    text = C.to_yaml(draft, CREATED)
+    assert "version: 0.5\n" in text and "# Format 0.5." in text
+    assert (
+        "  connect: [mail, calendar]  # connected after setup, never during it\n"
+        '  named:\n    - id: gmail\n      name: "Gmail"\n    - id: shopify\n      name: "Shopify"\ndrafts:\n'
+    ) in text
+    back = C.from_yaml(text)
+    assert C.to_yaml(back, CREATED) == text
+    assert back["tools"] == draft["tools"] and back["drafts"] == draft["drafts"] and back["said"] == draft["said"]
+    assert next(p for p in back["people"] if p["name"] == "Priya")["email"] == "priya@acme.example"
+    saved = starter.load(text)
+    assert saved["tools"]["named"] == NAMED and saved["drafts"] == draft["drafts"] and saved["said"] == draft["said"]
+    assert starter.load(saved)["tools"] == saved["tools"]  # the packed plan's path
+    assert "named" not in C.from_yaml(text.replace("version: 0.5", "version: 0.4"))["tools"]
+    # The chat setting the tool categories keeps the names; with none named the plan is 0.4 as before.
+    kept, results = run(draft, ("tools_set", {"connect": ["mail"]}))
+    assert results[0]["ok"] and kept["tools"] == {"mode": "custom", "connect": ["mail"], "named": NAMED}
+    draft["tools"]["named"] = []
+    assert "version: 0.4\n" in C.to_yaml(draft, CREATED) and "\n  named:" not in C.to_yaml(draft, CREATED)
+
+
+@pytest.mark.parametrize(
+    "named, error",
+    [
+        ([{"id": "Gmail", "name": "Gmail"}], "tools.named[0].id must be a short id"),
+        ([{"id": "x" * 41, "name": "X"}], "tools.named[0].id must be a short id"),
+        ([{"id": 7, "name": "X"}], "tools.named[0].id must be a short id"),
+        ([{"id": "gmail", "name": " "}], "tools.named[0].name is empty"),
+        ([{"id": "gmail", "name": "G" * 41}], "tools.named[0].name is longer than 40 characters"),
+        ([{"id": "gmail", "name": "Gmail", "url": "x"}], "tools.named[0] has a field it can't have: url"),
+        ([{"id": "t%d" % i, "name": "T"} for i in range(13)], "tools.named has more than 12 entries"),
+        ([{"id": "gmail", "name": "Gmail"}] * 2, "tools.named has two entries with the same id"),
+    ],
+)
+def test_a_bad_named_tool_is_refused_plainly(named, error):
+    draft = started()
+    draft["tools"] = {"mode": "custom", "connect": [], "named": named}
+    with pytest.raises(C.DraftError) as refused:
+        C.validate(draft)
+    assert str(refused.value).startswith(error)
+    if "[0]." in error:
+        assert refused.value.plain.startswith("Tool 1: ")
+
+
+def test_an_unknown_key_under_tools_is_still_refused():
+    draft = started()
+    draft["tools"] = {"mode": "custom", "connect": [], "guessed": []}
+    with pytest.raises(C.DraftError, match="tools has a field it can't have: guessed"):
+        C.validate(draft)
+
+
 def test_a_plan_without_drafts_said_rules_or_an_email_is_written_as_before_byte_for_byte():
     """Empty drafts and said lists and a blank email are no part of the plan: the file is the 0.3 fixture, or 0.3 with
     no strategy block, exactly as before."""

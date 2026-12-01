@@ -284,7 +284,9 @@
   "draft_body": 2000,
   "said": 40,
   "said_text": 200,
-  "email": 254
+  "email": 254,
+  "named_tools": 12,
+  "tool_name": 40
  },
  "actions": [
   {

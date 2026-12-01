@@ -1980,9 +1980,10 @@ def test_the_finance_owner_keeps_its_corporate_seat_and_moves_under_the_corporat
     assert stored_line(api, "finance-owner") == hired.json()["bot"]
 
 
-def swarm_text(drafts=None):
+def swarm_text(drafts=None, named=None):
     """A format 0.4 file: the Assistant, Agent Ops, a Content Owner seat and an Email Owner seat, a goal, Priya with the
-    email the visitor typed (she holds no seat), the agents' drafts (waiting, approved and skipped) and two rules said."""
+    email the visitor typed (she holds no seat), the agents' drafts (waiting, approved and skipped) and two rules said.
+    With `named`, the tools the visitor named too (format 0.5)."""
     draft = C.blank()
     draft["company"]["signals"] = ["sells_services"]
     draft = C.Turn(draft).finish()
@@ -2022,7 +2023,23 @@ def swarm_text(drafts=None):
         statuses = {"d2": "approved", "d3": "approved", "d4": "skipped"}
         for row in draft["drafts"]:
             row["status"] = statuses.get(row["id"], "waiting")
+    if named:
+        draft["tools"] = {"mode": "custom", "connect": ["mail"], "named": named}
     return C.to_yaml(draft)
+
+
+def test_a_0_5_file_imports_its_0_4_work_and_keeps_the_tools_it_names_for_setup(environment):
+    """Format 0.5 is 0.4 plus the tools the visitor named: the drafts, the said rules and Priya's email still import, and
+    the setup record keeps the tools (`company_import.tools`) for setup in the app to offer connecting."""
+    api = environment()
+    named = [{"id": "gmail", "name": "Gmail"}, {"id": "shopify", "name": "Shopify"}, {"id": "linear", "name": "Linear"}]
+    text = swarm_text(named=named)
+    assert "version: 0.5" in text
+    summary = preview_and_import(api, text)
+    assert summary["drafts"] == {"waiting": 2, "approved": 2, "skipped": 1, "unowned": 0} and len(summary["said"]) == 2
+    record = api.get("/api/v2/setup", headers=signed_in()).json()["company_import"]
+    assert record["tools"] == named and record["drafts"]["waiting"] == 2 and record["said"] == 2
+    assert [(p["name"], p.get("email")) for p in record["people"]] == [("Priya", "priya@acme.example")]
 
 
 def test_a_0_4_file_imports_its_drafts_as_tasks_its_asks_once_and_its_said_rules_as_company_rules(environment):
@@ -2079,7 +2096,7 @@ def test_a_0_4_file_imports_its_drafts_as_tasks_its_asks_once_and_its_said_rules
     ]
     assert all(json.loads(r["who"])["all_bots"] for r in rules)
     record = api.get("/api/v2/setup", headers=signed_in()).json()["company_import"]
-    assert record["drafts"]["waiting"] == 2 and record["said"] == 2
+    assert record["drafts"]["waiting"] == 2 and record["said"] == 2 and "tools" not in record
     assert [(p["name"], p.get("email"), p.get("invited_at")) for p in record["people"]] == [
         ("Priya", "priya@acme.example", None)
     ]

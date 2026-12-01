@@ -814,7 +814,8 @@ def rules_use_defaults(draft, args, today, notes):
 
 
 def tools_set(draft, args, today, notes):
-    draft["tools"] = {"mode": "custom", "connect": [t for t in D.TOOLS if t in args["connect"]]}
+    # The tools the visitor named stay: the categories are what agents use, the names what the owner connects.
+    draft["tools"] = {**draft["tools"], "mode": "custom", "connect": [t for t in D.TOOLS if t in args["connect"]]}
     return "Set the tools to connect after setup."
 
 
