@@ -456,22 +456,33 @@ def bots_spent(c, bots, windows, subscription):
 def held_by_own(c, mine, default=None):
     """{bot: over()'s answer} for each bot of `mine` ({bot: its own limits}, own_many) that its own limit holds now:
     over() reads it with `scope` bot and `cap_source` bot. A bot's first limit met, in PERIODS order, holds it, as
-    state() reads it; so a default it inherits for another window, met first, holds it instead (the company's, not
-    here), and a pool or Finance budget is read only when no limit of the bot's is met, never here. Only the windows
-    those bots have a limit in are read, and only those bots' runs."""
+    state() reads it; so a default it inherits for an earlier window, met first, holds it instead (the company's, not
+    here), and a pool or Finance budget is read only when no limit of the bot's is met, never here. A bot's windows
+    end at its last limit of its own: a default for a later one cannot make this answer. Bots are read together by
+    that last window, each read only their runs in the windows they need, one statement a last window."""
     default = default if default is not None else company(c)
     at = moment(None, default)
     when = bounds(at)
-    plans = {bot: effective(c, bot, default, caps) for bot, caps in mine.items() if any(caps.values())}
-    names = [name for name, _ in PERIODS if any(limits[name + "_usd"] for limits, _ in plans.values())]
-    amounts = bots_spent(c, plans, [when[name][1:] for name in names], default["count_subscription"])
+    plans, groups = {}, {}
+    for bot, caps in mine.items():
+        limits, source = effective(c, bot, default, caps)
+        names = [name for name, _ in PERIODS if limits[name + "_usd"]]
+        own = [name for name in names if source.get(name) == "bot"]
+        if not own:
+            continue
+        names = names[: names.index(own[-1]) + 1]
+        plans[bot] = (limits, source, names)
+        groups.setdefault(own[-1], []).append(bot)
+    amounts = {}
+    for bots in groups.values():
+        names = [name for name, _ in PERIODS if any(name in plans[bot][2] for bot in bots)]
+        found = bots_spent(c, bots, [when[name][1:] for name in names], default["count_subscription"])
+        amounts.update({(bot, window): spend.get(bot, 0.0) for window, spend in found.items() for bot in bots})
     out = {}
-    for bot, (limits, source) in plans.items():
+    for bot, (limits, source, names) in plans.items():
         for name in names:
             cap = limits[name + "_usd"]
-            if not cap:
-                continue
-            amount = amounts[when[name][1:]].get(bot, 0.0)
+            amount = amounts[(bot, when[name][1:])]
             if amount < cap:
                 continue
             if source.get(name) == "bot":

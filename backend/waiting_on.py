@@ -1575,7 +1575,7 @@ def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str
     snoozed_until)}, of
     `people` (everyone's with none). A snooze whose time has come is not read: the ask is back with nothing to clear.
     Read once a snapshot for the same people (read_cache: a write on the connection drops it, so a snooze written in
-    the same transaction is read again); each caller gets its own dict."""
+    the same transaction is read again); each caller gets its own dict, without a snooze whose time came since."""
     from . import hubdb
 
     def build() -> dict[tuple[str, str], tuple[str, str, str]]:
@@ -1586,7 +1586,9 @@ def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str
         rows = conn.execute(sql, args).fetchall()
         return {(str(r[0]), f"{r[1]}:{r[2]}"): (str(r[3]), str(r[4]), str(r[5])) for r in rows}
 
-    return dict(read_cache.value(conn, ("ask_snoozes", tuple(sorted(set(people)))), build, shared=True))
+    kept = read_cache.value(conn, ("ask_snoozes", tuple(sorted(set(people)))), build, shared=True)
+    now = hubdb.now()
+    return {key: found for key, found in kept.items() if found[2] > now}
 
 
 def ask_version(conn: "sqlite3.Connection", row: Row, wait: "Wait", requirement: Row | None = None) -> str:

@@ -589,8 +589,10 @@ def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
 def held_and_asked(api, capped, asked, start=0):
     """Ana's rows without a task, numbered on from `start`: `capped` more bots of hers with a cap of their own (daily,
     weekly or monthly) each with an open task, under it; `asked` more decisions the Goals page filed for her (a
-    proposal on a task of hers, filed with a ❓ on it, and a Why line of one of her goals); `asked` more Confirm cards
-    of hers, each with its message in her Tico chat. The first call also adds the one bot over its own cap."""
+    proposal on a task of hers, filed with a ❓ on it, and a Why line of a goal of hers of its own); `asked` more Confirm
+    cards of hers, each with its message in her Tico chat, and as many that only answer an OK asked of her on a task
+    (named by its id or its number), which her list holds already. The first call also adds the one bot over its own
+    cap."""
     from backend import usage_limits
 
     store = api.app.state.store
@@ -622,15 +624,45 @@ def held_and_asked(api, capped, asked, start=0):
             row = X.new_task(c, ANA, f"Decide proposal {k}", "eng", assignee=f"bot:{BOTS[k % len(BOTS)]}")
             said = H.task_comment(c, row["owner_id"], row["id"], f"Take proposal {k}?", wake=False)
             Q.mark(c, row["owner_id"], said["id"], ANA)
-            for pid, kind in ((f"prop{k:02d}", "kpi_target"), (f"why{k:02d}", "goal_why")):
+            c.execute(
+                "INSERT INTO goals (id, title, owner_id, created_at, created_by_id, updated_at) VALUES (?,?,?,?,?,?)",
+                (f"goal-{k:02d}", f"Grow {k}", ANA, H.now(), ANA, H.now()),
+            )
+            for pid, kind, goal in (
+                (f"prop{k:02d}", "kpi_target", "goal-ana"),
+                (f"why{k:02d}", "goal_why", f"goal-{k:02d}"),
+            ):
                 c.execute(
                     "INSERT INTO goal_proposals (id, kind, goal_id, proposed_by, proposed_at) "
-                    "VALUES (?, ?, 'goal-ana', 'bot:strategy', ?)",
-                    (pid, kind, H.now()),
+                    "VALUES (?, ?, ?, 'bot:strategy', ?)",
+                    (pid, kind, goal, H.now()),
                 )
             c.execute(
                 "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('proposal', ?, ?, ?, ?)",
                 (f"prop{k:02d}", ANA, row["id"], H.now()),
+            )
+            ok = X.new_task(c, ANA, f"OK change {k}", "eng", assignee=f"bot:{BOTS[k % len(BOTS)]}")
+            shows = X.shown(c, bot=ok["owner_id"])
+            E.add_requirement(
+                c, ok["id"], ok["owner_id"], "ok", ANA, f"OK change {k}?", seen_version=ok["version"], shows=shows
+            )
+            [requirement] = c.execute(
+                "SELECT r.id FROM requirements r JOIN visits v ON v.id = r.visit_id WHERE v.task_id=? AND r.kind='ok'",
+                (ok["id"],),
+            ).fetchall()
+            c.execute("UPDATE tasks SET number=? WHERE id=?", (9000 + k, ok["id"]))
+            named = ok["id"] if k % 2 else str(9000 + k)
+            c.execute(
+                "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,"
+                "proposer) VALUES(?,?,?,?,'POST',?,'{}','pending',?,'assistant')",
+                (
+                    f"settles{k:02d}",
+                    ANA,
+                    room,
+                    f"OK change {k}",
+                    f"/api/v2/tasks/{named}/asks/{requirement[0]}/ok",
+                    H.now(),
+                ),
             )
             aid = H.new_id()
             c.execute(
@@ -679,9 +711,12 @@ def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statemen
     assert why["goal"]["proposals"] == sorted(f"why{k:02d}" for k in range(12))
     assert all(i["goal"]["mark_id"] for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "proposal")
     assert all(i.get("message_id") for i in many_items if i["kind"] == "tico_ok")
+    # A card that only answers an OK her list holds is that OK, listed once.
+    assert not [i for i in many_items if i["id"].startswith("tico_ok:settles")]
+    assert len([i for i in many_items if i["kind"] == "ask" and i["line"].startswith("OK change")]) == 12
     rows, _ = build(api, ANA, "rows")
     assert json.dumps(many_items, sort_keys=True, default=str) == json.dumps(rows, sort_keys=True, default=str)
-    print(f"\n  S6 build statements: {few} with 3 capped bots, 2 decisions, 2 cards; {many} with 15, 12, 12")
+    print(f"\n  S6 build statements: {few} with 3 capped bots, 2 decisions, 2+2 cards; {many} with 15, 12, 12+12")
     assert many <= few + 3, (few, many)
 
 
@@ -719,3 +754,31 @@ def test_a_bots_own_hold_is_read_as_over_reads_it_whatever_else_caps_it(api):
         == {slug: met for slug, met in over.items() if met and met.get("cap_source") == "bot"}
         == {"own": over["own"]}
     )
+
+
+@pytest.mark.usefixtures("inside_one_half_hour")
+def test_a_default_for_a_window_after_a_bots_own_last_one_reads_no_spend_in_it(api, monkeypatch):
+    """A bot whose last limit of its own is a day's reads its spend for the day alone: a month the company default
+    sets for it cannot make its own hold, so its month of runs is never read."""
+    from backend import usage_limits
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        X.bot(c, "daily")
+        usage_limits.save_own(c, "daily", {"daily_usd": 1, "per_30m_usd": 0}, ANA)
+        usage_limits.save_default(c, {"monthly_usd": 1}, True, ANA)
+        c.execute(
+            "INSERT INTO usage_facts (source, run_id, bot_id, cost_nano, started_at, metered_at, created_at) "
+            "VALUES ('estimate', ?, 'daily', ?, ?, ?, ?)",
+            (H.new_id(), 2 * 10**9, H.now(), H.now(), H.now()),
+        )
+    asked, real = [], usage_limits.bots_spent
+    monkeypatch.setattr(
+        usage_limits, "bots_spent", lambda c, bots, windows, sub: asked.append(windows) or real(c, bots, windows, sub)
+    )
+    with store.read() as c:
+        held = usage_limits.held_by_own(c, usage_limits.own_many(c, ["daily"]))
+        over = usage_limits.over(c, "daily")
+    when = usage_limits.bounds(usage_limits.clock())
+    assert asked == [[when["daily"][1:]]], asked
+    assert held == {"daily": over} and over["period"] == "daily"
