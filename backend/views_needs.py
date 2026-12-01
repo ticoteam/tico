@@ -581,11 +581,14 @@ def _settles_asks(
     _step_reads of the cards a list weighs together; without it, this card's own."""
     from . import waiting_on
 
+    V = _V()
     steps = cast("list[list[str]] | None", card["tico_ok"].get("asks"))
     if not steps:
         return False
     me = str(who.actor)
-    named, rows, readable = read if read is not None else _step_reads(c, auth, who, [card])
+    named, rows, readable = (
+        read if read is not None else V._step_reads(c, auth, who, [card])  # pyright: ignore[reportPrivateUsage] - views' own _step_reads
+    )
     for task_ref, requirement_id in steps:
         tid = named.get(str(task_ref), str(task_ref))
         row = rows.get(tid)
