@@ -208,6 +208,20 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     expect(kept.map((m) => m.created_at)).toEqual([...kept.map((m) => m.created_at)].sort());
   });
 
+  it('an agent’s declaration of a tool is not a connection, and any tool id draws its card', async () => {
+    const tools = [
+      { id: 'linear', name: 'Linear' },
+      { id: 'constructor', name: 'Constructor' },
+    ];
+    serve({ ...FROM_FILE, company_import: { ...FROM_FILE.company_import!, tools } });
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
+    answers['GET /api/v2/tool-index'] = { body: { rows: [{ ...hubspotRow, id: 'declared:linear', kind: 'declared', service: 'linear', vendor: 'linear', status: { tone: 'ok', text: 'Ready' } }], next: null } };
+    show();
+    expect(await log().findByRole('button', { name: 'Connect Linear' })).toBeTruthy();
+    skipIn(cardUnder(/your tools/));
+    expect(await within(cardUnder(/your tools/)).findByText('Constructor')).toBeTruthy();
+  });
+
   it('a 0.4 file shows no tool cards, and a Gmail already connected is done: no one to invite goes straight to live', async () => {
     serve({ ...FROM_FILE, company_import: { fingerprint: 'f2', drafts: { waiting: 2 }, people: [{ id: 'sam', name: 'Sam Lee' }] } });
     answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };

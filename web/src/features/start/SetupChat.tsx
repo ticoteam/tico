@@ -99,7 +99,9 @@ export const liveOf = (approved: number) => (approved > 0 ? `You’re live. Your
 
 /** The connection a named tool has, once it works or waits to be checked (not one that needs a key or a sign-in). */
 function connectionOf(rows: readonly ToolRow[] | undefined, id: string): ToolRow | undefined {
-  return rows?.find((r) => (id === 'slack' ? r.kind === 'slack' : r.service === id || r.vendor === id) && r.status.tone !== 'fail' && !r.requestable);
+  // an agent's declaration is not a connection, and a sign-in still owed is not one yet
+  const ours = (r: ToolRow) => (id === 'slack' ? r.kind === 'slack' : r.kind !== 'declared' && (r.service === id || r.vendor === id));
+  return rows?.find((r) => ours(r) && r.status.tone !== 'fail' && r.status.tone !== 'wait' && !r.requestable);
 }
 
 /** The steps skipped on this device for this setup (a file's fingerprint), read again after a reload. */
@@ -138,8 +140,8 @@ function Chat({ record, me }: { record: SetupRecord; me: Me }) {
   const subs = useQuery(subscriptionsQuery);
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
-  const index = useQuery(toolsQuery);
   const file = record.company_import;
+  const index = useQuery({ ...toolsQuery, enabled: !!file?.tools?.length });
   const [skipped, skip] = useSkips(`tico.setup.skipped.${file?.fingerprint || 'here'}`);
   const [failed, setFailed] = useState(false);
   const finish = useAction('setup.finish');
@@ -388,7 +390,7 @@ function EmailCard({ onSkip }: { onSkip: () => void }) {
 }
 
 function ToolCard({ id, name, onSkip }: { id: string; name: string; onSkip: () => void }) {
-  const [tile, sub] = TOOL_INFO[id] ?? [name.slice(0, 1).toUpperCase(), ''];
+  const [tile, sub] = Object.hasOwn(TOOL_INFO, id) ? TOOL_INFO[id]! : [name.slice(0, 1).toUpperCase(), ''];
   const skip = <SkipButton onSkip={onSkip} />;
   return (
     <div className="setup-card kcard">
@@ -410,9 +412,12 @@ function ToolCard({ id, name, onSkip }: { id: string; name: string; onSkip: () =
 function InviteCard({ people, onSkip }: { people: FilePerson[]; onSkip: () => void }) {
   const invite = useAction('setup.invite');
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false); // one invite at a time, and Just me waits for it
   const send = async (person: FilePerson) => {
     setError(null);
+    setSending(true);
     const r = await invite.run({ person: person.id });
+    setSending(false);
     if (!r.ok) setError(reasonIn(r) ?? FAILED);
   };
   return (
@@ -424,7 +429,7 @@ function InviteCard({ people, onSkip }: { people: FilePerson[]; onSkip: () => vo
             <b>{p.name}</b>
             <span className="setup-sub">{p.email}</span>
           </span>
-          {p.invited_at ? <span className="setup-sub">Invited</span> : <Button onClick={() => send(p)}>Invite</Button>}
+          {p.invited_at ? <span className="setup-sub">Invited</span> : <Button disabled={sending} onClick={() => send(p)}>Invite</Button>}
         </div>
       ))}
       {error && (
@@ -433,7 +438,7 @@ function InviteCard({ people, onSkip }: { people: FilePerson[]; onSkip: () => vo
         </span>
       )}
       <div className="qchips setup-chips">
-        <button type="button" className="qchip" onClick={onSkip}>
+        <button type="button" className="qchip" disabled={sending} onClick={onSkip}>
           Just me
         </button>
       </div>

@@ -49,7 +49,16 @@ export function ConnectTool({ id, name, skip }: { id: string; name: string; skip
         Open Tools
       </Button>
     ) : (
-      <Button variant="primary" onClick={service.mcp_url ? () => signIn(service, index.data?.rows ?? []) : () => setPasting(true)}>
+      <Button
+        variant="primary"
+        onClick={
+          service.mcp_url
+            ? async () => {
+                if (!(await signIn(service, index.data?.rows ?? []))) setPasting(true);
+              }
+            : () => setPasting(true)
+        }
+      >
         {`Connect ${name}`}
       </Button>
     );
@@ -64,16 +73,18 @@ export function ConnectTool({ id, name, skip }: { id: string; name: string; skip
   );
 }
 
-/** The vendor's MCP server, added once (a row already there for it is signed in again), then its sign-in page. */
-async function signIn(service: CatalogService, rows: readonly ToolRow[]) {
-  const had = rows.find((r) => r.kind === 'api' && (r.service === service.id || r.vendor === service.id));
-  let tool = had?.id.replace(/^api:/, '');
+/** The vendor's MCP server, added once (a row already there for its address is signed in again), then its sign-in
+    page. False when the server has no sign-in of its own to start: the card takes a key instead. */
+async function signIn(service: CatalogService, rows: readonly ToolRow[]): Promise<boolean> {
+  const host = new URL(service.mcp_url).host;
+  let tool = rows.find((r) => r.kind === 'api' && r.detail === host)?.id.replace(/^api:/, '');
   if (!tool) {
     const probe = await probeMcp(service.mcp_url);
-    if (!probe.oauth || !probe.dcr) throw new Error('This server needs a client id');
+    if (!probe.oauth || !probe.dcr) return false;
     tool = (await addMcp({ name: service.name, url: service.mcp_url, auth: 'oauth' })).id;
   }
   window.location.assign((await startSignIn(tool)).authorize_url);
+  return true;
 }
 
 /** A catalog service's key, sent once with the new tool (one request key per key typed, as Find or connect). */
